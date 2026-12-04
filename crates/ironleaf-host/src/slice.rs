@@ -101,6 +101,29 @@ impl SliceHost {
         self.owner
             .apply_legacy_peer_inventory(peer, visible, input, wire)
     }
+    pub fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])> {
+        self.owner.region_table()
+    }
+    pub fn apply_region_table_open(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        target: BlockPos,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<i32, ironleaf_integration::peer_inventory::LegacyPeerError> {
+        peer.apply_region_table_open(&mut self.owner, visible, target, wire)
+    }
+    pub fn apply_region_table_close(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<
+        ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+        ironleaf_integration::peer_inventory::LegacyPeerError,
+    > {
+        peer.apply_region_table_close(&mut self.owner, visible, wire)
+    }
     /// Adopt the already validated controlled owner without replacing its actor,
     /// connection, source budget or custody. Wrong-mode refusal returns it whole.
     #[allow(clippy::result_large_err)]

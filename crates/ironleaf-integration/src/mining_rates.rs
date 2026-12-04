@@ -296,13 +296,6 @@ pub fn cobblestone_rate(
     stone_material_rate(2.0, tool, grounded)
 }
 
-pub(crate) fn stone_rate(
-    tool: CobblestoneTool,
-    grounded: bool,
-) -> Result<MiningRate, MiningRateError> {
-    stone_material_rate(1.5, tool, grounded)
-}
-
 fn stone_material_rate(
     hardness: f32,
     tool: CobblestoneTool,
@@ -335,25 +328,6 @@ fn stone_material_rate(
         OrdinaryHardness::Timed(hardness),
         held,
         target,
-        MiningModifiers {
-            grounded,
-            ..MiningModifiers::default()
-        },
-    )
-}
-
-pub(crate) fn hand_mining_rate(
-    hardness: OrdinaryHardness,
-    grounded: bool,
-) -> Result<MiningRate, MiningRateError> {
-    ordinary_profile_mining_rate(
-        hardness,
-        HeldTool::Hand,
-        MiningTarget {
-            behavior: BlockMiningBehavior::Ordinary,
-            requires_correct_tool: KnownFlag::No,
-            tags: None,
-        },
         MiningModifiers {
             grounded,
             ..MiningModifiers::default()

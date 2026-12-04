@@ -35,7 +35,7 @@ pub(crate) fn assemble_normal_surface_preview(
     .map_err(show)?;
     let spawn = sprint_spawn(&snapshot).ok_or("Normal surface has no supported sprint lane")?;
     let editor = ChunkEditor::new(snapshot, MAXIMUM_WORLD_ENTRIES).map_err(show)?;
-    assemble_editor(editor, spawn, policy, yard_policy)
+    assemble_editor(editor, spawn, policy, yard_policy, true)
 }
 
 pub(crate) fn assemble_normal_region_preview(
@@ -45,7 +45,7 @@ pub(crate) fn assemble_normal_region_preview(
     let center = ChunkPos { x: 0, z: 0 };
     let editor = generate_full_depth_region(SEED, center).map_err(show)?;
     let spawn = region_spawn(&editor).ok_or("Normal region has no supported seam spawn")?;
-    assemble_editor(editor, spawn, policy, yard_policy)
+    assemble_editor(editor, spawn, policy, yard_policy, false)
 }
 
 fn region_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
@@ -69,6 +69,7 @@ fn assemble_editor(
     spawn: BlockPos,
     policy: SessionPolicy,
     yard_policy: YardPolicy,
+    include_starter_kit: bool,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let mapping = mapping();
     let mut inventory = Inventory::new(1, 1, 8).map_err(show)?;
@@ -93,12 +94,13 @@ fn assemble_editor(
         mapping.item,
     )
     .map_err(show)?;
-    let bootstrap = resource_yard::stage_resource_yard(
+    let bootstrap = resource_yard::stage_resource_yard_with_mode(
         host,
         policy,
         resource_yard_motion_profile()?,
         yard_policy,
         SEED,
+        include_starter_kit,
     )?;
     Ok((exchange()?, bootstrap))
 }

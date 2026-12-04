@@ -808,7 +808,7 @@ mod plains_region_drops_and_placement_tests {
             }
             if target_block == OAK_LEAVES {
                 for rev in 0..600_u64 {
-                    if region_harvest_drop(OAK_LEAVES, pos, rev) == desired_drop {
+                    if region_harvest_drop(OAK_LEAVES, None, pos, rev) == desired_drop {
                         chosen_rev = Some(rev);
                         return true;
                     }

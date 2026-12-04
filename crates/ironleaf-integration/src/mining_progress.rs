@@ -804,13 +804,10 @@ impl MiningProgress {
                         .wear()
                         .is_some_and(|wear| wear.maximum() == profile.tool_durability()) =>
             {
-                // A pickaxe speeds up stone and cobblestone. Non-stone blocks in
-                // the disposable Plains region follow the hand rule.
+                // Every non-instant region block uses the held region tool (spending
+                // 1 durability on break and applying that tool's effective/wrong rate).
                 editor.entry_ceiling() != crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
-                    || matches!(
-                        profile.material(),
-                        crate::normal_region::SURFACE | crate::normal_region::STONE
-                    )
+                    || profile.material() != crate::normal_region::SHORT_GRASS
             }
             Some(_) if other_held_materials => false,
             _ => return Err(MiningRefusal::HeldItem),

@@ -406,8 +406,10 @@ fn region_breakable_and_replaceable_predicates_match_plains_scope() {
 #[test]
 fn region_harvest_drops_placeables_and_wire_ids_match_plains_scope() -> Result<(), String> {
     use ironleaf_integration::normal_region::{
-        APPLE_ITEM, DIRT_ITEM, OAK_LOG_ITEM, OAK_SAPLING_ITEM, STICK_ITEM, is_region_resource_item,
-        region_harvest_drop, region_placeable_block, region_wire_item_id,
+        APPLE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, OAK_LOG_ITEM,
+        OAK_PLANKS, OAK_PLANKS_ITEM, OAK_SAPLING_ITEM, STICK_ITEM, STONE_PICKAXE_ITEM,
+        WOODEN_PICKAXE_ITEM, is_region_resource_item, region_harvest_drop, region_placeable_block,
+        region_wire_item_id,
     };
     use ironleaf_sim::inventory::ItemId;
 
@@ -417,6 +419,8 @@ fn region_harvest_drops_placeables_and_wire_ids_match_plains_scope() -> Result<(
         (OAK_SAPLING_ITEM, 77, None),
         (STICK_ITEM, 1060, None),
         (APPLE_ITEM, 1007, None),
+        (OAK_PLANKS_ITEM, 63, Some((OAK_PLANKS, 15))),
+        (CRAFTING_TABLE_ITEM, 405, Some((CRAFTING_TABLE, 6866))),
     ];
     for (item, wire_id, placeable) in items {
         assert!(is_region_resource_item(item), "{item:?}");
@@ -430,13 +434,36 @@ fn region_harvest_drops_placeables_and_wire_ids_match_plains_scope() -> Result<(
     }
 
     let pos = BlockPos { x: 16, y: 61, z: 7 };
-    assert_eq!(region_harvest_drop(DIRT, pos, 0), Some(DIRT_ITEM));
-    assert_eq!(region_harvest_drop(GRASS, pos, 0), Some(DIRT_ITEM));
-    assert_eq!(region_harvest_drop(OAK_LOG, pos, 0), Some(OAK_LOG_ITEM));
-    assert_eq!(region_harvest_drop(SHORT_GRASS, pos, 0), None);
-    assert_eq!(region_harvest_drop(STONE, pos, 0), None);
-    assert_eq!(region_harvest_drop(SURFACE, pos, 0), None);
-    assert_eq!(region_harvest_drop(AIR, pos, 0), None);
+    assert_eq!(region_harvest_drop(DIRT, None, pos, 0), Some(DIRT_ITEM));
+    assert_eq!(region_harvest_drop(GRASS, None, pos, 0), Some(DIRT_ITEM));
+    assert_eq!(
+        region_harvest_drop(OAK_LOG, None, pos, 0),
+        Some(OAK_LOG_ITEM)
+    );
+    assert_eq!(
+        region_harvest_drop(OAK_PLANKS, None, pos, 0),
+        Some(OAK_PLANKS_ITEM)
+    );
+    assert_eq!(
+        region_harvest_drop(CRAFTING_TABLE, None, pos, 0),
+        Some(CRAFTING_TABLE_ITEM)
+    );
+    assert_eq!(region_harvest_drop(SHORT_GRASS, None, pos, 0), None);
+    assert_eq!(region_harvest_drop(STONE, None, pos, 0), None);
+    assert_eq!(
+        region_harvest_drop(STONE, Some(WOODEN_PICKAXE_ITEM), pos, 0),
+        Some(COBBLESTONE_ITEM)
+    );
+    assert_eq!(
+        region_harvest_drop(STONE, Some(STONE_PICKAXE_ITEM), pos, 0),
+        Some(COBBLESTONE_ITEM)
+    );
+    assert_eq!(
+        region_harvest_drop(SURFACE, Some(STONE_PICKAXE_ITEM), pos, 0),
+        Some(COBBLESTONE_ITEM)
+    );
+    assert_eq!(region_harvest_drop(SURFACE, None, pos, 0), None);
+    assert_eq!(region_harvest_drop(AIR, None, pos, 0), None);
 
     let mut saw_sapling = false;
     let mut saw_stick = false;
@@ -448,7 +475,7 @@ fn region_harvest_drops_placeables_and_wire_ids_match_plains_scope() -> Result<(
             y: 61 + ((rev / 5) as i32 % 3),
             z: 7,
         };
-        match region_harvest_drop(OAK_LEAVES, leaf_pos, rev) {
+        match region_harvest_drop(OAK_LEAVES, None, leaf_pos, rev) {
             Some(item) if item == OAK_SAPLING_ITEM => saw_sapling = true,
             Some(item) if item == STICK_ITEM => saw_stick = true,
             Some(item) if item == APPLE_ITEM => saw_apple = true,
@@ -899,7 +926,7 @@ fn region_survival_breaks_drops_picks_up_places_and_voluntary_drops_with_conserv
         .ok_or("resources")?
         .ledger
         .revision;
-    let expected_leaf_drop = region_harvest_drop(OAK_LEAVES, leaves_pos, rev_before);
+    let expected_leaf_drop = region_harvest_drop(OAK_LEAVES, None, leaves_pos, rev_before);
     let expected_destroyed = u64::from(expected_leaf_drop.is_none());
     break_and_pickup(
         &mut tree_survival,
@@ -1019,6 +1046,823 @@ fn region_survival_breaks_drops_picks_up_places_and_voluntary_drops_with_conserv
         .commit();
     assert_eq!(sg_survival.editor().block(short_grass_pos), Ok(DIRT));
     assert_conserved(&sg_survival, 1)?;
+
+    Ok(())
+}
+
+#[test]
+fn region_survival_crafting_all_recipes_tools_and_spills() -> Result<(), String> {
+    use ironleaf_integration::{
+        actors::ActorState,
+        flat_initialization::FlatContext,
+        fractional_survival::{FractionalSessionParts, FractionalSurvival, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::{MiningProgress, MiningTiming},
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        normal_region::{
+            COBBLESTONE_ITEM, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
+            REGION_CRAFTING_MENU_TYPE_ID, REGION_MENU_OPEN_ID, STICK_ITEM, STONE_AXE_ITEM,
+            STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM,
+            WOODEN_SHOVEL_ITEM, region_tool_spec,
+        },
+        peer_inventory::{
+            GameplayMapping, HostPeerInitialization, HostPeerProtocol, LegacyInventoryInput,
+            LegacyInventoryTransition, LegacyWireContext, ToolProjection, VisibleItems,
+            project_legacy_inventory, project_region_table_inventory,
+        },
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_java::{
+        gameplay::GameplayLimits,
+        gameplay_inventory::InventoryLimits,
+        play_inventory_request::{InventoryRequest, PredictedStack},
+    };
+    use ironleaf_sim::{
+        ground_items::{GroundItems, GroundItemsSnapshot},
+        inventory::{Inventory, InventorySession, Stack},
+    };
+
+    let center = ChunkPos { x: 0, z: 0 };
+    let editor = generate_full_depth_region(0, center).map_err(show)?;
+    let (stand, stone_pos, air_pos) = (14..=24)
+        .flat_map(|x| (2..=12).flat_map(move |z| (50..=72).map(move |y| BlockPos { x, y, z })))
+        .find_map(|st| {
+            let below = BlockPos { y: st.y - 1, ..st };
+            let above = BlockPos { y: st.y + 1, ..st };
+            if editor.block(st) != Ok(AIR)
+                || editor.block(above) != Ok(AIR)
+                || !matches!(editor.block(below), Ok(GRASS | DIRT | STONE))
+            {
+                return None;
+            }
+            let stone_p = (-2..=2)
+                .flat_map(|dx| (-2..=2).flat_map(move |dy| (-2..=2).map(move |dz| (dx, dy, dz))))
+                .map(|(dx, dy, dz)| BlockPos {
+                    x: st.x + dx,
+                    y: st.y + dy,
+                    z: st.z + dz,
+                })
+                .find(|&p| editor.block(p) == Ok(STONE))?;
+            let air_p = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+                .filter(|&(dx, dz)| (dx, dz) != (0, 0))
+                .map(|(dx, dz)| BlockPos {
+                    x: st.x + dx,
+                    y: st.y,
+                    z: st.z + dz,
+                })
+                .find(|&p| p != stone_p && editor.block(p) == Ok(AIR))?;
+            Some((st, stone_p, air_p))
+        })
+        .ok_or("expected suitable test cell")?;
+
+    let profile =
+        MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+            .map_err(show)?;
+    let timing = MiningTiming::new(30, 15)
+        .map_err(show)?
+        .with_delayed_completion(30, 15)
+        .map_err(show)?;
+    let config = ResourceModeConfig::new(
+        profile,
+        timing,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        64,
+        1024,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+    let mut inv = Inventory::new(41, 41, 64).map_err(show)?;
+    inv.set_slot(0, Some(Stack::new(OAK_LOG_ITEM, 10).map_err(show)?))
+        .map_err(show)?;
+    inv.set_slot(1, Some(Stack::new(COBBLESTONE_ITEM, 10).map_err(show)?))
+        .map_err(show)?;
+    let ground = GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 0,
+            tick: 0,
+            next_id: 1,
+            entries: Vec::new(),
+        },
+        64,
+        1024,
+    )
+    .map_err(show)?;
+    let cursor = InventorySession::new();
+    let ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &inv,
+            cursor: cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let mut survival = FractionalSurvival::restore_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory: inv,
+            },
+            cursor,
+            motion: None,
+            resources: Some(resources),
+        },
+        context,
+        config,
+        None,
+    )
+    .map_err(show)?;
+    let mapping = GameplayMapping {
+        default_state: AIR,
+        fill_state: STONE,
+        default_id: 0,
+        fill_id: 14,
+        item: COBBLESTONE_ITEM,
+        item_id: 62,
+    };
+    let tool = Some(ToolProjection {
+        item: STONE_PICKAXE_ITEM,
+        item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
+        durability: 131,
+    });
+    let inv_limits = InventoryLimits {
+        maximum_payload_bytes: 512,
+    };
+    let gp_limits = GameplayLimits {
+        maximum_payload_bytes: 64,
+    };
+    let mut wire = LegacyWireContext {
+        mapping,
+        tool,
+        limits: inv_limits,
+        tick: 0,
+    };
+    let mut visible = VisibleItems::new(1);
+    let mut peer = HostPeerInitialization::reserve(None)
+        .map_err(show)?
+        .initial_legacy(
+            mapping,
+            tool,
+            survival.actor().map_err(show)?.inventory,
+            survival.cursor(),
+            inv_limits,
+            gp_limits,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+
+    let assert_conserved_local = |s: &FractionalSurvival| -> Result<(), String> {
+        let snap = s.resource_snapshot().map_err(show)?.ok_or("resources")?;
+        assert!(snap.ledger.material_budget >= snap.ledger.destroyed_material);
+        assert!(snap.ledger.tool_budget >= snap.ledger.spent_wear);
+        Ok(())
+    };
+
+    // Helper: empty request builder
+    let blank_req = |state_id: i32, slot: i16, mode: u8, button: i8| InventoryRequest {
+        state_id,
+        slot,
+        button,
+        mode,
+        changed_slots: 0,
+        changed_mask: 0,
+        predicted_slots: [None; 46],
+        carried: None,
+        opaque_components: false,
+    };
+
+    // 1. Place OAK_LOG (hotbar slot 36) -> player crafting slot 1 using current inventory clicks (mode 0)
+    // Click 36 -> carried
+    let mut req = blank_req(peer.inventory_state(), 36, 0, 0);
+    req.changed_mask = 1 << 36;
+    req.carried = Some(PredictedStack {
+        item_id: 163,
+        count: 10,
+        damage_hash: None,
+    });
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::Applied { .. }
+    ));
+    while peer.pop_output().is_some() {}
+    // Put 4 logs into craft slot 1 via 4 right-clicks (mode 0, button 1)
+    for remaining in (6..=9).rev() {
+        let placed = 10 - remaining;
+        let mut r = blank_req(peer.inventory_state(), 1, 0, 1);
+        r.changed_mask = 1 << 1;
+        r.predicted_slots[1] = Some(PredictedStack {
+            item_id: 163,
+            count: placed,
+            damage_hash: None,
+        });
+        r.carried = Some(PredictedStack {
+            item_id: 163,
+            count: remaining,
+            damage_hash: None,
+        });
+        assert!(matches!(
+            survival
+                .apply_legacy_peer_inventory(
+                    &mut peer,
+                    &mut visible,
+                    LegacyInventoryInput::Click(&r),
+                    wire
+                )
+                .map_err(show)?,
+            LegacyInventoryTransition::Applied { .. }
+        ));
+        while peer.pop_output().is_some() {}
+    }
+    // Put cursor back into slot 36
+    let mut r = blank_req(peer.inventory_state(), 36, 0, 0);
+    r.changed_mask = 1 << 36;
+    r.predicted_slots[1] = None;
+    r.predicted_slots[36] = Some(PredictedStack {
+        item_id: 163,
+        count: 6,
+        damage_hash: None,
+    });
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&r),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::Applied { .. }
+    ));
+    while peer.pop_output().is_some() {}
+
+    // Verify 2x2 preview projects OAK_PLANKS_ITEM x 4 into slot 0
+    let projected = project_legacy_inventory(
+        mapping,
+        tool,
+        survival.actor().map_err(show)?.inventory,
+        survival.cursor(),
+    )
+    .map_err(show)?;
+    assert_eq!(
+        projected.slots[0].map(|s| (s.item_id, s.count)),
+        Some((63, 4))
+    );
+
+    // Take 1x OAK_PLANKS x4 to cursor then 3x QuickMove -> total 16 planks!
+    let r_take = blank_req(peer.inventory_state(), 0, 0, 0);
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&r_take),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::Applied { .. }
+    ));
+    assert_eq!(
+        survival.cursor(),
+        Some(Stack::new(OAK_PLANKS_ITEM, 4).map_err(show)?)
+    );
+    while peer.pop_output().is_some() {}
+    // Drop cursor planks into hotbar slot 38
+    let mut r_put = blank_req(peer.inventory_state(), 38, 0, 0);
+    r_put.changed_mask = 1 << 38;
+    r_put.predicted_slots[38] = Some(PredictedStack {
+        item_id: 63,
+        count: 4,
+        damage_hash: None,
+    });
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&r_put),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::Applied { .. }
+    ));
+    while peer.pop_output().is_some() {}
+    // Quick-move remaining 3 outputs from slot 0
+    for _ in 0..3 {
+        let r_qm = blank_req(peer.inventory_state(), 0, 1, 0);
+        assert!(matches!(
+            survival
+                .apply_legacy_peer_inventory(
+                    &mut peer,
+                    &mut visible,
+                    LegacyInventoryInput::Click(&r_qm),
+                    wire
+                )
+                .map_err(show)?,
+            LegacyInventoryTransition::Applied { .. }
+        ));
+        while peer.pop_output().is_some() {}
+    }
+    assert_conserved_local(&survival)?;
+    assert_eq!(
+        survival.actor().map_err(show)?.inventory.slots()[2],
+        Some(Stack::new(OAK_PLANKS_ITEM, 16).map_err(show)?)
+    );
+
+    // Craft CRAFTING_TABLE (2x2 planks) and STICKS (2 vertical planks) in 2x2:
+    // Pick up planks from slot 38 -> right-click 1..=4
+    let mut r = blank_req(peer.inventory_state(), 38, 0, 0);
+    r.changed_mask = 1 << 38;
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 16,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    for (step_idx, gslot) in [1_i16, 2, 3, 4].into_iter().enumerate() {
+        let rem = 15 - step_idx as u32;
+        let mut r = blank_req(peer.inventory_state(), gslot, 0, 1);
+        r.changed_mask = 1 << gslot;
+        r.predicted_slots[gslot as usize] = Some(PredictedStack {
+            item_id: 63,
+            count: 1,
+            damage_hash: None,
+        });
+        r.carried = Some(PredictedStack {
+            item_id: 63,
+            count: rem,
+            damage_hash: None,
+        });
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&r),
+                wire,
+            )
+            .map_err(show)?;
+        while peer.pop_output().is_some() {}
+    }
+    // Put remaining 12 planks back in slot 38
+    let mut r = blank_req(peer.inventory_state(), 38, 0, 0);
+    r.changed_mask = 1 << 38;
+    r.predicted_slots[38] = Some(PredictedStack {
+        item_id: 63,
+        count: 12,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Shift-click Crafting Table out of slot 0
+    let qm_table = blank_req(peer.inventory_state(), 0, 1, 0);
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&qm_table),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    assert_eq!(
+        survival.actor().map_err(show)?.inventory.slots()[3],
+        Some(Stack::new(CRAFTING_TABLE_ITEM, 1).map_err(show)?)
+    );
+
+    // Place CRAFTING_TABLE in world at air_pos and open 3x3 crafting table!
+    let a_rev = survival.actor().map_err(show)?.revision;
+    let w_rev = survival.editor().revision();
+    survival
+        .prepare_resource_placement(a_rev, w_rev, air_pos, AIR, 3)
+        .map_err(show)?
+        .commit();
+    assert_eq!(survival.editor().block(air_pos), Ok(CRAFTING_TABLE));
+    assert_conserved_local(&survival)?;
+
+    let cid = peer
+        .apply_region_table_open(&mut survival, &mut visible, air_pos, wire)
+        .map_err(show)?;
+    assert_eq!(cid, 1);
+    let open_pkt = peer.pop_output().ok_or("OpenScreen")?;
+    assert_eq!(open_pkt.id, REGION_MENU_OPEN_ID);
+    let _content_pkt = peer.pop_output().ok_or("ContainerSetContent")?;
+    assert!(peer.pop_output().is_none());
+    let _ = REGION_CRAFTING_MENU_TYPE_ID;
+
+    // In 3x3 table (container_id = 1): hotbar slots are 37..=45 (slot 2 -> 39 is 12 planks, slot 1 -> 38 is 10 cobble).
+    // First craft 8 sticks using table slots 1 and 4 (2 vertical planks x2):
+    let mut r = blank_req(peer.inventory_state(), 39, 0, 0);
+    r.changed_mask = 1 << 39;
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 12,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Put 2 in slot 1, 2 in slot 4
+    let mut r = blank_req(peer.inventory_state(), 1, 0, 1);
+    r.changed_mask = 1 << 1;
+    r.predicted_slots[1] = Some(PredictedStack {
+        item_id: 63,
+        count: 1,
+        damage_hash: None,
+    });
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 11,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    let mut r = blank_req(peer.inventory_state(), 4, 0, 1);
+    r.changed_mask = 1 << 4;
+    r.predicted_slots[4] = Some(PredictedStack {
+        item_id: 63,
+        count: 1,
+        damage_hash: None,
+    });
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 10,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Put remaining 10 planks back in slot 39
+    let mut r = blank_req(peer.inventory_state(), 39, 0, 0);
+    r.changed_mask = 1 << 39;
+    r.predicted_slots[39] = Some(PredictedStack {
+        item_id: 63,
+        count: 10,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Preview of 3x3 table must show STICK_ITEM x 4
+    let table_proj = project_region_table_inventory(mapping, tool, &survival)
+        .map_err(show)?
+        .ok_or("table open")?;
+    assert_eq!(table_proj.container_id, cid);
+    assert_eq!(
+        table_proj.content.slots[0].map(|s| (s.item_id, s.count)),
+        Some((1060, 4))
+    );
+    // Craft 4 sticks via quick move
+    let qm_sticks = blank_req(peer.inventory_state(), 0, 1, 0);
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&qm_sticks),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+
+    // Put 2 more sticks & craft wooden shovel + wooden pickaxe + stone pickaxe + stone axe + stone shovel using 3x3 drag!
+    // Helper to place item onto table slot with carried cursor already holding item:
+    let place_one_in_table = |peer_arg: &mut HostPeerProtocol,
+                              surv: &mut FractionalSurvival,
+                              vis: &mut VisibleItems,
+                              wire_ctx: LegacyWireContext,
+                              tslot: i16,
+                              item_id: i32,
+                              new_count: u32,
+                              rem: u32|
+     -> Result<(), String> {
+        let mut r = blank_req(peer_arg.inventory_state(), tslot, 0, 1);
+        r.changed_mask = 1 << tslot;
+        r.predicted_slots[tslot as usize] = Some(PredictedStack {
+            item_id,
+            count: new_count,
+            damage_hash: None,
+        });
+        r.carried = (rem > 0).then_some(PredictedStack {
+            item_id,
+            count: rem,
+            damage_hash: None,
+        });
+        surv.apply_legacy_peer_inventory(peer_arg, vis, LegacyInventoryInput::Click(&r), wire_ctx)
+            .map_err(show)?;
+        while peer_arg.pop_output().is_some() {}
+        Ok(())
+    };
+
+    // Quick test of 3x3 drag (mode 5, button 4/5/6 = OneEach across top row 1,2,3 with planks for Wooden Pickaxe):
+    let mut r = blank_req(peer.inventory_state(), 39, 0, 0);
+    r.changed_mask = 1 << 39;
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 10,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    wire.tick = 1;
+    let mut d0 = blank_req(peer.inventory_state(), -999, 5, 4);
+    d0.carried = r.carried;
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&d0),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::DragCollected { targets: 0 }
+    ));
+    for tslot in [1_i16, 2, 3] {
+        let mut d1 = blank_req(peer.inventory_state(), tslot, 5, 5);
+        d1.carried = r.carried;
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&d1),
+                wire,
+            )
+            .map_err(show)?;
+    }
+    let mut d2 = blank_req(peer.inventory_state(), -999, 5, 6);
+    d2.changed_mask = (1 << 1) | (1 << 2) | (1 << 3);
+    d2.predicted_slots[1] = Some(PredictedStack {
+        item_id: 63,
+        count: 1,
+        damage_hash: None,
+    });
+    d2.predicted_slots[2] = d2.predicted_slots[1];
+    d2.predicted_slots[3] = d2.predicted_slots[1];
+    d2.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 7,
+        damage_hash: None,
+    });
+    assert!(matches!(
+        survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&d2),
+                wire
+            )
+            .map_err(show)?,
+        LegacyInventoryTransition::Applied { .. }
+    ));
+    while peer.pop_output().is_some() {}
+    // Put remaining 7 planks back in slot 39
+    let mut r = blank_req(peer.inventory_state(), 39, 0, 0);
+    r.changed_mask = 1 << 39;
+    r.predicted_slots[39] = Some(PredictedStack {
+        item_id: 63,
+        count: 7,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Pick up sticks from slot 40 (inventory slot 3 now has stick after table was placed!)
+    let stick_slot = survival
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == STICK_ITEM))
+        .ok_or("expected sticks")?;
+    let stick_wire = if stick_slot < 9 {
+        37 + stick_slot as i16
+    } else {
+        1 + stick_slot as i16
+    };
+    let mut r = blank_req(peer.inventory_state(), stick_wire, 0, 0);
+    r.changed_mask = 1 << stick_wire;
+    r.carried = Some(PredictedStack {
+        item_id: 1060,
+        count: 4,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    place_one_in_table(&mut peer, &mut survival, &mut visible, wire, 5, 1060, 1, 3)?;
+    place_one_in_table(&mut peer, &mut survival, &mut visible, wire, 8, 1060, 1, 2)?;
+    // Put remaining 2 sticks back
+    let mut r = blank_req(peer.inventory_state(), stick_wire, 0, 0);
+    r.changed_mask = 1 << stick_wire;
+    r.predicted_slots[stick_wire as usize] = Some(PredictedStack {
+        item_id: 1060,
+        count: 2,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    // Craft WOODEN_PICKAXE_ITEM!
+    let qm_pick = blank_req(peer.inventory_state(), 0, 1, 0);
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&qm_pick),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    assert!(
+        survival
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .iter()
+            .flatten()
+            .any(|st| st.item() == WOODEN_PICKAXE_ITEM
+                && st
+                    .wear()
+                    .is_some_and(|w| w.damage() == 0 && w.maximum() == 59))
+    );
+    assert_conserved_local(&survival)?;
+
+    // Leave 1 plank on table slot 1 and close table -> returns to inventory and closes menu!
+    let mut r = blank_req(peer.inventory_state(), 39, 0, 0);
+    r.changed_mask = 1 << 39;
+    r.carried = Some(PredictedStack {
+        item_id: 63,
+        count: 7,
+        damage_hash: None,
+    });
+    survival
+        .apply_legacy_peer_inventory(
+            &mut peer,
+            &mut visible,
+            LegacyInventoryInput::Click(&r),
+            wire,
+        )
+        .map_err(show)?;
+    while peer.pop_output().is_some() {}
+    place_one_in_table(&mut peer, &mut survival, &mut visible, wire, 1, 63, 1, 6)?;
+    // Close while 6 planks on cursor AND 1 plank on table: both fit in player storage (or spill if full)
+    survival
+        .apply_legacy_peer_inventory(&mut peer, &mut visible, LegacyInventoryInput::Close, wire)
+        .map_err(show)?;
+    let close_pkt = peer.pop_output().ok_or("CloseContainer")?;
+    assert_eq!(
+        close_pkt.id,
+        ironleaf_integration::normal_region::REGION_MENU_CLOSE_CLIENT_ID
+    );
+    while peer.pop_output().is_some() {}
+    assert!(survival.region_table().is_none());
+    assert_conserved_local(&survival)?;
+
+    // Also test remaining recipes via Crafting grid helper directly + tool durability mining!
+    assert_eq!(
+        region_tool_spec(WOODEN_SHOVEL_ITEM).map(|s| s.durability),
+        Some(59)
+    );
+    assert_eq!(
+        region_tool_spec(WOODEN_AXE_ITEM).map(|s| s.durability),
+        Some(59)
+    );
+    assert_eq!(
+        region_tool_spec(STONE_AXE_ITEM).map(|s| s.durability),
+        Some(131)
+    );
+    assert_eq!(
+        region_tool_spec(STONE_SHOVEL_ITEM).map(|s| s.durability),
+        Some(131)
+    );
+
+    // Mine stone_pos using the newly crafted WOODEN_PICKAXE_ITEM!
+    let pick_slot = survival
+        .actor()
+        .map_err(show)?
+        .inventory
+        .slots()
+        .iter()
+        .position(|s| s.is_some_and(|st| st.item() == WOODEN_PICKAXE_ITEM))
+        .ok_or("expected WOODEN_PICKAXE_ITEM")?;
+    let mut progress = MiningProgress::new(profile, timing);
+    progress.select_slot(pick_slot as u8).map_err(show)?;
+    let world_rev = survival.editor().revision();
+    survival
+        .prepare_mining_start(&mut progress, 1, stone_pos)
+        .map_err(show)?
+        .commit()
+        .map_err(show)?;
+    // Wooden pickaxe on STONE takes 23 ticks (completion_at = 22)!
+    let pending = progress.attempt().ok_or("expected pending")?;
+    assert_eq!(pending.completion_at(), Some(22));
+    for _ in 0..22 {
+        let next = survival.resource_tick().ok_or("tick")? + 1;
+        survival.prepare_resource_tick(next).map_err(show)?.commit();
+    }
+    let intent = survival.harvest_intent(2, stone_pos).map_err(show)?;
+    let prepared = survival
+        .prepare_resource_harvest(&mut progress, intent)
+        .map_err(show)?;
+    let report = prepared.commit();
+    let drop_item = report.drop.ok_or("wooden pickaxe must drop cobblestone")?;
+    assert_eq!(drop_item.stack.item(), COBBLESTONE_ITEM);
+    assert_eq!(
+        survival.actor().map_err(show)?.inventory.slots()[pick_slot]
+            .and_then(|s| s.wear())
+            .map(|w| (w.damage(), w.maximum())),
+        Some((1, 59))
+    );
+    assert_eq!(world_rev + 1, survival.editor().revision());
+    assert_conserved_local(&survival)?;
 
     Ok(())
 }

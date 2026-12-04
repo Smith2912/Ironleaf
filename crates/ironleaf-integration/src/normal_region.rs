@@ -9,6 +9,7 @@ use crate::{
         CHUNK_CELLS, CandidateChunkError, MAXIMUM_CHUNK_BYTES, MappedChunkLimits,
         render_mapped_snapshot_chunk,
     },
+    mining_rates::OrdinaryHardness,
     section_projection::{
         MapLimits, ProjectionCredits, ProjectionError, StateMapping, StateRegistryMap,
     },
@@ -21,7 +22,12 @@ use ironleaf_java::{
     section_wire::{FiniteBlockCatalogue, SectionError},
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
-use ironleaf_sim::{BlockCommand, BlockEvent, inventory::ItemId};
+use ironleaf_sim::{
+    BlockCommand, BlockEvent,
+    crafting::{FullSurvivalItems, RecipeRules},
+    inventory::ItemId,
+    mining_tools::{ToolFamily, ToolTier},
+};
 use ironleaf_world::{
     ChunkSnapshot, SnapshotCaptureError,
     normal_surface_preview::{
@@ -41,22 +47,39 @@ pub const BEDROCK: BlockState = BlockState(13);
 pub const OAK_LOG: BlockState = BlockState(14);
 pub const OAK_LEAVES: BlockState = BlockState(15);
 pub const SHORT_GRASS: BlockState = BlockState(16);
+pub const OAK_PLANKS: BlockState = BlockState(17);
+pub const CRAFTING_TABLE: BlockState = BlockState(18);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
+pub const COBBLESTONE_ITEM: ItemId = ItemId(23);
+pub const STONE_PICKAXE_ITEM: ItemId = ItemId(24);
 pub const DIRT_ITEM: ItemId = ItemId(25);
 pub const OAK_LOG_ITEM: ItemId = ItemId(26);
 pub const OAK_SAPLING_ITEM: ItemId = ItemId(27);
 pub const STICK_ITEM: ItemId = ItemId(28);
 pub const APPLE_ITEM: ItemId = ItemId(29);
+pub const OAK_PLANKS_ITEM: ItemId = ItemId(30);
+pub const CRAFTING_TABLE_ITEM: ItemId = ItemId(31);
+pub const WOODEN_SHOVEL_ITEM: ItemId = ItemId(32);
+pub const WOODEN_PICKAXE_ITEM: ItemId = ItemId(33);
+pub const WOODEN_AXE_ITEM: ItemId = ItemId(34);
+pub const STONE_SHOVEL_ITEM: ItemId = ItemId(35);
+pub const STONE_AXE_ITEM: ItemId = ItemId(36);
+pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
+pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
+pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
+pub const REGION_CRAFTING_MENU_TYPE_ID: i32 = 12;
 
 // Exact Java 26.3 global block state IDs. Grass uses snowy=false.
-const PROTECTED_TERRAIN: [(BlockState, i32); 6] = [
+const PROTECTED_TERRAIN: [(BlockState, i32); 8] = [
     (STONE, 1),
     (GRASS, 9),
     (DIRT, 10),
     (BEDROCK, 88),
     (OAK_LOG, 140),
     (OAK_LEAVES, OAK_LEAVES_WIRE_ID),
+    (OAK_PLANKS, 15),
+    (CRAFTING_TABLE, 6866),
 ];
 
 /// Solid placement supports outside the finite cobblestone harvest policy.
@@ -86,6 +109,8 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == OAK_LOG.0
             || v == OAK_LEAVES.0
             || v == SHORT_GRASS.0
+            || v == OAK_PLANKS.0
+            || v == CRAFTING_TABLE.0
     )
 }
 
@@ -103,10 +128,12 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == OAK_SAPLING_ITEM.0
             || v == STICK_ITEM.0
             || v == APPLE_ITEM.0
+            || v == OAK_PLANKS_ITEM.0
+            || v == CRAFTING_TABLE_ITEM.0
     )
 }
 
-/// Exact MC 26.3 wire item IDs for disposable Plains region drops.
+/// Exact MC 26.3 wire item IDs for disposable Plains region drops & crafted items.
 pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
     match item.0 {
         v if v == DIRT_ITEM.0 => Some(55),
@@ -114,6 +141,8 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == OAK_SAPLING_ITEM.0 => Some(77),
         v if v == STICK_ITEM.0 => Some(1060),
         v if v == APPLE_ITEM.0 => Some(1007),
+        v if v == OAK_PLANKS_ITEM.0 => Some(63),
+        v if v == CRAFTING_TABLE_ITEM.0 => Some(405),
         _ => None,
     }
 }
@@ -123,8 +152,148 @@ pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
     match item.0 {
         v if v == DIRT_ITEM.0 => Some((DIRT, 10)),
         v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
+        v if v == OAK_PLANKS_ITEM.0 => Some((OAK_PLANKS, 15)),
+        v if v == CRAFTING_TABLE_ITEM.0 => Some((CRAFTING_TABLE, 6866)),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegionToolSpec {
+    pub item: ItemId,
+    pub wire_id: i32,
+    pub family: ToolFamily,
+    pub tier: ToolTier,
+    pub durability: u32,
+}
+
+pub const fn region_tool_spec(item: ItemId) -> Option<RegionToolSpec> {
+    match item.0 {
+        v if v == WOODEN_SHOVEL_ITEM.0 => Some(RegionToolSpec {
+            item: WOODEN_SHOVEL_ITEM,
+            wire_id: 1026,
+            family: ToolFamily::Shovel,
+            tier: ToolTier::Wood,
+            durability: 59,
+        }),
+        v if v == WOODEN_PICKAXE_ITEM.0 => Some(RegionToolSpec {
+            item: WOODEN_PICKAXE_ITEM,
+            wire_id: 1027,
+            family: ToolFamily::Pickaxe,
+            tier: ToolTier::Wood,
+            durability: 59,
+        }),
+        v if v == WOODEN_AXE_ITEM.0 => Some(RegionToolSpec {
+            item: WOODEN_AXE_ITEM,
+            wire_id: 1028,
+            family: ToolFamily::Axe,
+            tier: ToolTier::Wood,
+            durability: 59,
+        }),
+        v if v == STONE_SHOVEL_ITEM.0 => Some(RegionToolSpec {
+            item: STONE_SHOVEL_ITEM,
+            wire_id: 1036,
+            family: ToolFamily::Shovel,
+            tier: ToolTier::Stone,
+            durability: 131,
+        }),
+        v if v == STONE_PICKAXE_ITEM.0 => Some(RegionToolSpec {
+            item: STONE_PICKAXE_ITEM,
+            wire_id: 1037,
+            family: ToolFamily::Pickaxe,
+            tier: ToolTier::Stone,
+            durability: 131,
+        }),
+        v if v == STONE_AXE_ITEM.0 => Some(RegionToolSpec {
+            item: STONE_AXE_ITEM,
+            wire_id: 1038,
+            family: ToolFamily::Axe,
+            tier: ToolTier::Stone,
+            durability: 131,
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionBlockMiningSpec {
+    pub hardness: OrdinaryHardness,
+    pub effective: Option<ToolFamily>,
+    pub requires_correct_tool: bool,
+}
+
+pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMiningSpec> {
+    match state.0 {
+        v if v == STONE.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(1.5),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == SURFACE.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(2.0),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == GRASS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.6),
+            effective: Some(ToolFamily::Shovel),
+            requires_correct_tool: false,
+        }),
+        v if v == DIRT.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.5),
+            effective: Some(ToolFamily::Shovel),
+            requires_correct_tool: false,
+        }),
+        v if v == OAK_LOG.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(2.0),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == OAK_PLANKS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(2.0),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == CRAFTING_TABLE.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(2.5),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == OAK_LEAVES.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.2),
+            effective: None,
+            requires_correct_tool: false,
+        }),
+        v if v == SHORT_GRASS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Instant,
+            effective: None,
+            requires_correct_tool: false,
+        }),
+        _ => None,
+    }
+}
+
+pub fn region_full_survival_items() -> FullSurvivalItems {
+    FullSurvivalItems {
+        log: OAK_LOG_ITEM,
+        planks: OAK_PLANKS_ITEM,
+        stick: STICK_ITEM,
+        table: CRAFTING_TABLE_ITEM,
+        cobblestone: COBBLESTONE_ITEM,
+        wooden_shovel: WOODEN_SHOVEL_ITEM,
+        wooden_pickaxe: WOODEN_PICKAXE_ITEM,
+        wooden_axe: WOODEN_AXE_ITEM,
+        stone_shovel: STONE_SHOVEL_ITEM,
+        stone_pickaxe: STONE_PICKAXE_ITEM,
+        stone_axe: STONE_AXE_ITEM,
+    }
+}
+
+pub fn region_recipe_rules() -> RecipeRules {
+    let Ok(rules) = RecipeRules::new(59, 131, 131) else {
+        unreachable!()
+    };
+    rules
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -134,15 +303,22 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Deterministic Plains block-drop selection for hand-mined region blocks.
+/// Deterministic Plains block-drop selection for region blocks given the held tool.
 pub fn region_harvest_drop(
     block: BlockState,
+    held: Option<ItemId>,
     pos: BlockPos,
     resource_revision: u64,
 ) -> Option<ItemId> {
     match block {
+        b if b == STONE || b == SURFACE => held
+            .and_then(region_tool_spec)
+            .is_some_and(|tool| tool.family == ToolFamily::Pickaxe)
+            .then_some(COBBLESTONE_ITEM),
         b if b == DIRT || b == GRASS => Some(DIRT_ITEM),
         b if b == OAK_LOG => Some(OAK_LOG_ITEM),
+        b if b == OAK_PLANKS => Some(OAK_PLANKS_ITEM),
+        b if b == CRAFTING_TABLE => Some(CRAFTING_TABLE_ITEM),
         b if b == OAK_LEAVES => {
             let mut state = resource_revision;
             for component in [pos.x, pos.y, pos.z] {
@@ -444,7 +620,7 @@ fn stage_region_chunk_batch<'a>(
     if maximum_bytes > REGION_CHUNKS * MAXIMUM_CHUNK_BYTES {
         return Err(NormalRegionError::OutputBudget);
     }
-    let [stone, grass, dirt, bedrock, log, leaves] = PROTECTED_TERRAIN;
+    let [stone, grass, dirt, bedrock, log, leaves, planks, table] = PROTECTED_TERRAIN;
     let states = [
         (AIR, 0),
         (SURFACE, 14),
@@ -454,6 +630,8 @@ fn stage_region_chunk_batch<'a>(
         bedrock,
         log,
         leaves,
+        planks,
+        table,
         (SHORT_GRASS, SHORT_GRASS_WIRE_ID),
     ]
     .map(|(state, external_id)| StateMapping { state, external_id });

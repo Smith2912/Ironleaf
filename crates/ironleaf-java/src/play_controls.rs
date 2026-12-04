@@ -12,6 +12,7 @@ pub const CHAT_COMMAND_SIGNED_ID: i32 = 0x08;
 pub const CHAT_ID: i32 = 0x09;
 pub const PICK_ITEM_FROM_BLOCK_ID: i32 = 0x24;
 pub const PICK_ITEM_FROM_ENTITY_ID: i32 = 0x25;
+pub const PLACE_RECIPE_ID: i32 = 0x27;
 pub const PLAYER_COMMAND_ID: i32 = 42;
 pub const CONTAINER_CLOSE_ID: i32 = 19;
 pub const PLAYER_ABILITIES_ID: i32 = 40;
@@ -224,6 +225,11 @@ pub fn discard_notification(id: i32, payload: &[u8]) -> Result<(), ControlError>
         PICK_ITEM_FROM_ENTITY_ID => {
             let _id = varint(&mut reader)?;
             let _include_data = boolean(&mut reader)?;
+        }
+        PLACE_RECIPE_ID => {
+            let _container_id = varint(&mut reader)?;
+            let _recipe = varint(&mut reader)?;
+            let _use_max_items = boolean(&mut reader)?;
         }
         _ => return Err(ControlError::UnknownPacketId(id)),
     }

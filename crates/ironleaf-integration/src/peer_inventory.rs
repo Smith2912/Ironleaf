@@ -125,6 +125,7 @@ enum InventoryClickAction {
     Transaction(InventoryAction),
     Controlled(ControlledAction),
     Drop { source: InventorySource, count: u32 },
+    Region { slot: i16, mode: u8, button: i8 },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct InventoryClickKey {
@@ -257,6 +258,7 @@ struct PeerState {
 #[derive(Debug)]
 pub struct HostPeerProtocol {
     state: PeerState,
+    overflow: Vec<crate::peer_publication::EncodedPacket>,
 }
 
 /// Owns only the fallibly allocated history before source projection. It has
@@ -286,7 +288,10 @@ impl HostPeerInitialization {
         let packets = plan.packets();
         peer.outbox[..packets.len()].copy_from_slice(packets);
         peer.queued = packets.len();
-        HostPeerProtocol { state: peer }
+        HostPeerProtocol {
+            state: peer,
+            overflow: Vec::new(),
+        }
     }
 
     pub fn initial_legacy(
@@ -747,7 +752,7 @@ impl HostPeerProtocol {
     }
 
     pub fn queued_outputs(&self) -> usize {
-        self.state.queued
+        self.state.queued + self.overflow.len()
     }
 
     pub fn inventory_state(&self) -> i32 {
@@ -806,6 +811,10 @@ impl HostPeerProtocol {
         self.state.outbox.copy_within(1..self.state.queued, 0);
         self.state.queued -= 1;
         self.state.outbox[self.state.queued] = crate::peer_publication::EncodedPacket::EMPTY;
+        if !self.overflow.is_empty() {
+            self.state.outbox[self.state.queued] = self.overflow.remove(0);
+            self.state.queued += 1;
+        }
         Some(first)
     }
 
@@ -1443,6 +1452,24 @@ fn legacy_project_stack(
                 damage: (wear.damage() != 0).then_some(wear.damage()),
             }))
         }
+        Some(s)
+            if mapping.fill_id == 14
+                && mapping.item_id == 62
+                && s.count() == 1
+                && crate::normal_region::region_tool_spec(s.item()).is_some_and(|spec| {
+                    s.wear()
+                        .is_some_and(|wear| wear.maximum() == spec.durability)
+                }) =>
+        {
+            let spec =
+                crate::normal_region::region_tool_spec(s.item()).ok_or(LegacyPeerError::Mapping)?;
+            let wear = s.wear().ok_or(LegacyPeerError::Mapping)?;
+            Ok(Some(InventoryStack {
+                count: 1,
+                item_id: spec.wire_id,
+                damage: (wear.damage() != 0).then_some(wear.damage()),
+            }))
+        }
         _ => Err(LegacyPeerError::Mapping),
     }
 }
@@ -1465,10 +1492,51 @@ fn legacy_snapshot(
             .map_err(|_| LegacyPeerError::Mapping)? as usize;
         slots[menu] = legacy_project_stack(mapping, tool, stack)?;
     }
+    if mapping.fill_id == 14 && mapping.item_id == 62 && inventory.slots().len() == 41 {
+        let preview = crate::fractional_survival::region_player_preview_stack(inventory);
+        slots[0] = legacy_project_stack(mapping, tool, preview)?;
+    }
     Ok(ContainerContent {
         state_id,
         slots,
         carried: legacy_project_stack(mapping, tool, cursor)?,
+    })
+}
+
+fn region_table_snapshot(
+    mapping: GameplayMapping,
+    tool: Option<ToolProjection>,
+    container_id: i32,
+    state_id: i32,
+    inventory: &ironleaf_sim::inventory::Inventory,
+    table_cells: &[Option<Stack>; 9],
+    cursor: Option<Stack>,
+) -> Result<ironleaf_java::gameplay_inventory::ContainerContentEnvelope, LegacyPeerError> {
+    use ironleaf_java::gameplay_inventory::{
+        ContainerContent, ContainerContentEnvelope, MENU_SLOTS,
+    };
+    if inventory.slots().len() != 41 {
+        return Err(LegacyPeerError::Mapping);
+    }
+    let mut slots = [None; MENU_SLOTS];
+    let preview = crate::fractional_survival::region_table_preview_stack(table_cells);
+    slots[0] = legacy_project_stack(mapping, tool, preview)?;
+    for (i, stack) in table_cells.iter().copied().enumerate() {
+        slots[1 + i] = legacy_project_stack(mapping, tool, stack)?;
+    }
+    for (i, stack) in inventory.slots()[9..36].iter().copied().enumerate() {
+        slots[10 + i] = legacy_project_stack(mapping, tool, stack)?;
+    }
+    for (i, stack) in inventory.slots()[0..9].iter().copied().enumerate() {
+        slots[37 + i] = legacy_project_stack(mapping, tool, stack)?;
+    }
+    Ok(ContainerContentEnvelope {
+        container_id,
+        content: ContainerContent {
+            state_id,
+            slots,
+            carried: legacy_project_stack(mapping, tool, cursor)?,
+        },
     })
 }
 
@@ -1481,6 +1549,28 @@ pub fn project_legacy_inventory(
     cursor: Option<Stack>,
 ) -> Result<ironleaf_java::gameplay_inventory::ContainerContent, LegacyPeerError> {
     legacy_snapshot(mapping, tool, 0, inventory, cursor)
+}
+
+/// Project active open region 3x3 crafting table without allocating or publishing.
+pub fn project_region_table_inventory(
+    mapping: GameplayMapping,
+    tool: Option<ToolProjection>,
+    owner: &crate::fractional_survival::FractionalSurvival,
+) -> Result<Option<ironleaf_java::gameplay_inventory::ContainerContentEnvelope>, LegacyPeerError> {
+    let Some((container_id, _, table_cells)) = owner.region_table() else {
+        return Ok(None);
+    };
+    let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+    let envelope = region_table_snapshot(
+        mapping,
+        tool,
+        container_id,
+        0,
+        actor.inventory,
+        table_cells,
+        owner.cursor(),
+    )?;
+    Ok(Some(envelope))
 }
 
 /// Validate the existing inventory encoding before later entity projection;
@@ -1579,6 +1669,37 @@ fn legacy_prediction_matches(
     request.changed_mask == changed_mask
 }
 
+fn table_prediction_matches(
+    request: &ironleaf_java::play_inventory_request::InventoryRequest,
+    before: &ironleaf_java::gameplay_inventory::ContainerContent,
+    after: &ironleaf_java::gameplay_inventory::ContainerContent,
+) -> bool {
+    use ironleaf_java::play_inventory_request::{PredictedStack, damage_hash};
+    if request.opaque_components {
+        return false;
+    }
+    let project = |stack: Option<ironleaf_java::gameplay_inventory::InventoryStack>| {
+        stack.map(|s| PredictedStack {
+            item_id: s.item_id,
+            count: u32::from(s.count),
+            damage_hash: s.damage.map(damage_hash),
+        })
+    };
+    if request.carried != project(after.carried) {
+        return false;
+    }
+    let mut changed_mask = 0u64;
+    for slot in 1..ironleaf_java::gameplay_inventory::MENU_SLOTS {
+        if before.slots[slot] != after.slots[slot] {
+            changed_mask |= 1u64 << slot;
+            if request.predicted_slots[slot] != project(after.slots[slot]) {
+                return false;
+            }
+        }
+    }
+    (request.changed_mask & !1u64) == changed_mask
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyInventoryTransition {
     Applied {
@@ -1605,12 +1726,138 @@ pub struct LegacyWireContext {
 }
 
 impl HostPeerProtocol {
+    fn region_menu_wire() -> Result<MenuWireDeclaration, LegacyPeerError> {
+        MenuWireDeclaration::new(
+            crate::normal_region::REGION_MENU_OPEN_ID,
+            crate::normal_region::REGION_MENU_CLOSE_CLIENT_ID,
+            crate::normal_region::REGION_MENU_CLOSE_SERVER_ID,
+            crate::normal_region::REGION_CRAFTING_MENU_TYPE_ID,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))
+    }
+
+    fn validate_click_window(
+        &self,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+    ) -> (bool, Option<InventoryRefusal>) {
+        let current = request.state_id == self.state.inventory_state;
+        let reason = if current {
+            None
+        } else if request.state_id > self.state.inventory_state {
+            Some(InventoryRefusal::FutureState)
+        } else if !self
+            .state
+            .inventory_clicks
+            .continues(self.state.inventory_state)
+            || !self.state.inventory_clicks.knows_base(request.state_id)
+        {
+            Some(InventoryRefusal::UnknownOrExpiredState)
+        } else if self.state.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
+            Some(InventoryRefusal::HistoryExhausted)
+        } else {
+            None
+        };
+        (current, reason)
+    }
+
+    fn preflight_spills(
+        visible: &VisibleItems,
+        wire: LegacyWireContext,
+        dropped: &[ironleaf_sim::ground_items::GroundItem],
+    ) -> Result<(Vec<crate::peer_publication::SpawnProjection>, Vec<u64>), LegacyPeerError> {
+        if visible.len().saturating_add(dropped.len()) > 256 {
+            return Err(LegacyPeerError::Mapping);
+        }
+        let mut spawns = Vec::with_capacity(dropped.len());
+        let mut ids = Vec::with_capacity(dropped.len());
+        for item in dropped {
+            if visible.contains(item.id) || ids.contains(&item.id) {
+                return Err(LegacyPeerError::Mapping);
+            }
+            let (id, uuid) = visible
+                .identity(item.id)
+                .map_err(|_| LegacyPeerError::Mapping)?;
+            let stack = legacy_project_stack(wire.mapping, wire.tool, Some(item.stack))?
+                .ok_or(LegacyPeerError::Mapping)?;
+            spawns.push(crate::peer_publication::SpawnProjection {
+                id,
+                uuid,
+                position: [
+                    f64::from(item.position.x) + 0.5,
+                    f64::from(item.position.y) + 0.25,
+                    f64::from(item.position.z) + 0.5,
+                ],
+                stack,
+            });
+            ids.push(item.id);
+        }
+        Ok((spawns, ids))
+    }
+
+    fn commit_spills(visible: &mut VisibleItems, ids: &[u64]) -> Result<(), LegacyPeerError> {
+        for &id in ids {
+            visible
+                .prepare_insert(id)
+                .map_err(|_| LegacyPeerError::Mapping)?
+                .commit();
+        }
+        Ok(())
+    }
+
+    fn install_region_packets(
+        &mut self,
+        packets: Vec<crate::peer_publication::EncodedPacket>,
+        next_state: i32,
+        reset_history: bool,
+        history: Option<InventoryClickHistory>,
+    ) {
+        let outbox_count = packets.len().min(self.state.outbox.len());
+        self.state.outbox[..outbox_count].copy_from_slice(&packets[..outbox_count]);
+        self.state.queued = outbox_count;
+        self.overflow.clear();
+        if packets.len() > outbox_count {
+            self.overflow.extend_from_slice(&packets[outbox_count..]);
+        }
+        self.state.inventory_drag = None;
+        self.state.inventory_state = next_state;
+        if reset_history {
+            *self.state.inventory_clicks = InventoryClickHistory::EMPTY;
+        } else if let Some(history) = history {
+            *self.state.inventory_clicks = history;
+        }
+    }
+
     fn legacy_refuse(
         &mut self,
         owner: &crate::fractional_survival::FractionalSurvival,
         wire: LegacyWireContext,
         reason: InventoryRefusal,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        if let Some((container_id, _, cells)) = owner.region_table() {
+            let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+            let envelope = region_table_snapshot(
+                wire.mapping,
+                wire.tool,
+                container_id,
+                self.state.inventory_state,
+                actor.inventory,
+                cells,
+                owner.cursor(),
+            )?;
+            let plan =
+                crate::peer_publication::PacketPlan::controlled_resync(&envelope, wire.limits)
+                    .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+            self.state
+                .reserve(plan)
+                .map_err(|_| LegacyPeerError::Publication(HostPublicationError::OutputPending))?
+                .publish();
+            self.state.last_refusal = Some(reason);
+            self.state.refusals = self.state.refusals.saturating_add(1);
+            return Ok(LegacyInventoryTransition::Refused {
+                state_id: self.state.inventory_state,
+                reason,
+            });
+        }
         let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
         let content = legacy_snapshot(
             wire.mapping,
@@ -1632,11 +1879,11 @@ impl HostPeerProtocol {
 }
 
 impl HostPeerProtocol {
-    /// Internal staged legacy click path. The full dispatcher must handle drag,
-    /// close and drop before this can be connected to the host.
+    /// Internal staged legacy click path.
     fn apply_legacy_simple_click(
         &mut self,
         owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
         request: &ironleaf_java::play_inventory_request::InventoryRequest,
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
@@ -1647,6 +1894,9 @@ impl HostPeerProtocol {
             return Err(LegacyPeerError::Publication(
                 HostPublicationError::OutputPending,
             ));
+        }
+        if owner.is_region_mode() && request.slot == 0 {
+            return self.apply_region_player_craft_take(owner, visible, request, wire);
         }
         let layout = owner.inventory_layout();
         let slot = if layout == InventoryLayout::player_custody() {
@@ -1706,23 +1956,7 @@ impl HostPeerProtocol {
         {
             return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedComponents);
         }
-        let current = request.state_id == self.state.inventory_state;
-        let reason = if current {
-            None
-        } else if request.state_id > self.state.inventory_state {
-            Some(InventoryRefusal::FutureState)
-        } else if !self
-            .state
-            .inventory_clicks
-            .continues(self.state.inventory_state)
-            || !self.state.inventory_clicks.knows_base(request.state_id)
-        {
-            Some(InventoryRefusal::UnknownOrExpiredState)
-        } else if self.state.inventory_clicks.length == MAXIMUM_PIPELINED_INVENTORY_CLICKS {
-            Some(InventoryRefusal::HistoryExhausted)
-        } else {
-            None
-        };
+        let (current, reason) = self.validate_click_window(request);
         if let Some(reason) = reason {
             return self.legacy_refuse(owner, wire, reason);
         }
@@ -1733,15 +1967,550 @@ impl HostPeerProtocol {
             matches!(request.mode, 1 | 6) || matches!(action, InventoryAction::SwapOffhand { .. });
         self.legacy_transact_action(owner, action, request, current, require_prediction, wire)
     }
+
+    fn apply_region_player_craft_take(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        use crate::fractional_survival::{FractionalError, RegionCraftTakeMode};
+        use ironleaf_sim::{crafting::CraftError, inventory::InventoryTransactionError};
+        if request.opaque_components {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedComponents);
+        }
+        let (current, reason) = self.validate_click_window(request);
+        if let Some(reason) = reason {
+            return self.legacy_refuse(owner, wire, reason);
+        }
+        let mode = match (request.mode, request.button) {
+            (0, 0..=1) => RegionCraftTakeMode::SingleToCursor,
+            (1, 0..=1) => RegionCraftTakeMode::QuickMoveToInventory,
+            (2, button @ 0..=8) => RegionCraftTakeMode::HotbarSwap(button as usize),
+            _ => return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode),
+        };
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            *self.state.inventory_clicks
+        };
+        let candidate = match owner.prepare_region_player_craft_take(mode) {
+            Ok(v) => v,
+            Err(
+                FractionalError::Craft(CraftError::NoRecipe | CraftError::OutputCapacity)
+                | FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CursorCountCapacity
+                    | InventoryTransactionError::UnsupportedSlot,
+                ),
+            ) => return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode),
+            Err(e) => return Err(LegacyPeerError::Model(e)),
+        };
+        let count = candidate.inventory().slots().len();
+        if count != 41 {
+            return Err(LegacyPeerError::Mapping);
+        }
+        let mut after = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        after[..count].copy_from_slice(candidate.inventory().slots());
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action: InventoryClickAction::Region {
+                slot: request.slot,
+                mode: request.mode,
+                button: request.button,
+            },
+            owned_slots: count as u8,
+            slots: after,
+            cursor: candidate.cursor(),
+            controlled: None,
+        };
+        if !current && history.contains(key) {
+            drop(candidate);
+            return self.legacy_refuse(owner, wire, InventoryRefusal::Replay);
+        }
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        let (spawns, spill_ids) = Self::preflight_spills(visible, wire, candidate.dropped())?;
+        let packets = crate::peer_publication::PacketPlan::region_content_with_spills(
+            0,
+            &content,
+            &spawns,
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next,
+        });
+        history.length += 1;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, false, Some(history));
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
+    }
 }
 
 impl HostPeerProtocol {
     fn apply_legacy_close(
         &mut self,
         owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
         wire: LegacyWireContext,
     ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
-        self.apply_legacy_nonclick(owner, InventoryAction::Close, false, wire)
+        if owner.region_table().is_some() {
+            return self.apply_region_table_close(owner, visible, wire);
+        }
+        if !owner.is_region_mode() {
+            return self.apply_legacy_nonclick(owner, InventoryAction::Close, false, wire);
+        }
+        if self.state.queued != 0 {
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
+        }
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let candidate = owner
+            .prepare_inventory(InventoryAction::Close)
+            .map_err(LegacyPeerError::Model)?;
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        let (spawns, spill_ids) = Self::preflight_spills(visible, wire, candidate.dropped())?;
+        let menu_wire = Self::region_menu_wire()?;
+        let packets = crate::peer_publication::PacketPlan::region_menu_close_with_spills(
+            menu_wire,
+            None,
+            &content,
+            &spawns,
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, false, None);
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
+    }
+
+    pub fn apply_region_table_open(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
+        target: ironleaf_model::BlockPos,
+        wire: LegacyWireContext,
+    ) -> Result<i32, LegacyPeerError> {
+        if self.state.queued != 0 {
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
+        }
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let menu_wire = Self::region_menu_wire()?;
+        let candidate = owner
+            .prepare_region_open_table(target)
+            .map_err(LegacyPeerError::Model)?;
+        let table = candidate.table().ok_or(LegacyPeerError::Mapping)?;
+        let container_id = table.container_id;
+        let table_cells = table.cells.cells();
+        let envelope = region_table_snapshot(
+            wire.mapping,
+            wire.tool,
+            container_id,
+            next,
+            candidate.inventory(),
+            table_cells,
+            candidate.cursor(),
+        )?;
+        let (spawns, spill_ids) = Self::preflight_spills(visible, wire, candidate.dropped())?;
+        let mut packets = crate::peer_publication::PacketPlan::region_menu_open(
+            menu_wire,
+            container_id,
+            &envelope.content,
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        if !spawns.is_empty() {
+            let tail = crate::peer_publication::PacketPlan::region_menu_close_with_spills(
+                menu_wire,
+                None,
+                &envelope.content,
+                &spawns,
+                wire.limits,
+            )
+            .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+            packets.extend_from_slice(&tail[1..]);
+        }
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, true, None);
+        Ok(container_id)
+    }
+
+    pub fn apply_region_table_close(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        if self.state.queued != 0 {
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
+        }
+        let (closed_id, _, _) = owner.region_table().ok_or(LegacyPeerError::Unsupported)?;
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let menu_wire = Self::region_menu_wire()?;
+        let candidate = owner
+            .prepare_region_close_table()
+            .map_err(LegacyPeerError::Model)?;
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            candidate.inventory(),
+            candidate.cursor(),
+        )?;
+        let (spawns, spill_ids) = Self::preflight_spills(visible, wire, candidate.dropped())?;
+        let packets = crate::peer_publication::PacketPlan::region_menu_close_with_spills(
+            menu_wire,
+            Some(closed_id),
+            &content,
+            &spawns,
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, true, None);
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
+    }
+
+    fn apply_region_table_click(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        visible: &mut VisibleItems,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        use crate::fractional_survival::FractionalError;
+        use ironleaf_sim::{crafting::CraftError, inventory::InventoryTransactionError};
+        if self.state.queued != 0 {
+            return Err(LegacyPeerError::Publication(
+                HostPublicationError::OutputPending,
+            ));
+        }
+        if request.opaque_components {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedComponents);
+        }
+        let (current, reason) = self.validate_click_window(request);
+        if let Some(reason) = reason {
+            return self.legacy_refuse(owner, wire, reason);
+        }
+        if request.mode == 5 {
+            return self.apply_region_table_drag(owner, request, wire);
+        }
+        if request.mode == 6 && self.state.inventory_drag.is_some() {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragInterrupted);
+        }
+        let (container_id, _, before_table_slice) =
+            owner.region_table().ok_or(LegacyPeerError::Unsupported)?;
+        let before_table = *before_table_slice;
+        let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+        let before_env = region_table_snapshot(
+            wire.mapping,
+            wire.tool,
+            container_id,
+            self.state.inventory_state,
+            actor.inventory,
+            &before_table,
+            owner.cursor(),
+        )?;
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            *self.state.inventory_clicks
+        };
+        let candidate = match owner.prepare_region_table_click(request) {
+            Ok(v) => v,
+            Err(FractionalError::Unsupported) => {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode);
+            }
+            Err(FractionalError::Reach) => {
+                return self.apply_region_table_close(owner, visible, wire);
+            }
+            Err(
+                FractionalError::Craft(CraftError::NoRecipe | CraftError::OutputCapacity)
+                | FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CursorCountCapacity
+                    | InventoryTransactionError::UnsupportedSlot,
+                ),
+            ) => return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode),
+            Err(e) => return Err(LegacyPeerError::Model(e)),
+        };
+        let count = candidate.inventory().slots().len();
+        if count != 41 {
+            return Err(LegacyPeerError::Mapping);
+        }
+        let after_table_slice = candidate
+            .table()
+            .ok_or(LegacyPeerError::Mapping)?
+            .cells
+            .cells();
+        let after_env = region_table_snapshot(
+            wire.mapping,
+            wire.tool,
+            container_id,
+            next,
+            candidate.inventory(),
+            after_table_slice,
+            candidate.cursor(),
+        )?;
+        let mut after_slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        after_slots[..count].copy_from_slice(candidate.inventory().slots());
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action: InventoryClickAction::Region {
+                slot: request.slot,
+                mode: request.mode,
+                button: request.button,
+            },
+            owned_slots: count as u8,
+            slots: after_slots,
+            cursor: candidate.cursor(),
+            controlled: None,
+        };
+        if !current && history.contains(key) {
+            drop(candidate);
+            return self.legacy_refuse(owner, wire, InventoryRefusal::Replay);
+        }
+        if request.slot != 0
+            && !table_prediction_matches(request, &before_env.content, &after_env.content)
+        {
+            drop(candidate);
+            return self.legacy_refuse(owner, wire, InventoryRefusal::PredictionMismatch);
+        }
+        let (spawns, spill_ids) = Self::preflight_spills(visible, wire, candidate.dropped())?;
+        let packets = crate::peer_publication::PacketPlan::region_content_with_spills(
+            container_id,
+            &after_env.content,
+            &spawns,
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next,
+        });
+        history.length += 1;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, false, Some(history));
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
+    }
+
+    fn apply_region_table_drag(
+        &mut self,
+        owner: &mut crate::fractional_survival::FractionalSurvival,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        use ironleaf_java::play_inventory_request::{PredictedStack, damage_hash};
+        let (policy, phase) = match request.button {
+            0..=2 => (DistributionPolicy::EvenEach, request.button),
+            4..=6 => (DistributionPolicy::OneEach, request.button - 4),
+            _ => return self.legacy_refuse(owner, wire, InventoryRefusal::UnsupportedMode),
+        };
+        let Some(cursor) = owner.cursor() else {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+        };
+        let predicted = legacy_project_stack(wire.mapping, wire.tool, Some(cursor))
+            .ok()
+            .flatten()
+            .map(|s| PredictedStack {
+                item_id: s.item_id,
+                count: u32::from(s.count),
+                damage_hash: s.damage.map(damage_hash),
+            });
+        let unchanged = request.changed_mask == 0 && request.carried == predicted;
+        if phase == 0 {
+            if self.state.inventory_drag.is_some() || !unchanged {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+            }
+            self.state.inventory_drag = Some(InventoryDrag {
+                policy,
+                targets: DistributionTargets::EMPTY,
+                inventory_revision: owner.inventory_session_revision(),
+                wire_state: self.state.inventory_state,
+                cursor,
+                started_tick: wire.tick,
+                controlled: None,
+            });
+            return Ok(LegacyInventoryTransition::DragCollected { targets: 0 });
+        }
+        let Some(mut drag) = self.state.inventory_drag else {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragPhase);
+        };
+        if drag.policy != policy
+            || drag.inventory_revision != owner.inventory_session_revision()
+            || drag.wire_state != self.state.inventory_state
+            || drag.cursor != cursor
+            || wire.tick.saturating_sub(drag.started_tick) > 200
+            || drag.controlled.is_some()
+        {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragInterrupted);
+        }
+        let (container_id, _, table_cells_slice) =
+            owner.region_table().ok_or(LegacyPeerError::Unsupported)?;
+        let table_cells = *table_cells_slice;
+        if phase == 1 {
+            if !unchanged {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::PredictionMismatch);
+            }
+            let Some(logical_slot) =
+                crate::fractional_survival::region_table_logical_slot(request.slot)
+            else {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+            };
+            let inventory = owner.actor().map_err(LegacyPeerError::Actor)?.inventory;
+            let existing = if logical_slot >= 41 {
+                table_cells[logical_slot - 41]
+            } else {
+                inventory.slots()[logical_slot]
+            };
+            let eligible = existing.is_none_or(|stack| {
+                stack.same_item(cursor)
+                    && stack.count() < stack.effective_max_count(inventory.max_count())
+            });
+            if !eligible
+                || (!drag.targets.contains(logical_slot) && drag.targets.len() >= cursor.count())
+            {
+                return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+            }
+            drag.targets
+                .insert(logical_slot)
+                .map_err(|_| LegacyPeerError::Mapping)?;
+            self.state.inventory_drag = Some(drag);
+            return Ok(LegacyInventoryTransition::DragCollected {
+                targets: drag.targets.len() as u8,
+            });
+        }
+        if drag.targets.is_empty() {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::DragTarget);
+        }
+        let current = request.state_id == self.state.inventory_state;
+        let next =
+            self.state
+                .inventory_state
+                .checked_add(1)
+                .ok_or(LegacyPeerError::Publication(
+                    HostPublicationError::CounterOverflow,
+                ))?;
+        let mut history = if current {
+            InventoryClickHistory::EMPTY
+        } else {
+            *self.state.inventory_clicks
+        };
+        let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+        let before_env = region_table_snapshot(
+            wire.mapping,
+            wire.tool,
+            container_id,
+            self.state.inventory_state,
+            actor.inventory,
+            &table_cells,
+            owner.cursor(),
+        )?;
+        let candidate = owner
+            .prepare_region_table_distribute(drag.targets, policy)
+            .map_err(LegacyPeerError::Model)?;
+        let after_table_slice = candidate
+            .table()
+            .ok_or(LegacyPeerError::Mapping)?
+            .cells
+            .cells();
+        let after_env = region_table_snapshot(
+            wire.mapping,
+            wire.tool,
+            container_id,
+            next,
+            candidate.inventory(),
+            after_table_slice,
+            candidate.cursor(),
+        )?;
+        if !table_prediction_matches(request, &before_env.content, &after_env.content) {
+            drop(candidate);
+            return self.legacy_refuse(owner, wire, InventoryRefusal::PredictionMismatch);
+        }
+        let mut after_slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        let count = candidate.inventory().slots().len();
+        after_slots[..count].copy_from_slice(candidate.inventory().slots());
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action: InventoryClickAction::Region {
+                slot: request.slot,
+                mode: request.mode,
+                button: request.button,
+            },
+            owned_slots: count as u8,
+            slots: after_slots,
+            cursor: candidate.cursor(),
+            controlled: None,
+        };
+        let packets = crate::peer_publication::PacketPlan::region_content_with_spills(
+            container_id,
+            &after_env.content,
+            &[],
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next,
+        });
+        history.length += 1;
+        candidate.commit();
+        self.install_region_packets(packets, next, false, Some(history));
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
     }
 
     fn apply_legacy_nonclick(
@@ -2050,7 +2819,7 @@ impl crate::fractional_survival::FractionalSurvival {
         };
         let result = match input {
             LegacyInventoryInput::DeferredClose(_) => {
-                peer.apply_legacy_close(self, wire)?;
+                peer.apply_legacy_close(self, visible, wire)?;
                 peer.state.last_refusal = Some(InventoryRefusal::DeferredClose);
                 peer.state.refusals = peer.state.refusals.saturating_add(1);
                 Ok(LegacyInventoryTransition::Refused {
@@ -2059,7 +2828,9 @@ impl crate::fractional_survival::FractionalSurvival {
                 })
             }
             LegacyInventoryInput::Click(request) => {
-                if (request.mode == 4 && matches!(request.button, 0 | 1))
+                if self.region_table().is_some() {
+                    peer.apply_region_table_click(self, visible, request, wire)
+                } else if (request.mode == 4 && matches!(request.button, 0 | 1))
                     || (matches!(request.mode, 0 | 1)
                         && request.slot == -999
                         && matches!(request.button, 0 | 1))
@@ -2075,10 +2846,10 @@ impl crate::fractional_survival::FractionalSurvival {
                 } else if request.mode == 5 {
                     peer.apply_legacy_drag(self, request, wire)
                 } else {
-                    peer.apply_legacy_simple_click(self, request, wire)
+                    peer.apply_legacy_simple_click(self, visible, request, wire)
                 }
             }
-            LegacyInventoryInput::Close => peer.apply_legacy_close(self, wire),
+            LegacyInventoryInput::Close => peer.apply_legacy_close(self, visible, wire),
             LegacyInventoryInput::HandSwap { selected } => {
                 let layout = self.inventory_layout();
                 if layout.offhand_slot().is_none() {

@@ -2849,7 +2849,7 @@ mod resource_framed {
     {
         use ironleaf_java::play_controls::{
             ATTACK_ID, CHAT_ACK_ID, CHAT_COMMAND_ID, CHAT_COMMAND_SIGNED_ID, CHAT_ID,
-            PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID, PLAYER_COMMAND_ID,
+            PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID, PLACE_RECIPE_ID, PLAYER_COMMAND_ID,
             RECIPE_BOOK_SEEN_RECIPE_ID,
         };
         let (mut c, t) = ready(1)?;
@@ -2880,6 +2880,7 @@ mod resource_framed {
             (CHAT_ID, chat),
             (PICK_ITEM_FROM_BLOCK_ID, pick_block),
             (PICK_ITEM_FROM_ENTITY_ID, vec![1, 1]),
+            (PLACE_RECIPE_ID, vec![0, 12, 1]),
             (RECIPE_BOOK_SEEN_RECIPE_ID, vec![3]),
             (PLAYER_COMMAND_ID, vec![entity as u8, 0, 0]),
             (PLAYER_COMMAND_ID, vec![entity as u8, 3, 50]),
@@ -2900,13 +2901,14 @@ mod resource_framed {
     #[test]
     fn malformed_and_oversized_harmless_play_packets_fail_closed() -> Result<(), String> {
         use ironleaf_java::play_controls::{
-            ATTACK_ID, CHAT_ID, PICK_ITEM_FROM_BLOCK_ID, PLAYER_COMMAND_ID,
+            ATTACK_ID, CHAT_ID, PICK_ITEM_FROM_BLOCK_ID, PLACE_RECIPE_ID, PLAYER_COMMAND_ID,
         };
         let oversized_chat = vec![0x81, 0x02];
-        let bad_cases: [(i32, Vec<u8>); 4] = [
+        let bad_cases: [(i32, Vec<u8>); 5] = [
             (ATTACK_ID, vec![1, 0]),
             (PICK_ITEM_FROM_BLOCK_ID, vec![0, 0, 0, 0, 0, 0, 0, 0, 2]),
             (CHAT_ID, oversized_chat),
+            (PLACE_RECIPE_ID, vec![0, 12, 2]),
             (PLAYER_COMMAND_ID, vec![1, 3, 101]),
         ];
         for (id, body) in bad_cases {

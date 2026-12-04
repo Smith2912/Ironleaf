@@ -55,16 +55,33 @@ impl MiningResourceProfile {
 
     /// Bind a generated regional block to the same finite resource owner.
     pub(crate) fn for_region_target(self, editor: &ChunkEditor, state: BlockState) -> Self {
-        use crate::normal_region::{SURFACE, is_region_breakable};
+        self.for_region_target_with_held(editor, state, None)
+    }
+
+    /// Bind a generated regional block and optional held region tool to the
+    /// same finite resource owner.
+    pub(crate) fn for_region_target_with_held(
+        self,
+        editor: &ChunkEditor,
+        state: BlockState,
+        held: Option<Stack>,
+    ) -> Self {
+        use crate::normal_region::{SHORT_GRASS, SURFACE, is_region_breakable, region_tool_spec};
         if self.material == SURFACE
             && editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
-            && state != SURFACE
             && is_region_breakable(state)
         {
-            Self {
+            let mut bound = Self {
                 material: state,
                 ..self
+            };
+            if state != SHORT_GRASS
+                && let Some(spec) = held.and_then(|stack| region_tool_spec(stack.item()))
+            {
+                bound.tool = spec.item;
+                bound.tool_durability = spec.durability;
             }
+            bound
         } else {
             self
         }
@@ -118,12 +135,28 @@ pub enum MiningResourceError {
 pub enum ResourceEffect {
     Conserve,
     HandBreak,
-    ToolBreak { spent: u32, broke: bool },
+    ToolBreak {
+        spent: u32,
+        broke: bool,
+    },
+    RegionToolBreak {
+        spent: u32,
+        max_durability: u32,
+        broke: bool,
+        destroyed_material: bool,
+    },
+    RegionCraft {
+        consumed_materials: u64,
+        produced_materials: u64,
+        produced_tool_durability: Option<u32>,
+    },
 }
 
 #[derive(Debug)]
 pub struct MiningResources {
     snapshot: MiningResourceSnapshot,
+    issued_wear: u64,
+    broken_wear: u64,
 }
 
 #[derive(Default)]
@@ -143,9 +176,10 @@ fn multiply(left: u64, right: u64) -> Result<u64, MiningResourceError> {
         .ok_or(MiningResourceError::ArithmeticOverflow)
 }
 
-fn actual(
+fn actual_with_table(
     profile: MiningResourceProfile,
     view: ResourceView<'_>,
+    table: &[Option<Stack>],
 ) -> Result<ActualResources, MiningResourceError> {
     // Reject complete shape bounds before any inventory or ground-item scan.
     if view.inventory.slots().len() > MAXIMUM_TRANSACTION_SLOTS {
@@ -173,6 +207,8 @@ fn actual(
         crate::normal_region::OAK_LOG,
         crate::normal_region::OAK_LEAVES,
         crate::normal_region::SHORT_GRASS,
+        crate::normal_region::OAK_PLANKS,
+        crate::normal_region::CRAFTING_TABLE,
     ] {
         if profile.for_region_target(view.editor, state) != profile {
             let count = view
@@ -198,6 +234,7 @@ fn actual(
         .slots()
         .iter()
         .copied()
+        .chain(table.iter().copied())
         .chain([view.cursor])
         .chain(view.ground.iter().map(|item| Some(item.stack)))
         .flatten()
@@ -227,6 +264,22 @@ fn actual(
                 u64::from(wear.maximum() - wear.damage()),
             )?;
             result.retained_damage = add(result.retained_damage, u64::from(wear.damage()))?;
+        } else if view.editor.is_disposable_region() {
+            let spec = crate::normal_region::region_tool_spec(stack.item())
+                .ok_or(MiningResourceError::UnknownItem)?;
+            if stack.count() != 1 {
+                return Err(MiningResourceError::ToolCount);
+            }
+            let wear = stack.wear().ok_or(MiningResourceError::ToolWear)?;
+            if wear.maximum() != spec.durability {
+                return Err(MiningResourceError::ToolWear);
+            }
+            result.tools = add(result.tools, 1)?;
+            result.remaining_wear = add(
+                result.remaining_wear,
+                u64::from(wear.maximum() - wear.damage()),
+            )?;
+            result.retained_damage = add(result.retained_damage, u64::from(wear.damage()))?;
         } else {
             return Err(MiningResourceError::UnknownItem);
         }
@@ -236,6 +289,8 @@ fn actual(
 
 fn validate_actual(
     snapshot: MiningResourceSnapshot,
+    issued_wear: u64,
+    broken_wear: u64,
     actual: ActualResources,
 ) -> Result<(), MiningResourceError> {
     if add(actual.material, snapshot.destroyed_material)? != snapshot.material_budget {
@@ -244,29 +299,14 @@ fn validate_actual(
     if add(actual.tools, snapshot.broken_tools)? != snapshot.tool_budget {
         return Err(MiningResourceError::ToolBudget);
     }
-    let total_wear = multiply(
-        snapshot.tool_budget,
-        u64::from(snapshot.profile.tool_durability),
-    )?;
-    if add(actual.remaining_wear, snapshot.spent_wear)? != total_wear {
+    if add(actual.remaining_wear, snapshot.spent_wear)? != issued_wear {
         return Err(MiningResourceError::WearBudget);
     }
     // Retained damage and completely spent tools must explain every spent unit.
-    let broken_wear = multiply(
-        snapshot.broken_tools,
-        u64::from(snapshot.profile.tool_durability),
-    )?;
     if add(actual.retained_damage, broken_wear)? != snapshot.spent_wear {
         return Err(MiningResourceError::WearBudget);
     }
     Ok(())
-}
-
-fn validate_snapshot(
-    snapshot: MiningResourceSnapshot,
-    view: ResourceView<'_>,
-) -> Result<(), MiningResourceError> {
-    validate_actual(snapshot, actual(snapshot.profile, view)?)
 }
 
 impl MiningResources {
@@ -276,7 +316,8 @@ impl MiningResources {
         profile: MiningResourceProfile,
         view: ResourceView<'_>,
     ) -> Result<Self, MiningResourceError> {
-        let actual = actual(profile, view)?;
+        let actual = actual_with_table(profile, view, &[])?;
+        let issued_wear = add(actual.remaining_wear, actual.retained_damage)?;
         let snapshot = MiningResourceSnapshot {
             profile,
             revision: 0,
@@ -286,8 +327,12 @@ impl MiningResources {
             spent_wear: actual.retained_damage,
             broken_tools: 0,
         };
-        validate_actual(snapshot, actual)?;
-        Ok(Self { snapshot })
+        validate_actual(snapshot, issued_wear, 0, actual)?;
+        Ok(Self {
+            snapshot,
+            issued_wear,
+            broken_wear: 0,
+        })
     }
     pub fn restore(
         profile: MiningResourceProfile,
@@ -297,9 +342,14 @@ impl MiningResources {
         if snapshot.profile != profile {
             return Err(MiningResourceError::ProfileMismatch);
         }
-        validate_snapshot(*snapshot, view)?;
+        let issued_wear = multiply(snapshot.tool_budget, u64::from(profile.tool_durability))?;
+        let broken_wear = multiply(snapshot.broken_tools, u64::from(profile.tool_durability))?;
+        let actual = actual_with_table(profile, view, &[])?;
+        validate_actual(*snapshot, issued_wear, broken_wear, actual)?;
         Ok(Self {
             snapshot: *snapshot,
+            issued_wear,
+            broken_wear,
         })
     }
     pub fn snapshot(&self) -> MiningResourceSnapshot {
@@ -309,7 +359,15 @@ impl MiningResources {
         self.snapshot.revision
     }
     pub fn validate(&self, view: ResourceView<'_>) -> Result<(), MiningResourceError> {
-        validate_snapshot(self.snapshot, view)
+        self.validate_with_table(view, &[])
+    }
+    pub(crate) fn validate_with_table(
+        &self,
+        view: ResourceView<'_>,
+        table: &[Option<Stack>],
+    ) -> Result<(), MiningResourceError> {
+        let actual = actual_with_table(self.snapshot.profile, view, table)?;
+        validate_actual(self.snapshot, self.issued_wear, self.broken_wear, actual)
     }
     /// Only ledger custody is borrowed. The composing caller must retain its
     /// actual candidate owners unchanged until they commit with this guard.
@@ -319,6 +377,15 @@ impl MiningResources {
         effect: ResourceEffect,
         candidate_view: ResourceView<'_>,
     ) -> Result<PreparedResourceTransition<'_>, MiningResourceError> {
+        self.prepare_transition_with_table(expected_revision, effect, candidate_view, &[])
+    }
+    pub(crate) fn prepare_transition_with_table(
+        &mut self,
+        expected_revision: u64,
+        effect: ResourceEffect,
+        candidate_view: ResourceView<'_>,
+        table: &[Option<Stack>],
+    ) -> Result<PreparedResourceTransition<'_>, MiningResourceError> {
         if expected_revision != self.snapshot.revision {
             return Err(MiningResourceError::StaleRevision {
                 expected: expected_revision,
@@ -326,6 +393,8 @@ impl MiningResources {
             });
         }
         let mut candidate = self.snapshot;
+        let mut issued_wear = self.issued_wear;
+        let mut broken_wear = self.broken_wear;
         candidate.revision = candidate
             .revision
             .checked_add(1)
@@ -342,13 +411,53 @@ impl MiningResources {
                 candidate.spent_wear = add(candidate.spent_wear, u64::from(spent))?;
                 if broke {
                     candidate.broken_tools = add(candidate.broken_tools, 1)?;
+                    broken_wear = add(broken_wear, u64::from(candidate.profile.tool_durability))?;
+                }
+            }
+            ResourceEffect::RegionToolBreak {
+                spent,
+                max_durability,
+                broke,
+                destroyed_material,
+            } => {
+                if max_durability == 0 || spent == 0 || spent > max_durability {
+                    return Err(MiningResourceError::InvalidWearEffect);
+                }
+                candidate.spent_wear = add(candidate.spent_wear, u64::from(spent))?;
+                if broke {
+                    candidate.broken_tools = add(candidate.broken_tools, 1)?;
+                    broken_wear = add(broken_wear, u64::from(max_durability))?;
+                }
+                if destroyed_material {
+                    candidate.destroyed_material = add(candidate.destroyed_material, 1)?;
+                }
+            }
+            ResourceEffect::RegionCraft {
+                consumed_materials,
+                produced_materials,
+                produced_tool_durability,
+            } => {
+                let remaining = candidate
+                    .material_budget
+                    .checked_sub(consumed_materials)
+                    .ok_or(MiningResourceError::MaterialBudget)?;
+                candidate.material_budget = add(remaining, produced_materials)?;
+                if let Some(durability) = produced_tool_durability {
+                    if durability == 0 {
+                        return Err(MiningResourceError::InvalidWearEffect);
+                    }
+                    candidate.tool_budget = add(candidate.tool_budget, 1)?;
+                    issued_wear = add(issued_wear, u64::from(durability))?;
                 }
             }
         }
-        validate_snapshot(candidate, candidate_view)?;
+        let actual = actual_with_table(candidate.profile, candidate_view, table)?;
+        validate_actual(candidate, issued_wear, broken_wear, actual)?;
         Ok(PreparedResourceTransition {
             owner: self,
             candidate,
+            issued_wear,
+            broken_wear,
         })
     }
 }
@@ -358,6 +467,8 @@ impl MiningResources {
 pub struct PreparedResourceTransition<'a> {
     owner: &'a mut MiningResources,
     candidate: MiningResourceSnapshot,
+    issued_wear: u64,
+    broken_wear: u64,
 }
 impl PreparedResourceTransition<'_> {
     pub fn preview(&self) -> MiningResourceSnapshot {
@@ -365,6 +476,8 @@ impl PreparedResourceTransition<'_> {
     }
     pub fn commit(self) -> MiningResourceSnapshot {
         self.owner.snapshot = self.candidate;
+        self.owner.issued_wear = self.issued_wear;
+        self.owner.broken_wear = self.broken_wear;
         self.candidate
     }
 }

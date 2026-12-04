@@ -17,6 +17,42 @@ pub struct SurvivalItems {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullSurvivalItems {
+    pub log: ItemId,
+    pub planks: ItemId,
+    pub stick: ItemId,
+    pub table: ItemId,
+    pub cobblestone: ItemId,
+    pub wooden_shovel: ItemId,
+    pub wooden_pickaxe: ItemId,
+    pub wooden_axe: ItemId,
+    pub stone_shovel: ItemId,
+    pub stone_pickaxe: ItemId,
+    pub stone_axe: ItemId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullRecipe {
+    Planks,
+    Sticks,
+    Table,
+    WoodenShovel,
+    WoodenPickaxe,
+    WoodenAxe,
+    StoneShovel,
+    StonePickaxe,
+    StoneAxe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchedFullRecipe {
+    pub recipe: FullRecipe,
+    pub output: Stack,
+    pub consumed: [bool; 9],
+    pub consumed_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recipe {
     Planks,
     Sticks,
@@ -87,42 +123,26 @@ impl RecipeRules {
     }
 }
 
-impl SurvivalItems {
-    pub fn validate(self) -> Result<Self, CraftError> {
-        let ids = [
-            self.log,
-            self.planks,
-            self.stick,
-            self.table,
-            self.cobblestone,
-            self.wooden_pickaxe,
-            self.stone_pickaxe,
-        ];
-        for (index, id) in ids.iter().enumerate() {
-            if ids[..index].contains(id) {
-                return Err(CraftError::Catalogue);
-            }
+fn validate_unique_ids(ids: &[ItemId]) -> Result<(), CraftError> {
+    for (index, id) in ids.iter().enumerate() {
+        if ids[..index].contains(id) {
+            return Err(CraftError::Catalogue);
         }
-        Ok(self)
     }
+    Ok(())
+}
 
-    pub fn match_grid(self, grid: Grid) -> Result<MatchedRecipe, CraftError> {
-        // Retained offline-core requirements only; native adapters must supply
-        // their own reviewed bindings through match_grid_with_rules.
-        self.match_grid_with_rules(
-            grid,
-            RecipeRules {
-                wooden_durability: 59,
-                stone_durability: 131,
-            },
-        )
-    }
-    pub fn match_grid_with_rules(
-        self,
-        grid: Grid,
-        rules: RecipeRules,
-    ) -> Result<MatchedRecipe, CraftError> {
-        self.validate()?;
+struct GridInspection {
+    grid: Grid,
+    min_x: usize,
+    min_y: usize,
+    width: usize,
+    height: usize,
+    occupied: Vec<usize>,
+}
+
+impl GridInspection {
+    fn inspect(grid: Grid) -> Result<Self, CraftError> {
         if !matches!((grid.width, grid.height), (2, 2) | (3, 3))
             || grid.cells[grid.width * grid.height..]
                 .iter()
@@ -148,79 +168,291 @@ impl SurvivalItems {
             min_y = min_y.min(i / grid.width);
             max_y = max_y.max(i / grid.width);
         }
-        let width = max_x - min_x + 1;
-        let height = max_y - min_y + 1;
-        let at = |x: usize, y: usize| grid.cells[(min_y + y) * grid.width + min_x + x];
-        let is = |cell: Option<Stack>, id: ItemId| {
-            cell.is_some_and(|s| s.item() == id && s.wear().is_none())
-        };
-        let (recipe, output) = if occupied.len() == 1 && is(at(0, 0), self.log) {
-            (
-                Recipe::Planks,
-                Stack::new(self.planks, 4).map_err(CraftError::Inventory)?,
-            )
-        } else if width == 1
-            && height == 2
-            && occupied.len() == 2
-            && is(at(0, 0), self.planks)
-            && is(at(0, 1), self.planks)
-        {
-            (
-                Recipe::Sticks,
-                Stack::new(self.stick, 4).map_err(CraftError::Inventory)?,
-            )
-        } else if width == 2
-            && height == 2
-            && occupied.len() == 4
-            && occupied.iter().all(|&i| is(grid.cells[i], self.planks))
-        {
-            (
-                Recipe::Table,
-                Stack::new(self.table, 1).map_err(CraftError::Inventory)?,
-            )
-        } else if width == 3
-            && height == 3
-            && occupied.len() == 5
-            && is(at(1, 1), self.stick)
-            && is(at(1, 2), self.stick)
-        {
-            let material = if (0..3).all(|x| is(at(x, 0), self.planks)) {
-                Some((
-                    Recipe::WoodenPickaxe,
-                    self.wooden_pickaxe,
-                    rules.wooden_durability,
-                ))
-            } else if (0..3).all(|x| is(at(x, 0), self.cobblestone)) {
-                Some((
-                    Recipe::StonePickaxe,
-                    self.stone_pickaxe,
-                    rules.stone_durability,
-                ))
-            } else {
-                None
-            };
-            let Some((recipe, item, maximum)) = material else {
-                return Err(CraftError::NoRecipe);
-            };
-            (
-                recipe,
-                Stack::tool(
-                    item,
-                    ToolWear::new(0, maximum).map_err(CraftError::Inventory)?,
-                ),
-            )
-        } else {
-            return Err(CraftError::NoRecipe);
-        };
+        Ok(Self {
+            grid,
+            min_x,
+            min_y,
+            width: max_x - min_x + 1,
+            height: max_y - min_y + 1,
+            occupied,
+        })
+    }
+
+    fn at(&self, x: usize, y: usize) -> Option<Stack> {
+        self.grid.cells[(self.min_y + y) * self.grid.width + self.min_x + x]
+    }
+
+    fn is_intact(&self, x: usize, y: usize, id: ItemId) -> bool {
+        is_intact_cell(self.at(x, y), id)
+    }
+
+    fn consumed_mask(&self) -> [bool; 9] {
         let mut consumed = [false; 9];
-        for index in occupied {
+        for &index in &self.occupied {
             consumed[index] = true;
         }
+        consumed
+    }
+}
+
+fn is_intact_cell(cell: Option<Stack>, id: ItemId) -> bool {
+    cell.is_some_and(|s| s.item() == id && s.wear().is_none())
+}
+
+impl SurvivalItems {
+    pub fn validate(self) -> Result<Self, CraftError> {
+        validate_unique_ids(&[
+            self.log,
+            self.planks,
+            self.stick,
+            self.table,
+            self.cobblestone,
+            self.wooden_pickaxe,
+            self.stone_pickaxe,
+        ])?;
+        Ok(self)
+    }
+
+    pub fn match_grid(self, grid: Grid) -> Result<MatchedRecipe, CraftError> {
+        // Retained offline-core requirements only; native adapters must supply
+        // their own reviewed bindings through match_grid_with_rules.
+        self.match_grid_with_rules(
+            grid,
+            RecipeRules {
+                wooden_durability: 59,
+                stone_durability: 131,
+            },
+        )
+    }
+    pub fn match_grid_with_rules(
+        self,
+        grid: Grid,
+        rules: RecipeRules,
+    ) -> Result<MatchedRecipe, CraftError> {
+        self.validate()?;
+        let inspected = GridInspection::inspect(grid)?;
+        let (recipe, output) =
+            if inspected.occupied.len() == 1 && inspected.is_intact(0, 0, self.log) {
+                (
+                    Recipe::Planks,
+                    Stack::new(self.planks, 4).map_err(CraftError::Inventory)?,
+                )
+            } else if inspected.width == 1
+                && inspected.height == 2
+                && inspected.occupied.len() == 2
+                && inspected.is_intact(0, 0, self.planks)
+                && inspected.is_intact(0, 1, self.planks)
+            {
+                (
+                    Recipe::Sticks,
+                    Stack::new(self.stick, 4).map_err(CraftError::Inventory)?,
+                )
+            } else if inspected.width == 2
+                && inspected.height == 2
+                && inspected.occupied.len() == 4
+                && inspected
+                    .occupied
+                    .iter()
+                    .all(|&i| is_intact_cell(inspected.grid.cells[i], self.planks))
+            {
+                (
+                    Recipe::Table,
+                    Stack::new(self.table, 1).map_err(CraftError::Inventory)?,
+                )
+            } else if inspected.width == 3
+                && inspected.height == 3
+                && inspected.occupied.len() == 5
+                && inspected.is_intact(1, 1, self.stick)
+                && inspected.is_intact(1, 2, self.stick)
+            {
+                let material = if (0..3).all(|x| inspected.is_intact(x, 0, self.planks)) {
+                    Some((
+                        Recipe::WoodenPickaxe,
+                        self.wooden_pickaxe,
+                        rules.wooden_durability,
+                    ))
+                } else if (0..3).all(|x| inspected.is_intact(x, 0, self.cobblestone)) {
+                    Some((
+                        Recipe::StonePickaxe,
+                        self.stone_pickaxe,
+                        rules.stone_durability,
+                    ))
+                } else {
+                    None
+                };
+                let Some((recipe, item, maximum)) = material else {
+                    return Err(CraftError::NoRecipe);
+                };
+                (
+                    recipe,
+                    Stack::tool(
+                        item,
+                        ToolWear::new(0, maximum).map_err(CraftError::Inventory)?,
+                    ),
+                )
+            } else {
+                return Err(CraftError::NoRecipe);
+            };
         Ok(MatchedRecipe {
             recipe,
             output,
-            consumed,
+            consumed: inspected.consumed_mask(),
         })
+    }
+}
+
+impl FullSurvivalItems {
+    /// Verifies that all 11 full survival catalogue item IDs are distinct.
+    pub fn validate(self) -> Result<Self, CraftError> {
+        validate_unique_ids(&[
+            self.log,
+            self.planks,
+            self.stick,
+            self.table,
+            self.cobblestone,
+            self.wooden_shovel,
+            self.wooden_pickaxe,
+            self.wooden_axe,
+            self.stone_shovel,
+            self.stone_pickaxe,
+            self.stone_axe,
+        ])?;
+        Ok(self)
+    }
+
+    /// Matches a bounded 2x2 or 3x3 crafting grid against the 9 finite Plains recipes.
+    pub fn match_grid_with_rules(
+        self,
+        grid: Grid,
+        rules: RecipeRules,
+    ) -> Result<MatchedFullRecipe, CraftError> {
+        self.validate()?;
+        let inspected = GridInspection::inspect(grid)?;
+        if inspected
+            .occupied
+            .iter()
+            .any(|&i| inspected.grid.cells[i].is_some_and(|s| s.wear().is_some()))
+        {
+            return Err(CraftError::NoRecipe);
+        }
+        let (recipe, output) =
+            if inspected.occupied.len() == 1 && inspected.is_intact(0, 0, self.log) {
+                (
+                    FullRecipe::Planks,
+                    Stack::new(self.planks, 4).map_err(CraftError::Inventory)?,
+                )
+            } else if inspected.width == 1
+                && inspected.height == 2
+                && inspected.occupied.len() == 2
+                && inspected.is_intact(0, 0, self.planks)
+                && inspected.is_intact(0, 1, self.planks)
+            {
+                (
+                    FullRecipe::Sticks,
+                    Stack::new(self.stick, 4).map_err(CraftError::Inventory)?,
+                )
+            } else if inspected.width == 2
+                && inspected.height == 2
+                && inspected.occupied.len() == 4
+                && inspected
+                    .occupied
+                    .iter()
+                    .all(|&i| is_intact_cell(inspected.grid.cells[i], self.planks))
+            {
+                (
+                    FullRecipe::Table,
+                    Stack::new(self.table, 1).map_err(CraftError::Inventory)?,
+                )
+            } else if let Some((recipe, item, maximum)) = self.match_tool(&inspected, rules) {
+                (
+                    recipe,
+                    Stack::tool(
+                        item,
+                        ToolWear::new(0, maximum).map_err(CraftError::Inventory)?,
+                    ),
+                )
+            } else {
+                return Err(CraftError::NoRecipe);
+            };
+        Ok(MatchedFullRecipe {
+            recipe,
+            output,
+            consumed: inspected.consumed_mask(),
+            consumed_count: inspected.occupied.len() as u32,
+        })
+    }
+
+    fn match_tool(
+        self,
+        inspected: &GridInspection,
+        rules: RecipeRules,
+    ) -> Option<(FullRecipe, ItemId, u32)> {
+        let tiers = [
+            (
+                self.planks,
+                rules.wooden_durability,
+                self.wooden_shovel,
+                FullRecipe::WoodenShovel,
+                self.wooden_pickaxe,
+                FullRecipe::WoodenPickaxe,
+                self.wooden_axe,
+                FullRecipe::WoodenAxe,
+            ),
+            (
+                self.cobblestone,
+                rules.stone_durability,
+                self.stone_shovel,
+                FullRecipe::StoneShovel,
+                self.stone_pickaxe,
+                FullRecipe::StonePickaxe,
+                self.stone_axe,
+                FullRecipe::StoneAxe,
+            ),
+        ];
+        if inspected.width == 1
+            && inspected.height == 3
+            && inspected.occupied.len() == 3
+            && inspected.is_intact(0, 1, self.stick)
+            && inspected.is_intact(0, 2, self.stick)
+        {
+            for (mat, dur, shovel_id, shovel_recipe, _, _, _, _) in tiers {
+                if inspected.is_intact(0, 0, mat) {
+                    return Some((shovel_recipe, shovel_id, dur));
+                }
+            }
+            return None;
+        }
+        if inspected.width == 3
+            && inspected.height == 3
+            && inspected.occupied.len() == 5
+            && inspected.is_intact(1, 1, self.stick)
+            && inspected.is_intact(1, 2, self.stick)
+        {
+            for (mat, dur, _, _, pickaxe_id, pickaxe_recipe, _, _) in tiers {
+                if (0..3).all(|x| inspected.is_intact(x, 0, mat)) {
+                    return Some((pickaxe_recipe, pickaxe_id, dur));
+                }
+            }
+            return None;
+        }
+        if inspected.width == 2 && inspected.height == 3 && inspected.occupied.len() == 5 {
+            for (mat, dur, _, _, _, _, axe_id, axe_recipe) in tiers {
+                let left_facing = inspected.is_intact(0, 0, mat)
+                    && inspected.is_intact(1, 0, mat)
+                    && inspected.is_intact(0, 1, mat)
+                    && inspected.is_intact(1, 1, self.stick)
+                    && inspected.is_intact(1, 2, self.stick);
+                let right_facing = inspected.is_intact(0, 0, mat)
+                    && inspected.is_intact(1, 0, mat)
+                    && inspected.is_intact(1, 1, mat)
+                    && inspected.is_intact(0, 1, self.stick)
+                    && inspected.is_intact(0, 2, self.stick);
+                if left_facing || right_facing {
+                    return Some((axe_recipe, axe_id, dur));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -353,4 +585,289 @@ pub fn prepare_craft<'a>(
         candidate,
         matched,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_items() -> FullSurvivalItems {
+        FullSurvivalItems {
+            log: ItemId(101),
+            planks: ItemId(102),
+            stick: ItemId(103),
+            table: ItemId(104),
+            cobblestone: ItemId(105),
+            wooden_shovel: ItemId(106),
+            wooden_pickaxe: ItemId(107),
+            wooden_axe: ItemId(108),
+            stone_shovel: ItemId(109),
+            stone_pickaxe: ItemId(110),
+            stone_axe: ItemId(111),
+        }
+    }
+
+    fn show(value: impl core::fmt::Debug) -> String {
+        format!("{value:?}")
+    }
+
+    fn rules() -> Result<RecipeRules, String> {
+        RecipeRules::new(59, 131, 131).map_err(show)
+    }
+
+    fn intact(item: ItemId, count: u32) -> Result<Option<Stack>, String> {
+        Ok(Some(Stack::new(item, count).map_err(show)?))
+    }
+
+    #[test]
+    fn full_survival_catalogue_rejects_duplicate_ids() -> Result<(), String> {
+        let items = full_items();
+        assert_eq!(items.validate(), Ok(items));
+        let dup = FullSurvivalItems {
+            stone_axe: items.log,
+            ..items
+        };
+        assert_eq!(dup.validate(), Err(CraftError::Catalogue));
+        assert_eq!(
+            dup.match_grid_with_rules(
+                Grid {
+                    width: 2,
+                    height: 2,
+                    cells: [None; 9],
+                },
+                rules()?,
+            ),
+            Err(CraftError::Catalogue)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_survival_recipes_match_all_nine_patterns_and_translations() -> Result<(), String> {
+        let items = full_items();
+        let rules = rules()?;
+
+        for size in [2_usize, 3] {
+            for idx in 0..size * size {
+                let mut grid = Grid {
+                    width: size,
+                    height: size,
+                    cells: [None; 9],
+                };
+                grid.cells[idx] = intact(items.log, 3)?;
+                let matched = items.match_grid_with_rules(grid, rules).map_err(show)?;
+                assert_eq!(matched.recipe, FullRecipe::Planks);
+                assert_eq!(matched.output, Stack::new(items.planks, 4).map_err(show)?);
+                assert_eq!(matched.consumed_count, 1);
+                assert!(matched.consumed[idx]);
+                assert_eq!(matched.consumed.iter().filter(|c| **c).count(), 1);
+            }
+
+            for x in 0..size {
+                for y in 0..size - 1 {
+                    let mut grid = Grid {
+                        width: size,
+                        height: size,
+                        cells: [None; 9],
+                    };
+                    grid.cells[y * size + x] = intact(items.planks, 2)?;
+                    grid.cells[(y + 1) * size + x] = intact(items.planks, 1)?;
+                    let matched = items.match_grid_with_rules(grid, rules).map_err(show)?;
+                    assert_eq!(matched.recipe, FullRecipe::Sticks);
+                    assert_eq!(matched.output, Stack::new(items.stick, 4).map_err(show)?);
+                    assert_eq!(matched.consumed_count, 2);
+                }
+            }
+        }
+
+        for dx in 0..=1_usize {
+            for dy in 0..=1_usize {
+                let mut grid = Grid {
+                    width: 3,
+                    height: 3,
+                    cells: [None; 9],
+                };
+                for rx in 0..2 {
+                    for ry in 0..2 {
+                        grid.cells[(dy + ry) * 3 + dx + rx] = intact(items.planks, 1)?;
+                    }
+                }
+                let matched = items.match_grid_with_rules(grid, rules).map_err(show)?;
+                assert_eq!(matched.recipe, FullRecipe::Table);
+                assert_eq!(matched.output, Stack::new(items.table, 1).map_err(show)?);
+                assert_eq!(matched.consumed_count, 4);
+            }
+        }
+        let table_2x2 = Grid {
+            width: 2,
+            height: 2,
+            cells: [
+                intact(items.planks, 1)?,
+                intact(items.planks, 1)?,
+                intact(items.planks, 1)?,
+                intact(items.planks, 1)?,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        };
+        assert_eq!(
+            items
+                .match_grid_with_rules(table_2x2, rules)
+                .map_err(show)?
+                .recipe,
+            FullRecipe::Table
+        );
+
+        for (mat, shovel_recipe, shovel_id, pick_recipe, pick_id, axe_recipe, axe_id, dur) in [
+            (
+                items.planks,
+                FullRecipe::WoodenShovel,
+                items.wooden_shovel,
+                FullRecipe::WoodenPickaxe,
+                items.wooden_pickaxe,
+                FullRecipe::WoodenAxe,
+                items.wooden_axe,
+                59_u32,
+            ),
+            (
+                items.cobblestone,
+                FullRecipe::StoneShovel,
+                items.stone_shovel,
+                FullRecipe::StonePickaxe,
+                items.stone_pickaxe,
+                FullRecipe::StoneAxe,
+                items.stone_axe,
+                131_u32,
+            ),
+        ] {
+            for col in 0..3 {
+                let mut shovel = Grid {
+                    width: 3,
+                    height: 3,
+                    cells: [None; 9],
+                };
+                shovel.cells[col] = intact(mat, 1)?;
+                shovel.cells[3 + col] = intact(items.stick, 1)?;
+                shovel.cells[6 + col] = intact(items.stick, 1)?;
+                let matched = items.match_grid_with_rules(shovel, rules).map_err(show)?;
+                assert_eq!(matched.recipe, shovel_recipe);
+                assert_eq!(matched.output.item(), shovel_id);
+                assert_eq!(matched.output.wear().map(ToolWear::maximum), Some(dur));
+                assert_eq!(matched.consumed_count, 3);
+            }
+
+            let pick = Grid {
+                width: 3,
+                height: 3,
+                cells: [
+                    intact(mat, 1)?,
+                    intact(mat, 1)?,
+                    intact(mat, 1)?,
+                    None,
+                    intact(items.stick, 1)?,
+                    None,
+                    None,
+                    intact(items.stick, 1)?,
+                    None,
+                ],
+            };
+            let matched = items.match_grid_with_rules(pick, rules).map_err(show)?;
+            assert_eq!(matched.recipe, pick_recipe);
+            assert_eq!(matched.output.item(), pick_id);
+            assert_eq!(matched.output.wear().map(ToolWear::maximum), Some(dur));
+            assert_eq!(matched.consumed_count, 5);
+
+            for dx in 0..=1_usize {
+                for right_facing in [false, true] {
+                    let mut axe = Grid {
+                        width: 3,
+                        height: 3,
+                        cells: [None; 9],
+                    };
+                    axe.cells[dx] = intact(mat, 1)?;
+                    axe.cells[dx + 1] = intact(mat, 1)?;
+                    if right_facing {
+                        axe.cells[3 + dx + 1] = intact(mat, 1)?;
+                        axe.cells[3 + dx] = intact(items.stick, 1)?;
+                        axe.cells[6 + dx] = intact(items.stick, 1)?;
+                    } else {
+                        axe.cells[3 + dx] = intact(mat, 1)?;
+                        axe.cells[3 + dx + 1] = intact(items.stick, 1)?;
+                        axe.cells[6 + dx + 1] = intact(items.stick, 1)?;
+                    }
+                    let matched = items.match_grid_with_rules(axe, rules).map_err(show)?;
+                    assert_eq!(matched.recipe, axe_recipe);
+                    assert_eq!(matched.output.item(), axe_id);
+                    assert_eq!(matched.output.wear().map(ToolWear::maximum), Some(dur));
+                    assert_eq!(matched.consumed_count, 5);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn full_survival_recipes_reject_stray_cells_and_damaged_ingredients() -> Result<(), String> {
+        let items = full_items();
+        let rules = rules()?;
+
+        let stray = Grid {
+            width: 3,
+            height: 3,
+            cells: [
+                intact(items.log, 1)?,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                intact(items.stick, 1)?,
+            ],
+        };
+        assert_eq!(
+            items.match_grid_with_rules(stray, rules),
+            Err(CraftError::NoRecipe)
+        );
+
+        let damaged_log = Stack::tool(items.log, ToolWear::new(0, 10).map_err(show)?);
+        let damaged_grid = Grid {
+            width: 2,
+            height: 2,
+            cells: [
+                Some(damaged_log),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        };
+        assert_eq!(
+            items.match_grid_with_rules(damaged_grid, rules),
+            Err(CraftError::NoRecipe)
+        );
+
+        let mut damaged_shovel = Grid {
+            width: 3,
+            height: 3,
+            cells: [None; 9],
+        };
+        damaged_shovel.cells[0] = intact(items.planks, 1)?;
+        damaged_shovel.cells[3] =
+            Some(Stack::tool(items.stick, ToolWear::new(0, 5).map_err(show)?));
+        damaged_shovel.cells[6] = intact(items.stick, 1)?;
+        assert_eq!(
+            items.match_grid_with_rules(damaged_shovel, rules),
+            Err(CraftError::NoRecipe)
+        );
+        Ok(())
+    }
 }

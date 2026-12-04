@@ -1167,6 +1167,24 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 }))
             }
             Some(s)
+                if mapping.fill_id == 14
+                    && mapping.item_id == 62
+                    && s.count() == 1
+                    && s.wear().is_some() =>
+            {
+                let spec = ironleaf_integration::normal_region::region_tool_spec(s.item())
+                    .ok_or(GameplaySliceError::Mapping)?;
+                let wear = s.wear().ok_or(GameplaySliceError::Mapping)?;
+                if wear.maximum() != spec.durability {
+                    return Err(GameplaySliceError::Mapping);
+                }
+                Ok(Some(InventoryStack {
+                    count: 1,
+                    item_id: spec.wire_id,
+                    damage: (wear.damage() != 0).then_some(wear.damage()),
+                }))
+            }
+            Some(s)
                 if tool.is_some_and(|tool| {
                     s.item() == tool.item
                         && s.count() == 1
@@ -1201,35 +1219,77 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         } else {
             return Err(GameplaySliceError::Unsupported);
         };
-        let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
+        let wire = self.legacy_wire_context();
+        let transition = self
+            .host
+            .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
+            .map_err(authority_inventory)?
+            .map_err(legacy_peer_error)?;
+        Ok(self.map_legacy_inventory_transition(transition))
+    }
+    fn legacy_wire_context(&self) -> ironleaf_integration::peer_inventory::LegacyWireContext {
+        ironleaf_integration::peer_inventory::LegacyWireContext {
             mapping: self.mapping,
             tool: self.tool,
             limits: self.limits.inventory,
             tick: self.locomotion.tick(),
-        };
-        match self
-            .host
-            .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
-            .map_err(authority_inventory)?
-            .map_err(legacy_peer_error)?
-        {
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Applied {
-                state_id,
-            } => Ok(GameplayReport::InventoryApplied { state_id }),
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DropApplied {
-                state_id,
-            } => {
-                self.sequence.cancel_mining();
-                Ok(GameplayReport::InventoryApplied { state_id })
-            }
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::Refused {
-                state_id,
-                reason,
-            } => Ok(GameplayReport::InventoryRefused { state_id, reason }),
-            ironleaf_integration::peer_inventory::LegacyInventoryTransition::DragCollected {
-                targets,
-            } => Ok(GameplayReport::InventoryDragCollected { targets }),
         }
+    }
+    fn map_legacy_inventory_transition(
+        &mut self,
+        transition: ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+    ) -> GameplayReport {
+        use ironleaf_integration::peer_inventory::LegacyInventoryTransition;
+        match transition {
+            LegacyInventoryTransition::Applied { state_id } => {
+                GameplayReport::InventoryApplied { state_id }
+            }
+            LegacyInventoryTransition::DropApplied { state_id } => {
+                self.sequence.cancel_mining();
+                GameplayReport::InventoryApplied { state_id }
+            }
+            LegacyInventoryTransition::Refused { state_id, reason } => {
+                GameplayReport::InventoryRefused { state_id, reason }
+            }
+            LegacyInventoryTransition::DragCollected { targets } => {
+                GameplayReport::InventoryDragCollected { targets }
+            }
+        }
+    }
+    fn close_legacy_or_region_table(&mut self) -> Result<GameplayReport, GameplaySliceError> {
+        let wire = self.legacy_wire_context();
+        let transition = if self.host.region_table().is_some() {
+            let transition = self
+                .host
+                .apply_region_table_close(&mut self.peer, &mut self.visible, wire)
+                .map_err(authority_inventory)?
+                .map_err(legacy_peer_error)?;
+            self.sequence.cancel_mining();
+            transition
+        } else {
+            self.host
+                .apply_legacy_peer_inventory(
+                    &mut self.peer,
+                    &mut self.visible,
+                    ironleaf_integration::peer_inventory::LegacyInventoryInput::Close,
+                    wire,
+                )
+                .map_err(authority_inventory)?
+                .map_err(legacy_peer_error)?
+        };
+        Ok(self.map_legacy_inventory_transition(transition))
+    }
+    fn region_table_invalidated(&self) -> bool {
+        self.controlled.is_none()
+            && self.host.region_table().is_some_and(|(_, pos, _)| {
+                let p = self.host.position();
+                let dx = f64::from(pos.x) + 0.5 - p[0];
+                let dy = f64::from(pos.y) + 0.5 - p[1];
+                let dz = f64::from(pos.z) + 0.5 - p[2];
+                self.host.editor().block(pos)
+                    != Ok(ironleaf_integration::normal_region::CRAFTING_TABLE)
+                    || dx * dx + dy * dy + dz * dz > 64.0
+            })
     }
     /// Explicit listener tick only: a maximum receipt sequence, never success.
     /// Preencode before consuming the pending receipt.
@@ -1601,23 +1661,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if self.controlled.is_some() {
                 self.transact_inventory(InventoryAction::Close)?;
             } else {
-                let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-                    mapping: self.mapping,
-                    tool: self.tool,
-                    limits: self.limits.inventory,
-                    tick: self.locomotion.tick(),
-                };
-                self.host
-                    .apply_legacy_peer_inventory(
-                        &mut self.peer,
-                        &mut self.visible,
-                        ironleaf_integration::peer_inventory::LegacyInventoryInput::Close,
-                        wire,
-                    )
-                    .map_err(authority_inventory)?
-                    .map_err(legacy_peer_error)?;
+                self.close_legacy_or_region_table()?;
             }
             self.close_pending = false;
+            if let Locomotion::Motion(ingress) = &mut self.locomotion {
+                ingress.owe_tick(next);
+            }
+            return Ok(true);
+        }
+        if self.peer.queued_outputs() == 0 && self.region_table_invalidated() {
+            let next = stamp
+                .tick
+                .checked_add(1)
+                .ok_or(GameplaySliceError::CounterOverflow)?;
+            self.close_legacy_or_region_table()?;
             if let Locomotion::Motion(ingress) = &mut self.locomotion {
                 ingress.owe_tick(next);
             }
@@ -1856,23 +1913,20 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             if self.controlled.is_some() {
                 self.transact_inventory(InventoryAction::Close)?;
             } else {
-                let wire = ironleaf_integration::peer_inventory::LegacyWireContext {
-                    mapping: self.mapping,
-                    tool: self.tool,
-                    limits: self.limits.inventory,
-                    tick: self.locomotion.tick(),
-                };
-                self.host
-                    .apply_legacy_peer_inventory(
-                        &mut self.peer,
-                        &mut self.visible,
-                        ironleaf_integration::peer_inventory::LegacyInventoryInput::Close,
-                        wire,
-                    )
-                    .map_err(authority_inventory)?
-                    .map_err(legacy_peer_error)?;
+                self.close_legacy_or_region_table()?;
             }
             self.close_pending = false;
+            self.locomotion
+                .ground_mut()?
+                .advance_server_tick(next_tick)
+                .map_err(GameplaySliceError::GroundMotion)?;
+            return Ok(true);
+        }
+        if self.teleport.pending().is_none()
+            && self.peer.queued_outputs() == 0
+            && self.region_table_invalidated()
+        {
+            self.close_legacy_or_region_table()?;
             self.locomotion
                 .ground_mut()?
                 .advance_server_tick(next_tick)
@@ -2591,6 +2645,83 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let packed = adjacent.and_then(|p| packed_position::pack(p.x, p.y, p.z).ok());
         let full_depth_region = self.host.editor().is_disposable_region();
         let hit_state = self.host.editor().block(hit).ok();
+        if full_depth_region
+            && value.hand == 0
+            && hit_state == Some(ironleaf_integration::normal_region::CRAFTING_TABLE)
+            && self.host.region_table().is_none()
+            && !self.close_pending
+        {
+            let actor = self
+                .host
+                .actor()
+                .map_err(|_| GameplaySliceError::ActorUnavailable)?;
+            let main_held = actor
+                .inventory
+                .slots()
+                .get(usize::from(self.selected))
+                .copied()
+                .flatten()
+                .is_some();
+            let offhand_held = self
+                .host
+                .inventory_layout()
+                .offhand_slot()
+                .and_then(|slot| actor.inventory.slots().get(slot).copied().flatten())
+                .is_some();
+            if !(self.locomotion.controls().crouching && (main_held || offhand_held)) {
+                let wire = self.legacy_wire_context();
+                match self
+                    .host
+                    .apply_region_table_open(&mut self.peer, &mut self.visible, hit, wire)
+                    .map_err(authority_inventory)?
+                {
+                    Ok(_) => {
+                        self.sequence
+                            .stage_receipt(value.sequence)
+                            .map_err(GameplaySliceError::Sequence)?
+                            .commit();
+                        self.sequence.cancel_mining();
+                        return Ok(GameplayReport::Action {
+                            sequence: value.sequence,
+                            result: Ok(None),
+                        });
+                    }
+                    Err(ironleaf_integration::peer_inventory::LegacyPeerError::Model(
+                        ironleaf_integration::fractional_survival::FractionalError::Reach,
+                    )) => {
+                        let hit_block = self.block_id(hit).map(|state_id| {
+                            ironleaf_integration::peer_inventory::BlockProjection {
+                                packed_position: value.packed_position,
+                                state_id,
+                            }
+                        });
+                        self.peer
+                            .prepare_action_refusal(
+                                hit_block,
+                                None,
+                                self.limits.gameplay,
+                                self.limits.inventory,
+                            )
+                            .map_err(publication_error)?
+                            .publish();
+                        self.sequence
+                            .stage_receipt(value.sequence)
+                            .map_err(GameplaySliceError::Sequence)?
+                            .commit();
+                        return Ok(GameplayReport::Action {
+                            sequence: value.sequence,
+                            result: Err(ActionRefusal::Model(authority_legacy_failure(
+                                AuthorityError::Model(
+                                    ironleaf_integration::fractional_survival::FractionalError::Reach,
+                                ),
+                                self.host.position(),
+                            ))),
+                        });
+                    }
+                    Err(err) => return Err(legacy_peer_error(err)),
+                }
+            }
+        }
         let hit_replaceable = full_depth_region
             && hit_state.is_some_and(ironleaf_integration::normal_region::is_region_replaceable);
         let hit_id = self.block_id(hit);
@@ -3022,7 +3153,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                         .map_err(|_| GameplaySliceError::Mapping)
                 })
                 .transpose()?
-                .unwrap_or(0);
+                .unwrap_or_else(|| self.host.region_table().map_or(0, |(id, _, _)| id));
             let request = play_inventory_request::decode_for_container(payload, container)
                 .map_err(GameplaySliceError::InventoryRequest)?;
             if self.teleport.pending().is_some() {
@@ -3038,46 +3169,24 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 };
                 self.apply_controlled_peer(input)?
             } else {
-                {
-                    use ironleaf_integration::peer_inventory::{
-                        LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext,
-                    };
-                    let wire = LegacyWireContext {
-                        mapping: self.mapping,
-                        tool: self.tool,
-                        limits: self.limits.inventory,
-                        tick: self.locomotion.tick(),
-                    };
-                    let deferred = self.close_pending;
-                    let input = if deferred {
-                        LegacyInventoryInput::DeferredClose(&request)
-                    } else {
-                        LegacyInventoryInput::Click(&request)
-                    };
-                    let result = self
-                        .host
-                        .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
-                        .map_err(authority_inventory)?
-                        .map_err(legacy_peer_error)?;
-                    if deferred {
-                        self.close_pending = false;
-                    }
-                    match result {
-                        LegacyInventoryTransition::Applied { state_id } => {
-                            GameplayReport::InventoryApplied { state_id }
-                        }
-                        LegacyInventoryTransition::DropApplied { state_id } => {
-                            self.sequence.cancel_mining();
-                            GameplayReport::InventoryApplied { state_id }
-                        }
-                        LegacyInventoryTransition::Refused { state_id, reason } => {
-                            GameplayReport::InventoryRefused { state_id, reason }
-                        }
-                        LegacyInventoryTransition::DragCollected { targets } => {
-                            GameplayReport::InventoryDragCollected { targets }
-                        }
-                    }
+                let wire = self.legacy_wire_context();
+                let deferred = self.close_pending;
+                let input = if deferred {
+                    ironleaf_integration::peer_inventory::LegacyInventoryInput::DeferredClose(
+                        &request,
+                    )
+                } else {
+                    ironleaf_integration::peer_inventory::LegacyInventoryInput::Click(&request)
+                };
+                let result = self
+                    .host
+                    .apply_legacy_peer_inventory(&mut self.peer, &mut self.visible, input, wire)
+                    .map_err(authority_inventory)?
+                    .map_err(legacy_peer_error)?;
+                if deferred {
+                    self.close_pending = false;
                 }
+                self.map_legacy_inventory_transition(result)
             }
         } else if id == self.close_packet_id() {
             if let Some(controlled) = &self.controlled {
@@ -3097,6 +3206,17 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 {
                     return Err(GameplaySliceError::Mapping);
                 }
+            } else if let Some((table_id, _, _)) = self.host.region_table() {
+                let close = ironleaf_java::menu_lifecycle::decode_close_container(
+                    payload,
+                    ironleaf_java::menu_lifecycle::MenuLifecycleLimits {
+                        maximum_payload_bytes: 512,
+                    },
+                )
+                .map_err(|_| GameplaySliceError::Mapping)?;
+                if close.container_id != table_id {
+                    return Err(GameplaySliceError::Mapping);
+                }
             } else {
                 ironleaf_java::play_controls::decode(id, payload, 0)
                     .map_err(GameplaySliceError::Control)?;
@@ -3106,40 +3226,7 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 self.close_pending = true;
                 GameplayReport::InventoryCloseDeferred
             } else if self.controlled.is_none() {
-                use ironleaf_integration::peer_inventory::{
-                    LegacyInventoryInput, LegacyInventoryTransition, LegacyWireContext,
-                };
-                let wire = LegacyWireContext {
-                    mapping: self.mapping,
-                    tool: self.tool,
-                    limits: self.limits.inventory,
-                    tick: self.locomotion.tick(),
-                };
-                match self
-                    .host
-                    .apply_legacy_peer_inventory(
-                        &mut self.peer,
-                        &mut self.visible,
-                        LegacyInventoryInput::Close,
-                        wire,
-                    )
-                    .map_err(authority_inventory)?
-                    .map_err(legacy_peer_error)?
-                {
-                    LegacyInventoryTransition::Applied { state_id } => {
-                        GameplayReport::InventoryApplied { state_id }
-                    }
-                    LegacyInventoryTransition::DropApplied { state_id } => {
-                        self.sequence.cancel_mining();
-                        GameplayReport::InventoryApplied { state_id }
-                    }
-                    LegacyInventoryTransition::Refused { state_id, reason } => {
-                        GameplayReport::InventoryRefused { state_id, reason }
-                    }
-                    LegacyInventoryTransition::DragCollected { targets } => {
-                        GameplayReport::InventoryDragCollected { targets }
-                    }
-                }
+                self.close_legacy_or_region_table()?
             } else {
                 self.transact_inventory(InventoryAction::Close)?
             }
@@ -3209,6 +3296,10 @@ mod motion_controller_tests;
 #[cfg(test)]
 #[path = "resource_controller_tests.rs"]
 mod resource_controller_tests;
+
+#[cfg(test)]
+#[path = "region_survival_loop_tests.rs"]
+mod region_survival_loop_tests;
 
 #[cfg(test)]
 mod gameplay_owner_size_test {

@@ -77,6 +77,26 @@ pub trait SessionAuthority: core::fmt::Debug {
         >,
         AE,
     >;
+    fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])>;
+    fn apply_region_table_open(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        target: BlockPos,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<Result<i32, ironleaf_integration::peer_inventory::LegacyPeerError>, AE>;
+    fn apply_region_table_close(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<
+        Result<
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+            ironleaf_integration::peer_inventory::LegacyPeerError,
+        >,
+        AE,
+    >;
     fn end_controlled_connection(&mut self) -> Result<(), AE>;
     /// Called only when the host has checked the complete bounded connection
     /// is closed. The default preserves existing terminal-release behavior.
@@ -325,6 +345,38 @@ impl SessionAuthority for SliceHost {
         self.check_mutation()?;
         Ok(SliceHost::apply_legacy_peer_inventory(
             self, peer, visible, input, wire,
+        ))
+    }
+    fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])> {
+        SliceHost::region_table(self)
+    }
+    fn apply_region_table_open(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        target: BlockPos,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<Result<i32, ironleaf_integration::peer_inventory::LegacyPeerError>, AE> {
+        self.check_mutation()?;
+        Ok(SliceHost::apply_region_table_open(
+            self, peer, visible, target, wire,
+        ))
+    }
+    fn apply_region_table_close(
+        &mut self,
+        peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+        visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+        wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+    ) -> Result<
+        Result<
+            ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+            ironleaf_integration::peer_inventory::LegacyPeerError,
+        >,
+        AE,
+    > {
+        self.check_mutation()?;
+        Ok(SliceHost::apply_region_table_close(
+            self, peer, visible, wire,
         ))
     }
     fn end_controlled_connection(&mut self) -> Result<(), AE> {

@@ -701,6 +701,64 @@ impl PacketPlan {
         plan.push(content_plan.packets[0])?;
         Ok(plan)
     }
+    pub(crate) fn region_menu_open(
+        wire: MenuWireDeclaration,
+        container_id: i32,
+        content: &ContainerContent,
+        il: InventoryLimits,
+    ) -> Result<Vec<EncodedPacket>, PlanError> {
+        let envelope = ContainerContentEnvelope {
+            container_id,
+            content: content.clone(),
+        };
+        let plan = Self::menu_open(wire, &envelope, il)?;
+        Ok(plan.packets().to_vec())
+    }
+    pub(crate) fn region_content_packet(
+        container_id: i32,
+        content: &ContainerContent,
+        il: InventoryLimits,
+    ) -> Result<EncodedPacket, PlanError> {
+        if container_id == 0 {
+            EncodedPacket::inventory(&InventoryPayload::Content(content.clone()), il)
+        } else {
+            let envelope = ContainerContentEnvelope {
+                container_id,
+                content: content.clone(),
+            };
+            let mut plan = Self::new();
+            plan.put_controlled_content(&envelope, il)?;
+            Ok(plan.packets[0])
+        }
+    }
+    pub(crate) fn region_menu_close_with_spills(
+        wire: MenuWireDeclaration,
+        closed_container_id: Option<i32>,
+        content: &ContainerContent,
+        spills: &[SpawnProjection],
+        il: InventoryLimits,
+    ) -> Result<Vec<EncodedPacket>, PlanError> {
+        let content_packet = Self::region_content_packet(0, content, il)?;
+        let close = closed_container_id.map(|id| wire.close(id)).transpose()?;
+        let mut packets = Vec::new();
+        if let Some(close) = close {
+            packets.push(close);
+        }
+        packets.push(content_packet);
+        append_spill_packets(&mut packets, spills)?;
+        Ok(packets)
+    }
+    pub(crate) fn region_content_with_spills(
+        container_id: i32,
+        content: &ContainerContent,
+        spills: &[SpawnProjection],
+        il: InventoryLimits,
+    ) -> Result<Vec<EncodedPacket>, PlanError> {
+        let content_packet = Self::region_content_packet(container_id, content, il)?;
+        let mut packets = vec![content_packet];
+        append_spill_packets(&mut packets, spills)?;
+        Ok(packets)
+    }
     pub(crate) fn controlled_resync(
         content: &ContainerContentEnvelope,
         il: InventoryLimits,
@@ -746,6 +804,29 @@ impl PacketPlan {
         plan.put_controlled_content(inventory, il)?;
         Ok(plan)
     }
+}
+
+fn append_spill_packets(
+    packets: &mut Vec<EncodedPacket>,
+    spills: &[SpawnProjection],
+) -> Result<(), PlanError> {
+    if spills.is_empty() {
+        return Ok(());
+    }
+    packets.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?);
+    for item in spills {
+        packets.push(EncodedPacket::entity(ItemEntityPacket::Spawn {
+            id: item.id,
+            uuid: item.uuid,
+            position: item.position,
+        })?);
+        packets.push(EncodedPacket::entity(ItemEntityPacket::Stack {
+            id: item.id,
+            stack: item.stack,
+        })?);
+    }
+    packets.push(EncodedPacket::entity(ItemEntityPacket::Bundle)?);
+    Ok(())
 }
 
 #[cfg(test)]

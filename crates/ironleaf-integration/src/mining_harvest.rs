@@ -95,19 +95,46 @@ pub fn prepare_accounted_pickup<'a>(
     policy: PickupPolicy,
     expected_resource_revision: u64,
 ) -> Result<PreparedAccountedPickup<'a>, HarvestError> {
+    prepare_accounted_pickup_with_table(
+        actors,
+        menu,
+        ground,
+        editor,
+        resources,
+        intent,
+        policy,
+        expected_resource_revision,
+        &[],
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_accounted_pickup_with_table<'a>(
+    actors: &'a mut Actors,
+    menu: &'a mut InventorySession,
+    ground: &'a mut GroundItems,
+    editor: &'a ChunkEditor,
+    resources: &'a mut MiningResources,
+    intent: PickupIntent,
+    policy: PickupPolicy,
+    expected_resource_revision: u64,
+    table: &[Option<Stack>],
+) -> Result<PreparedAccountedPickup<'a>, HarvestError> {
     let actor = actors.view(intent.actor).map_err(HarvestError::Actor)?;
     resources
-        .validate(ResourceView {
-            editor,
-            inventory: actor.inventory,
-            cursor: menu.cursor(),
-            ground: ground.items(),
-        })
+        .validate_with_table(
+            ResourceView {
+                editor,
+                inventory: actor.inventory,
+                cursor: menu.cursor(),
+                ground: ground.items(),
+            },
+            table,
+        )
         .map_err(HarvestError::Resource)?;
     let pickup = prepare_ground_pickup(actors, menu, ground, intent, policy)
         .map_err(HarvestError::Pickup)?;
     let resources = resources
-        .prepare_transition(
+        .prepare_transition_with_table(
             expected_resource_revision,
             ResourceEffect::Conserve,
             ResourceView {
@@ -116,6 +143,7 @@ pub fn prepare_accounted_pickup<'a>(
                 cursor: pickup.report().inventory.cursor,
                 ground: pickup.preview_ground(),
             },
+            table,
         )
         .map_err(HarvestError::Resource)?;
     Ok(PreparedAccountedPickup {
@@ -258,6 +286,30 @@ pub fn prepare_harvest<'a>(
     intent: HarvestIntent,
     policy: HarvestPolicy,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
+    prepare_harvest_with_table(
+        progress,
+        actors,
+        editor,
+        ground,
+        menu,
+        resources,
+        intent,
+        policy,
+        &[],
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_harvest_with_table<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+    table: &[Option<Stack>],
+) -> Result<PreparedHarvest<'a>, HarvestError> {
     prepare_harvest_inner(
         progress,
         actors,
@@ -268,6 +320,7 @@ pub fn prepare_harvest<'a>(
         intent,
         policy,
         HarvestStart::Standard,
+        table,
     )
 }
 /// The same harvest guards, using only an already-received pending finish.
@@ -282,6 +335,30 @@ pub fn prepare_delayed_harvest<'a>(
     intent: HarvestIntent,
     policy: HarvestPolicy,
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
+    prepare_delayed_harvest_with_table(
+        progress,
+        actors,
+        editor,
+        ground,
+        menu,
+        resources,
+        intent,
+        policy,
+        &[],
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_delayed_harvest_with_table<'a>(
+    progress: &'a mut MiningProgress,
+    actors: &'a mut Actors,
+    editor: &'a mut ChunkEditor,
+    ground: &'a mut GroundItems,
+    menu: &'a mut InventorySession,
+    resources: &'a mut MiningResources,
+    intent: HarvestIntent,
+    policy: HarvestPolicy,
+    table: &[Option<Stack>],
+) -> Result<PreparedHarvest<'a>, HarvestError> {
     prepare_harvest_inner(
         progress,
         actors,
@@ -292,11 +369,11 @@ pub fn prepare_delayed_harvest<'a>(
         intent,
         policy,
         HarvestStart::Delayed,
+        table,
     )
 }
-/// Atomic instant break on START for zero-hardness targets (e.g. SHORT_GRASS).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_instant_harvest<'a>(
+pub(crate) fn prepare_instant_harvest_with_table<'a>(
     progress: &'a mut MiningProgress,
     actors: &'a mut Actors,
     editor: &'a mut ChunkEditor,
@@ -306,6 +383,7 @@ pub(crate) fn prepare_instant_harvest<'a>(
     intent: HarvestIntent,
     policy: HarvestPolicy,
     target: InstantHarvestTarget,
+    table: &[Option<Stack>],
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     prepare_harvest_inner(
         progress,
@@ -317,6 +395,7 @@ pub(crate) fn prepare_instant_harvest<'a>(
         intent,
         policy,
         HarvestStart::Instant(target),
+        table,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -330,6 +409,7 @@ fn prepare_harvest_inner<'a>(
     intent: HarvestIntent,
     policy: HarvestPolicy,
     start: HarvestStart,
+    table: &[Option<Stack>],
 ) -> Result<PreparedHarvest<'a>, HarvestError> {
     if policy.wear_cost == 0
         || policy.maximum_staged_slots > ironleaf_sim::inventory::MAXIMUM_TRANSACTION_SLOTS
@@ -385,23 +465,27 @@ fn prepare_harvest_inner<'a>(
         .outcome()
         .map_err(HarvestError::Mining)?
         .ok_or(HarvestError::Invariant)?;
+    let attempt = proof.attempt();
     if proof.profile()
-        != resources
-            .snapshot()
-            .profile
-            .for_region_target(editor, proof.profile().material())
+        != resources.snapshot().profile.for_region_target_with_held(
+            editor,
+            proof.profile().material(),
+            attempt.held(),
+        )
     {
         return Err(HarvestError::Profile);
     }
-    let attempt = proof.attempt();
     let actor = actors.view(attempt.actor()).map_err(HarvestError::Actor)?;
     resources
-        .validate(ResourceView {
-            editor,
-            inventory: actor.inventory,
-            cursor,
-            ground: ground.items(),
-        })
+        .validate_with_table(
+            ResourceView {
+                editor,
+                inventory: actor.inventory,
+                cursor,
+                ground: ground.items(),
+            },
+            table,
+        )
         .map_err(HarvestError::Resource)?;
     let (candidate, event, _, _) = editor
         .stage_changed(
@@ -431,19 +515,34 @@ fn prepare_harvest_inner<'a>(
         ActorStage::Hand(actors.view(attempt.actor()).map_err(HarvestError::Actor)?)
     };
     let tool = actor.tool();
-    let hand_drop = if tool.is_none() && editor.is_disposable_region() {
-        crate::normal_region::region_harvest_drop(
+    let (drop_item, effect) = if editor.is_disposable_region() {
+        let drop_item = crate::normal_region::region_harvest_drop(
             proof.profile().material(),
+            attempt.held().map(Stack::item),
             intent.target,
             intent.resource_revision,
-        )
+        );
+        let effect = match tool {
+            Some(tool) => ResourceEffect::RegionToolBreak {
+                spent: tool.spent,
+                max_durability: proof.profile().tool_durability(),
+                broke: tool.after.is_none(),
+                destroyed_material: drop_item.is_none(),
+            },
+            None if drop_item.is_some() => ResourceEffect::Conserve,
+            None => ResourceEffect::HandBreak,
+        };
+        (drop_item, effect)
     } else {
-        None
-    };
-    let drop_item = if tool.is_some() {
-        Some(proof.profile().resource())
-    } else {
-        hand_drop
+        let drop_item = tool.map(|_| proof.profile().resource());
+        let effect = match tool {
+            Some(tool) => ResourceEffect::ToolBreak {
+                spent: tool.spent,
+                broke: tool.after.is_none(),
+            },
+            None => ResourceEffect::HandBreak,
+        };
+        (drop_item, effect)
     };
     let ground = if let Some(item) = drop_item {
         GroundStage::Drop(
@@ -466,16 +565,8 @@ fn prepare_harvest_inner<'a>(
         },
         GroundStage::Hand(_) => None,
     };
-    let effect = match tool {
-        Some(tool) => ResourceEffect::ToolBreak {
-            spent: tool.spent,
-            broke: tool.after.is_none(),
-        },
-        None if hand_drop.is_some() => ResourceEffect::Conserve,
-        None => ResourceEffect::HandBreak,
-    };
     let resources = resources
-        .prepare_transition(
+        .prepare_transition_with_table(
             intent.resource_revision,
             effect,
             ResourceView {
@@ -484,6 +575,7 @@ fn prepare_harvest_inner<'a>(
                 cursor,
                 ground: ground.preview(),
             },
+            table,
         )
         .map_err(HarvestError::Resource)?;
     let menu = if tool.is_some() {

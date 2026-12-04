@@ -1948,6 +1948,33 @@ mod fault_authority {
                 wire,
             )
         }
+        fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])> {
+            SessionAuthority::region_table(&self.inner)
+        }
+        fn apply_region_table_open(
+            &mut self,
+            peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            target: BlockPos,
+            wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<Result<i32, ironleaf_integration::peer_inventory::LegacyPeerError>, AE>
+        {
+            SessionAuthority::apply_region_table_open(&mut self.inner, peer, visible, target, wire)
+        }
+        fn apply_region_table_close(
+            &mut self,
+            peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+                ironleaf_integration::peer_inventory::LegacyPeerError,
+            >,
+            AE,
+        > {
+            SessionAuthority::apply_region_table_close(&mut self.inner, peer, visible, wire)
+        }
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             #[cfg(feature = "native-http")]
             if let Some(calls) = &self.release_end_calls {

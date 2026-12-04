@@ -1,6 +1,6 @@
 use ironleaf_java::play_controls::{
     ATTACK_ID, AdvisoryControl as C, CHAT_ACK_ID, CHAT_COMMAND_ID, CHAT_COMMAND_SIGNED_ID, CHAT_ID,
-    ControlError as E, PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID,
+    ControlError as E, PICK_ITEM_FROM_BLOCK_ID, PICK_ITEM_FROM_ENTITY_ID, PLACE_RECIPE_ID,
     RECIPE_BOOK_SEEN_RECIPE_ID, decode, discard_notification,
 };
 use ironleaf_wire::WireError;
@@ -105,7 +105,7 @@ fn harmless_play_notifications_validate_wire_layout_and_reject_malformed() {
     let mut pick_block = vec![0; 8];
     pick_block.push(1);
 
-    let cases: [(i32, Vec<u8>); 8] = [
+    let cases: [(i32, Vec<u8>); 9] = [
         (ATTACK_ID, vec![5]),
         (CHAT_ACK_ID, vec![0]),
         (CHAT_COMMAND_ID, vec![4, b'h', b'e', b'l', b'p']),
@@ -113,6 +113,7 @@ fn harmless_play_notifications_validate_wire_layout_and_reject_malformed() {
         (CHAT_ID, chat_msg),
         (PICK_ITEM_FROM_BLOCK_ID, pick_block),
         (PICK_ITEM_FROM_ENTITY_ID, vec![7, 0]),
+        (PLACE_RECIPE_ID, vec![0, 12, 1]),
         (RECIPE_BOOK_SEEN_RECIPE_ID, vec![12]),
     ];
 
@@ -144,6 +145,18 @@ fn harmless_play_notifications_validate_wire_layout_and_reject_malformed() {
     assert_eq!(
         discard_notification(PICK_ITEM_FROM_ENTITY_ID, &[7, 2]),
         Err(E::InvalidBoolean)
+    );
+    assert_eq!(
+        discard_notification(PLACE_RECIPE_ID, &[0, 12, 2]),
+        Err(E::InvalidBoolean)
+    );
+    assert_eq!(
+        discard_notification(PLACE_RECIPE_ID, &[0x80, 0, 12, 0]),
+        Err(E::NonCanonicalVarInt)
+    );
+    assert_eq!(
+        discard_notification(PLACE_RECIPE_ID, &[0, 0x80, 0, 0]),
+        Err(E::NonCanonicalVarInt)
     );
     assert_eq!(
         discard_notification(CHAT_ID, &[0x81, 0, 0]),

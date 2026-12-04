@@ -6,8 +6,8 @@ use crate::{
     ground_pickup::{PickupIntent, PickupPolicy, PickupReport},
     mining_harvest::{
         HarvestIntent, HarvestPolicy, HarvestReport, InstantHarvestTarget, PreparedAccountedPickup,
-        PreparedHarvest, prepare_accounted_pickup, prepare_delayed_harvest, prepare_harvest,
-        prepare_instant_harvest,
+        PreparedHarvest, prepare_accounted_pickup_with_table, prepare_delayed_harvest_with_table,
+        prepare_harvest_with_table, prepare_instant_harvest_with_table,
     },
     mining_progress::{MiningProgress, MiningTiming, PreparedMiningChange},
     mining_resources::{
@@ -17,34 +17,78 @@ use crate::{
     resource_custody::{ResourceCustodyError, ResourceSessionSnapshot},
 };
 use ironleaf_sim::{
-    ground_items::{GroundItem, GroundItems, PreparedGroundTick},
-    inventory::PreparedInventoryRevision,
+    crafting::{MatchedFullRecipe, RecipeRules},
+    crafting_grid::OwnedTableInputs,
+    ground_items::{GroundChange, GroundItem, GroundItems, PreparedGroundTick},
+    inventory::{
+        ClickButton, CollectionDirection, DistributionPolicy, DistributionTargets, InventoryError,
+        InventoryExtraction, InventorySource, PreparedInventoryRevision,
+    },
 };
 
-fn terrain_timing(state: BlockState) -> Result<MiningTiming, FractionalError> {
+const REGION_VOLUNTARY_PICKUP_DELAY: u64 = 40;
+
+fn terrain_timing(state: BlockState, held: Option<Stack>) -> Result<MiningTiming, FractionalError> {
     use crate::mining_rates::{
-        CobblestoneTool, MiningInterval, OrdinaryHardness, hand_mining_rate, stone_rate,
+        MiningInterval, MiningModifiers, OrdinaryHardness, ordinary_profile_mining_rate,
     };
-    use crate::normal_region::{DIRT, GRASS, OAK_LEAVES, OAK_LOG, SHORT_GRASS};
-    if state == SHORT_GRASS {
+    use crate::normal_region::{region_block_mining_spec, region_tool_spec};
+    use ironleaf_sim::mining_tools::{
+        BlockMiningBehavior, ComponentProfile, HeldTool, KnownFlag, MiningTarget, TargetToolTags,
+    };
+
+    let block_spec = region_block_mining_spec(state).ok_or(FractionalError::InvalidStarter)?;
+    if matches!(block_spec.hardness, OrdinaryHardness::Instant) {
         return Ok(MiningTiming::instant());
     }
-    let hand_hardness = match state {
-        s if s == GRASS => Some(0.6),
-        s if s == DIRT => Some(0.5),
-        s if s == OAK_LOG => Some(2.0),
-        s if s == OAK_LEAVES => Some(0.2),
-        _ => None,
-    };
+    let tool_spec = held.and_then(|stack| region_tool_spec(stack.item()));
     let timing = |grounded| {
-        let (hand, tool) = if let Some(hardness) = hand_hardness {
-            let rate = hand_mining_rate(OrdinaryHardness::Timed(hardness), grounded);
-            (rate, rate)
+        let requires_correct_tool = if block_spec.requires_correct_tool {
+            KnownFlag::Yes
         } else {
-            (
-                stone_rate(CobblestoneTool::Hand, grounded),
-                stone_rate(CobblestoneTool::StonePickaxe, grounded),
+            KnownFlag::No
+        };
+        let modifiers = MiningModifiers {
+            grounded,
+            ..MiningModifiers::default()
+        };
+        let hand = ordinary_profile_mining_rate(
+            block_spec.hardness,
+            HeldTool::Hand,
+            MiningTarget {
+                behavior: BlockMiningBehavior::Ordinary,
+                requires_correct_tool,
+                tags: None,
+            },
+            modifiers,
+        );
+        let tool = if let Some(spec) = tool_spec {
+            let mineable = if block_spec.effective == Some(spec.family) {
+                KnownFlag::Yes
+            } else {
+                KnownFlag::No
+            };
+            ordinary_profile_mining_rate(
+                block_spec.hardness,
+                HeldTool::Stock {
+                    family: spec.family,
+                    tier: spec.tier,
+                    components: ComponentProfile::UnmodifiedStock,
+                },
+                MiningTarget {
+                    behavior: BlockMiningBehavior::Ordinary,
+                    requires_correct_tool,
+                    tags: Some(TargetToolTags {
+                        family: spec.family,
+                        tier: spec.tier,
+                        mineable,
+                        incorrect_for_tier: KnownFlag::No,
+                    }),
+                },
+                modifiers,
             )
+        } else {
+            hand
         };
         let intervals = |rate: Result<crate::mining_rates::MiningRate, _>| {
             rate.and_then(|rate| rate.intervals(1000))
@@ -122,11 +166,101 @@ impl ResourceModeConfig {
         self
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionTableState {
+    pub container_id: i32,
+    pub position: BlockPos,
+    pub cells: OwnedTableInputs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionCraftTakeMode {
+    SingleToCursor,
+    QuickMoveToInventory,
+    HotbarSwap(usize),
+}
+
 #[derive(Debug)]
 pub(super) struct OwnedResources {
     pub(super) config: ResourceModeConfig,
     pub(super) ground: GroundItems,
     pub(super) ledger: MiningResources,
+    pub(super) region_table: Option<RegionTableState>,
+    pub(super) next_region_container_id: i32,
+}
+impl OwnedResources {
+    pub(super) fn table_cells(&self) -> &[Option<Stack>] {
+        self.region_table
+            .as_ref()
+            .map_or(&[], |table| table.cells.cells().as_slice())
+    }
+}
+
+#[must_use = "admit complete menu output before commit, or drop unchanged"]
+pub struct PreparedRegionMenuChange<'a> {
+    actor: crate::actors::PreparedActorReplacement<'a>,
+    region_table: &'a mut Option<RegionTableState>,
+    next_table: Option<RegionTableState>,
+    next_region_container_id: &'a mut i32,
+    next_container_id_after: i32,
+    ground: &'a mut GroundItems,
+    next_ground: Option<GroundItems>,
+    ledger: PreparedResourceTransition<'a>,
+    actions: &'a mut u32,
+    next_actions: u32,
+    dropped: Vec<GroundItem>,
+    crafted: Option<MatchedFullRecipe>,
+}
+impl PreparedRegionMenuChange<'_> {
+    pub fn inventory(&self) -> &Inventory {
+        self.actor.inventory()
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.actor.cursor()
+    }
+    pub fn table(&self) -> Option<&RegionTableState> {
+        self.next_table.as_ref()
+    }
+    pub fn ground(&self) -> &[GroundItem] {
+        self.next_ground
+            .as_ref()
+            .map_or_else(|| self.ground.items(), GroundItems::items)
+    }
+    pub fn dropped(&self) -> &[GroundItem] {
+        &self.dropped
+    }
+    pub fn crafted(&self) -> Option<MatchedFullRecipe> {
+        self.crafted
+    }
+    pub fn recipe_preview(&self) -> Option<MatchedFullRecipe> {
+        match &self.next_table {
+            Some(table) => match_region_grid(3, table.cells.cells()),
+            None => {
+                let slots = self.actor.inventory().slots();
+                let mut cells = [None; 9];
+                cells[..4].copy_from_slice(slots.get(36..40)?);
+                match_region_grid(2, &cells)
+            }
+        }
+        .ok()
+    }
+    pub fn actor_revision(&self) -> u64 {
+        self.actor.report().revision
+    }
+    pub fn menu_revision(&self) -> u64 {
+        self.actor.report().menu_revision
+    }
+    pub fn commit(self) -> ActorInventoryReport {
+        let report = self.actor.commit();
+        *self.region_table = self.next_table;
+        *self.next_region_container_id = self.next_container_id_after;
+        if let Some(next_ground) = self.next_ground {
+            *self.ground = next_ground;
+        }
+        self.ledger.commit();
+        *self.actions = self.next_actions;
+        report
+    }
 }
 
 #[must_use = "admit the complete harvest output before committing any owner"]
@@ -284,6 +418,8 @@ impl FractionalSurvival {
                 config,
                 ground,
                 ledger,
+                region_table: None,
+                next_region_container_id: 1,
             }),
         )
     }
@@ -298,6 +434,39 @@ impl FractionalSurvival {
             .as_ref()
             .map_or(&[], |value| value.ground.items())
     }
+    pub fn is_region_mode(&self) -> bool {
+        self.editor.is_disposable_region() && self.resources.is_some()
+    }
+    pub fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])> {
+        self.resources
+            .as_ref()?
+            .region_table
+            .as_ref()
+            .map(|table| (table.container_id, table.position, table.cells.cells()))
+    }
+    pub fn region_recipe_preview(&self) -> Option<MatchedFullRecipe> {
+        if !self.editor.is_disposable_region() {
+            return None;
+        }
+        let resource = self.resources.as_ref()?;
+        match &resource.region_table {
+            Some(table) => {
+                if self.editor.block(table.position).ok()
+                    != Some(crate::normal_region::CRAFTING_TABLE)
+                    || !region_table_in_reach(self.position, table.position)
+                {
+                    return None;
+                }
+                match_region_grid(3, table.cells.cells()).ok()
+            }
+            None => {
+                let actor = self.actor().ok()?;
+                let mut cells = [None; 9];
+                cells[..4].copy_from_slice(actor.inventory.slots().get(36..40)?);
+                match_region_grid(2, &cells).ok()
+            }
+        }
+    }
     pub fn resource_snapshot(
         &self,
     ) -> Result<Option<ResourceSessionSnapshot>, ResourceCustodyError> {
@@ -311,12 +480,15 @@ impl FractionalSurvival {
                 })?;
                 value
                     .ledger
-                    .validate(ResourceView {
-                        editor: &self.editor,
-                        inventory: actor.inventory,
-                        cursor: self.inventory_session.cursor(),
-                        ground: value.ground.items(),
-                    })
+                    .validate_with_table(
+                        ResourceView {
+                            editor: &self.editor,
+                            inventory: actor.inventory,
+                            cursor: self.inventory_session.cursor(),
+                            ground: value.ground.items(),
+                        },
+                        value.table_cells(),
+                    )
                     .map_err(ResourceCustodyError::Ledger)?;
                 ResourceSessionSnapshot::capture(&value.ground, &value.ledger)
             })
@@ -358,14 +530,23 @@ impl FractionalSurvival {
         let grounded = self
             .motion_snapshot()
             .is_none_or(|snapshot| snapshot.grounded);
+        let held = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .slots()
+            .get(usize::from(progress.selected_slot()))
+            .copied()
+            .flatten();
         let state = self
             .editor
             .block(target)
             .map_err(|_| FractionalError::Boundary)?;
-        let profile = resource
-            .config
-            .profile
-            .for_region_target(&self.editor, state);
+        let profile =
+            resource
+                .config
+                .profile
+                .for_region_target_with_held(&self.editor, state, held);
         let prepared = if profile != resource.config.profile {
             progress.prepare_bound_start_in_motion(
                 sequence,
@@ -376,7 +557,7 @@ impl FractionalSurvival {
                 &resource.ground,
                 self.context,
                 profile,
-                terrain_timing(state)?,
+                terrain_timing(state, held)?,
                 false,
                 grounded,
             )
@@ -494,6 +675,14 @@ impl FractionalSurvival {
         let grounded = self
             .motion_snapshot()
             .is_none_or(|snapshot| snapshot.grounded);
+        let held = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .slots()
+            .get(usize::from(progress.selected_slot()))
+            .copied()
+            .flatten();
         let resource = self
             .resources
             .as_mut()
@@ -503,8 +692,17 @@ impl FractionalSurvival {
         {
             return Err(FractionalError::InvalidStarter);
         }
+        let table_cells: [Option<Stack>; 9] = resource
+            .region_table
+            .as_ref()
+            .map_or([None; 9], |table| *table.cells.cells());
+        let table_slice = if resource.region_table.is_some() {
+            &table_cells[..]
+        } else {
+            &[]
+        };
         let harvest = match kind {
-            ResourceHarvestKind::Delayed => prepare_delayed_harvest(
+            ResourceHarvestKind::Delayed => prepare_delayed_harvest_with_table(
                 progress,
                 &mut self.actors,
                 &mut self.editor,
@@ -513,8 +711,9 @@ impl FractionalSurvival {
                 &mut resource.ledger,
                 intent,
                 resource.config.harvest,
+                table_slice,
             ),
-            ResourceHarvestKind::Standard => prepare_harvest(
+            ResourceHarvestKind::Standard => prepare_harvest_with_table(
                 progress,
                 &mut self.actors,
                 &mut self.editor,
@@ -523,17 +722,19 @@ impl FractionalSurvival {
                 &mut resource.ledger,
                 intent,
                 resource.config.harvest,
+                table_slice,
             ),
             ResourceHarvestKind::Instant => {
                 let state = self
                     .editor
                     .block(intent.target)
                     .map_err(|_| FractionalError::Boundary)?;
-                let profile = resource
-                    .config
-                    .profile
-                    .for_region_target(&self.editor, state);
-                let timing = terrain_timing(state)?;
+                let profile =
+                    resource
+                        .config
+                        .profile
+                        .for_region_target_with_held(&self.editor, state, held);
+                let timing = terrain_timing(state, held)?;
                 if !timing.is_instant() || profile == resource.config.profile {
                     return Err(FractionalError::Harvest(
                         crate::mining_harvest::HarvestError::Mining(
@@ -541,7 +742,7 @@ impl FractionalSurvival {
                         ),
                     ));
                 }
-                prepare_instant_harvest(
+                prepare_instant_harvest_with_table(
                     progress,
                     &mut self.actors,
                     &mut self.editor,
@@ -558,6 +759,7 @@ impl FractionalSurvival {
                         other_held_materials: false,
                         grounded,
                     },
+                    table_slice,
                 )
             }
         }
@@ -659,7 +861,16 @@ impl FractionalSurvival {
             policy
         };
         let resource_revision = resource.ledger.revision();
-        let pickup = prepare_accounted_pickup(
+        let table_cells: [Option<Stack>; 9] = resource
+            .region_table
+            .as_ref()
+            .map_or([None; 9], |table| *table.cells.cells());
+        let table_slice = if resource.region_table.is_some() {
+            &table_cells[..]
+        } else {
+            &[]
+        };
+        let pickup = prepare_accounted_pickup_with_table(
             &mut self.actors,
             &mut self.inventory_session,
             &mut resource.ground,
@@ -668,6 +879,7 @@ impl FractionalSurvival {
             intent,
             policy,
             resource_revision,
+            table_slice,
         )
         .map_err(FractionalError::Harvest)?;
         Ok(PreparedResourcePickup {
@@ -781,9 +993,18 @@ impl FractionalSurvival {
             // while debiting one placement block from inventory.
             ResourceEffect::HandBreak
         };
+        let table_cells: [Option<Stack>; 9] = resource
+            .region_table
+            .as_ref()
+            .map_or([None; 9], |table| *table.cells.cells());
+        let table_slice = if resource.region_table.is_some() {
+            &table_cells[..]
+        } else {
+            &[]
+        };
         let ledger = resource
             .ledger
-            .prepare_transition(
+            .prepare_transition_with_table(
                 resource.ledger.revision(),
                 effect,
                 ResourceView {
@@ -792,6 +1013,7 @@ impl FractionalSurvival {
                     cursor: self.inventory_session.cursor(),
                     ground: resource.ground.items(),
                 },
+                table_slice,
             )
             .map_err(FractionalError::Resource)?;
         let menu = self
@@ -816,4 +1038,866 @@ impl FractionalSurvival {
             report,
         })
     }
+
+    pub fn prepare_region_open_table(
+        &mut self,
+        target: BlockPos,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        if !self.editor.is_disposable_region() || self.controlled.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        if self.editor.block(target).ok() != Some(crate::normal_region::CRAFTING_TABLE)
+            || !region_table_in_reach(self.position, target)
+        {
+            return Err(FractionalError::Reach);
+        }
+        let anchor = self.cell(self.position)?;
+        let actor_rev = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(actor_rev)?;
+        let menu_rev = self.inventory_session.revision();
+        let layout = self.inventory_layout;
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if resource.region_table.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let container_id = resource.next_region_container_id;
+        let next_id = if container_id >= 100 {
+            1
+        } else {
+            container_id + 1
+        };
+        let mut candidate_inv = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .clone();
+        let (candidate_session, next_ground, dropped) = spill_player_close(
+            &mut candidate_inv,
+            &self.inventory_session,
+            &resource.ground,
+            anchor,
+            menu_rev,
+            layout,
+        )?;
+        let next_table = Some(RegionTableState {
+            container_id,
+            position: target,
+            cells: OwnedTableInputs::default(),
+        });
+        self.stage_region_menu_change(
+            actor_rev,
+            menu_rev,
+            candidate_inv,
+            candidate_session,
+            next_table,
+            next_id,
+            Some(next_ground),
+            dropped,
+            None,
+            ResourceEffect::Conserve,
+        )
+    }
+
+    pub fn prepare_region_close_table(
+        &mut self,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        if !self.editor.is_disposable_region() || self.controlled.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let anchor = self.cell(self.position)?;
+        let actor_rev = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(actor_rev)?;
+        let menu_rev = self.inventory_session.revision();
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let table = resource
+            .region_table
+            .as_ref()
+            .ok_or(FractionalError::Unsupported)?;
+        let next_id = resource.next_region_container_id;
+        let mut candidate_inv = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .clone();
+        let mut next_ground = clone_ground(&resource.ground)?;
+        let mut dropped = Vec::new();
+        if let Some(carried) = self.inventory_session.cursor() {
+            return_or_spill_stack(
+                &mut candidate_inv,
+                carried,
+                &mut next_ground,
+                anchor,
+                &mut dropped,
+            )?;
+        }
+        for stack in table.cells.cells().iter().copied().flatten() {
+            return_or_spill_stack(
+                &mut candidate_inv,
+                stack,
+                &mut next_ground,
+                anchor,
+                &mut dropped,
+            )?;
+        }
+        let candidate_session = advance_cleared_session(&self.inventory_session, menu_rev)?;
+        self.stage_region_menu_change(
+            actor_rev,
+            menu_rev,
+            candidate_inv,
+            candidate_session,
+            None,
+            next_id,
+            Some(next_ground),
+            dropped,
+            None,
+            ResourceEffect::Conserve,
+        )
+    }
+
+    pub fn prepare_region_player_craft_take(
+        &mut self,
+        mode: RegionCraftTakeMode,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        if !self.editor.is_disposable_region() || self.controlled.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let actor_rev = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(actor_rev)?;
+        let menu_rev = self.inventory_session.revision();
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        if resource.region_table.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let next_id = resource.next_region_container_id;
+        let mut candidate_inv = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .clone();
+        let mut cells = [None; 9];
+        cells[..4].copy_from_slice(
+            candidate_inv
+                .slots()
+                .get(36..40)
+                .ok_or(FractionalError::Unsupported)?,
+        );
+        let matched = match_region_grid(2, &cells)?;
+        let mut candidate_session = self.inventory_session.clone();
+        apply_region_craft_take(
+            &mut candidate_inv,
+            &mut candidate_session,
+            menu_rev,
+            &[36, 37, 38, 39],
+            &matched,
+            mode,
+        )?;
+        let effect = craft_resource_effect(&matched);
+        self.stage_region_menu_change(
+            actor_rev,
+            menu_rev,
+            candidate_inv,
+            candidate_session,
+            None,
+            next_id,
+            None,
+            Vec::new(),
+            Some(matched),
+            effect,
+        )
+    }
+
+    pub fn prepare_region_table_click(
+        &mut self,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        if !self.editor.is_disposable_region() || self.controlled.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let actor_rev = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(actor_rev)?;
+        let menu_rev = self.inventory_session.revision();
+        let anchor = self.cell(self.position)?;
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let table = resource
+            .region_table
+            .as_ref()
+            .ok_or(FractionalError::Unsupported)?;
+        let next_id = resource.next_region_container_id;
+        let table_pos = table.position;
+        let container_id = table.container_id;
+        let mut candidate_inv = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .clone();
+        if candidate_inv.slots()[36..40].iter().any(Option::is_some) {
+            return Err(FractionalError::Unsupported);
+        }
+        let mut candidate_table = table.cells.clone();
+        let mut candidate_session = self.inventory_session.clone();
+        let mut next_ground = None;
+        let mut dropped = Vec::new();
+        let mut crafted = None;
+        let mut effect = ResourceEffect::Conserve;
+
+        if request.slot == -999 && matches!(request.mode, 0 | 1) && matches!(request.button, 0 | 1)
+        {
+            let mut ground = clone_ground(&resource.ground)?;
+            if let Some(carried) = candidate_session.cursor() {
+                let amount = if request.button == 0 {
+                    carried.count()
+                } else {
+                    1
+                };
+                let mut dummy = Inventory::new(41, 41, candidate_inv.max_count())
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+                let extracted = candidate_session
+                    .prepare_extraction(
+                        &mut dummy,
+                        self.inventory_layout,
+                        menu_rev,
+                        InventoryExtraction {
+                            source: InventorySource::Cursor,
+                            expected_stack: carried,
+                            count: amount,
+                        },
+                        41,
+                    )
+                    .map_err(FractionalError::InventoryTransaction)?
+                    .commit();
+                let change = ground
+                    .prepare_spawn(
+                        ground.revision(),
+                        anchor,
+                        extracted.removed,
+                        REGION_VOLUNTARY_PICKUP_DELAY,
+                    )
+                    .map_err(FractionalError::Ground)?
+                    .commit();
+                if let GroundChange::Spawned(item) = change {
+                    dropped.push(item);
+                }
+            } else {
+                candidate_session
+                    .advance_revision(menu_rev)
+                    .map_err(FractionalError::InventoryTransaction)?;
+            }
+            next_ground = Some(ground);
+        } else if request.slot == 0 {
+            if self.editor.block(table_pos).ok() != Some(crate::normal_region::CRAFTING_TABLE)
+                || !region_table_in_reach(self.position, table_pos)
+            {
+                return Err(FractionalError::Reach);
+            }
+            let mode = match (request.mode, request.button) {
+                (0, 0..=1) => RegionCraftTakeMode::SingleToCursor,
+                (1, 0..=1) => RegionCraftTakeMode::QuickMoveToInventory,
+                (2, hotbar @ 0..=8) => RegionCraftTakeMode::HotbarSwap(hotbar as usize),
+                _ => return Err(FractionalError::Unsupported),
+            };
+            let matched = match_region_grid(3, candidate_table.cells())?;
+            let mut logical = build_logical_table_inventory(&candidate_inv, &candidate_table)?;
+            apply_region_craft_take(
+                &mut logical,
+                &mut candidate_session,
+                menu_rev,
+                &[41, 42, 43, 44, 45, 46, 47, 48, 49],
+                &matched,
+                mode,
+            )?;
+            let (player, next_cells) = split_logical_table_inventory(&logical)?;
+            candidate_inv = player;
+            candidate_table = next_cells;
+            crafted = Some(matched);
+            effect = craft_resource_effect(&matched);
+        } else {
+            let logical_slot = region_table_logical_slot(request.slot).ok_or(
+                FractionalError::InventoryTransaction(InventoryTransactionError::UnsupportedSlot),
+            )?;
+            if request.mode == 4 && matches!(request.button, 0 | 1) {
+                let mut logical = build_logical_table_inventory(&candidate_inv, &candidate_table)?;
+                let layout = region_table_layout()?;
+                let mut ground = clone_ground(&resource.ground)?;
+                if let Some(stack) = logical.slots()[logical_slot] {
+                    let count = if request.button == 1 {
+                        stack.count()
+                    } else {
+                        1
+                    };
+                    let extracted = candidate_session
+                        .prepare_extraction(
+                            &mut logical,
+                            layout,
+                            menu_rev,
+                            InventoryExtraction {
+                                source: InventorySource::Slot(logical_slot),
+                                expected_stack: stack,
+                                count,
+                            },
+                            50,
+                        )
+                        .map_err(FractionalError::InventoryTransaction)?
+                        .commit();
+                    let change = ground
+                        .prepare_spawn(
+                            ground.revision(),
+                            anchor,
+                            extracted.removed,
+                            REGION_VOLUNTARY_PICKUP_DELAY,
+                        )
+                        .map_err(FractionalError::Ground)?
+                        .commit();
+                    if let GroundChange::Spawned(item) = change {
+                        dropped.push(item);
+                    }
+                    let (player, next_cells) = split_logical_table_inventory(&logical)?;
+                    candidate_inv = player;
+                    candidate_table = next_cells;
+                } else {
+                    candidate_session
+                        .advance_revision(menu_rev)
+                        .map_err(FractionalError::InventoryTransaction)?;
+                }
+                next_ground = Some(ground);
+            } else {
+                let action = match (request.mode, request.button) {
+                    (0, 0) => InventoryAction::Click {
+                        slot: logical_slot,
+                        button: ClickButton::Left,
+                    },
+                    (0, 1) => InventoryAction::Click {
+                        slot: logical_slot,
+                        button: ClickButton::Right,
+                    },
+                    (1, 0..=1) => InventoryAction::QuickMove { slot: logical_slot },
+                    (2, hotbar @ 0..=8) => InventoryAction::SwapHotbar {
+                        slot: logical_slot,
+                        hotbar: hotbar as usize,
+                    },
+                    (2, 40) => InventoryAction::SwapOffhand { slot: logical_slot },
+                    (6, button @ 0..=1) => InventoryAction::CollectToCursor {
+                        slot: logical_slot,
+                        direction: if button == 0 {
+                            CollectionDirection::Forward
+                        } else {
+                            CollectionDirection::Reverse
+                        },
+                    },
+                    _ => return Err(FractionalError::Unsupported),
+                };
+                let mut logical = build_logical_table_inventory(&candidate_inv, &candidate_table)?;
+                let layout = region_table_layout()?;
+                candidate_session
+                    .prepare(&mut logical, layout, menu_rev, action, 50)
+                    .map_err(FractionalError::InventoryTransaction)?
+                    .commit();
+                let (player, next_cells) = split_logical_table_inventory(&logical)?;
+                candidate_inv = player;
+                candidate_table = next_cells;
+            }
+        }
+        let next_table = Some(RegionTableState {
+            container_id,
+            position: table_pos,
+            cells: candidate_table,
+        });
+        self.stage_region_menu_change(
+            actor_rev,
+            menu_rev,
+            candidate_inv,
+            candidate_session,
+            next_table,
+            next_id,
+            next_ground,
+            dropped,
+            crafted,
+            effect,
+        )
+    }
+
+    pub(crate) fn prepare_region_table_distribute(
+        &mut self,
+        targets: DistributionTargets,
+        policy: DistributionPolicy,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        if !self.editor.is_disposable_region() || self.controlled.is_some() {
+            return Err(FractionalError::Unsupported);
+        }
+        let actor_rev = self.actor().map_err(FractionalError::Actor)?.revision;
+        self.revision(actor_rev)?;
+        let menu_rev = self.inventory_session.revision();
+        let resource = self
+            .resources
+            .as_ref()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let table = resource
+            .region_table
+            .as_ref()
+            .ok_or(FractionalError::Unsupported)?;
+        let next_id = resource.next_region_container_id;
+        let table_pos = table.position;
+        let container_id = table.container_id;
+        let candidate_inv = self
+            .actor()
+            .map_err(FractionalError::Actor)?
+            .inventory
+            .clone();
+        if candidate_inv.slots()[36..40].iter().any(Option::is_some) {
+            return Err(FractionalError::Unsupported);
+        }
+        let mut logical = build_logical_table_inventory(&candidate_inv, &table.cells)?;
+        let layout = region_table_layout()?;
+        let mut candidate_session = self.inventory_session.clone();
+        candidate_session
+            .prepare(
+                &mut logical,
+                layout,
+                menu_rev,
+                InventoryAction::Distribute { targets, policy },
+                50,
+            )
+            .map_err(FractionalError::InventoryTransaction)?
+            .commit();
+        let (player, candidate_table) = split_logical_table_inventory(&logical)?;
+        let next_table = Some(RegionTableState {
+            container_id,
+            position: table_pos,
+            cells: candidate_table,
+        });
+        self.stage_region_menu_change(
+            actor_rev,
+            menu_rev,
+            player,
+            candidate_session,
+            next_table,
+            next_id,
+            None,
+            Vec::new(),
+            None,
+            ResourceEffect::Conserve,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_region_menu_change(
+        &mut self,
+        actor_rev: u64,
+        menu_rev: u64,
+        candidate_inv: Inventory,
+        candidate_session: InventorySession,
+        next_table: Option<RegionTableState>,
+        next_container_id_after: i32,
+        next_ground: Option<GroundItems>,
+        dropped: Vec<GroundItem>,
+        crafted: Option<MatchedFullRecipe>,
+        effect: ResourceEffect,
+    ) -> Result<PreparedRegionMenuChange<'_>, FractionalError> {
+        let next_actions = self
+            .actions
+            .checked_add(1)
+            .ok_or(FractionalError::ActionLimit)?;
+        let actor = self
+            .actors
+            .prepare_replacement(
+                self.handle,
+                actor_rev,
+                &mut self.inventory_session,
+                menu_rev,
+                candidate_inv,
+                candidate_session,
+                41,
+            )
+            .map_err(|error| match error {
+                ActorInventoryError::Actor(error) => FractionalError::Actor(error),
+                ActorInventoryError::Transaction(error) => {
+                    FractionalError::InventoryTransaction(error)
+                }
+            })?;
+        let resource = self
+            .resources
+            .as_mut()
+            .ok_or(FractionalError::ResourceModeRequired)?;
+        let table_cells: [Option<Stack>; 9] = next_table
+            .as_ref()
+            .map_or([None; 9], |table| *table.cells.cells());
+        let table_slice = if next_table.is_some() {
+            &table_cells[..]
+        } else {
+            &[]
+        };
+        let ground_preview = next_ground.as_ref().unwrap_or(&resource.ground);
+        let ledger = resource
+            .ledger
+            .prepare_transition_with_table(
+                resource.ledger.revision(),
+                effect,
+                ResourceView {
+                    editor: &self.editor,
+                    inventory: actor.inventory(),
+                    cursor: actor.cursor(),
+                    ground: ground_preview.items(),
+                },
+                table_slice,
+            )
+            .map_err(FractionalError::Resource)?;
+        Ok(PreparedRegionMenuChange {
+            actor,
+            region_table: &mut resource.region_table,
+            next_table,
+            next_region_container_id: &mut resource.next_region_container_id,
+            next_container_id_after,
+            ground: &mut resource.ground,
+            next_ground,
+            ledger,
+            actions: &mut self.actions,
+            next_actions,
+            dropped,
+            crafted,
+        })
+    }
+}
+
+pub(crate) fn region_table_logical_slot(wire_slot: i16) -> Option<usize> {
+    match wire_slot {
+        1..=9 => Some(41 + usize::from(wire_slot as u16 - 1)),
+        10..=36 => Some(usize::from(wire_slot as u16 - 1)),
+        37..=45 => Some(usize::from(wire_slot as u16 - 37)),
+        _ => None,
+    }
+}
+
+fn region_table_in_reach(position: [f64; 3], target: BlockPos) -> bool {
+    let delta = [
+        f64::from(target.x) + 0.5 - position[0],
+        f64::from(target.y) + 0.5 - position[1],
+        f64::from(target.z) + 0.5 - position[2],
+    ];
+    delta.iter().all(|v| v.is_finite()) && delta.iter().map(|v| v * v).sum::<f64>() <= 25.0
+}
+
+pub(crate) fn region_player_preview_stack(inventory: &Inventory) -> Option<Stack> {
+    let mut cells = [None; 9];
+    let slice = inventory.slots().get(36..40)?;
+    cells[..4].copy_from_slice(slice);
+    match_region_grid(2, &cells)
+        .ok()
+        .map(|matched| matched.output)
+}
+
+pub(crate) fn region_table_preview_stack(cells: &[Option<Stack>; 9]) -> Option<Stack> {
+    match_region_grid(3, cells)
+        .ok()
+        .map(|matched| matched.output)
+}
+
+fn match_region_grid(
+    width: usize,
+    cells: &[Option<Stack>; 9],
+) -> Result<MatchedFullRecipe, FractionalError> {
+    let grid = ironleaf_sim::crafting::Grid {
+        width,
+        height: width,
+        cells: *cells,
+    };
+    let rules: RecipeRules = crate::normal_region::region_recipe_rules();
+    crate::normal_region::region_full_survival_items()
+        .match_grid_with_rules(grid, rules)
+        .map_err(FractionalError::Craft)
+}
+
+fn craft_resource_effect(matched: &MatchedFullRecipe) -> ResourceEffect {
+    let consumed_materials = u64::from(matched.consumed_count);
+    let (produced_materials, produced_tool_durability) = match matched.output.wear() {
+        Some(wear) => (0, Some(wear.maximum())),
+        None => (u64::from(matched.output.count()), None),
+    };
+    ResourceEffect::RegionCraft {
+        consumed_materials,
+        produced_materials,
+        produced_tool_durability,
+    }
+}
+
+fn insert_into_storage(inv: &mut Inventory, stack: Stack) -> Result<u32, FractionalError> {
+    let mut remaining = stack.count();
+    for merge in [true, false] {
+        for slot in 0..36 {
+            if remaining == 0 {
+                break;
+            }
+            let count = match inv.slots()[slot] {
+                Some(before) if merge && before.same_item(stack) => before.count(),
+                None if !merge => 0,
+                _ => continue,
+            };
+            let moved = remaining.min(stack.effective_max_count(inv.max_count()) - count);
+            if moved > 0 {
+                let updated = stack
+                    .with_count(count + moved)
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+                inv.set_slot(slot, Some(updated))
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+                remaining -= moved;
+            }
+        }
+    }
+    Ok(stack.count() - remaining)
+}
+
+fn apply_region_craft_take(
+    inv: &mut Inventory,
+    session: &mut InventorySession,
+    menu_rev: u64,
+    grid_slots: &[usize],
+    matched: &MatchedFullRecipe,
+    mode: RegionCraftTakeMode,
+) -> Result<(), FractionalError> {
+    let out = matched.output;
+    match mode {
+        RegionCraftTakeMode::SingleToCursor => {
+            let new_count = match session.cursor() {
+                None => out.count(),
+                Some(existing) if existing.same_item(out) => existing
+                    .count()
+                    .checked_add(out.count())
+                    .ok_or(FractionalError::InventoryTransaction(
+                        InventoryTransactionError::CursorCountCapacity,
+                    ))?,
+                Some(_) => {
+                    return Err(FractionalError::InventoryTransaction(
+                        InventoryTransactionError::UnsupportedSlot,
+                    ));
+                }
+            };
+            if new_count > out.effective_max_count(inv.max_count()) {
+                return Err(FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CursorCountCapacity,
+                ));
+            }
+            let mut dummy = Inventory::new(2, 2, inv.max_count())
+                .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+            let dummy_layout = InventoryLayout::new(2, 0..2, 0..1)
+                .map_err(FractionalError::InventoryTransaction)?;
+            if session.cursor().is_none() {
+                dummy
+                    .set_slot(0, Some(out))
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+                session
+                    .prepare(
+                        &mut dummy,
+                        dummy_layout,
+                        menu_rev,
+                        InventoryAction::Click {
+                            slot: 0,
+                            button: ClickButton::Left,
+                        },
+                        2,
+                    )
+                    .map_err(FractionalError::InventoryTransaction)?
+                    .commit();
+            } else {
+                dummy
+                    .set_slot(1, Some(out))
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+                session
+                    .prepare(
+                        &mut dummy,
+                        dummy_layout,
+                        menu_rev,
+                        InventoryAction::CollectToCursor {
+                            slot: 0,
+                            direction: CollectionDirection::Forward,
+                        },
+                        2,
+                    )
+                    .map_err(FractionalError::InventoryTransaction)?
+                    .commit();
+            }
+        }
+        RegionCraftTakeMode::QuickMoveToInventory => {
+            if insert_into_storage(inv, out)? != out.count() {
+                return Err(FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CraftingReturnCapacity,
+                ));
+            }
+            session
+                .advance_revision(menu_rev)
+                .map_err(FractionalError::InventoryTransaction)?;
+        }
+        RegionCraftTakeMode::HotbarSwap(hotbar) => {
+            if hotbar >= 9 || inv.slots()[hotbar].is_some() {
+                return Err(FractionalError::InventoryTransaction(
+                    InventoryTransactionError::UnsupportedSlot,
+                ));
+            }
+            inv.set_slot(hotbar, Some(out))
+                .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+            session
+                .advance_revision(menu_rev)
+                .map_err(FractionalError::InventoryTransaction)?;
+        }
+    }
+    for (index, consumed) in matched.consumed.iter().copied().enumerate() {
+        if !consumed {
+            continue;
+        }
+        let slot = grid_slots[index];
+        let stack = inv.slots()[slot].ok_or(FractionalError::Unsupported)?;
+        let after = if stack.count() == 1 {
+            None
+        } else {
+            Some(
+                stack
+                    .with_count(stack.count() - 1)
+                    .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?,
+            )
+        };
+        inv.set_slot(slot, after)
+            .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    }
+    Ok(())
+}
+
+fn clone_ground(ground: &GroundItems) -> Result<GroundItems, FractionalError> {
+    let snap = ground.try_snapshot().map_err(FractionalError::Ground)?;
+    GroundItems::from_snapshot(&snap, 64, 1024).map_err(FractionalError::Ground)
+}
+
+fn return_or_spill_stack(
+    inv: &mut Inventory,
+    stack: Stack,
+    ground: &mut GroundItems,
+    anchor: BlockPos,
+    dropped: &mut Vec<GroundItem>,
+) -> Result<(), FractionalError> {
+    let moved = insert_into_storage(inv, stack)?;
+    let left = stack.count() - moved;
+    if left > 0 {
+        let spill = stack
+            .with_count(left)
+            .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+        let change = ground
+            .prepare_spawn(
+                ground.revision(),
+                anchor,
+                spill,
+                REGION_VOLUNTARY_PICKUP_DELAY,
+            )
+            .map_err(FractionalError::Ground)?
+            .commit();
+        if let GroundChange::Spawned(item) = change {
+            dropped.push(item);
+        }
+    }
+    Ok(())
+}
+
+fn advance_cleared_session(
+    session: &InventorySession,
+    menu_rev: u64,
+) -> Result<InventorySession, FractionalError> {
+    let mut candidate = session.clone();
+    if let Some(carried) = candidate.cursor() {
+        let mut dummy = Inventory::new(41, 41, 64)
+            .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+        candidate
+            .prepare_extraction(
+                &mut dummy,
+                InventoryLayout::player_custody(),
+                menu_rev,
+                InventoryExtraction {
+                    source: InventorySource::Cursor,
+                    expected_stack: carried,
+                    count: carried.count(),
+                },
+                41,
+            )
+            .map_err(FractionalError::InventoryTransaction)?
+            .commit();
+    } else {
+        candidate
+            .advance_revision(menu_rev)
+            .map_err(FractionalError::InventoryTransaction)?;
+    }
+    Ok(candidate)
+}
+
+pub(super) fn spill_player_close(
+    inv: &mut Inventory,
+    session: &InventorySession,
+    ground: &GroundItems,
+    anchor: BlockPos,
+    menu_rev: u64,
+    layout: InventoryLayout,
+) -> Result<(InventorySession, GroundItems, Vec<GroundItem>), FractionalError> {
+    let mut next_ground = clone_ground(ground)?;
+    let mut dropped = Vec::new();
+    if let Some(carried) = session.cursor() {
+        return_or_spill_stack(inv, carried, &mut next_ground, anchor, &mut dropped)?;
+    }
+    for slot in layout.crafting_inputs() {
+        if let Some(stack) = inv.slots()[slot] {
+            return_or_spill_stack(inv, stack, &mut next_ground, anchor, &mut dropped)?;
+            inv.set_slot(slot, None)
+                .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+        }
+    }
+    let next_session = advance_cleared_session(session, menu_rev)?;
+    Ok((next_session, next_ground, dropped))
+}
+
+fn region_table_layout() -> Result<InventoryLayout, FractionalError> {
+    InventoryLayout::new(50, 0..36, 0..9)
+        .and_then(|v| v.with_auxiliary_roles(41..50, 40))
+        .map_err(FractionalError::InventoryTransaction)
+}
+
+fn build_logical_table_inventory(
+    player: &Inventory,
+    table: &OwnedTableInputs,
+) -> Result<Inventory, FractionalError> {
+    let mut candidate = Inventory::new(50, 50, player.max_count())
+        .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    for (slot, stack) in player
+        .slots()
+        .iter()
+        .copied()
+        .chain(table.cells().iter().copied())
+        .enumerate()
+    {
+        candidate
+            .set_slot(slot, stack)
+            .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    }
+    Ok(candidate)
+}
+
+fn split_logical_table_inventory(
+    candidate: &Inventory,
+) -> Result<(Inventory, OwnedTableInputs), FractionalError> {
+    let mut player = Inventory::new(41, 41, candidate.max_count())
+        .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    for (slot, &stack) in candidate.slots()[..41].iter().enumerate() {
+        player
+            .set_slot(slot, stack)
+            .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    }
+    let cells: [Option<Stack>; 9] = candidate.slots()[41..50]
+        .try_into()
+        .map_err(|_| FractionalError::Actor(ActorError::Inventory(InventoryError::SlotCapacity)))?;
+    let table = OwnedTableInputs::from_cells(cells, candidate.max_count())
+        .map_err(|e| FractionalError::Actor(ActorError::Inventory(e)))?;
+    Ok((player, table))
 }

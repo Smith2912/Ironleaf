@@ -137,14 +137,26 @@ impl FractionalSurvival {
             .actors
             .view(self.handle)
             .map_err(FractionalError::Actor)?;
+        let table_cells: [Option<Stack>; 9] = resource
+            .region_table
+            .as_ref()
+            .map_or([None; 9], |table| *table.cells.cells());
+        let table_slice = if resource.region_table.is_some() {
+            &table_cells[..]
+        } else {
+            &[]
+        };
         resource
             .ledger
-            .validate(ResourceView {
-                editor: &self.editor,
-                inventory: actor.inventory,
-                cursor: self.inventory_session.cursor(),
-                ground: resource.ground.items(),
-            })
+            .validate_with_table(
+                ResourceView {
+                    editor: &self.editor,
+                    inventory: actor.inventory,
+                    cursor: self.inventory_session.cursor(),
+                    ground: resource.ground.items(),
+                },
+                table_slice,
+            )
             .map_err(FractionalError::Resource)?;
         if intent.resource_revision != resource.ledger.revision() {
             return Err(FractionalError::Resource(
@@ -190,7 +202,7 @@ impl FractionalSurvival {
         };
         let ledger = resource
             .ledger
-            .prepare_transition(
+            .prepare_transition_with_table(
                 intent.resource_revision,
                 ResourceEffect::Conserve,
                 ResourceView {
@@ -199,6 +211,7 @@ impl FractionalSurvival {
                     cursor: extraction.cursor(),
                     ground: ground.preview(),
                 },
+                table_slice,
             )
             .map_err(FractionalError::Resource)?;
         Ok(PreparedResourceDrop {

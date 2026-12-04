@@ -2706,6 +2706,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                     | ironleaf_java::play_controls::CHAT_ID
                     | ironleaf_java::play_controls::PICK_ITEM_FROM_BLOCK_ID
                     | ironleaf_java::play_controls::PICK_ITEM_FROM_ENTITY_ID
+                    | ironleaf_java::play_controls::PLACE_RECIPE_ID
                     | ironleaf_java::play_controls::RECIPE_BOOK_SEEN_RECIPE_ID
             ) {
                 // Bounded-validate and discard standard harmless Play packets

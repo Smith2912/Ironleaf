@@ -1134,6 +1134,35 @@ mod connection_authority {
             self.check_mutation()?;
             Err(AE::Mode)
         }
+        fn region_table(&self) -> Option<(i32, BlockPos, &[Option<Stack>; 9])> {
+            None
+        }
+        fn apply_region_table_open(
+            &mut self,
+            _peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            _visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            _target: BlockPos,
+            _wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<Result<i32, ironleaf_integration::peer_inventory::LegacyPeerError>, AE>
+        {
+            self.check_mutation()?;
+            Err(AE::Mode)
+        }
+        fn apply_region_table_close(
+            &mut self,
+            _peer: &mut ironleaf_integration::peer_inventory::HostPeerProtocol,
+            _visible: &mut ironleaf_integration::peer_inventory::VisibleItems,
+            _wire: ironleaf_integration::peer_inventory::LegacyWireContext,
+        ) -> Result<
+            Result<
+                ironleaf_integration::peer_inventory::LegacyInventoryTransition,
+                ironleaf_integration::peer_inventory::LegacyPeerError,
+            >,
+            AE,
+        > {
+            self.check_mutation()?;
+            Err(AE::Mode)
+        }
         fn end_controlled_connection(&mut self) -> Result<(), AE> {
             #[cfg(feature = "native-http")]
             if self.release_arm.is_some() {

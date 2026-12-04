@@ -27,7 +27,11 @@ use ironleaf_sim::{
 #[path = "fractional_resources.rs"]
 mod resources;
 pub use resources::{
-    PreparedResourceHarvest, PreparedResourcePickup, PreparedResourcePlacement, ResourceModeConfig,
+    PreparedRegionMenuChange, PreparedResourceHarvest, PreparedResourcePickup,
+    PreparedResourcePlacement, RegionCraftTakeMode, RegionTableState, ResourceModeConfig,
+};
+pub(crate) use resources::{
+    region_player_preview_stack, region_table_logical_slot, region_table_preview_stack,
 };
 #[path = "resource_drop.rs"]
 mod drops;
@@ -67,6 +71,7 @@ pub enum FractionalError {
     Debit(ActorDebitError),
     Edit(StagedEditError),
     InventoryTransaction(InventoryTransactionError),
+    Craft(ironleaf_sim::crafting::CraftError),
     Motion(MotionError),
 }
 
@@ -389,15 +394,62 @@ pub struct FractionalAction {
     pub remaining_items: u32,
 }
 
+enum SurvivalInventoryInner<'a> {
+    Standard(PreparedActorInventory<'a>),
+    Spilled(crate::actors::PreparedActorReplacement<'a>),
+}
+impl std::fmt::Debug for SurvivalInventoryInner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Standard(p) => f.debug_tuple("Standard").field(p).finish(),
+            Self::Spilled(p) => f.debug_tuple("Spilled").field(&p.report()).finish(),
+        }
+    }
+}
+impl SurvivalInventoryInner<'_> {
+    fn inventory(&self) -> &Inventory {
+        match self {
+            Self::Standard(p) => p.inventory(),
+            Self::Spilled(p) => p.inventory(),
+        }
+    }
+    fn cursor(&self) -> Option<Stack> {
+        match self {
+            Self::Standard(p) => p.cursor(),
+            Self::Spilled(p) => p.cursor(),
+        }
+    }
+    fn menu_revision(&self) -> u64 {
+        match self {
+            Self::Standard(p) => p.menu_revision(),
+            Self::Spilled(p) => p.report().menu_revision,
+        }
+    }
+    fn actor_revision(&self) -> u64 {
+        match self {
+            Self::Standard(p) => p.actor_revision(),
+            Self::Spilled(p) => p.report().revision,
+        }
+    }
+    fn commit(self) -> ActorInventoryReport {
+        match self {
+            Self::Standard(p) => p.commit(),
+            Self::Spilled(p) => p.commit(),
+        }
+    }
+}
+
 #[must_use = "admit preview output then commit or discard without mutation"]
 #[derive(Debug)]
 pub struct PreparedSurvivalInventory<'a> {
-    prepared: PreparedActorInventory<'a>,
+    prepared: SurvivalInventoryInner<'a>,
     actions: &'a mut u32,
     next_actions: u32,
     resource: Option<crate::mining_resources::PreparedResourceTransition<'a>>,
     _world: &'a ChunkEditor,
-    _ground: Option<&'a ironleaf_sim::ground_items::GroundItems>,
+    ground: Option<&'a mut ironleaf_sim::ground_items::GroundItems>,
+    next_ground: Option<ironleaf_sim::ground_items::GroundItems>,
+    dropped: Vec<ironleaf_sim::ground_items::GroundItem>,
 }
 impl PreparedSurvivalInventory<'_> {
     pub fn inventory(&self) -> &Inventory {
@@ -405,6 +457,9 @@ impl PreparedSurvivalInventory<'_> {
     }
     pub fn cursor(&self) -> Option<Stack> {
         self.prepared.cursor()
+    }
+    pub fn dropped(&self) -> &[ironleaf_sim::ground_items::GroundItem] {
+        &self.dropped
     }
     pub fn menu_revision(&self) -> u64 {
         self.prepared.menu_revision()
@@ -414,6 +469,9 @@ impl PreparedSurvivalInventory<'_> {
     }
     pub fn commit(self) -> ActorInventoryReport {
         let report = self.prepared.commit();
+        if let (Some(ground), Some(next_ground)) = (self.ground, self.next_ground) {
+            *ground = next_ground;
+        }
         if let Some(resource) = self.resource {
             resource.commit();
         }
@@ -819,12 +877,15 @@ impl FractionalSurvival {
             }
             resource
                 .ledger
-                .validate(crate::mining_resources::ResourceView {
-                    editor: &editor,
-                    inventory: &actor.inventory,
-                    cursor: inventory_session.cursor(),
-                    ground: resource.ground.items(),
-                })
+                .validate_with_table(
+                    crate::mining_resources::ResourceView {
+                        editor: &editor,
+                        inventory: &actor.inventory,
+                        cursor: inventory_session.cursor(),
+                        ground: resource.ground.items(),
+                    },
+                    resource.table_cells(),
+                )
                 .map_err(FractionalError::Resource)?;
         } else {
             let mut total = 0u32;
@@ -1190,6 +1251,98 @@ impl FractionalSurvival {
             .ok_or(FractionalError::ActionLimit)?;
         let expected_menu_revision = self.inventory_session.revision();
         let layout = self.inventory_layout();
+        if self.editor.is_disposable_region()
+            && self.resources.is_some()
+            && matches!(action, InventoryAction::Close)
+        {
+            let mut probe_inv = self
+                .actor()
+                .map_err(FractionalError::Actor)?
+                .inventory
+                .clone();
+            let mut probe_session = self.inventory_session.clone();
+            if matches!(
+                probe_session.prepare(
+                    &mut probe_inv,
+                    layout,
+                    expected_menu_revision,
+                    action,
+                    layout.slot_count(),
+                ),
+                Err(InventoryTransactionError::CursorReturnCapacity
+                    | InventoryTransactionError::CraftingReturnCapacity)
+            ) {
+                let anchor = self.cell(self.position)?;
+                let mut candidate_inv = self
+                    .actor()
+                    .map_err(FractionalError::Actor)?
+                    .inventory
+                    .clone();
+                let (candidate_session, next_ground, dropped) = {
+                    let resource = self
+                        .resources
+                        .as_ref()
+                        .ok_or(FractionalError::ResourceModeRequired)?;
+                    resources::spill_player_close(
+                        &mut candidate_inv,
+                        &self.inventory_session,
+                        &resource.ground,
+                        anchor,
+                        expected_menu_revision,
+                        layout,
+                    )?
+                };
+                let prepared = self
+                    .actors
+                    .prepare_replacement(
+                        self.handle,
+                        revision,
+                        &mut self.inventory_session,
+                        expected_menu_revision,
+                        candidate_inv,
+                        candidate_session,
+                        layout.slot_count(),
+                    )
+                    .map_err(|error| match error {
+                        ActorInventoryError::Actor(error) => FractionalError::Actor(error),
+                        ActorInventoryError::Transaction(error) => {
+                            FractionalError::InventoryTransaction(error)
+                        }
+                    })?;
+                let resource = self
+                    .resources
+                    .as_mut()
+                    .ok_or(FractionalError::ResourceModeRequired)?;
+                let table_cells = resource
+                    .region_table
+                    .as_ref()
+                    .map_or(&[][..], |t| t.cells.cells().as_slice());
+                let ledger = resource
+                    .ledger
+                    .prepare_transition_with_table(
+                        resource.ledger.revision(),
+                        crate::mining_resources::ResourceEffect::Conserve,
+                        crate::mining_resources::ResourceView {
+                            editor: &self.editor,
+                            inventory: prepared.inventory(),
+                            cursor: prepared.cursor(),
+                            ground: next_ground.items(),
+                        },
+                        table_cells,
+                    )
+                    .map_err(FractionalError::Resource)?;
+                return Ok(PreparedSurvivalInventory {
+                    prepared: SurvivalInventoryInner::Spilled(prepared),
+                    actions: &mut self.actions,
+                    next_actions,
+                    resource: Some(ledger),
+                    _world: &self.editor,
+                    ground: Some(&mut resource.ground),
+                    next_ground: Some(next_ground),
+                    dropped,
+                });
+            }
+        }
         let prepared = self
             .actors
             .prepare_inventory(
@@ -1209,9 +1362,13 @@ impl FractionalSurvival {
             })?;
         let (resource, ground) = match &mut self.resources {
             Some(value) => {
+                let table_cells = value
+                    .region_table
+                    .as_ref()
+                    .map_or(&[][..], |t| t.cells.cells().as_slice());
                 let resource = value
                     .ledger
-                    .prepare_transition(
+                    .prepare_transition_with_table(
                         value.ledger.revision(),
                         crate::mining_resources::ResourceEffect::Conserve,
                         crate::mining_resources::ResourceView {
@@ -1220,19 +1377,22 @@ impl FractionalSurvival {
                             cursor: prepared.cursor(),
                             ground: value.ground.items(),
                         },
+                        table_cells,
                     )
                     .map_err(FractionalError::Resource)?;
-                (Some(resource), Some(&value.ground))
+                (Some(resource), Some(&mut value.ground))
             }
             None => (None, None),
         };
         Ok(PreparedSurvivalInventory {
-            prepared,
+            prepared: SurvivalInventoryInner::Standard(prepared),
             actions: &mut self.actions,
             next_actions,
             resource,
             _world: &self.editor,
-            _ground: ground,
+            ground,
+            next_ground: None,
+            dropped: Vec::new(),
         })
     }
     pub fn position(&self) -> [f64; 3] {

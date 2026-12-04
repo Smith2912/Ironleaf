@@ -124,32 +124,43 @@ pub(super) fn stage_resource_yard(
     yard_policy: YardPolicy,
     seed: i64,
 ) -> Result<CandidateBootstrap, String> {
+    stage_resource_yard_with_mode(host, policy, profile, yard_policy, seed, true)
+}
+
+pub(super) fn stage_resource_yard_with_mode(
+    host: SliceHost,
+    policy: ironleaf_session_policy::SessionPolicy,
+    profile: MotionProfile,
+    yard_policy: YardPolicy,
+    seed: i64,
+    include_starter_kit: bool,
+) -> Result<CandidateBootstrap, String> {
     let config = resource_yard_config_for(yard_policy)?.for_full_depth_region(host.editor());
     let mut parts = host.into_motion_session_parts().map_err(show)?;
-    // Fresh construction only: retain the original eight starter units while
-    // choosing the qualified material capacity before deriving source budgets.
-    // This path never upgrades a saved profile or creates a resume ledger.
+    // Fresh construction only: retain the original eight starter units when requested
+    // while choosing the qualified material capacity before deriving source budgets.
+    // Disposable region preview starts empty-handed (`include_starter_kit = false`).
     let mut inventory = Inventory::new(
         PLAYER_CUSTODY_SLOTS,
         PLAYER_CUSTODY_SLOTS,
         config.profile().resource_stack_limit(),
     )
     .map_err(show)?;
-    for (slot, stack) in parts.actor.inventory.slots().iter().copied().enumerate() {
-        inventory.set_slot(slot, stack).map_err(show)?;
+    if include_starter_kit {
+        for (slot, stack) in parts.actor.inventory.slots().iter().copied().enumerate() {
+            inventory.set_slot(slot, stack).map_err(show)?;
+        }
+        inventory
+            .set_slot(
+                1,
+                Some(Stack::tool(
+                    ItemId(24),
+                    ToolWear::new(0, 131).map_err(show)?,
+                )),
+            )
+            .map_err(show)?;
     }
     parts.actor.inventory = inventory;
-    parts
-        .actor
-        .inventory
-        .set_slot(
-            1,
-            Some(Stack::tool(
-                ItemId(24),
-                ToolWear::new(0, 131).map_err(show)?,
-            )),
-        )
-        .map_err(show)?;
     let ground = GroundItems::new(16, 128).map_err(show)?;
     let ledger = MiningResources::fresh(
         config.profile(),
