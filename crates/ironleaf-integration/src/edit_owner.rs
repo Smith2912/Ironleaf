@@ -4,7 +4,6 @@ use std::{
     sync::Arc,
 };
 
-use crate::normal_region::FULL_DEPTH_BREAKABLE_STATES;
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
 use ironleaf_world::{
@@ -103,6 +102,7 @@ pub struct ChunkEditor {
     streaming_radius: Option<i32>,
     persisted_deltas: Arc<BTreeMap<ChunkPos, Arc<BTreeMap<BlockPos, BlockState>>>>,
     persisted_delta_count: usize,
+    region_breakable_count: u64,
 }
 
 impl ChunkEditor {
@@ -159,6 +159,7 @@ impl ChunkEditor {
             expected_len,
             FULL_DEPTH_REGION_ENTRIES,
         );
+        let mut region_breakable_count = 0_u64;
         for snapshot in snapshots {
             let position = snapshot.position;
             if center.x.abs_diff(position.x) > radius_u32
@@ -167,6 +168,9 @@ impl ChunkEditor {
             {
                 return Err(EditError::InvalidRegion);
             }
+            region_breakable_count = region_breakable_count
+                .checked_add(count_snapshot_region_breakable(&snapshot)?)
+                .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
             world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
         }
         Ok(Self {
@@ -181,6 +185,7 @@ impl ChunkEditor {
             streaming_radius: Some(radius),
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
+            region_breakable_count,
         })
     }
 
@@ -198,6 +203,7 @@ impl ChunkEditor {
             DISPOSABLE_REGION_CHUNKS,
             maximum_entries,
         );
+        let mut region_breakable_count = 0_u64;
         for snapshot in snapshots {
             let position = snapshot.position;
             if center.x.abs_diff(position.x) > radius_u32
@@ -206,6 +212,9 @@ impl ChunkEditor {
             {
                 return Err(EditError::InvalidRegion);
             }
+            region_breakable_count = region_breakable_count
+                .checked_add(count_snapshot_region_breakable(&snapshot)?)
+                .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
             world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
         }
         Ok(Self {
@@ -220,6 +229,7 @@ impl ChunkEditor {
             streaming_radius: None,
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
+            region_breakable_count,
         })
     }
 
@@ -241,6 +251,7 @@ impl ChunkEditor {
         dirty: bool,
     ) -> Result<Self, EditError> {
         let position = snapshot.position;
+        let region_breakable_count = count_snapshot_region_breakable(&snapshot)?;
         let mut world = ChunkStore::new(snapshot.default_state, 1, maximum_entries);
         world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
         Ok(Self {
@@ -255,6 +266,7 @@ impl ChunkEditor {
             streaming_radius: None,
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
+            region_breakable_count,
         })
     }
 
@@ -318,6 +330,28 @@ impl ChunkEditor {
     }
     pub fn block(&self, position: BlockPos) -> Result<BlockState, WorldError> {
         self.world.block(position)
+    }
+
+    /// Return the exact count of breakable region blocks across all resident chunks
+    /// in O(1) using the maintained incremental counter, after validating resident
+    /// availability and entry-count caps.
+    pub fn count_full_depth_region_breakable_entries(
+        &self,
+        maximum_entries: usize,
+    ) -> Result<u64, SnapshotCaptureError> {
+        if maximum_entries > self.entry_ceiling() {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        for chunk in self.resident_positions() {
+            let len = self
+                .world
+                .entry_count(chunk)
+                .ok_or(SnapshotCaptureError::Unavailable)?;
+            if len > maximum_entries {
+                return Err(SnapshotCaptureError::Capacity);
+            }
+        }
+        Ok(self.region_breakable_count)
     }
 
     /// Bounded nonallocating count of matching explicit world entries. Implicit
@@ -442,6 +476,7 @@ impl ChunkEditor {
             streaming_radius: self.streaming_radius,
             persisted_deltas: Arc::clone(&self.persisted_deltas),
             persisted_delta_count: self.persisted_delta_count,
+            region_breakable_count: self.region_breakable_count,
         };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
@@ -482,8 +517,11 @@ impl ChunkEditor {
             .map_err(EditError::Simulation)?;
         // Simulation returns exactly one event for this single-command batch.
         let event = events[0];
-        if matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous != current)
+        if let BlockOutcome::Applied { previous, current } = event.outcome
+            && previous != current
         {
+            self.region_breakable_count =
+                adjust_region_breakable_count(self.region_breakable_count, previous, current)?;
             if self.streaming_radius.is_some() {
                 self.record_persisted_delta(command.position, command.replacement)?;
             }
@@ -738,12 +776,16 @@ impl ChunkEditor {
             }
         }
         let mut candidate_world = self.world.clone();
+        let mut candidate_breakable_count = self.region_breakable_count;
         for &(pos, state) in deltas {
-            candidate_world
+            let previous = candidate_world
                 .set_block(pos, state)
                 .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+            candidate_breakable_count =
+                adjust_region_breakable_count(candidate_breakable_count, previous, state)?;
         }
         self.world = candidate_world;
+        self.region_breakable_count = candidate_breakable_count;
         self.persisted_generation = Some(generation);
         self.dirty = false;
         Ok(())
@@ -765,6 +807,7 @@ impl ChunkEditor {
         }
         validate_canonical_deltas(deltas, self.default_state())?;
         let mut candidate_world = self.world.clone();
+        let mut candidate_breakable_count = self.region_breakable_count;
         let mut candidate_deltas: BTreeMap<ChunkPos, BTreeMap<BlockPos, BlockState>> =
             BTreeMap::new();
         for &(pos, state) in deltas {
@@ -774,12 +817,15 @@ impl ChunkEditor {
                 .or_default()
                 .insert(pos, state);
             if candidate_world.is_loaded(chunk) {
-                candidate_world
+                let previous = candidate_world
                     .set_block(pos, state)
                     .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+                candidate_breakable_count =
+                    adjust_region_breakable_count(candidate_breakable_count, previous, state)?;
             }
         }
         self.world = candidate_world;
+        self.region_breakable_count = candidate_breakable_count;
         self.persisted_deltas = Arc::new(
             candidate_deltas
                 .into_iter()
@@ -876,8 +922,14 @@ impl ChunkEditor {
                 .checked_add(count)
                 .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
         }
+        let next_breakable_count = self
+            .region_breakable_count
+            .checked_sub(removed_materials)
+            .and_then(|v| v.checked_add(added_materials))
+            .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
         self.world = candidate_world;
         self.position = new_center;
+        self.region_breakable_count = next_breakable_count;
         Ok((removed_materials, added_materials))
     }
 }
@@ -914,23 +966,49 @@ fn validate_full_depth_snapshots(snapshots: &[ChunkSnapshot]) -> Result<(), Edit
     Ok(())
 }
 
+fn count_snapshot_region_breakable(snapshot: &ChunkSnapshot) -> Result<u64, EditError> {
+    let count = snapshot
+        .entries
+        .iter()
+        .filter(|&&(_, state)| crate::normal_region::is_region_breakable(state))
+        .count();
+    u64::try_from(count).map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))
+}
+
+fn adjust_region_breakable_count(
+    mut count: u64,
+    previous: BlockState,
+    current: BlockState,
+) -> Result<u64, EditError> {
+    if previous == current {
+        return Ok(count);
+    }
+    if crate::normal_region::is_region_breakable(previous) {
+        count = count
+            .checked_sub(1)
+            .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+    }
+    if crate::normal_region::is_region_breakable(current) {
+        count = count
+            .checked_add(1)
+            .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+    }
+    Ok(count)
+}
+
 fn count_chunk_breakable_materials(
     world: &ChunkStore,
     chunk: ChunkPos,
     maximum_entries: usize,
 ) -> Result<u64, EditError> {
-    let mut total = 0_u64;
-    for state in FULL_DEPTH_BREAKABLE_STATES {
-        let count = world
-            .count_state_entries(chunk, state, maximum_entries)
-            .map_err(EditError::SnapshotCapture)?;
-        let count_u64 = u64::try_from(count)
-            .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
-        total = total
-            .checked_add(count_u64)
-            .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
-    }
-    Ok(total)
+    let count = world
+        .count_entries_matching(
+            chunk,
+            maximum_entries,
+            crate::normal_region::is_region_breakable,
+        )
+        .map_err(EditError::SnapshotCapture)?;
+    u64::try_from(count).map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))
 }
 
 fn validate_canonical_deltas(
@@ -1254,6 +1332,134 @@ mod disposable_region_tests {
         region.acknowledge_coherent_checkpoint(1, true);
         assert!(region.is_dirty());
         assert_eq!(region.persisted_generation(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_breakable_count_matches_brute_force_across_all_paths() -> Result<(), EditError> {
+        use crate::normal_region::{
+            AIR, BEDROCK, CRAFTING_TABLE, DIRT, FULL_DEPTH_BREAKABLE_STATES, GRASS, OAK_LEAVES,
+            OAK_LOG, OAK_PLANKS, SHORT_GRASS, STONE, SURFACE,
+        };
+        use ironleaf_world::LocalBlockPos;
+
+        let brute_force = |editor: &ChunkEditor| -> Result<u64, SnapshotCaptureError> {
+            let mut total = 0_u64;
+            for state in FULL_DEPTH_BREAKABLE_STATES {
+                total +=
+                    u64::try_from(editor.count_state_entries(state, FULL_DEPTH_REGION_ENTRIES)?)
+                        .map_err(|_| SnapshotCaptureError::Capacity)?;
+            }
+            Ok(total)
+        };
+        let make_chunk = |position: ChunkPos| ChunkSnapshot {
+            position,
+            default_state: AIR,
+            entries: vec![
+                (LocalBlockPos { x: 0, y: 0, z: 0 }, BEDROCK),
+                (LocalBlockPos { x: 0, y: 1, z: 0 }, STONE),
+                (LocalBlockPos { x: 1, y: 1, z: 0 }, GRASS),
+                (LocalBlockPos { x: 2, y: 1, z: 0 }, DIRT),
+                (LocalBlockPos { x: 3, y: 1, z: 0 }, OAK_LOG),
+                (LocalBlockPos { x: 4, y: 1, z: 0 }, OAK_LEAVES),
+                (LocalBlockPos { x: 5, y: 1, z: 0 }, SHORT_GRASS),
+                (LocalBlockPos { x: 6, y: 1, z: 0 }, SURFACE),
+            ],
+        };
+
+        let origin = ChunkPos { x: 0, z: 0 };
+        // 1. Single-chunk + 3x3 full-depth + apply + apply_region_deltas.
+        let single = ChunkEditor::new(make_chunk(origin), FULL_DEPTH_REGION_ENTRIES)?;
+        assert_eq!(single.region_breakable_count, 7);
+
+        let region_snaps: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| make_chunk(ChunkPos { x: dx, z: dz })))
+            .collect();
+        let mut region = ChunkEditor::new_full_depth_region(origin, region_snaps)?;
+        assert_eq!(
+            region
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&region).map_err(EditError::SnapshotCapture)?
+        );
+        region.apply(BlockCommand {
+            position: BlockPos { x: 8, y: 5, z: 8 },
+            expected: AIR,
+            replacement: OAK_PLANKS,
+        })?;
+        assert_eq!(
+            region
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&region).map_err(EditError::SnapshotCapture)?
+        );
+        let mut region_deltas = vec![
+            (BlockPos { x: 0, y: 1, z: 0 }, AIR),
+            (BlockPos { x: 7, y: 1, z: 0 }, CRAFTING_TABLE),
+            (BlockPos { x: 0, y: 0, z: 0 }, DIRT),
+        ];
+        region_deltas.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        region.apply_region_deltas(&region_deltas, 1)?;
+        assert_eq!(
+            region
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&region).map_err(EditError::SnapshotCapture)?
+        );
+
+        // 2. Streaming overworld + apply + apply_streaming_deltas (resident + off-window) + shift.
+        let stream_snaps: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| make_chunk(ChunkPos { x: dx, z: dz })))
+            .collect();
+        let mut stream = ChunkEditor::new_streaming_overworld(origin, 1, stream_snaps)?;
+        assert_eq!(
+            stream
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&stream).map_err(EditError::SnapshotCapture)?
+        );
+        stream.apply(BlockCommand {
+            position: BlockPos { x: 0, y: 1, z: 0 },
+            expected: STONE,
+            replacement: AIR,
+        })?;
+        assert_eq!(
+            stream
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&stream).map_err(EditError::SnapshotCapture)?
+        );
+
+        let mut stream_deltas = vec![
+            (BlockPos { x: 1, y: 1, z: 0 }, AIR),
+            (BlockPos { x: 35, y: 5, z: 0 }, OAK_PLANKS),
+        ];
+        stream_deltas.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        stream.apply_streaming_deltas(&stream_deltas, 1)?;
+        assert_eq!(
+            stream
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&stream).map_err(EditError::SnapshotCapture)?
+        );
+
+        let leaving = vec![
+            ChunkPos { x: -1, z: -1 },
+            ChunkPos { x: -1, z: 0 },
+            ChunkPos { x: -1, z: 1 },
+        ];
+        let entering = vec![
+            make_chunk(ChunkPos { x: 2, z: -1 }),
+            make_chunk(ChunkPos { x: 2, z: 0 }),
+            make_chunk(ChunkPos { x: 2, z: 1 }),
+        ];
+        stream.shift_streaming_window(ChunkPos { x: 1, z: 0 }, &leaving, entering)?;
+        assert_eq!(
+            stream
+                .count_full_depth_region_breakable_entries(FULL_DEPTH_REGION_ENTRIES)
+                .map_err(EditError::SnapshotCapture)?,
+            brute_force(&stream).map_err(EditError::SnapshotCapture)?
+        );
         Ok(())
     }
 }

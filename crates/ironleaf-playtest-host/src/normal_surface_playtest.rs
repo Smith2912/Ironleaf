@@ -232,37 +232,21 @@ fn restore_region_bootstrap(
         },
     });
     let material_budget = if let Some(outer_material) = outer_ring_material {
-        use ironleaf_integration::normal_region::{
-            CRAFTING_TABLE, DIRT, GRASS, OAK_LEAVES, OAK_LOG, OAK_PLANKS, SHORT_GRASS, STONE,
-            SURFACE, is_region_resource_item,
+        use ironleaf_integration::normal_region::{SURFACE, is_region_resource_item};
+        let total_world = if profile.material() == SURFACE {
+            editor
+                .count_full_depth_region_breakable_entries(
+                    ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+                )
+                .map_err(show)?
+        } else {
+            editor
+                .count_state_entries(
+                    profile.material(),
+                    ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+                )
+                .map_err(show)? as u64
         };
-        let mut total_world = editor
-            .count_state_entries(
-                profile.material(),
-                ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
-            )
-            .map_err(show)? as u64;
-        if profile.material() == SURFACE {
-            for state in [
-                STONE,
-                GRASS,
-                DIRT,
-                OAK_LOG,
-                OAK_LEAVES,
-                SHORT_GRASS,
-                OAK_PLANKS,
-                CRAFTING_TABLE,
-            ] {
-                total_world = total_world.saturating_add(
-                    editor
-                        .count_state_entries(
-                            state,
-                            ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
-                        )
-                        .map_err(show)? as u64,
-                );
-            }
-        }
         let inner_world = total_world
             .checked_sub(outer_material)
             .ok_or("region checkpoint outer material mismatch")?;

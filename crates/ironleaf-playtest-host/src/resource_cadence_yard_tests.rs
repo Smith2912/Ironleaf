@@ -4000,24 +4000,24 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
     let outer_chunks = play_packets.iter().filter(|(id, _)| *id == 0x2e).count();
     assert_eq!(outer_chunks, 40);
 
-    // Walk east across the old 48x48 boundary into chunk (2, 0), (3, 0), (4, 0).
+    // Walk east across the old 48x48 boundary into chunk (2, 0).
     let mut next_seq = 1;
     let mut walk_packets = Vec::new();
-    walk_to_chunk_x(&mut conn, &trace, &mut next_seq, 4, &mut walk_packets)?;
+    walk_to_chunk_x(&mut conn, &trace, &mut next_seq, 2, &mut walk_packets)?;
     walk_packets.extend(stream_play_batches_until_idle(&mut conn, &trace)?);
     play_packets.extend(walk_packets.iter().cloned());
 
     let state_limits = BootstrapStateLimits {
         maximum_payload_bytes: 16,
     };
-    let mut saw_cache_center_4 = false;
+    let mut saw_cache_center_2 = false;
     let mut forgotten_chunks = Vec::new();
     for (id, payload) in &walk_packets {
         if *id == 0x60
-            && let Ok(BootstrapState::CacheCenter { x: 4, z: 0 }) =
+            && let Ok(BootstrapState::CacheCenter { x: 2, z: 0 }) =
                 decode_state(*id, payload, state_limits)
         {
-            saw_cache_center_4 = true;
+            saw_cache_center_2 = true;
         }
         if *id == 0x26
             && let Ok(BootstrapState::ForgetChunk { x, z }) =
@@ -4026,10 +4026,10 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
             forgotten_chunks.push(ironleaf_model::ChunkPos { x, z });
         }
     }
-    assert!(saw_cache_center_4, "missing SetChunkCacheCenter (4, 0)");
+    assert!(saw_cache_center_2, "missing SetChunkCacheCenter (2, 0)");
     assert!(
         forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -3, z: 0 })
-            && forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -1, z: 0 }),
+            && forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -2, z: 0 }),
         "expected left-behind chunks forgotten, got {forgotten_chunks:?}"
     );
     assert!(
@@ -4056,8 +4056,8 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     assert!(loaded.is_none());
     let player_uuid = [0x22; 16];
 
-    // 1. Fresh overworld-streaming: walk to chunk (2, 0), place a marker DIRT at (36, y, z),
-    //    walk east to chunk (6, 0) so chunk (2, 0) is completely unloaded, then save generation 1.
+    // 1. Fresh overworld-streaming: break a surface marker block in chunk (0, 0) near spawn,
+    //    walk east to chunk (4, 0) so chunk (0, 0) unloads (4 - 0 > 3), then save generation 1.
     let (exchange1, bootstrap1) = crate::assembly::assemble_overworld_streaming(
         SessionPolicy::Alpha30,
         YardPolicy::Material64,
@@ -4065,36 +4065,44 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     let (mut conn1, trace1, _) = drive_overworld_to_play(exchange1, bootstrap1)?;
     let _ = stream_play_batches_until_idle(&mut conn1, &trace1)?;
     let mut next_seq = 1;
-    let mut walk1 = Vec::new();
-    walk_to_chunk_x(&mut conn1, &trace1, &mut next_seq, 2, &mut walk1)?;
 
-    let [px2, py2, pz2] = conn1.bootstrap().gameplay().host().position();
-    let cx2 = px2.floor() as i32;
-    let cy2 = py2.floor() as i32;
-    let cz2 = pz2.floor() as i32;
+    let [px0, py0, pz0] = conn1.bootstrap().gameplay().host().position();
+    let cx0 = px0.floor() as i32;
+    let cy0 = py0.floor() as i32;
+    let cz0 = pz0.floor() as i32;
     let marker_cell = [
         BlockPos {
-            x: cx2 + 1,
-            y: cy2 - 1,
-            z: cz2 + 1,
+            x: cx0 - 1,
+            y: cy0 - 1,
+            z: cz0,
         },
         BlockPos {
-            x: cx2 + 1,
-            y: cy2 - 1,
-            z: cz2,
+            x: cx0 - 1,
+            y: cy0 - 1,
+            z: cz0 + 1,
         },
         BlockPos {
-            x: cx2 - 1,
-            y: cy2 - 1,
-            z: cz2 + 1,
+            x: cx0,
+            y: cy0 - 1,
+            z: cz0 + 1,
+        },
+        BlockPos {
+            x: cx0 + 1,
+            y: cy0 - 1,
+            z: cz0 + 1,
+        },
+        BlockPos {
+            x: cx0 + 1,
+            y: cy0 - 1,
+            z: cz0,
         },
     ]
     .into_iter()
     .find(|&pos| {
-        ironleaf_world::chunk_position(pos) == ironleaf_model::ChunkPos { x: 2, z: 0 }
+        ironleaf_world::chunk_position(pos) == ironleaf_model::ChunkPos { x: 0, z: 0 }
             && conn1.bootstrap().gameplay().host().editor().block(pos) != Ok(AIR)
     })
-    .ok_or("expected breakable surface block in chunk (2, 0)")?;
+    .ok_or("expected breakable surface block in chunk (0, 0)")?;
     let marker_state = conn1
         .bootstrap()
         .gameplay()
@@ -4123,11 +4131,12 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
         Ok(AIR)
     );
 
-    walk_to_chunk_x(&mut conn1, &trace1, &mut next_seq, 6, &mut walk1)?;
+    let mut walk1 = Vec::new();
+    walk_to_chunk_x(&mut conn1, &trace1, &mut next_seq, 4, &mut walk1)?;
     let _ = stream_play_batches_until_idle(&mut conn1, &trace1)?;
     assert_eq!(
         conn1.bootstrap().gameplay().player_chunk(),
-        ironleaf_model::ChunkPos { x: 6, z: 0 }
+        ironleaf_model::ChunkPos { x: 4, z: 0 }
     );
     assert!(
         !conn1
@@ -4135,7 +4144,7 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
             .gameplay()
             .host()
             .editor()
-            .contains_chunk(ironleaf_model::ChunkPos { x: 2, z: 0 })
+            .contains_chunk(ironleaf_model::ChunkPos { x: 0, z: 0 })
     );
 
     let closed1 = conn1.detach_closed();
@@ -4148,12 +4157,12 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
         rot1,
         wear1,
     )?;
-    assert_eq!(cp1.center, ironleaf_model::ChunkPos { x: 6, z: 0 });
+    assert_eq!(cp1.center, ironleaf_model::ChunkPos { x: 4, z: 0 });
     assert_eq!(store.commit(&cp1).map_err(show)?, 1);
     drop(store);
 
-    // 2. Reopen in overworld-streaming at (6, 0), walk back west to (2, 0), and verify the
-    //    out-of-window block edit in (2, 0) was restored when (2, 0) streamed back in!
+    // 2. Reopen in overworld-streaming at (4, 0) ((0, 0) is unloaded), walk 1 chunk west to
+    //    (3, 0) so chunk (0, 0) reloads, and verify the out-of-window block edit persisted!
     let (store2, loaded2) = RegionStore::open_or_init(&save_dir).map_err(show)?;
     let saved_cp1 = loaded2.ok_or("missing committed overworld checkpoint")?;
     let (exchange2, bootstrap2) = crate::assembly::assemble_overworld_streaming_from_checkpoint(
@@ -4165,11 +4174,19 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     let (mut conn2, trace2, _) = drive_overworld_to_play(exchange2, bootstrap2)?;
     assert_eq!(
         conn2.bootstrap().gameplay().player_chunk(),
-        ironleaf_model::ChunkPos { x: 6, z: 0 }
+        ironleaf_model::ChunkPos { x: 4, z: 0 }
+    );
+    assert!(
+        !conn2
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .contains_chunk(ironleaf_model::ChunkPos { x: 0, z: 0 })
     );
     let _ = stream_play_batches_until_idle(&mut conn2, &trace2)?;
     let mut walk2 = Vec::new();
-    walk_to_chunk_x(&mut conn2, &trace2, &mut next_seq, 2, &mut walk2)?;
+    walk_to_chunk_x(&mut conn2, &trace2, &mut next_seq, 3, &mut walk2)?;
     assert_eq!(
         conn2
             .bootstrap()

@@ -187,6 +187,17 @@ impl ChunkStore {
         state: BlockState,
         maximum_entries: usize,
     ) -> Result<usize, SnapshotCaptureError> {
+        self.count_entries_matching(position, maximum_entries, |value| value == state)
+    }
+
+    /// Count explicit non-default entries in a single pass matching `predicate`
+    /// without copying or enumerating implicit default cells.
+    pub fn count_entries_matching(
+        &self,
+        position: ChunkPos,
+        maximum_entries: usize,
+        predicate: impl Fn(BlockState) -> bool,
+    ) -> Result<usize, SnapshotCaptureError> {
         let entries = self
             .chunks
             .get(&position)
@@ -194,7 +205,7 @@ impl ChunkStore {
         if entries.len() > maximum_entries {
             return Err(SnapshotCaptureError::Capacity);
         }
-        Ok(entries.values().filter(|&&value| value == state).count())
+        Ok(entries.values().filter(|&&value| predicate(value)).count())
     }
 
     /// Count before fallible Vec reservation, then copy exact sorted entries.

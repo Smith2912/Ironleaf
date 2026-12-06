@@ -194,25 +194,35 @@ fn actual_with_table(
     if view.editor.default_state() == profile.material {
         return Err(MiningResourceError::DefaultMaterial);
     }
-    let mut world = view
-        .editor
-        .count_state_entries(profile.material, view.editor.entry_ceiling())
-        .map_err(MiningResourceError::World)?;
-    // A native stone block can become one cobblestone item, and non-stone
-    // region terrain removal spends one terrain unit. No saved-world route.
-    for state in crate::normal_region::FULL_DEPTH_BREAKABLE_STATES {
-        if state != profile.material && profile.for_region_target(view.editor, state) != profile {
-            let count = view
-                .editor
-                .count_state_entries(state, view.editor.entry_ceiling())
-                .map_err(MiningResourceError::World)?;
-            world = world
-                .checked_add(count)
-                .ok_or(MiningResourceError::ArithmeticOverflow)?;
+    let world: u64 = if profile.material == crate::normal_region::SURFACE
+        && view.editor.entry_ceiling() == crate::edit_owner::FULL_DEPTH_REGION_ENTRIES
+    {
+        view.editor
+            .count_full_depth_region_breakable_entries(view.editor.entry_ceiling())
+            .map_err(MiningResourceError::World)?
+    } else {
+        let mut count = view
+            .editor
+            .count_state_entries(profile.material, view.editor.entry_ceiling())
+            .map_err(MiningResourceError::World)?;
+        // A native stone block can become one cobblestone item, and non-stone
+        // region terrain removal spends one terrain unit. No saved-world route.
+        for state in crate::normal_region::FULL_DEPTH_BREAKABLE_STATES {
+            if state != profile.material && profile.for_region_target(view.editor, state) != profile
+            {
+                let state_count = view
+                    .editor
+                    .count_state_entries(state, view.editor.entry_ceiling())
+                    .map_err(MiningResourceError::World)?;
+                count = count
+                    .checked_add(state_count)
+                    .ok_or(MiningResourceError::ArithmeticOverflow)?;
+            }
         }
-    }
+        u64::try_from(count).map_err(|_| MiningResourceError::ArithmeticOverflow)?
+    };
     let mut result = ActualResources {
-        material: u64::try_from(world).map_err(|_| MiningResourceError::ArithmeticOverflow)?,
+        material: world,
         ..ActualResources::default()
     };
     if !view.editor.is_streaming_overworld() {
