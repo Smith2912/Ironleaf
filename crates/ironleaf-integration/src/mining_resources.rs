@@ -200,17 +200,8 @@ fn actual_with_table(
         .map_err(MiningResourceError::World)?;
     // A native stone block can become one cobblestone item, and non-stone
     // region terrain removal spends one terrain unit. No saved-world route.
-    for state in [
-        crate::normal_region::STONE,
-        crate::normal_region::GRASS,
-        crate::normal_region::DIRT,
-        crate::normal_region::OAK_LOG,
-        crate::normal_region::OAK_LEAVES,
-        crate::normal_region::SHORT_GRASS,
-        crate::normal_region::OAK_PLANKS,
-        crate::normal_region::CRAFTING_TABLE,
-    ] {
-        if profile.for_region_target(view.editor, state) != profile {
+    for state in crate::normal_region::FULL_DEPTH_BREAKABLE_STATES {
+        if state != profile.material && profile.for_region_target(view.editor, state) != profile {
             let count = view
                 .editor
                 .count_state_entries(state, view.editor.entry_ceiling())
@@ -224,9 +215,11 @@ fn actual_with_table(
         material: u64::try_from(world).map_err(|_| MiningResourceError::ArithmeticOverflow)?,
         ..ActualResources::default()
     };
-    for item in view.ground {
-        if !view.editor.contains_chunk(chunk_position(item.position)) {
-            return Err(MiningResourceError::GroundChunk);
+    if !view.editor.is_streaming_overworld() {
+        for item in view.ground {
+            if !view.editor.contains_chunk(chunk_position(item.position)) {
+                return Err(MiningResourceError::GroundChunk);
+            }
         }
     }
     for stack in view
@@ -477,6 +470,22 @@ impl MiningResources {
             issued_wear,
             broken_wear,
         })
+    }
+
+    /// Rebalance the total material budget when streaming chunks unload (`removed`)
+    /// and new chunks enter (`added`), keeping `material_budget == actual + destroyed`.
+    pub fn rebalance_streamed_chunks(
+        &mut self,
+        removed: u64,
+        added: u64,
+    ) -> Result<(), MiningResourceError> {
+        let remaining = self
+            .snapshot
+            .material_budget
+            .checked_sub(removed)
+            .ok_or(MiningResourceError::MaterialBudget)?;
+        self.snapshot.material_budget = add(remaining, added)?;
+        Ok(())
     }
 }
 

@@ -13,19 +13,21 @@ use crate::{
     slice::{NetworkRefusal, SliceHost},
 };
 use ironleaf_integration::normal_region::{
-    NormalRegionError, REGION_CHUNKS, StagedRegionChunk, group_chunk_payloads,
-    stage_disposable_editor_chunk_batch,
+    NormalRegionError, OverworldStreamer, REGION_CHUNKS, StagedRegionChunk, group_chunk_payloads,
+    stage_disposable_editor_chunk_batch, stage_initial_streaming_chunk_batch,
+    stage_single_editor_chunk,
 };
 use ironleaf_integration::peer_inventory::EncodedPacket as OutputPacket;
 use ironleaf_integration::section_projection::ProjectionCredits;
 use ironleaf_java::{
-    bootstrap_state::{BootstrapStateError, BootstrapStateLimits},
+    bootstrap_state::{BootstrapState, BootstrapStateError, BootstrapStateLimits, encode_state},
     core_profile::{CandidateCoreProfile, CoreProfileError},
     join::JoinError,
     level_setup::{LevelError, LevelLimits},
     packed_position,
 };
-use std::collections::VecDeque;
+use ironleaf_model::ChunkPos;
+use std::collections::{BTreeSet, VecDeque};
 
 pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
 pub const BOOTSTRAP_PACKETS: usize = 24;
@@ -156,11 +158,24 @@ pub struct CandidateBootstrap<A: SessionAuthority = OwnedSliceAuthority> {
     batch_received: bool,
     loaded: bool,
     region_loading: Option<RegionLoading>,
+    streaming: Option<Box<OverworldStreamingState>>,
 }
 
 #[derive(Debug)]
 struct RegionLoading {
     pending: VecDeque<Vec<BootstrapPacket>>,
+    waiting_for_ack: bool,
+}
+
+#[derive(Debug)]
+struct OverworldStreamingState {
+    radius: i32,
+    center: ChunkPos,
+    generator: OverworldStreamer,
+    profile: CandidateCoreProfile,
+    sent_chunks: BTreeSet<ChunkPos>,
+    pending_to_send: VecDeque<ChunkPos>,
+    pending_controls: VecDeque<BootstrapPacket>,
     waiting_for_ack: bool,
 }
 #[derive(Clone, Copy)]
@@ -390,6 +405,16 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         let packed_spawn = packed_position::pack(spawn.x, spawn.y, spawn.z)
             .map_err(|_| BootstrapError::Context)?;
         let center = host.editor().position();
+        let is_streaming = host.editor().is_streaming_overworld();
+        let streaming_radius = if is_streaming {
+            Some(
+                host.editor()
+                    .streaming_radius()
+                    .ok_or(BootstrapError::Context)?,
+            )
+        } else {
+            None
+        };
         let generated_region = if host.editor().is_disposable_region() {
             if controlled.is_some()
                 || mapping.fill_state != ironleaf_integration::normal_region::SURFACE
@@ -404,11 +429,19 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 return Err(BootstrapError::Context);
             }
             Some(
-                stage_disposable_editor_chunk_batch(
-                    host.editor(),
-                    &profile,
-                    MAXIMUM_REGION_LOADING_BYTES,
-                )
+                if is_streaming {
+                    stage_initial_streaming_chunk_batch(
+                        host.editor(),
+                        &profile,
+                        MAXIMUM_REGION_LOADING_BYTES,
+                    )
+                } else {
+                    stage_disposable_editor_chunk_batch(
+                        host.editor(),
+                        &profile,
+                        MAXIMUM_REGION_LOADING_BYTES,
+                    )
+                }
                 .map_err(BootstrapError::Region)?,
             )
         } else {
@@ -421,7 +454,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             default_spawn,
             tick_rate,
             tick_steps,
-        } = ironleaf_integration::loading_level::encode_candidate_level_with_region(
+        } = ironleaf_integration::loading_level::encode_candidate_level_with_mode(
             &profile,
             center.x,
             center.z,
@@ -430,6 +463,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 maximum_payload_bytes: 256,
             },
             generated_region.is_some(),
+            is_streaming,
         )
         .map_err(|error| match error {
             ironleaf_integration::loading_level::CandidateLevelError::Context => {
@@ -484,13 +518,25 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         } else {
             render_loading_neighbors(center, limits.chunk).map_err(BootstrapError::Chunk)?
         };
-        let join = ironleaf_integration::loading_join::encode_candidate_join_with_region(
-            spec.player_id,
-            spec.seed,
-            spec.sea_level,
-            dimension,
-            generated_region.is_some(),
-        )
+        let join = if let Some(radius) = streaming_radius {
+            ironleaf_integration::loading_join::encode_candidate_join_with_radius(
+                spec.player_id,
+                spec.seed,
+                spec.sea_level,
+                dimension,
+                true,
+                radius,
+                radius,
+            )
+        } else {
+            ironleaf_integration::loading_join::encode_candidate_join_with_region(
+                spec.player_id,
+                spec.seed,
+                spec.sea_level,
+                dimension,
+                generated_region.is_some(),
+            )
+        }
         .map_err(BootstrapError::Join)?;
         let mut gameplay = if let Some((bindings, wire, _)) = controlled {
             GameplaySlice::new_controlled_motion(
@@ -626,18 +672,56 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             batch_received: false,
             loaded: false,
             region_loading: None,
+            streaming: None,
         };
         if let Some(region) = generated_region {
-            let halo = ironleaf_integration::loading_chunk::render_region_display_halo(
-                center,
-                limits.chunk,
-            )
-            .map_err(BootstrapError::Chunk)?;
-            bootstrap.stage_region_loading_from_prefix(
-                region,
-                halo,
-                bootstrap.initial_packet_count,
-            )?;
+            if let Some(radius) = streaming_radius {
+                let mut sent_chunks = BTreeSet::new();
+                for chunk in &region {
+                    sent_chunks.insert(chunk.position);
+                }
+                bootstrap.stage_region_loading_from_prefix(
+                    region,
+                    Vec::new(),
+                    bootstrap.initial_packet_count,
+                )?;
+                if bootstrap.initial_packet_count > 256 {
+                    return Err(BootstrapError::OutputLimit);
+                }
+                let mut outer = Vec::new();
+                for x in (center.x - radius)..=(center.x + radius) {
+                    for z in (center.z - radius)..=(center.z + radius) {
+                        let pos = ChunkPos { x, z };
+                        if !sent_chunks.contains(&pos) {
+                            outer.push(pos);
+                        }
+                    }
+                }
+                sort_chunks_by_distance(&mut outer, center);
+                let generator =
+                    OverworldStreamer::new(spec.seed).map_err(BootstrapError::Region)?;
+                bootstrap.streaming = Some(Box::new(OverworldStreamingState {
+                    radius,
+                    center,
+                    generator,
+                    profile,
+                    sent_chunks,
+                    pending_to_send: outer.into(),
+                    pending_controls: VecDeque::new(),
+                    waiting_for_ack: false,
+                }));
+            } else {
+                let halo = ironleaf_integration::loading_chunk::render_region_display_halo(
+                    center,
+                    limits.chunk,
+                )
+                .map_err(BootstrapError::Chunk)?;
+                bootstrap.stage_region_loading_from_prefix(
+                    region,
+                    halo,
+                    bootstrap.initial_packet_count,
+                )?;
+            }
         }
         *credits = staged_credits;
         Ok(bootstrap)
@@ -908,6 +992,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 batch_received: false,
                 loaded: false,
                 region_loading: None,
+                streaming: None,
             })
         })();
         match outcome {
@@ -1149,6 +1234,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             return Err(BootstrapError::LoadingPending);
         }
         let output = self.gameplay.tick().map_err(BootstrapError::Gameplay)?;
+        self.sync_streaming_window()?;
         self.health_ready = self.health.is_some();
         Ok(output || self.health_ready)
     }
@@ -1164,9 +1250,159 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         if !self.ready_for_actions() {
             return Err(BootstrapError::LoadingPending);
         }
-        self.gameplay
+        let output = self
+            .gameplay
             .continue_tick()
-            .map_err(BootstrapError::Gameplay)
+            .map_err(BootstrapError::Gameplay)?;
+        self.sync_streaming_window()?;
+        Ok(output)
+    }
+    pub(crate) fn sync_streaming_window(&mut self) -> Result<(), BootstrapError> {
+        if !self.batch_received {
+            return Ok(());
+        }
+        let (gameplay, Some(streaming)) = (&mut self.gameplay, self.streaming.as_deref_mut())
+        else {
+            return Ok(());
+        };
+        let new_center = gameplay.player_chunk();
+        if new_center == streaming.center {
+            return Ok(());
+        }
+        let old_center = streaming.center;
+        let radius = streaming.radius;
+        let in_window = |pos: ChunkPos, center: ChunkPos| {
+            (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius
+        };
+        let mut leaving = Vec::new();
+        for x in (old_center.x - radius)..=(old_center.x + radius) {
+            for z in (old_center.z - radius)..=(old_center.z + radius) {
+                let pos = ChunkPos { x, z };
+                if !in_window(pos, new_center) {
+                    leaving.push(pos);
+                }
+            }
+        }
+        let mut entering = Vec::new();
+        for x in (new_center.x - radius)..=(new_center.x + radius) {
+            for z in (new_center.z - radius)..=(new_center.z + radius) {
+                let pos = ChunkPos { x, z };
+                if !in_window(pos, old_center) {
+                    entering.push(pos);
+                }
+            }
+        }
+        let mut entering_snapshots = Vec::new();
+        entering_snapshots
+            .try_reserve_exact(entering.len())
+            .map_err(|_| BootstrapError::AllocationCapacity)?;
+        for &pos in &entering {
+            entering_snapshots.push(
+                streaming
+                    .generator
+                    .generate_base_chunk(pos)
+                    .map_err(BootstrapError::Region)?,
+            );
+        }
+        gameplay
+            .shift_streaming_window(new_center, &leaving, entering_snapshots)
+            .map_err(BootstrapError::Gameplay)?;
+
+        let state_limits = BootstrapStateLimits {
+            maximum_payload_bytes: 16,
+        };
+        let center_payload = encode_state(
+            &BootstrapState::CacheCenter {
+                x: new_center.x,
+                z: new_center.z,
+            },
+            state_limits,
+        )
+        .map_err(BootstrapError::State)?;
+        streaming
+            .pending_controls
+            .push_back(BootstrapPacket::copy(0x60, center_payload.as_bytes())?);
+        for chunk in leaving {
+            streaming.pending_to_send.retain(|queued| *queued != chunk);
+            if streaming.sent_chunks.remove(&chunk) {
+                let forget_payload = encode_state(
+                    &BootstrapState::ForgetChunk {
+                        x: chunk.x,
+                        z: chunk.z,
+                    },
+                    state_limits,
+                )
+                .map_err(BootstrapError::State)?;
+                streaming
+                    .pending_controls
+                    .push_back(BootstrapPacket::copy(0x26, forget_payload.as_bytes())?);
+            }
+        }
+        for chunk in entering {
+            if !streaming.sent_chunks.contains(&chunk)
+                && !streaming.pending_to_send.contains(&chunk)
+            {
+                streaming.pending_to_send.push_back(chunk);
+            }
+        }
+        sort_chunks_by_distance(streaming.pending_to_send.make_contiguous(), new_center);
+        streaming.center = new_center;
+        Ok(())
+    }
+    pub(crate) fn release_next_streaming_packets(&mut self) -> Result<(), BootstrapError> {
+        if !self.packets.is_empty() || !self.batch_received {
+            return Ok(());
+        }
+        let (gameplay, Some(streaming)) = (&self.gameplay, self.streaming.as_deref_mut()) else {
+            return Ok(());
+        };
+        if !streaming.pending_controls.is_empty() {
+            self.packets.extend(streaming.pending_controls.drain(..));
+            return Ok(());
+        }
+        if streaming.waiting_for_ack || streaming.pending_to_send.is_empty() {
+            return Ok(());
+        }
+        let mut staged = Vec::new();
+        let mut batch_bytes = 0usize;
+        while staged.len() < 4 {
+            let Some(&pos) = streaming.pending_to_send.front() else {
+                break;
+            };
+            let chunk = stage_single_editor_chunk(
+                gameplay.editor(),
+                pos,
+                &streaming.profile,
+                MAXIMUM_REGION_LOADING_BYTES,
+            )
+            .map_err(BootstrapError::Region)?;
+            let next_bytes = batch_bytes.saturating_add(chunk.payload.len());
+            if !staged.is_empty() && next_bytes > REGION_GROUP_PAYLOAD_BYTES {
+                break;
+            }
+            streaming.pending_to_send.pop_front();
+            batch_bytes = next_bytes;
+            staged.push(chunk);
+        }
+        if staged.is_empty() {
+            return Ok(());
+        }
+        let count = staged.len();
+        self.packets
+            .try_reserve_exact(count + 2)
+            .map_err(|_| BootstrapError::AllocationCapacity)?;
+        self.packets.push(BootstrapPacket::copy(0x0c, &[])?);
+        for chunk in staged {
+            streaming.sent_chunks.insert(chunk.position);
+            self.packets.push(BootstrapPacket {
+                id: 0x2e,
+                bytes: chunk.payload,
+            });
+        }
+        self.packets
+            .push(BootstrapPacket::copy(0x0b, &[count as u8])?);
+        streaming.waiting_for_ack = true;
+        Ok(())
     }
     pub fn trusted_payload(
         &mut self,
@@ -1186,6 +1422,12 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                     return Err(BootstrapError::ControlPayload);
                 }
                 if self.batch_received {
+                    if let Some(streaming) = self.streaming.as_deref_mut()
+                        && streaming.waiting_for_ack
+                    {
+                        streaming.waiting_for_ack = false;
+                        return Ok(BootstrapReport::BatchReceived(rate));
+                    }
                     return Err(BootstrapError::DuplicateControl);
                 }
                 if let Some(loading) = self.region_loading.as_mut() {
@@ -1230,10 +1472,15 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                     }
                     return Err(BootstrapError::LoadingPending);
                 }
-                self.gameplay
+                let report = self
+                    .gameplay
                     .trusted_payload(id, payload)
                     .map(BootstrapReport::Gameplay)
-                    .map_err(BootstrapError::Gameplay)
+                    .map_err(BootstrapError::Gameplay)?;
+                if (0x1e..=0x21).contains(&id) {
+                    self.sync_streaming_window()?;
+                }
+                Ok(report)
             }
         }
     }
@@ -1299,6 +1546,13 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
     }
 }
 
+fn sort_chunks_by_distance(chunks: &mut [ChunkPos], center: ChunkPos) {
+    chunks.sort_by_key(|pos| {
+        let dx = i64::from(pos.x) - i64::from(center.x);
+        let dz = i64::from(pos.z) - i64::from(center.z);
+        (dx * dx + dz * dz, pos.x, pos.z)
+    });
+}
 /// Callers supply a fixed list of locally encoded payload lengths. All sums are
 /// checked before packet copies and before caller credits are committed.
 fn payload_bytes(lengths: &[usize], maximum: usize) -> Result<usize, BootstrapError> {

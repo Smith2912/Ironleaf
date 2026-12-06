@@ -2387,6 +2387,14 @@ mod fault_authority {
                 controls,
             )
         }
+        fn shift_streaming_window(
+            &mut self,
+            new_center: ironleaf_model::ChunkPos,
+            leaving: &[ironleaf_model::ChunkPos],
+            entering: Vec<ironleaf_world::ChunkSnapshot>,
+        ) -> Result<(), AE> {
+            SessionAuthority::shift_streaming_window(&mut self.inner, new_center, leaving, entering)
+        }
     }
 }
 

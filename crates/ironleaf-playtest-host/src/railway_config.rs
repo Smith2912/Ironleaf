@@ -24,13 +24,15 @@ pub enum RailwayWorldMode {
     Yard,
     NormalSurfacePreview,
     NormalRegionPreview,
+    OverworldStreaming,
 }
 
 impl RailwayWorldMode {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::Yard,
         Self::NormalSurfacePreview,
         Self::NormalRegionPreview,
+        Self::OverworldStreaming,
     ];
 
     pub fn from_option(value: Option<&OsStr>) -> Result<Self, RailwayConfigError> {
@@ -39,6 +41,7 @@ impl RailwayWorldMode {
             Some(v) if v == "yard" => Ok(Self::Yard),
             Some(v) if v == "normal-surface-preview" => Ok(Self::NormalSurfacePreview),
             Some(v) if v == "normal-region-preview" => Ok(Self::NormalRegionPreview),
+            Some(v) if v == "overworld-streaming" => Ok(Self::OverworldStreaming),
             Some(_) => Err(RailwayConfigError),
         }
     }
@@ -48,6 +51,7 @@ impl RailwayWorldMode {
             Self::Yard => "yard",
             Self::NormalSurfacePreview => "normal-surface-preview",
             Self::NormalRegionPreview => "normal-region-preview",
+            Self::OverworldStreaming => "overworld-streaming",
         }
     }
 
@@ -96,6 +100,7 @@ enum NormalPreview {
     Off,
     Surface,
     Region,
+    OverworldStreaming,
 }
 impl RailwayConfig {
     pub fn new(uuid: &str) -> Result<Self, MembershipError> {
@@ -142,6 +147,7 @@ impl RailwayConfig {
             RailwayWorldMode::Yard => NormalPreview::Off,
             RailwayWorldMode::NormalSurfacePreview => NormalPreview::Surface,
             RailwayWorldMode::NormalRegionPreview => NormalPreview::Region,
+            RailwayWorldMode::OverworldStreaming => NormalPreview::OverworldStreaming,
         };
         self
     }
@@ -150,6 +156,7 @@ impl RailwayConfig {
             NormalPreview::Off => RailwayWorldMode::Yard,
             NormalPreview::Surface => RailwayWorldMode::NormalSurfacePreview,
             NormalPreview::Region => RailwayWorldMode::NormalRegionPreview,
+            NormalPreview::OverworldStreaming => RailwayWorldMode::OverworldStreaming,
         }
     }
     /// Explicit one-chunk preview. The worker refuses persistence for this mode.
@@ -166,6 +173,13 @@ impl RailwayConfig {
     }
     pub fn normal_region_preview(&self) -> bool {
         self.preview == NormalPreview::Region
+    }
+    pub fn with_overworld_streaming(mut self) -> Self {
+        self.preview = NormalPreview::OverworldStreaming;
+        self
+    }
+    pub fn overworld_streaming(&self) -> bool {
+        self.preview == NormalPreview::OverworldStreaming
     }
     pub fn with_region_save_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.region_save_dir = dir;

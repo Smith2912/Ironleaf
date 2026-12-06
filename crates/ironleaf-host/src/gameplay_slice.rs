@@ -557,6 +557,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
     pub(crate) fn world_center(&self) -> ironleaf_model::ChunkPos {
         self.host.editor().position()
     }
+    pub(crate) fn editor(&self) -> &ironleaf_integration::edit_owner::ChunkEditor {
+        self.host.editor()
+    }
+    pub fn player_chunk(&self) -> ironleaf_model::ChunkPos {
+        let pos = self.host.position();
+        ironleaf_model::ChunkPos {
+            x: (pos[0].floor() as i32).div_euclid(16),
+            z: (pos[2].floor() as i32).div_euclid(16),
+        }
+    }
+    pub(crate) fn shift_streaming_window(
+        &mut self,
+        new_center: ironleaf_model::ChunkPos,
+        leaving: &[ironleaf_model::ChunkPos],
+        entering: Vec<ironleaf_world::ChunkSnapshot>,
+    ) -> Result<(), GameplaySliceError> {
+        self.host
+            .shift_streaming_window(new_center, leaving, entering)
+            .map_err(authority_motion)
+    }
 
     /// Trusted lower composition only. All external IDs remain explicit
     /// declarations; the native factory must separately qualify its bindings.

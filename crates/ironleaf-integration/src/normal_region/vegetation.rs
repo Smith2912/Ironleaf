@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_world::{
-    ChunkSnapshot, chunk_position, local_position, positional_random::PositionalXoroshiro,
-    xoroshiro::Xoroshiro128PlusPlus,
+    ChunkSnapshot, chunk_position, local_position, normal_surface_preview::OverworldBiome,
+    positional_random::PositionalXoroshiro, xoroshiro::Xoroshiro128PlusPlus,
 };
 
 use super::{AIR, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG, SHORT_GRASS};
@@ -81,21 +81,96 @@ pub(super) fn decorate(
         }
     }
     for snapshot in snapshots {
-        let chunk = snapshot.position;
-        let local_edits = || {
-            edits
-                .iter()
-                .filter(|(pos, _)| chunk_position(**pos) == chunk)
-        };
-        snapshot
-            .entries
-            .try_reserve_exact(local_edits().count())
-            .map_err(|_| NormalRegionError::AllocationCapacity)?;
-        snapshot
-            .entries
-            .extend(local_edits().map(|(&pos, &state)| (local_position(pos), state)));
-        snapshot.entries.sort_unstable_by_key(|&(pos, _)| pos);
+        apply_chunk_edits(snapshot, &edits)?;
     }
+    Ok(())
+}
+
+pub(super) fn decorate_streaming_chunk(
+    seed: i64,
+    biome: OverworldBiome,
+    snapshot: &mut ChunkSnapshot,
+) -> Result<(), NormalRegionError> {
+    let (maximum_trees, spacing, grass_divisor) = match biome {
+        OverworldBiome::Forest => (5, 4, 8),
+        OverworldBiome::Plains => (2, 5, 10),
+        OverworldBiome::Meadow => (1, 6, 5),
+        OverworldBiome::RockyPeaks => (0, 1, 16),
+    };
+    let mut random = Xoroshiro128PlusPlus::from_seed(seed);
+    let oak = PositionalXoroshiro::fork_from(&mut random);
+    let cover = PositionalXoroshiro::fork_from(&mut random);
+    let mut candidates = Vec::new();
+    candidates
+        .try_reserve_exact(256)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for &(cell, state) in &snapshot.entries {
+        if state == GRASS {
+            let base = BlockPos {
+                x: snapshot.position.x * 16 + i32::from(cell.x),
+                y: cell.y + 1,
+                z: snapshot.position.z * 16 + i32::from(cell.z),
+            };
+            let rank = oak.at(base.x, base.y, base.z).next_u64();
+            candidates.push((rank, base, cell));
+        }
+    }
+    candidates.sort_unstable();
+
+    let mut edits = BTreeMap::new();
+    if maximum_trees > 0 {
+        let mut trunks = Vec::<BlockPos>::with_capacity(maximum_trees);
+        for &(rank, base, cell) in &candidates {
+            if trunks.len() == maximum_trees {
+                break;
+            }
+            if !(2..=13).contains(&cell.x)
+                || !(2..=13).contains(&cell.z)
+                || trunks
+                    .iter()
+                    .any(|trunk| trunk.x.abs_diff(base.x).max(trunk.z.abs_diff(base.z)) < spacing)
+            {
+                continue;
+            }
+            if stage_tree(
+                core::slice::from_ref(snapshot),
+                &mut edits,
+                base,
+                4 + (rank % 2) as i32,
+            ) {
+                trunks.push(base);
+            }
+        }
+    }
+    for &(_, base, _) in &candidates {
+        if cover.at(base.x, base.y, base.z).next_u64() % grass_divisor == 0
+            && terrain(core::slice::from_ref(snapshot), base) == Some(AIR)
+            && !edits.contains_key(&base)
+        {
+            edits.insert(base, SHORT_GRASS);
+        }
+    }
+    apply_chunk_edits(snapshot, &edits)
+}
+
+fn apply_chunk_edits(
+    snapshot: &mut ChunkSnapshot,
+    edits: &BTreeMap<BlockPos, BlockState>,
+) -> Result<(), NormalRegionError> {
+    let chunk = snapshot.position;
+    let local_edits = || {
+        edits
+            .iter()
+            .filter(|(pos, _)| chunk_position(**pos) == chunk)
+    };
+    snapshot
+        .entries
+        .try_reserve_exact(local_edits().count())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    snapshot
+        .entries
+        .extend(local_edits().map(|(&pos, &state)| (local_position(pos), state)));
+    snapshot.entries.sort_unstable_by_key(|&(pos, _)| pos);
     Ok(())
 }
 
@@ -201,5 +276,43 @@ fn vegetation_tree_refuses_missing_neighbor_and_is_seed_and_order_stable()
     }
     assert_eq!(first, reverse);
     assert_ne!(first, other_seed);
+
+    let mut forest = ChunkSnapshot {
+        position: ChunkPos { x: 4, z: 4 },
+        default_state: AIR,
+        entries: (0..16)
+            .flat_map(|x| (0..16).map(move |z| (LocalBlockPos { x, y: 62, z }, GRASS)))
+            .collect(),
+    };
+    let mut rocky = ChunkSnapshot {
+        position: ChunkPos { x: 4, z: 4 },
+        default_state: AIR,
+        entries: (0..16)
+            .flat_map(|x| {
+                (0..16).map(move |z| {
+                    let state = if x < 8 { super::STONE } else { GRASS };
+                    (LocalBlockPos { x, y: 80, z }, state)
+                })
+            })
+            .collect(),
+    };
+    decorate_streaming_chunk(0, OverworldBiome::Forest, &mut forest)?;
+    assert!(forest.entries.iter().any(|&(_, s)| s == OAK_LOG));
+    assert!(
+        forest
+            .entries
+            .iter()
+            .filter(|&&(_, s)| s == OAK_LOG)
+            .all(|&(p, _)| (2..=13).contains(&p.x) && (2..=13).contains(&p.z))
+    );
+    decorate_streaming_chunk(0, OverworldBiome::RockyPeaks, &mut rocky)?;
+    assert!(!rocky.entries.iter().any(|&(_, s)| s == OAK_LOG));
+    assert!(
+        rocky
+            .entries
+            .iter()
+            .filter(|&&(_, s)| s == SHORT_GRASS)
+            .all(|&(p, _)| p.x >= 8)
+    );
     Ok(())
 }

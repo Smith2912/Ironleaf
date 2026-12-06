@@ -31,13 +31,14 @@ use ironleaf_sim::{
 use ironleaf_world::{
     ChunkSnapshot, SnapshotCaptureError,
     normal_surface_preview::{
-        NormalDepthMaterials, NormalSurfacePreviewError, materialize_normal_depth_preview,
-        materialize_normal_surface_preview,
+        NormalDepthMaterials, NormalSurfacePreviewError, OverworldBiome, OverworldDepthGenerator,
+        materialize_normal_depth_preview, materialize_normal_surface_preview,
     },
 };
 
 pub const REGION_CHUNKS: usize = 9;
 pub const REGION_CHUNK_BIOMES: usize = 24 * 64;
+pub const STREAMING_OVERWORLD_RADIUS: i32 = 3;
 pub const AIR: BlockState = BlockState(2);
 pub const SURFACE: BlockState = BlockState(9);
 pub const STONE: BlockState = BlockState(10);
@@ -51,6 +52,24 @@ pub const OAK_PLANKS: BlockState = BlockState(17);
 pub const CRAFTING_TABLE: BlockState = BlockState(18);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 9] = [
+    SURFACE,
+    STONE,
+    GRASS,
+    DIRT,
+    OAK_LOG,
+    OAK_LEAVES,
+    SHORT_GRASS,
+    OAK_PLANKS,
+    CRAFTING_TABLE,
+];
+const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
+    air: AIR,
+    stone: STONE,
+    grass: GRASS,
+    dirt: DIRT,
+    bedrock: BEDROCK,
+};
 pub const COBBLESTONE_ITEM: ItemId = ItemId(23);
 pub const STONE_PICKAXE_ITEM: ItemId = ItemId(24);
 pub const DIRT_ITEM: ItemId = ItemId(25);
@@ -571,22 +590,154 @@ pub fn generate_full_depth_region(
         .try_reserve_exact(REGION_CHUNKS)
         .map_err(|_| NormalRegionError::AllocationCapacity)?;
     for position in positions(center)? {
-        let snapshot = materialize_normal_depth_preview(
-            seed,
-            position,
-            NormalDepthMaterials {
-                air: AIR,
-                stone: STONE,
-                grass: GRASS,
-                dirt: DIRT,
-                bedrock: BEDROCK,
-            },
-        )
-        .map_err(NormalRegionError::Generation)?;
+        let snapshot = materialize_normal_depth_preview(seed, position, FULL_DEPTH_MATERIALS)
+            .map_err(NormalRegionError::Generation)?;
         snapshots.push(snapshot);
     }
     vegetation::decorate(seed, center, &mut snapshots)?;
     ChunkEditor::new_full_depth_region(center, snapshots).map_err(NormalRegionError::Editor)
+}
+
+/// Deterministic streaming overworld base-chunk generator.
+/// The 3x3 origin around `(0, 0)` matches `generate_full_depth_region`; chunks outside it
+/// are biome-classified and decorated within their single-chunk footprint.
+#[derive(Debug)]
+pub struct OverworldStreamer {
+    generator: OverworldDepthGenerator,
+    origin_region: [ChunkSnapshot; REGION_CHUNKS],
+}
+
+impl OverworldStreamer {
+    pub fn new(seed: i64) -> Result<Self, NormalRegionError> {
+        let mut generator =
+            OverworldDepthGenerator::new(seed).map_err(NormalRegionError::Generation)?;
+        let origin = ChunkPos { x: 0, z: 0 };
+        let mut snapshots = Vec::new();
+        snapshots
+            .try_reserve_exact(REGION_CHUNKS)
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        for position in positions(origin)? {
+            let snapshot = generator
+                .materialize_depth_chunk(position, FULL_DEPTH_MATERIALS, OverworldBiome::Plains)
+                .map_err(NormalRegionError::Generation)?;
+            snapshots.push(snapshot);
+        }
+        vegetation::decorate(seed, origin, &mut snapshots)?;
+        let origin_region: [ChunkSnapshot; REGION_CHUNKS] = snapshots
+            .try_into()
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        Ok(Self {
+            generator,
+            origin_region,
+        })
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.generator.seed()
+    }
+
+    pub fn generate_base_chunk(
+        &mut self,
+        position: ChunkPos,
+    ) -> Result<ChunkSnapshot, NormalRegionError> {
+        if let Some(cached) = self
+            .origin_region
+            .iter()
+            .find(|snapshot| snapshot.position == position)
+        {
+            return Ok(cached.clone());
+        }
+        let biome = self
+            .generator
+            .classify_biome(position)
+            .map_err(NormalRegionError::Generation)?;
+        let mut snapshot = self
+            .generator
+            .materialize_depth_chunk(position, FULL_DEPTH_MATERIALS, biome)
+            .map_err(NormalRegionError::Generation)?;
+        vegetation::decorate_streaming_chunk(self.seed(), biome, &mut snapshot)?;
+        Ok(snapshot)
+    }
+
+    pub fn generate_window(
+        &mut self,
+        center: ChunkPos,
+        radius: i32,
+    ) -> Result<Vec<ChunkSnapshot>, NormalRegionError> {
+        if radius < 0 {
+            return Err(NormalRegionError::CoordinateOverflow);
+        }
+        let side_i32 = radius
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(1))
+            .ok_or(NormalRegionError::CoordinateOverflow)?;
+        let side = usize::try_from(side_i32).map_err(|_| NormalRegionError::CoordinateOverflow)?;
+        let count = side
+            .checked_mul(side)
+            .ok_or(NormalRegionError::CoordinateOverflow)?;
+        let mut snapshots = Vec::new();
+        snapshots
+            .try_reserve_exact(count)
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        for dz in -radius..=radius {
+            let z = center
+                .z
+                .checked_add(dz)
+                .ok_or(NormalRegionError::CoordinateOverflow)?;
+            z.checked_mul(16)
+                .and_then(|origin| origin.checked_add(19))
+                .ok_or(NormalRegionError::CoordinateOverflow)?;
+            for dx in -radius..=radius {
+                let x = center
+                    .x
+                    .checked_add(dx)
+                    .ok_or(NormalRegionError::CoordinateOverflow)?;
+                x.checked_mul(16)
+                    .and_then(|origin| origin.checked_add(19))
+                    .ok_or(NormalRegionError::CoordinateOverflow)?;
+                snapshots.push(self.generate_base_chunk(ChunkPos { x, z })?);
+            }
+        }
+        Ok(snapshots)
+    }
+}
+
+/// Stage the initial 3x3 inner chunk batch around a streaming overworld editor's spawn center.
+pub fn stage_initial_streaming_chunk_batch(
+    editor: &ChunkEditor,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+    if !editor.is_streaming_overworld() {
+        return Err(NormalRegionError::UnavailableResident(editor.position()));
+    }
+    stage_disposable_editor_chunk_batch(editor, profile, maximum_bytes)
+}
+
+/// Stage a single resident chunk from an active region or streaming editor.
+pub fn stage_single_editor_chunk(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+) -> Result<StagedRegionChunk, NormalRegionError> {
+    if !editor.is_disposable_region() || !editor.contains_chunk(position) {
+        return Err(NormalRegionError::UnavailableResident(position));
+    }
+    let renderer = RegionChunkRenderer::new()?;
+    let snapshot = editor
+        .capture_resident_projection_source(position, editor.entry_ceiling())
+        .map_err(NormalRegionError::Capture)?;
+    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+    renderer.render(
+        position,
+        editor.revision(),
+        &snapshot,
+        &plains,
+        profile,
+        editor.entry_ceiling(),
+        maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
+    )
 }
 
 /// Stage from the same editor that will own private player actions.
@@ -614,6 +765,83 @@ pub fn stage_disposable_editor_chunk_batch(
     )
 }
 
+struct RegionChunkRenderer {
+    map: StateRegistryMap,
+    catalogue: FiniteBlockCatalogue,
+}
+
+impl RegionChunkRenderer {
+    fn new() -> Result<Self, NormalRegionError> {
+        let [stone, grass, dirt, bedrock, log, leaves, planks, table] = PROTECTED_TERRAIN;
+        let states = [
+            (AIR, 0),
+            (SURFACE, 14),
+            stone,
+            grass,
+            dirt,
+            bedrock,
+            log,
+            leaves,
+            planks,
+            table,
+            (SHORT_GRASS, SHORT_GRASS_WIRE_ID),
+        ]
+        .map(|(state, external_id)| StateMapping { state, external_id });
+        let map = StateRegistryMap::new(
+            &states,
+            MapLimits {
+                maximum_entries: states.len(),
+            },
+        )
+        .map_err(NormalRegionError::Mapping)?;
+        let catalogue = FiniteBlockCatalogue::new(0, &states.map(|entry| entry.external_id))
+            .map_err(NormalRegionError::Catalogue)?;
+        Ok(Self { map, catalogue })
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn render(
+        &self,
+        position: ChunkPos,
+        revision: u64,
+        snapshot: &ChunkSnapshot,
+        names: &[&str; REGION_CHUNK_BIOMES],
+        profile: &CandidateCoreProfile,
+        maximum_entries: usize,
+        maximum_output_bytes: usize,
+    ) -> Result<StagedRegionChunk, NormalRegionError> {
+        let mut biome_sections = [[0; 64]; 24];
+        for (id, name) in biome_sections.iter_mut().flatten().zip(names) {
+            *id = profile
+                .id("minecraft:worldgen/biome", name)
+                .map_err(NormalRegionError::Profile)?
+                .wire_id();
+        }
+        let payload = render_mapped_snapshot_chunk(
+            snapshot,
+            &self.map,
+            &self.catalogue,
+            &biome_sections,
+            MappedChunkLimits {
+                maximum_entries,
+                maximum_output_bytes,
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(OAK_LEAVES_WIRE_ID),
+            },
+            &mut ProjectionCredits {
+                cells: CHUNK_CELLS,
+                comparisons: CHUNK_CELLS * self.map.len(),
+            },
+        )
+        .map_err(NormalRegionError::Chunk)?;
+        Ok(StagedRegionChunk {
+            position,
+            revision,
+            payload,
+        })
+    }
+}
+
 fn stage_region_chunk_batch<'a>(
     center: ChunkPos,
     profile: &CandidateCoreProfile,
@@ -625,30 +853,7 @@ fn stage_region_chunk_batch<'a>(
     if maximum_bytes > REGION_CHUNKS * MAXIMUM_CHUNK_BYTES {
         return Err(NormalRegionError::OutputBudget);
     }
-    let [stone, grass, dirt, bedrock, log, leaves, planks, table] = PROTECTED_TERRAIN;
-    let states = [
-        (AIR, 0),
-        (SURFACE, 14),
-        stone,
-        grass,
-        dirt,
-        bedrock,
-        log,
-        leaves,
-        planks,
-        table,
-        (SHORT_GRASS, SHORT_GRASS_WIRE_ID),
-    ]
-    .map(|(state, external_id)| StateMapping { state, external_id });
-    let map = StateRegistryMap::new(
-        &states,
-        MapLimits {
-            maximum_entries: states.len(),
-        },
-    )
-    .map_err(NormalRegionError::Mapping)?;
-    let catalogue = FiniteBlockCatalogue::new(0, &states.map(|entry| entry.external_id))
-        .map_err(NormalRegionError::Catalogue)?;
+    let renderer = RegionChunkRenderer::new()?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(REGION_CHUNKS)
@@ -657,36 +862,17 @@ fn stage_region_chunk_batch<'a>(
     for position in positions(center)? {
         let (snapshot, revision) = capture(position)?;
         let names = biomes(position).ok_or(NormalRegionError::MissingBiomes(position))?;
-        let mut biome_sections = [[0; 64]; 24];
-        for (id, name) in biome_sections.iter_mut().flatten().zip(names) {
-            *id = profile
-                .id("minecraft:worldgen/biome", name)
-                .map_err(NormalRegionError::Profile)?
-                .wire_id();
-        }
-        let payload = render_mapped_snapshot_chunk(
-            &snapshot,
-            &map,
-            &catalogue,
-            &biome_sections,
-            MappedChunkLimits {
-                maximum_entries,
-                maximum_output_bytes: remaining.min(MAXIMUM_CHUNK_BYTES),
-                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
-                leaves_id: Some(OAK_LEAVES_WIRE_ID),
-            },
-            &mut ProjectionCredits {
-                cells: CHUNK_CELLS,
-                comparisons: CHUNK_CELLS * map.len(),
-            },
-        )
-        .map_err(NormalRegionError::Chunk)?;
-        remaining -= payload.len();
-        result.push(StagedRegionChunk {
+        let chunk = renderer.render(
             position,
             revision,
-            payload,
-        });
+            &snapshot,
+            names,
+            profile,
+            maximum_entries,
+            remaining.min(MAXIMUM_CHUNK_BYTES),
+        )?;
+        remaining -= chunk.payload.len();
+        result.push(chunk);
     }
     Ok(result)
 }

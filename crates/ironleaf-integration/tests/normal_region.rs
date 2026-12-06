@@ -1,9 +1,12 @@
 use ironleaf_integration::{
+    edit_owner::{ChunkEditor, FULL_DEPTH_REGION_ENTRIES},
     loading_chunk::MAXIMUM_CHUNK_BYTES,
     normal_region::{
-        AIR, BEDROCK, DIRT, GRASS, NormalRegion, NormalRegionError, OAK_LEAVES, OAK_LOG,
-        REGION_CHUNK_BIOMES, REGION_CHUNKS, SHORT_GRASS, STONE, SURFACE,
+        AIR, BEDROCK, COBBLESTONE_ITEM, DIRT, DIRT_ITEM, GRASS, NormalRegion, NormalRegionError,
+        OAK_LEAVES, OAK_LOG, OAK_PLANKS, OverworldStreamer, REGION_CHUNK_BIOMES, REGION_CHUNKS,
+        SHORT_GRASS, STONE, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, SURFACE,
         generate_full_depth_region, group_chunk_payloads, stage_disposable_editor_chunk_batch,
+        stage_initial_streaming_chunk_batch, stage_single_editor_chunk,
     },
     session::SessionError,
 };
@@ -2726,5 +2729,417 @@ fn region_restore_with_wear_and_table_retirement_preserve_custody() -> Result<()
         .map_err(show)?
         .ok_or("snapshot")?;
 
+    Ok(())
+}
+
+fn diff_window_chunks(
+    streamer: &mut OverworldStreamer,
+    old_center: ChunkPos,
+    new_center: ChunkPos,
+    radius: i32,
+) -> Result<(Vec<ChunkPos>, Vec<ironleaf_world::ChunkSnapshot>), String> {
+    let in_window = |center: ChunkPos, pos: ChunkPos| {
+        center.x.abs_diff(pos.x) <= radius as u32 && center.z.abs_diff(pos.z) <= radius as u32
+    };
+    let mut leaving = Vec::new();
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            let pos = ChunkPos {
+                x: old_center.x + dx,
+                z: old_center.z + dz,
+            };
+            if !in_window(new_center, pos) {
+                leaving.push(pos);
+            }
+        }
+    }
+    let mut entering = Vec::new();
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            let pos = ChunkPos {
+                x: new_center.x + dx,
+                z: new_center.z + dz,
+            };
+            if !in_window(old_center, pos) {
+                entering.push(streamer.generate_base_chunk(pos).map_err(show)?);
+            }
+        }
+    }
+    Ok((leaving, entering))
+}
+
+#[test]
+fn streaming_overworld_origin_matches_full_depth_and_stages_single_chunks() -> Result<(), String> {
+    let seed = 42_i64;
+    let origin = ChunkPos { x: 0, z: 0 };
+    let fixed_editor = generate_full_depth_region(seed, origin).map_err(show)?;
+    let mut streamer = OverworldStreamer::new(seed).map_err(show)?;
+    assert_eq!(streamer.seed(), seed);
+
+    let snapshots = streamer
+        .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+        .map_err(show)?;
+    assert_eq!(
+        snapshots.len(),
+        ((STREAMING_OVERWORLD_RADIUS * 2 + 1) * (STREAMING_OVERWORLD_RADIUS * 2 + 1)) as usize
+    );
+    let editor =
+        ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, snapshots)
+            .map_err(show)?;
+    assert!(editor.is_streaming_overworld());
+    assert_eq!(editor.streaming_radius(), Some(STREAMING_OVERWORLD_RADIUS));
+
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let chunk = ChunkPos { x: dx, z: dz };
+            let fixed_snap = fixed_editor
+                .capture_resident_projection_source(chunk, FULL_DEPTH_REGION_ENTRIES)
+                .map_err(show)?;
+            let stream_snap = editor
+                .capture_resident_projection_source(chunk, FULL_DEPTH_REGION_ENTRIES)
+                .map_err(show)?;
+            assert_eq!(stream_snap, fixed_snap);
+        }
+    }
+
+    let profile = CandidateCoreProfile::new().map_err(show)?;
+    let budget = 768 * 1024;
+    let fixed_batch =
+        stage_disposable_editor_chunk_batch(&fixed_editor, &profile, budget).map_err(show)?;
+    let stream_batch =
+        stage_initial_streaming_chunk_batch(&editor, &profile, budget).map_err(show)?;
+    assert_eq!(stream_batch.len(), REGION_CHUNKS);
+    for (a, b) in fixed_batch.iter().zip(stream_batch.iter()) {
+        assert_eq!(a.position, b.position);
+        assert_eq!(a.payload, b.payload);
+    }
+
+    let outer = ChunkPos {
+        x: STREAMING_OVERWORLD_RADIUS,
+        z: 0,
+    };
+    let single =
+        stage_single_editor_chunk(&editor, outer, &profile, MAXIMUM_CHUNK_BYTES).map_err(show)?;
+    assert_eq!(single.position, outer);
+    assert!(!single.payload.is_empty());
+
+    let unloaded = ChunkPos {
+        x: STREAMING_OVERWORLD_RADIUS + 1,
+        z: 0,
+    };
+    assert!(matches!(
+        stage_single_editor_chunk(&editor, unloaded, &profile, MAXIMUM_CHUNK_BYTES),
+        Err(NormalRegionError::UnavailableResident(pos)) if pos == unloaded
+    ));
+
+    // Outer chunk generation is deterministic across separate streamers.
+    let mut streamer2 = OverworldStreamer::new(seed).map_err(show)?;
+    assert_eq!(
+        streamer.generate_base_chunk(unloaded).map_err(show)?,
+        streamer2.generate_base_chunk(unloaded).map_err(show)?
+    );
+    Ok(())
+}
+
+#[test]
+fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() -> Result<(), String>
+{
+    let seed = 7_i64;
+    let mut streamer = OverworldStreamer::new(seed).map_err(show)?;
+    let origin = ChunkPos { x: 0, z: 0 };
+    let initial = streamer
+        .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+        .map_err(show)?;
+    let mut editor =
+        ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, initial)
+            .map_err(show)?;
+
+    let target = (-48..=-33)
+        .flat_map(|x| (2..=12).flat_map(move |z| (50..=80).map(move |y| BlockPos { x, y, z })))
+        .find(|&p| editor.block(p) == Ok(AIR))
+        .ok_or("expected AIR block in chunk (-3, 0)")?;
+    editor
+        .apply(BlockCommand {
+            position: target,
+            expected: AIR,
+            replacement: OAK_PLANKS,
+        })
+        .map_err(show)?;
+    assert_eq!(
+        editor
+            .deltas_for_chunk(ChunkPos { x: -3, z: 0 })
+            .map(|m| m.get(&target).copied()),
+        Some(Some(OAK_PLANKS))
+    );
+
+    // Shift east to (1, 0): (-3, 0) unloads, (4, 0) enters.
+    let (leaving, entering) = diff_window_chunks(
+        &mut streamer,
+        origin,
+        ChunkPos { x: 1, z: 0 },
+        STREAMING_OVERWORLD_RADIUS,
+    )?;
+    editor
+        .shift_streaming_window(ChunkPos { x: 1, z: 0 }, &leaving, entering)
+        .map_err(show)?;
+    assert!(!editor.contains_chunk(ChunkPos { x: -3, z: 0 }));
+    assert!(editor.contains_chunk(ChunkPos { x: 4, z: 0 }));
+    assert_eq!(editor.streaming_deltas(), vec![(target, OAK_PLANKS)]);
+
+    // Shift west back to (0, 0): (-3, 0) re-enters with OAK_PLANKS replayed!
+    let (leaving_back, entering_back) = diff_window_chunks(
+        &mut streamer,
+        ChunkPos { x: 1, z: 0 },
+        origin,
+        STREAMING_OVERWORLD_RADIUS,
+    )?;
+    editor
+        .shift_streaming_window(origin, &leaving_back, entering_back)
+        .map_err(show)?;
+    assert_eq!(editor.block(target), Ok(OAK_PLANKS));
+
+    // Verify apply_streaming_deltas stores both resident and out-of-window deltas.
+    let far_chunk = ChunkPos { x: -5, z: 0 };
+    let far_base = streamer.generate_base_chunk(far_chunk).map_err(show)?;
+    let far_cell = far_base
+        .entries
+        .iter()
+        .find(|&&(_, s)| s == GRASS)
+        .map(|&(local, _)| BlockPos {
+            x: far_chunk.x * 16 + i32::from(local.x),
+            y: local.y + 1,
+            z: far_chunk.z * 16 + i32::from(local.z),
+        })
+        .ok_or("expected GRASS surface in far chunk (-5, 0)")?;
+    let mut canonical = vec![(far_cell, DIRT), (target, OAK_PLANKS)];
+    canonical.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+    let mut fresh = ChunkEditor::new_streaming_overworld(
+        origin,
+        STREAMING_OVERWORLD_RADIUS,
+        streamer
+            .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+            .map_err(show)?,
+    )
+    .map_err(show)?;
+    fresh.apply_streaming_deltas(&canonical, 1).map_err(show)?;
+    assert_eq!(fresh.block(target), Ok(OAK_PLANKS));
+    let mut cur = origin;
+    for next_x in [-1, -2] {
+        let next = ChunkPos { x: next_x, z: 0 };
+        let (l, e) = diff_window_chunks(&mut streamer, cur, next, STREAMING_OVERWORLD_RADIUS)?;
+        fresh.shift_streaming_window(next, &l, e).map_err(show)?;
+        cur = next;
+    }
+    assert_eq!(fresh.block(far_cell), Ok(DIRT));
+    Ok(())
+}
+
+#[test]
+fn streaming_overworld_mining_resources_conserves_across_shifts_and_radius_three_pickup()
+-> Result<(), String> {
+    use ironleaf_integration::{
+        actors::ActorState,
+        flat_initialization::FlatContext,
+        fractional_survival::{FractionalSessionParts, FractionalSurvival, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::{MiningProgress, MiningTiming},
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        resource_custody::ResourceSessionSnapshot,
+    };
+    use ironleaf_sim::{
+        ground_items::{GroundItems, GroundItemsSnapshot},
+        inventory::{Inventory, InventorySession},
+    };
+
+    let seed = 11_i64;
+    let mut streamer = OverworldStreamer::new(seed).map_err(show)?;
+    let origin = ChunkPos { x: 0, z: 0 };
+    let initial = streamer
+        .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+        .map_err(show)?;
+    let editor = ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, initial)
+        .map_err(show)?;
+
+    // Stand in chunk (1, 0) near the (0, 0) border so we can mine GRASS in (0, 0)
+    // leaving a ground drop in (0, 0), and mine+pickup in (1, 0) after shifting to (4, 0).
+    let (stand, target_zero, target_one) = (0..=15)
+        .flat_map(|z| (50..=90).map(move |y| BlockPos { x: 16, y, z }))
+        .find_map(|st| {
+            let underfoot = BlockPos { y: st.y - 1, ..st };
+            if editor.block(st) != Ok(AIR)
+                || editor.block(BlockPos { y: st.y + 1, ..st }) != Ok(AIR)
+                || !matches!(editor.block(underfoot), Ok(GRASS | DIRT | STONE))
+            {
+                return None;
+            }
+            let t0 = ((st.y - 1)..=(st.y + 1))
+                .map(|y| BlockPos { x: 15, y, z: st.z })
+                .find(|&p| {
+                    editor.block(p) == Ok(GRASS)
+                        && editor.block(BlockPos { y: p.y + 1, ..p }) == Ok(AIR)
+                })?;
+            let t1 = (16..=17)
+                .flat_map(|x| {
+                    (-1..=1).flat_map(move |dz| {
+                        ((st.y - 1)..=(st.y + 1)).map(move |y| BlockPos {
+                            x,
+                            y,
+                            z: (st.z + dz).clamp(0, 15),
+                        })
+                    })
+                })
+                .find(|&p| {
+                    p != underfoot
+                        && editor.block(p) == Ok(GRASS)
+                        && editor.block(BlockPos { y: p.y + 1, ..p }) == Ok(AIR)
+                })?;
+            Some((st, t0, t1))
+        })
+        .ok_or("expected seam standing spot with GRASS in (0,0) and (1,0)")?;
+
+    let profile =
+        MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+            .map_err(show)?;
+    let timing = MiningTiming::new(30, 15)
+        .map_err(show)?
+        .with_delayed_completion(30, 15)
+        .map_err(show)?;
+    let config = ResourceModeConfig::new(
+        profile,
+        timing,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        64,
+        1024,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+    let inventory = Inventory::new(41, 41, 64).map_err(show)?;
+    let cursor = InventorySession::new();
+    let ground = GroundItems::from_snapshot(
+        &GroundItemsSnapshot {
+            revision: 0,
+            tick: 0,
+            next_id: 1,
+            entries: vec![],
+        },
+        64,
+        1024,
+    )
+    .map_err(show)?;
+    let ledger = MiningResources::fresh(
+        profile,
+        ResourceView {
+            editor: &editor,
+            inventory: &inventory,
+            cursor: cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+    let context = FlatContext {
+        dimension_id: 0,
+        biome_id: 0,
+        minimum_y: -64,
+        maximum_y: 319,
+    };
+    let mut survival = FractionalSurvival::restore_region_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory,
+            },
+            cursor,
+            motion: None,
+            resources: Some(resources),
+        },
+        context,
+        config,
+        None,
+        ledger.issued_wear(),
+        ledger.broken_wear(),
+    )
+    .map_err(show)?;
+
+    let mut progress = MiningProgress::new(profile, timing);
+    let break_block = |surv: &mut FractionalSurvival,
+                       prog: &mut MiningProgress,
+                       seq_base: i32,
+                       target: BlockPos|
+     -> Result<Option<ironleaf_sim::ground_items::GroundItem>, String> {
+        surv.prepare_mining_start(prog, seq_base, target)
+            .map_err(show)?
+            .commit()
+            .map_err(show)?;
+        for _ in 0..18 {
+            let next = surv.resource_tick().ok_or("tick")? + 1;
+            surv.prepare_resource_tick(next).map_err(show)?.commit();
+        }
+        let intent = surv.harvest_intent(seq_base + 1, target).map_err(show)?;
+        let report = surv
+            .prepare_resource_harvest(prog, intent)
+            .map_err(show)?
+            .commit();
+        Ok(report.drop)
+    };
+
+    // 1. Mine GRASS in chunk (0, 0), leaving DIRT_ITEM on ground in (0, 0).
+    let drop0 = break_block(&mut survival, &mut progress, 1, target_zero)?;
+    assert_eq!(drop0.map(|d| d.stack.item()), Some(DIRT_ITEM));
+
+    // 2. Shift window east to (4, 0) so chunk (0, 0) unloads while ground item remains there,
+    //    and chunk (1, 0) sits at radius 3 from the shifted window center.
+    let mut cur = origin;
+    for next_x in 1..=4 {
+        let next = ChunkPos { x: next_x, z: 0 };
+        let (leaving, entering) =
+            diff_window_chunks(&mut streamer, cur, next, STREAMING_OVERWORLD_RADIUS)?;
+        survival
+            .shift_streaming_window(next, &leaving, entering)
+            .map_err(show)?;
+        cur = next;
+    }
+    assert!(!survival.editor().contains_chunk(ChunkPos { x: 0, z: 0 }));
+    let snap_after_shift = survival
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("snapshot")?;
+    assert_eq!(snap_after_shift.ledger.destroyed_material, 0);
+
+    // 3. Mine and pick up in chunk (1, 0) (abs_diff == 3 from center (4, 0))
+    //    with an un-picked-up drop in unloaded chunk (0, 0).
+    let drop1 = break_block(&mut survival, &mut progress, 10, target_one)?
+        .ok_or("expected DIRT_ITEM drop in chunk (1, 0)")?;
+    for _ in 0..2 {
+        let next = survival.resource_tick().ok_or("tick")? + 1;
+        survival.prepare_resource_tick(next).map_err(show)?.commit();
+    }
+    let pickup = survival.pickup_intent(drop1.id).map_err(show)?;
+    survival
+        .prepare_resource_pickup(pickup)
+        .map_err(show)?
+        .commit();
+    assert!(
+        survival
+            .actor()
+            .map_err(show)?
+            .inventory
+            .slots()
+            .iter()
+            .flatten()
+            .any(|s| s.item() == DIRT_ITEM && s.count() == 1)
+    );
+    let snap_final = survival
+        .resource_snapshot()
+        .map_err(show)?
+        .ok_or("snapshot")?;
+    assert_eq!(snap_final.ledger.destroyed_material, 0);
     Ok(())
 }

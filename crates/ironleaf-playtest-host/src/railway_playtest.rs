@@ -101,16 +101,22 @@ pub fn run(
             "Normal region preview requires in-memory mode",
         ));
     }
+    if config.overworld_streaming() && persistence.epoch().is_some() {
+        return Err(RailwayError::Setup(
+            "Overworld streaming requires in-memory mode",
+        ));
+    }
     if config.normal_surface_preview() && persistence.epoch().is_some() {
         return Err(RailwayError::Setup(
             "Normal surface preview requires in-memory mode",
         ));
     }
+    let supports_region_save = config.normal_region_preview() || config.overworld_streaming();
     if config.region_save_dir().is_some()
-        && (!config.normal_region_preview() || persistence.epoch().is_some())
+        && (!supports_region_save || persistence.epoch().is_some())
     {
         return Err(RailwayError::Setup(
-            "Region save directory requires normal-region-preview in-memory mode",
+            "Region save directory requires normal-region-preview or overworld-streaming in-memory mode",
         ));
     }
     persistence
@@ -134,7 +140,18 @@ pub fn run(
     };
     let process_started = Instant::now();
     let policy = config.session_policy();
-    let (configuration, bootstrap) = if config.normal_region_preview() {
+    let (configuration, bootstrap) = if config.overworld_streaming() {
+        match saved_region.as_ref() {
+            Some(checkpoint) => assembly::assemble_overworld_streaming_from_checkpoint(
+                checkpoint,
+                policy,
+                config.yard_policy(),
+            )
+            .map_err(|_| RailwayError::Setup("Overworld streaming checkpoint assembly failed"))?,
+            None => assembly::assemble_overworld_streaming(policy, config.yard_policy())
+                .map_err(|_| RailwayError::Setup("Overworld streaming assembly failed"))?,
+        }
+    } else if config.normal_region_preview() {
         match saved_region.as_ref() {
             Some(checkpoint) => assembly::assemble_normal_region_from_checkpoint(
                 checkpoint,

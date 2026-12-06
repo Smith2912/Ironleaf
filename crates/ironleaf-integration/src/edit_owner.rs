@@ -1,4 +1,10 @@
 //! Original resident edit ownership and one-chunk checkpoint contracts.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use crate::normal_region::FULL_DEPTH_BREAKABLE_STATES;
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
 use ironleaf_world::{
@@ -9,6 +15,7 @@ pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
 pub const FULL_DEPTH_REGION_ENTRIES: usize =
     ironleaf_world::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 const DISPOSABLE_REGION_CHUNKS: usize = 9;
+const MAX_REGION_DELTAS: usize = 262_144;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagedEditError {
@@ -93,6 +100,9 @@ pub struct ChunkEditor {
     dirty: bool,
     maximum_entries: usize,
     disposable_region: bool,
+    streaming_radius: Option<i32>,
+    persisted_deltas: Arc<BTreeMap<ChunkPos, Arc<BTreeMap<BlockPos, BlockState>>>>,
+    persisted_delta_count: usize,
 }
 
 impl ChunkEditor {
@@ -119,18 +129,59 @@ impl ChunkEditor {
         center: ChunkPos,
         snapshots: Vec<ChunkSnapshot>,
     ) -> Result<Self, EditError> {
-        if snapshots.len() != DISPOSABLE_REGION_CHUNKS
-            || snapshots.iter().any(|snapshot| {
-                snapshot.entries.len() > FULL_DEPTH_REGION_ENTRIES
-                    || snapshot
-                        .entries
-                        .iter()
-                        .any(|(pos, _)| !(-64..320).contains(&pos.y))
-            })
-        {
+        if snapshots.len() != DISPOSABLE_REGION_CHUNKS {
             return Err(EditError::InvalidRegion);
         }
+        validate_full_depth_snapshots(&snapshots)?;
         Self::construct_disposable_region(center, snapshots, FULL_DEPTH_REGION_ENTRIES)
+    }
+
+    /// Admit a `(2 * radius + 1) x (2 * radius + 1)` full-height streaming window
+    /// around `center` with sparse delta persistence across unload/reload.
+    pub fn new_streaming_overworld(
+        center: ChunkPos,
+        radius: i32,
+        snapshots: Vec<ChunkSnapshot>,
+    ) -> Result<Self, EditError> {
+        let radius_u32 = valid_window_bounds(center, radius)?;
+        let side_i32 = radius
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(1))
+            .ok_or(EditError::InvalidRegion)?;
+        let side = usize::try_from(side_i32).map_err(|_| EditError::InvalidRegion)?;
+        let expected_len = side.checked_mul(side).ok_or(EditError::InvalidRegion)?;
+        if snapshots.len() != expected_len {
+            return Err(EditError::InvalidRegion);
+        }
+        validate_full_depth_snapshots(&snapshots)?;
+        let mut world = ChunkStore::new(
+            snapshots[0].default_state,
+            expected_len,
+            FULL_DEPTH_REGION_ENTRIES,
+        );
+        for snapshot in snapshots {
+            let position = snapshot.position;
+            if center.x.abs_diff(position.x) > radius_u32
+                || center.z.abs_diff(position.z) > radius_u32
+                || world.is_loaded(position)
+            {
+                return Err(EditError::InvalidRegion);
+            }
+            world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
+        }
+        Ok(Self {
+            world,
+            simulation: Simulation::new(1),
+            position: center,
+            revision: 0,
+            persisted_generation: None,
+            dirty: true,
+            maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+            disposable_region: true,
+            streaming_radius: Some(radius),
+            persisted_deltas: Arc::default(),
+            persisted_delta_count: 0,
+        })
     }
 
     fn construct_disposable_region(
@@ -138,20 +189,10 @@ impl ChunkEditor {
         snapshots: Vec<ChunkSnapshot>,
         maximum_entries: usize,
     ) -> Result<Self, EditError> {
-        if snapshots.len() != DISPOSABLE_REGION_CHUNKS
-            || [center.x, center.z].into_iter().any(|axis| {
-                axis.checked_sub(1)
-                    .and_then(|n| n.checked_mul(16))
-                    .is_none()
-                    || axis
-                        .checked_add(1)
-                        .and_then(|n| n.checked_mul(16))
-                        .and_then(|n| n.checked_add(15))
-                        .is_none()
-            })
-        {
+        if snapshots.len() != DISPOSABLE_REGION_CHUNKS {
             return Err(EditError::InvalidRegion);
         }
+        let radius_u32 = valid_window_bounds(center, 1)?;
         let mut world = ChunkStore::new(
             snapshots[0].default_state,
             DISPOSABLE_REGION_CHUNKS,
@@ -159,8 +200,8 @@ impl ChunkEditor {
         );
         for snapshot in snapshots {
             let position = snapshot.position;
-            if center.x.abs_diff(position.x) > 1
-                || center.z.abs_diff(position.z) > 1
+            if center.x.abs_diff(position.x) > radius_u32
+                || center.z.abs_diff(position.z) > radius_u32
                 || world.is_loaded(position)
             {
                 return Err(EditError::InvalidRegion);
@@ -176,6 +217,9 @@ impl ChunkEditor {
             dirty: true,
             maximum_entries,
             disposable_region: true,
+            streaming_radius: None,
+            persisted_deltas: Arc::default(),
+            persisted_delta_count: 0,
         })
     }
 
@@ -208,6 +252,9 @@ impl ChunkEditor {
             dirty,
             maximum_entries,
             disposable_region: false,
+            streaming_radius: None,
+            persisted_deltas: Arc::default(),
+            persisted_delta_count: 0,
         })
     }
 
@@ -216,6 +263,24 @@ impl ChunkEditor {
     }
     pub fn is_disposable_region(&self) -> bool {
         self.disposable_region
+    }
+    pub fn is_streaming_overworld(&self) -> bool {
+        self.streaming_radius.is_some()
+    }
+    pub fn streaming_radius(&self) -> Option<i32> {
+        self.streaming_radius
+    }
+    pub fn deltas_for_chunk(&self, chunk: ChunkPos) -> Option<&BTreeMap<BlockPos, BlockState>> {
+        self.persisted_deltas.get(&chunk).map(Arc::as_ref)
+    }
+    pub fn streaming_deltas(&self) -> Vec<(BlockPos, BlockState)> {
+        let mut deltas: Vec<(BlockPos, BlockState)> = self
+            .persisted_deltas
+            .values()
+            .flat_map(|chunk| chunk.iter().map(|(&pos, &state)| (pos, state)))
+            .collect();
+        deltas.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        deltas
     }
     pub(crate) fn entry_ceiling(&self) -> usize {
         if self.disposable_region && self.maximum_entries == FULL_DEPTH_REGION_ENTRIES {
@@ -229,7 +294,9 @@ impl ChunkEditor {
     }
     fn resident_positions(&self) -> impl Iterator<Item = ChunkPos> {
         let center = self.position;
-        let radius = i32::from(self.disposable_region);
+        let radius = self
+            .streaming_radius
+            .unwrap_or_else(|| i32::from(self.disposable_region));
         (-radius..=radius).flat_map(move |dx| {
             (-radius..=radius).map(move |dz| ChunkPos {
                 x: center.x + dx,
@@ -353,6 +420,14 @@ impl ChunkEditor {
         if entries > maximum_staged_entries || entries > self.maximum_entries {
             return Err(StagedEditError::StageCapacity);
         }
+        if self.streaming_radius.is_some()
+            && !self.has_persisted_delta(command.position)
+            && self.persisted_delta_count >= MAX_REGION_DELTAS
+        {
+            return Err(StagedEditError::Edit(EditError::SnapshotCapture(
+                SnapshotCaptureError::Capacity,
+            )));
+        }
         // The staged write forks only the target chunk's entries. Other
         // residents share immutable storage until a candidate writes to them.
         let mut candidate = Self {
@@ -364,6 +439,9 @@ impl ChunkEditor {
             dirty: self.dirty,
             maximum_entries: self.maximum_entries,
             disposable_region: self.disposable_region,
+            streaming_radius: self.streaming_radius,
+            persisted_deltas: Arc::clone(&self.persisted_deltas),
+            persisted_delta_count: self.persisted_delta_count,
         };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
@@ -391,6 +469,13 @@ impl ChunkEditor {
             .revision
             .checked_add(1)
             .ok_or(EditError::RevisionOverflow)?;
+        if self.streaming_radius.is_some()
+            && command.expected != command.replacement
+            && !self.has_persisted_delta(command.position)
+            && self.persisted_delta_count >= MAX_REGION_DELTAS
+        {
+            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+        }
         let events = self
             .simulation
             .advance(&mut self.world, &[command])
@@ -399,10 +484,39 @@ impl ChunkEditor {
         let event = events[0];
         if matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous != current)
         {
+            if self.streaming_radius.is_some() {
+                self.record_persisted_delta(command.position, command.replacement)?;
+            }
             self.revision = next_revision;
             self.dirty = true;
         }
         Ok(event)
+    }
+
+    fn has_persisted_delta(&self, position: BlockPos) -> bool {
+        self.persisted_deltas
+            .get(&chunk_position(position))
+            .is_some_and(|chunk_deltas| chunk_deltas.contains_key(&position))
+    }
+
+    fn record_persisted_delta(
+        &mut self,
+        position: BlockPos,
+        state: BlockState,
+    ) -> Result<(), EditError> {
+        let chunk = chunk_position(position);
+        if !self.has_persisted_delta(position) && self.persisted_delta_count >= MAX_REGION_DELTAS {
+            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+        }
+        let chunk_map = Arc::make_mut(
+            Arc::make_mut(&mut self.persisted_deltas)
+                .entry(chunk)
+                .or_default(),
+        );
+        if chunk_map.insert(position, state).is_none() {
+            self.persisted_delta_count += 1;
+        }
+        Ok(())
     }
 
     /// Captures a sorted owned snapshot. Existing ChunkStore snapshot allocation
@@ -527,7 +641,6 @@ impl ChunkEditor {
         &self,
         base: &ChunkEditor,
     ) -> Result<Vec<(BlockPos, BlockState)>, EditError> {
-        const MAX_REGION_DELTAS: usize = 262_144;
         if !self.disposable_region
             || !base.disposable_region
             || self.position != base.position
@@ -608,36 +721,20 @@ impl ChunkEditor {
         deltas: &[(BlockPos, BlockState)],
         generation: u64,
     ) -> Result<(), EditError> {
-        const MAX_REGION_DELTAS: usize = 262_144;
         if !self.disposable_region {
             return Err(EditError::InvalidRegion);
         }
         if generation == 0 {
             return Err(EditError::InvalidGeneration);
         }
-        if deltas.len() > MAX_REGION_DELTAS {
-            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
-        }
-        let default_state = self.default_state();
-        let mut prev_key: Option<(i32, i32, i32)> = None;
-        for &(pos, state) in deltas {
-            let key = (pos.x, pos.y, pos.z);
-            if prev_key.is_some_and(|prev| prev >= key) {
-                return Err(EditError::InvalidRegion);
-            }
-            prev_key = Some(key);
+        validate_canonical_deltas(deltas, self.default_state())?;
+        for &(pos, _) in deltas {
             let chunk = chunk_position(pos);
             if self.position.x.abs_diff(chunk.x) > 1
                 || self.position.z.abs_diff(chunk.z) > 1
                 || !self.contains_chunk(chunk)
             {
                 return Err(EditError::WrongChunk);
-            }
-            if !(-64..320).contains(&pos.y)
-                || (state != default_state
-                    && !crate::normal_region::is_valid_region_block_state(state))
-            {
-                return Err(EditError::InvalidRegion);
             }
         }
         let mut candidate_world = self.world.clone();
@@ -651,6 +748,212 @@ impl ChunkEditor {
         self.dirty = false;
         Ok(())
     }
+
+    /// Atomically restore canonical saved deltas across a streaming overworld,
+    /// applying resident deltas immediately and retaining out-of-window deltas
+    /// for future window shifts.
+    pub fn apply_streaming_deltas(
+        &mut self,
+        deltas: &[(BlockPos, BlockState)],
+        generation: u64,
+    ) -> Result<(), EditError> {
+        if self.streaming_radius.is_none() {
+            return Err(EditError::InvalidRegion);
+        }
+        if generation == 0 {
+            return Err(EditError::InvalidGeneration);
+        }
+        validate_canonical_deltas(deltas, self.default_state())?;
+        let mut candidate_world = self.world.clone();
+        let mut candidate_deltas: BTreeMap<ChunkPos, BTreeMap<BlockPos, BlockState>> =
+            BTreeMap::new();
+        for &(pos, state) in deltas {
+            let chunk = chunk_position(pos);
+            candidate_deltas
+                .entry(chunk)
+                .or_default()
+                .insert(pos, state);
+            if candidate_world.is_loaded(chunk) {
+                candidate_world
+                    .set_block(pos, state)
+                    .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+            }
+        }
+        self.world = candidate_world;
+        self.persisted_deltas = Arc::new(
+            candidate_deltas
+                .into_iter()
+                .map(|(chunk, map)| (chunk, Arc::new(map)))
+                .collect(),
+        );
+        self.persisted_delta_count = deltas.len();
+        self.persisted_generation = Some(generation);
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Atomically unload leaving chunks and admit entering chunks (replaying
+    /// any stored streaming deltas onto entering chunks). Returns
+    /// `(removed_materials, added_materials)` for resource conservation.
+    pub fn shift_streaming_window(
+        &mut self,
+        new_center: ChunkPos,
+        leaving: &[ChunkPos],
+        entering: Vec<ChunkSnapshot>,
+    ) -> Result<(u64, u64), EditError> {
+        let Some(radius) = self.streaming_radius else {
+            return Err(EditError::InvalidRegion);
+        };
+        let radius_u32 = valid_window_bounds(new_center, radius)?;
+        if new_center == self.position {
+            if !leaving.is_empty() || !entering.is_empty() {
+                return Err(EditError::InvalidRegion);
+            }
+            return Ok((0, 0));
+        }
+        let in_window = |center: ChunkPos, pos: ChunkPos| {
+            center.x.abs_diff(pos.x) <= radius_u32 && center.z.abs_diff(pos.z) <= radius_u32
+        };
+        let expected_leaving_count = self
+            .resident_positions()
+            .filter(|&chunk| !in_window(new_center, chunk))
+            .count();
+        if leaving.len() != expected_leaving_count || entering.len() != expected_leaving_count {
+            return Err(EditError::InvalidRegion);
+        }
+        let mut seen_leaving = BTreeSet::new();
+        for &chunk in leaving {
+            if !self.contains_chunk(chunk)
+                || in_window(new_center, chunk)
+                || !seen_leaving.insert(chunk)
+            {
+                return Err(EditError::InvalidRegion);
+            }
+        }
+        validate_full_depth_snapshots(&entering)?;
+        let mut seen_entering = BTreeSet::new();
+        for snapshot in &entering {
+            if !in_window(new_center, snapshot.position)
+                || in_window(self.position, snapshot.position)
+                || self.contains_chunk(snapshot.position)
+                || snapshot.default_state != self.default_state()
+                || !seen_entering.insert(snapshot.position)
+            {
+                return Err(EditError::InvalidRegion);
+            }
+        }
+        let ceiling = self.entry_ceiling();
+        let mut removed_materials = 0_u64;
+        for &chunk in leaving {
+            let count = count_chunk_breakable_materials(&self.world, chunk, ceiling)?;
+            removed_materials = removed_materials
+                .checked_add(count)
+                .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+        }
+        let mut candidate_world = self.world.clone();
+        for &chunk in leaving {
+            if !candidate_world.unload_chunk(chunk) {
+                return Err(EditError::InvalidRegion);
+            }
+        }
+        for snapshot in &entering {
+            candidate_world
+                .restore_chunk(snapshot)
+                .map_err(EditError::Restore)?;
+            if let Some(chunk_deltas) = self.persisted_deltas.get(&snapshot.position) {
+                for (&pos, &state) in chunk_deltas.iter() {
+                    candidate_world
+                        .set_block(pos, state)
+                        .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+                }
+            }
+        }
+        let mut added_materials = 0_u64;
+        for snapshot in &entering {
+            let count =
+                count_chunk_breakable_materials(&candidate_world, snapshot.position, ceiling)?;
+            added_materials = added_materials
+                .checked_add(count)
+                .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+        }
+        self.world = candidate_world;
+        self.position = new_center;
+        Ok((removed_materials, added_materials))
+    }
+}
+
+fn valid_window_bounds(center: ChunkPos, radius: i32) -> Result<u32, EditError> {
+    let radius_u32 = u32::try_from(radius).map_err(|_| EditError::InvalidRegion)?;
+    for axis in [center.x, center.z] {
+        if axis
+            .checked_sub(radius)
+            .and_then(|n| n.checked_mul(16))
+            .is_none()
+            || axis
+                .checked_add(radius)
+                .and_then(|n| n.checked_mul(16))
+                .and_then(|n| n.checked_add(15))
+                .is_none()
+        {
+            return Err(EditError::InvalidRegion);
+        }
+    }
+    Ok(radius_u32)
+}
+
+fn validate_full_depth_snapshots(snapshots: &[ChunkSnapshot]) -> Result<(), EditError> {
+    if snapshots.iter().any(|snapshot| {
+        snapshot.entries.len() > FULL_DEPTH_REGION_ENTRIES
+            || snapshot
+                .entries
+                .iter()
+                .any(|(pos, _)| !(-64..320).contains(&pos.y))
+    }) {
+        return Err(EditError::InvalidRegion);
+    }
+    Ok(())
+}
+
+fn count_chunk_breakable_materials(
+    world: &ChunkStore,
+    chunk: ChunkPos,
+    maximum_entries: usize,
+) -> Result<u64, EditError> {
+    let mut total = 0_u64;
+    for state in FULL_DEPTH_BREAKABLE_STATES {
+        let count = world
+            .count_state_entries(chunk, state, maximum_entries)
+            .map_err(EditError::SnapshotCapture)?;
+        let count_u64 = u64::try_from(count)
+            .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+        total = total
+            .checked_add(count_u64)
+            .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+    }
+    Ok(total)
+}
+
+fn validate_canonical_deltas(
+    deltas: &[(BlockPos, BlockState)],
+    default_state: BlockState,
+) -> Result<(), EditError> {
+    if deltas.len() > MAX_REGION_DELTAS {
+        return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+    }
+    let mut prev_key: Option<(i32, i32, i32)> = None;
+    for &(pos, state) in deltas {
+        let key = (pos.x, pos.y, pos.z);
+        if prev_key.is_some_and(|prev| prev >= key) {
+            return Err(EditError::InvalidRegion);
+        }
+        prev_key = Some(key);
+        if !(-64..320).contains(&pos.y)
+            || (state != default_state && !crate::normal_region::is_valid_region_block_state(state))
+        {
+            return Err(EditError::InvalidRegion);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -305,6 +305,15 @@ impl SliceHost {
     pub fn resource_wear_totals(&self) -> Option<(u64, u64)> {
         self.owner.resource_wear_totals()
     }
+    pub fn shift_streaming_window(
+        &mut self,
+        new_center: ironleaf_model::ChunkPos,
+        leaving: &[ironleaf_model::ChunkPos],
+        entering: Vec<ironleaf_world::ChunkSnapshot>,
+    ) -> Result<(), FractionalError> {
+        self.owner
+            .shift_streaming_window(new_center, leaving, entering)
+    }
     pub fn resource_config(
         &self,
     ) -> Option<ironleaf_integration::fractional_survival::ResourceModeConfig> {

@@ -41,6 +41,10 @@ pub enum BootstrapState {
         food: i32,
         saturation: f32,
     },
+    ForgetChunk {
+        x: i32,
+        z: i32,
+    },
 }
 impl BootstrapState {
     pub fn id(&self) -> i32 {
@@ -49,6 +53,7 @@ impl BootstrapState {
             Self::CacheCenter { .. } => 0x60,
             Self::CacheRadius(_) => 0x61,
             Self::Health { .. } => 0x6a,
+            Self::ForgetChunk { .. } => 0x26,
         }
     }
 }
@@ -124,6 +129,7 @@ fn validate(value: &BootstrapState) -> Result<usize, BootstrapStateError> {
             scalar(saturation)?;
             8 + encode_varint(food).1
         }
+        BootstrapState::ForgetChunk { .. } => 8,
     })
 }
 pub fn encode_state(
@@ -160,6 +166,10 @@ pub fn encode_state(
             output.append(&health.to_be_bytes());
             output.integer(food);
             output.append(&saturation.to_be_bytes());
+        }
+        BootstrapState::ForgetChunk { x, z } => {
+            let packed = ((z as u32 as u64) << 32) | (x as u32 as u64);
+            output.append(&packed.to_be_bytes());
         }
     }
     Ok(output)
@@ -201,6 +211,16 @@ pub fn decode_state(
             food: integer(&mut reader)?,
             saturation: float(&mut reader)?,
         },
+        0x26 => {
+            let raw = reader.take(8, 8).map_err(BootstrapStateError::Wire)?;
+            let packed = u64::from_be_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            BootstrapState::ForgetChunk {
+                x: (packed & 0xFFFF_FFFF) as u32 as i32,
+                z: (packed >> 32) as u32 as i32,
+            }
+        }
         _ => return Err(BootstrapStateError::UnknownPacketId(id)),
     };
     if !reader.remaining().is_empty() {

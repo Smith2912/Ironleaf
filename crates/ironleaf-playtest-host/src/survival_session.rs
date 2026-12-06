@@ -1695,6 +1695,15 @@ mod connection_authority {
             )
             .map_err(AE::Controlled)
         }
+        fn shift_streaming_window(
+            &mut self,
+            _new_center: ironleaf_model::ChunkPos,
+            _leaving: &[ironleaf_model::ChunkPos],
+            _entering: Vec<ironleaf_world::ChunkSnapshot>,
+        ) -> Result<(), AE> {
+            self.check_mutation()?;
+            Err(AE::Mode)
+        }
     }
 
     impl super::ResidentSurvivalSession {

@@ -3464,3 +3464,789 @@ fn plains_region_checkpoint_persists_world_inventory_wear_table_view_and_ground_
     let _ = std::fs::remove_dir_all(&save_dir);
     Ok(())
 }
+
+fn drain_framed_output(trace: &Rc<RefCell<Trace>>) -> Result<Vec<(i32, Vec<u8>)>, String> {
+    use ironleaf_wire::frame::{FrameLimits, decode_uncompressed};
+    let limits = FrameLimits {
+        maximum_body_bytes: 131_072,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut out = Vec::new();
+    let mut borrowed = trace.borrow_mut();
+    while let Some(frame) = decode_uncompressed(&borrowed.output, limits).map_err(show)? {
+        let id = frame.id;
+        let payload = frame.payload.to_vec();
+        let consumed = frame.consumed;
+        borrowed.output.drain(..consumed);
+        out.push((id, payload));
+    }
+    Ok(out)
+}
+
+type DrivenOverworld = (
+    BoundedConnection<Script>,
+    Rc<RefCell<Trace>>,
+    Vec<(i32, Vec<u8>)>,
+);
+
+fn drive_overworld_to_play(
+    exchange: ironleaf_java::configuration_exchange::ConfigurationExchange,
+    bootstrap: CandidateBootstrap,
+) -> Result<DrivenOverworld, String> {
+    let trace = Rc::new(RefCell::new(Trace {
+        cap: 4096,
+        ..Trace::default()
+    }));
+    let mut conn = BoundedConnection::new_bounded(
+        Script(trace.clone()),
+        exchange,
+        bootstrap,
+        Instant::now()
+            + Duration::from_secs(SessionPolicy::Alpha30.whole_seconds().saturating_sub(1)),
+    )
+    .map_err(show)?;
+    pump(&mut conn)?;
+    inject(
+        &mut conn,
+        &trace,
+        7,
+        b"\x01\x09minecraft\x04core\x0426.3",
+        true,
+    )?;
+    inject(&mut conn, &trace, 3, &[], true)?;
+    let pending = conn
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("missing initial overworld teleport")?;
+    let rot = conn.bootstrap().gameplay().rotation();
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: rot[0],
+            pitch: rot[1],
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut conn, &trace, 0, ack.as_bytes(), true)?;
+    inject(&mut conn, &trace, 0x2c, &[], true)?;
+    for _ in 0..9 {
+        if conn.bootstrap().batch_received() {
+            break;
+        }
+        inject(&mut conn, &trace, 0x0b, &1_f32.to_be_bytes(), true)?;
+    }
+    assert!(conn.bootstrap().batch_received());
+    assert!(conn.bootstrap().ready_for_actions());
+    let preplay_packets = drain_framed_output(&trace)?;
+    step(&mut conn).map_err(|e| format!("drive_overworld_to_play step: {e}"))?;
+    reply_pending_keepalive(&mut conn, &trace)?;
+    assert!(conn.observation().play_started);
+    Ok((conn, trace, preplay_packets))
+}
+
+fn stream_play_batches_until_idle(
+    conn: &mut BoundedConnection<Script>,
+    trace: &Rc<RefCell<Trace>>,
+) -> Result<Vec<(i32, Vec<u8>)>, String> {
+    let mut collected = Vec::new();
+    for round in 0..64 {
+        pump(conn).map_err(|e| format!("stream_play round {round} pump: {e}"))?;
+        reply_pending_keepalive(conn, trace)?;
+        let packets = drain_framed_output(trace)?;
+        let ack_needed = packets.iter().any(|(id, _)| *id == 0x0b);
+        collected.extend(packets);
+        if !ack_needed {
+            break;
+        }
+        inject(conn, trace, 0x0b, &1_f32.to_be_bytes(), true)
+            .map_err(|e| format!("stream_play round {round} 0x0b: {e}"))?;
+    }
+    Ok(collected)
+}
+
+fn send_fast(
+    connection: &mut BoundedConnection<Script>,
+    trace: &Rc<RefCell<Trace>>,
+    packet: ServerboundGameplay,
+) -> Result<(), String> {
+    let bytes = gameplay::encode_serverbound(
+        &packet,
+        GameplayLimits {
+            maximum_payload_bytes: 64,
+        },
+    )
+    .map_err(show)?;
+    inject(connection, trace, packet.id(), bytes.as_bytes(), false)
+}
+
+fn overworld_break_ticks(state: ironleaf_model::BlockState) -> u32 {
+    use ironleaf_integration::normal_region::{
+        CRAFTING_TABLE, DIRT, GRASS, OAK_LEAVES, OAK_LOG, OAK_PLANKS, SHORT_GRASS, STONE, SURFACE,
+    };
+    if state == SHORT_GRASS {
+        0
+    } else if state == OAK_LEAVES {
+        9
+    } else if state == DIRT {
+        18
+    } else if state == GRASS {
+        21
+    } else if state == OAK_LOG || state == OAK_PLANKS {
+        64
+    } else if state == CRAFTING_TABLE {
+        79
+    } else if state == STONE {
+        154
+    } else if state == SURFACE {
+        204
+    } else {
+        24
+    }
+}
+
+fn break_overworld_timed(
+    connection: &mut BoundedConnection<Script>,
+    trace: &Rc<RefCell<Trace>>,
+    next_seq: &mut i32,
+    pos: BlockPos,
+    ticks: u32,
+) -> Result<(), String> {
+    let start_seq = *next_seq;
+    *next_seq += 1;
+    let start = ServerboundGameplay::Action(gameplay::PlayerAction {
+        action: 0,
+        packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z).map_err(show)?,
+        face: 1,
+        sequence: start_seq,
+    });
+    send_fast(connection, trace, start).map_err(|e| format!("break start {pos:?}: {e}"))?;
+    if ticks == 0 {
+        return Ok(());
+    }
+    for t in 0..ticks {
+        step(connection).map_err(|e| {
+            format!(
+                "break tick {t} at {pos:?} tp={:?} packets={}: {e}",
+                connection.bootstrap().gameplay().pending_teleport(),
+                connection.bootstrap().queued_bootstrap()
+            )
+        })?;
+        reply_pending_keepalive(connection, trace)?;
+    }
+    let stop_seq = *next_seq;
+    *next_seq += 1;
+    let stop = ServerboundGameplay::Action(gameplay::PlayerAction {
+        action: 3,
+        packed_position: ironleaf_java::packed_position::pack(pos.x, pos.y, pos.z).map_err(show)?,
+        face: 1,
+        sequence: stop_seq,
+    });
+    send_fast(connection, trace, stop).map_err(|e| format!("break stop {pos:?}: {e}"))?;
+    for _ in 0..6 {
+        if connection.bootstrap().gameplay().host().editor().block(pos)
+            == Ok(ironleaf_integration::normal_region::AIR)
+        {
+            break;
+        }
+        step(connection)?;
+        reply_pending_keepalive(connection, trace)?;
+    }
+    Ok(())
+}
+
+fn walk_to_chunk_x(
+    conn: &mut BoundedConnection<Script>,
+    trace: &Rc<RefCell<Trace>>,
+    next_seq: &mut i32,
+    target_chunk_x: i32,
+    emitted: &mut Vec<(i32, Vec<u8>)>,
+) -> Result<(), String> {
+    use ironleaf_integration::normal_region::{AIR, DIRT, DIRT_ITEM, SHORT_GRASS};
+
+    fn column_support_y(
+        editor: &ironleaf_integration::edit_owner::ChunkEditor,
+        x: i32,
+        z: i32,
+        near_y: i32,
+    ) -> Result<Option<i32>, String> {
+        for y in (near_y - 32..=near_y + 12).rev() {
+            let below = editor.block(BlockPos { x, y: y - 1, z }).map_err(show)?;
+            let body = editor.block(BlockPos { x, y, z }).map_err(show)?;
+            let head = editor.block(BlockPos { x, y: y + 1, z }).map_err(show)?;
+            if below != AIR && body == AIR && head == AIR {
+                return Ok(Some(y));
+            }
+        }
+        Ok(None)
+    }
+
+    let target_x = f64::from(target_chunk_x * 16 + 8);
+    for _ in 0..900 {
+        let [mut px, mut py, mut pz] = conn.bootstrap().gameplay().host().position();
+        if conn.bootstrap().gameplay().player_chunk().x == target_chunk_x
+            && (px - target_x).abs() <= 1.0
+        {
+            return Ok(());
+        }
+        let dir = if target_x > px { 1.0 } else { -1.0 };
+        let step_dx = (target_x - px).clamp(-0.20, 0.20);
+        let next_x = px + step_dx;
+        let mut cur_cell_y = py.floor() as i32;
+        let x_min = (next_x - 0.31).floor() as i32;
+        let x_max = (next_x + 0.31).floor() as i32;
+        let px_min = (px - 0.31).floor() as i32;
+        let px_max = (px + 0.31).floor() as i32;
+        let z_min = (pz - 0.31).floor() as i32;
+        let z_max = (pz + 0.31).floor() as i32;
+        let leading_x = if dir > 0.0 { x_max } else { x_min };
+        let cell_z = pz.floor() as i32;
+
+        // Jump up 1 block over terrain steps with clear headroom instead of mining through hills.
+        let mut feet_blocked = false;
+        let mut can_step_up = conn
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .is_some_and(|m| m.grounded);
+        for bx in x_min.min(px_min)..=x_max.max(px_max) {
+            for bz in z_min..=z_max {
+                let editor = conn.bootstrap().gameplay().host().editor();
+                let at_feet = editor
+                    .block(BlockPos {
+                        x: bx,
+                        y: cur_cell_y,
+                        z: bz,
+                    })
+                    .map_err(show)?;
+                if at_feet != AIR && at_feet != SHORT_GRASS && bx >= x_min && bx <= x_max {
+                    feet_blocked = true;
+                }
+                for upper_y in [cur_cell_y + 1, cur_cell_y + 2] {
+                    let s = editor
+                        .block(BlockPos {
+                            x: bx,
+                            y: upper_y,
+                            z: bz,
+                        })
+                        .map_err(show)?;
+                    if s != AIR && s != SHORT_GRASS {
+                        can_step_up = false;
+                    }
+                }
+            }
+        }
+        if feet_blocked && can_step_up {
+            for bx in x_min.min(px_min)..=x_max.max(px_max) {
+                for bz in z_min..=z_max {
+                    for upper_y in [cur_cell_y + 1, cur_cell_y + 2] {
+                        let p = BlockPos {
+                            x: bx,
+                            y: upper_y,
+                            z: bz,
+                        };
+                        if conn.bootstrap().gameplay().host().editor().block(p) == Ok(SHORT_GRASS) {
+                            break_overworld_timed(conn, trace, next_seq, p, 0)?;
+                        }
+                    }
+                }
+            }
+            inject(conn, trace, 0x2b, &[16], false)?;
+            for _ in 0..4 {
+                step(conn)?;
+                reply_pending_keepalive(conn, trace)?;
+                if conn.bootstrap().gameplay().host().position()[1] >= f64::from(cur_cell_y + 1) {
+                    break;
+                }
+            }
+            inject(conn, trace, 0x2b, &[0], false)?;
+        } else {
+            // Clear every solid block intersecting the player AABB at (next_x, cur_cell_y..=cur_cell_y+2, pz).
+            for bx in x_min..=x_max {
+                for bz in z_min..=z_max {
+                    for check_y in [cur_cell_y + 2, cur_cell_y + 1, cur_cell_y] {
+                        let check_pos = BlockPos {
+                            x: bx,
+                            y: check_y,
+                            z: bz,
+                        };
+                        let state = conn
+                            .bootstrap()
+                            .gameplay()
+                            .host()
+                            .editor()
+                            .block(check_pos)
+                            .map_err(show)?;
+                        if state != AIR {
+                            let ticks = overworld_break_ticks(state);
+                            break_overworld_timed(conn, trace, next_seq, check_pos, ticks)?;
+                        }
+                    }
+                }
+            }
+        }
+        [px, py, pz] = conn.bootstrap().gameplay().host().position();
+        cur_cell_y = py.floor() as i32;
+        let _ = px;
+        let mut has_support = false;
+        for bx in x_min..=x_max {
+            for bz in z_min..=z_max {
+                let support = conn
+                    .bootstrap()
+                    .gameplay()
+                    .host()
+                    .editor()
+                    .block(BlockPos {
+                        x: bx,
+                        y: cur_cell_y - 1,
+                        z: bz,
+                    })
+                    .map_err(show)?;
+                if support != AIR {
+                    has_support = true;
+                    break;
+                }
+            }
+            if has_support {
+                break;
+            }
+        }
+        let below_next = BlockPos {
+            x: leading_x,
+            y: cur_cell_y - 1,
+            z: cell_z,
+        };
+        let need_bridge = if !has_support {
+            !matches!(
+                column_support_y(
+                    conn.bootstrap().gameplay().host().editor(),
+                    leading_x,
+                    cell_z,
+                    cur_cell_y,
+                )?,
+                Some(sup_y) if (cur_cell_y - sup_y) <= 2
+            )
+        } else {
+            false
+        };
+        if need_bridge {
+            // Place DIRT from inventory under (next_cell_x, cur_cell_y - 1, cell_z) if missing.
+            if let Some(dirt_slot) = conn
+                .bootstrap()
+                .gameplay()
+                .host()
+                .actor()
+                .map_err(show)?
+                .inventory
+                .slots()
+                .iter()
+                .position(|s| s.is_some_and(|st| st.item() == DIRT_ITEM))
+            {
+                send(
+                    conn,
+                    trace,
+                    ServerboundGameplay::SelectedSlot(dirt_slot as i16),
+                )?;
+                let seq = *next_seq;
+                *next_seq += 1;
+                let anchor_x = leading_x - (dir as i32);
+                let anchor = BlockPos {
+                    x: anchor_x,
+                    y: cur_cell_y - 1,
+                    z: cell_z,
+                };
+                if conn.bootstrap().gameplay().host().editor().block(anchor) == Ok(AIR) {
+                    return Err(format!("missing anchor at {anchor:?}"));
+                }
+                let face = if dir > 0.0 { 5 } else { 4 };
+                send(
+                    conn,
+                    trace,
+                    ServerboundGameplay::UseItemOn(gameplay::UseItemOn {
+                        hand: 0,
+                        sequence: seq,
+                        packed_position: ironleaf_java::packed_position::pack(
+                            anchor.x, anchor.y, anchor.z,
+                        )
+                        .map_err(show)?,
+                        face,
+                        relative_hit: [0.5, 0.5, 0.5],
+                        inside: false,
+                        world_border_hit: false,
+                    }),
+                )?;
+                assert_eq!(
+                    conn.bootstrap()
+                        .gameplay()
+                        .host()
+                        .editor()
+                        .block(below_next),
+                    Ok(DIRT)
+                );
+                has_support = true;
+            } else {
+                // Step horizontally then let gravity drop safely onto lower terrain.
+            }
+        }
+        let grounded_now = conn
+            .bootstrap()
+            .gameplay()
+            .host()
+            .motion_snapshot()
+            .is_some_and(|m| m.grounded);
+        send_fast(
+            conn,
+            trace,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([next_x, py, pz]),
+                rotation: None,
+                flags: u8::from(has_support && grounded_now),
+            }),
+        )
+        .map_err(|e| format!("walk move to ({next_x:.2}, {py:.2}, {pz:.2}): {e}"))?;
+        step(conn).map_err(|e| {
+            format!(
+                "walk step at ({next_x:.2}, {py:.2}, {pz:.2}) tp={:?} packets={}: {e}",
+                conn.bootstrap().gameplay().pending_teleport(),
+                conn.bootstrap().queued_bootstrap()
+            )
+        })?;
+        reply_pending_keepalive(conn, trace)?;
+        // Settle gravity if we stepped over a 1-2 block drop.
+        for _ in 0..16 {
+            let grounded = conn
+                .bootstrap()
+                .gameplay()
+                .host()
+                .motion_snapshot()
+                .is_some_and(|m| m.grounded);
+            if grounded {
+                break;
+            }
+            step(conn)?;
+            reply_pending_keepalive(conn, trace)?;
+        }
+        emitted.extend(stream_play_batches_until_idle(conn, trace)?);
+    }
+    Err(format!(
+        "failed to reach chunk x={target_chunk_x} (at {:?})",
+        conn.bootstrap().gameplay().host().position()
+    ))
+}
+
+#[test]
+fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Result<(), String> {
+    use ironleaf_java::{
+        bootstrap_state::{BootstrapState, BootstrapStateLimits, decode_state},
+        join::{JoinLimits, decode_join},
+        level_setup::{LevelLimits, LevelSetup, decode_level},
+    };
+
+    let (exchange, bootstrap) = crate::assembly::assemble_overworld_streaming(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    let (mut conn, trace, preplay) = drive_overworld_to_play(exchange, bootstrap)?;
+
+    let join_pkt = preplay
+        .iter()
+        .find(|(id, _)| *id == 0x32)
+        .ok_or("missing Join 0x32 packet")?;
+    let join = decode_join(
+        &join_pkt.1,
+        JoinLimits {
+            maximum_payload_bytes: 1024,
+            maximum_dimensions: 4,
+            maximum_identifier_bytes: 128,
+        },
+    )
+    .map_err(show)?;
+    assert_eq!(join.fields().chunk_radius, 3);
+    assert_eq!(join.fields().simulation_distance, 3);
+
+    let border_pkt = preplay
+        .iter()
+        .find(|(id, _)| *id == 0x2c)
+        .ok_or("missing Border 0x2c packet")?;
+    let LevelSetup::Border(border) = decode_level(
+        0x2c,
+        &border_pkt.1,
+        LevelLimits {
+            maximum_payload_bytes: 256,
+        },
+    )
+    .map_err(show)?
+    else {
+        return Err("0x2c did not decode as Border".into());
+    };
+    assert_eq!(border.center_x, 0.0);
+    assert_eq!(border.center_z, 0.0);
+    assert_eq!(border.current_size, 59_999_968.0);
+    assert_eq!(border.target_size, 59_999_968.0);
+
+    let preplay_chunks = preplay.iter().filter(|(id, _)| *id == 0x2e).count();
+    let preplay_bytes: usize = preplay.iter().map(|(_, p)| p.len()).sum();
+    assert_eq!(preplay_chunks, 9);
+    assert!(preplay_bytes < 768 * 1024);
+    assert!(preplay.len() < 256);
+
+    // Stream remaining 40 outer chunks of the initial 7x7 window in Play.
+    let mut play_packets = stream_play_batches_until_idle(&mut conn, &trace)?;
+    let outer_chunks = play_packets.iter().filter(|(id, _)| *id == 0x2e).count();
+    assert_eq!(outer_chunks, 40);
+
+    // Walk east across the old 48x48 boundary into chunk (2, 0), (3, 0), (4, 0).
+    let mut next_seq = 1;
+    let mut walk_packets = Vec::new();
+    walk_to_chunk_x(&mut conn, &trace, &mut next_seq, 4, &mut walk_packets)?;
+    walk_packets.extend(stream_play_batches_until_idle(&mut conn, &trace)?);
+    play_packets.extend(walk_packets.iter().cloned());
+
+    let state_limits = BootstrapStateLimits {
+        maximum_payload_bytes: 16,
+    };
+    let mut saw_cache_center_4 = false;
+    let mut forgotten_chunks = Vec::new();
+    for (id, payload) in &walk_packets {
+        if *id == 0x60
+            && let Ok(BootstrapState::CacheCenter { x: 4, z: 0 }) =
+                decode_state(*id, payload, state_limits)
+        {
+            saw_cache_center_4 = true;
+        }
+        if *id == 0x26
+            && let Ok(BootstrapState::ForgetChunk { x, z }) =
+                decode_state(*id, payload, state_limits)
+        {
+            forgotten_chunks.push(ironleaf_model::ChunkPos { x, z });
+        }
+    }
+    assert!(saw_cache_center_4, "missing SetChunkCacheCenter (4, 0)");
+    assert!(
+        forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -3, z: 0 })
+            && forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -1, z: 0 }),
+        "expected left-behind chunks forgotten, got {forgotten_chunks:?}"
+    );
+    assert!(
+        walk_packets.iter().any(|(id, _)| *id == 0x0c)
+            && walk_packets.iter().any(|(id, _)| *id == 0x2e)
+            && walk_packets.iter().any(|(id, _)| *id == 0x0b),
+        "expected streamed entering chunk batches after shift"
+    );
+    Ok(())
+}
+
+#[test]
+fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist()
+-> Result<(), String> {
+    use ironleaf_integration::normal_region::{AIR, DIRT};
+    use ironleaf_storage::host::region::RegionStore;
+
+    let save_dir = std::env::temp_dir().join(format!(
+        "ironleaf-overworld-streaming-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&save_dir);
+    let (mut store, loaded) = RegionStore::open_or_init(&save_dir).map_err(show)?;
+    assert!(loaded.is_none());
+    let player_uuid = [0x22; 16];
+
+    // 1. Fresh overworld-streaming: walk to chunk (2, 0), place a marker DIRT at (36, y, z),
+    //    walk east to chunk (6, 0) so chunk (2, 0) is completely unloaded, then save generation 1.
+    let (exchange1, bootstrap1) = crate::assembly::assemble_overworld_streaming(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    let (mut conn1, trace1, _) = drive_overworld_to_play(exchange1, bootstrap1)?;
+    let _ = stream_play_batches_until_idle(&mut conn1, &trace1)?;
+    let mut next_seq = 1;
+    let mut walk1 = Vec::new();
+    walk_to_chunk_x(&mut conn1, &trace1, &mut next_seq, 2, &mut walk1)?;
+
+    let [px2, py2, pz2] = conn1.bootstrap().gameplay().host().position();
+    let cx2 = px2.floor() as i32;
+    let cy2 = py2.floor() as i32;
+    let cz2 = pz2.floor() as i32;
+    let marker_cell = [
+        BlockPos {
+            x: cx2 + 1,
+            y: cy2 - 1,
+            z: cz2 + 1,
+        },
+        BlockPos {
+            x: cx2 + 1,
+            y: cy2 - 1,
+            z: cz2,
+        },
+        BlockPos {
+            x: cx2 - 1,
+            y: cy2 - 1,
+            z: cz2 + 1,
+        },
+    ]
+    .into_iter()
+    .find(|&pos| {
+        ironleaf_world::chunk_position(pos) == ironleaf_model::ChunkPos { x: 2, z: 0 }
+            && conn1.bootstrap().gameplay().host().editor().block(pos) != Ok(AIR)
+    })
+    .ok_or("expected breakable surface block in chunk (2, 0)")?;
+    let marker_state = conn1
+        .bootstrap()
+        .gameplay()
+        .host()
+        .editor()
+        .block(marker_cell)
+        .map_err(show)?;
+    break_overworld_timed(
+        &mut conn1,
+        &trace1,
+        &mut next_seq,
+        marker_cell,
+        overworld_break_ticks(marker_state),
+    )?;
+    for _ in 0..12 {
+        step(&mut conn1)?;
+        reply_pending_keepalive(&mut conn1, &trace1)?;
+    }
+    assert_eq!(
+        conn1
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(marker_cell),
+        Ok(AIR)
+    );
+
+    walk_to_chunk_x(&mut conn1, &trace1, &mut next_seq, 6, &mut walk1)?;
+    let _ = stream_play_batches_until_idle(&mut conn1, &trace1)?;
+    assert_eq!(
+        conn1.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 6, z: 0 }
+    );
+    assert!(
+        !conn1
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .contains_chunk(ironleaf_model::ChunkPos { x: 2, z: 0 })
+    );
+
+    let closed1 = conn1.detach_closed();
+    let (parts1, sel1, rot1, wear1) = closed1.into_region_parts().map_err(|e| format!("{e:?}"))?;
+    let cp1 = crate::assembly::capture_region_checkpoint(
+        store.next_generation().map_err(show)?,
+        player_uuid,
+        &parts1,
+        sel1,
+        rot1,
+        wear1,
+    )?;
+    assert_eq!(cp1.center, ironleaf_model::ChunkPos { x: 6, z: 0 });
+    assert_eq!(store.commit(&cp1).map_err(show)?, 1);
+    drop(store);
+
+    // 2. Reopen in overworld-streaming at (6, 0), walk back west to (2, 0), and verify the
+    //    out-of-window block edit in (2, 0) was restored when (2, 0) streamed back in!
+    let (store2, loaded2) = RegionStore::open_or_init(&save_dir).map_err(show)?;
+    let saved_cp1 = loaded2.ok_or("missing committed overworld checkpoint")?;
+    let (exchange2, bootstrap2) = crate::assembly::assemble_overworld_streaming_from_checkpoint(
+        &saved_cp1,
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )
+    .map_err(|e| format!("part2 saved_cp1 restore: {e}"))?;
+    let (mut conn2, trace2, _) = drive_overworld_to_play(exchange2, bootstrap2)?;
+    assert_eq!(
+        conn2.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 6, z: 0 }
+    );
+    let _ = stream_play_batches_until_idle(&mut conn2, &trace2)?;
+    let mut walk2 = Vec::new();
+    walk_to_chunk_x(&mut conn2, &trace2, &mut next_seq, 2, &mut walk2)?;
+    assert_eq!(
+        conn2
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(marker_cell),
+        Ok(AIR)
+    );
+    drop(store2);
+
+    // 3. Upgrade a Phase 2 checkpoint (center=(0,0)) into overworld-streaming seamlessly.
+    let (exchange_p2, bootstrap_p2) = crate::assembly::assemble_normal_region_preview(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    let (mut conn_p2, trace_p2, _) = drive_overworld_to_play(exchange_p2, bootstrap_p2)?;
+    let [p2x, p2y, p2z] = conn_p2.bootstrap().gameplay().host().position();
+    let p2_edit = BlockPos {
+        x: p2x.floor() as i32 + 1,
+        y: p2y.floor() as i32 - 1,
+        z: p2z.floor() as i32,
+    };
+    let mut seq_p2 = 1;
+    let p2_state = conn_p2
+        .bootstrap()
+        .gameplay()
+        .host()
+        .editor()
+        .block(p2_edit)
+        .map_err(show)?;
+    break_overworld_timed(
+        &mut conn_p2,
+        &trace_p2,
+        &mut seq_p2,
+        p2_edit,
+        overworld_break_ticks(p2_state),
+    )?;
+    assert_eq!(
+        conn_p2
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(p2_edit),
+        Ok(AIR)
+    );
+    let closed_p2 = conn_p2.detach_closed();
+    let (parts_p2, sel_p2, rot_p2, wear_p2) = closed_p2
+        .into_region_parts()
+        .map_err(|e| format!("{e:?}"))?;
+    let cp_p2 = crate::assembly::capture_region_checkpoint(
+        1,
+        player_uuid,
+        &parts_p2,
+        sel_p2,
+        rot_p2,
+        wear_p2,
+    )?;
+    assert_eq!(cp_p2.center, ironleaf_model::ChunkPos { x: 0, z: 0 });
+    let (exchange_up, bootstrap_up) =
+        crate::assembly::assemble_overworld_streaming_from_checkpoint(
+            &cp_p2,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+        )?;
+    let (conn_up, _, _) = drive_overworld_to_play(exchange_up, bootstrap_up)?;
+    assert_eq!(
+        conn_up
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(p2_edit),
+        Ok(AIR)
+    );
+    let _ = DIRT;
+    let _ = std::fs::remove_dir_all(&save_dir);
+    Ok(())
+}

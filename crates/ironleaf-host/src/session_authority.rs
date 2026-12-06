@@ -309,6 +309,12 @@ pub trait SessionAuthority: core::fmt::Debug {
         maximum_queries: usize,
         controls: Option<GroundControls>,
     ) -> Result<F::PreparedSurvivalMiningMotion<'op>, AE>;
+    fn shift_streaming_window(
+        &mut self,
+        new_center: ironleaf_model::ChunkPos,
+        leaving: &[ironleaf_model::ChunkPos],
+        entering: Vec<ironleaf_world::ChunkSnapshot>,
+    ) -> Result<(), AE>;
 }
 
 impl SessionAuthority for SliceHost {
@@ -769,5 +775,14 @@ impl SessionAuthority for SliceHost {
             controls,
         )
         .map_err(AE::Controlled)
+    }
+    fn shift_streaming_window(
+        &mut self,
+        new_center: ironleaf_model::ChunkPos,
+        leaving: &[ironleaf_model::ChunkPos],
+        entering: Vec<ironleaf_world::ChunkSnapshot>,
+    ) -> Result<(), AE> {
+        self.check_mutation()?;
+        SliceHost::shift_streaming_window(self, new_center, leaving, entering).map_err(AE::Model)
     }
 }

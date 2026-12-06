@@ -18,6 +18,7 @@ case "$world_mode" in
     yard) serve_flag=--serve ;;
     normal-surface-preview) serve_flag=--serve-normal-surface-preview ;;
     normal-region-preview) serve_flag=--serve-normal-region-preview ;;
+    overworld-streaming) serve_flag=--serve-overworld-streaming ;;
     *) echo 'Controlled world mode configuration refused' >&2; exit 78 ;;
 esac
 session_policy=${IRONLEAF_SESSION_POLICY-railway60}
@@ -46,7 +47,7 @@ if [ "${IRONLEAF_REGION_SAVE_DIR+x}" = x ]; then
     has_region_save=1
 fi
 case "$world_mode" in
-    normal-surface-preview|normal-region-preview)
+    normal-surface-preview|normal-region-preview|overworld-streaming)
         if [ "$persistence" -eq 1 ]; then
             echo 'Preview world mode requires in-memory session configuration' >&2
             exit 78
@@ -54,10 +55,13 @@ case "$world_mode" in
         ;;
 esac
 if [ "$has_region_save" -eq 1 ]; then
-    [ "$world_mode" = normal-region-preview ] || {
-        echo 'Region save directory requires normal-region-preview mode' >&2
-        exit 78
-    }
+    case "$world_mode" in
+        normal-region-preview|overworld-streaming) ;;
+        *)
+            echo 'Region save directory requires normal-region-preview or overworld-streaming mode' >&2
+            exit 78
+            ;;
+    esac
     [ "$persistence" -eq 0 ] || {
         echo 'Region save directory cannot be paired with session persistence' >&2
         exit 78

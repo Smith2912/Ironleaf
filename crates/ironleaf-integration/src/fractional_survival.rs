@@ -1783,6 +1783,27 @@ impl FractionalSurvival {
         })();
         result.map_err(|e| self.failure(e))
     }
+
+    /// Shift the streaming overworld window atomically across `ChunkEditor` and
+    /// `MiningResources`, keeping exact conservation across unloaded/entering chunks.
+    pub fn shift_streaming_window(
+        &mut self,
+        new_center: ironleaf_model::ChunkPos,
+        leaving: &[ironleaf_model::ChunkPos],
+        entering: Vec<ironleaf_world::ChunkSnapshot>,
+    ) -> Result<(), FractionalError> {
+        let (removed, added) = self
+            .editor
+            .shift_streaming_window(new_center, leaving, entering)
+            .map_err(|error| FractionalError::Edit(StagedEditError::Edit(error)))?;
+        if let Some(resources) = self.resources.as_mut() {
+            resources
+                .ledger
+                .rebalance_streamed_chunks(removed, added)
+                .map_err(FractionalError::Resource)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn motion_cell(

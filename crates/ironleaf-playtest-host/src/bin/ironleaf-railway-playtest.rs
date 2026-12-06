@@ -17,10 +17,11 @@ fn main() -> ExitCode {
     let advancing = arguments == ["--advance-session-epoch"];
     let preview = arguments == ["--serve-normal-surface-preview"];
     let region = arguments == ["--serve-normal-region-preview"];
+    let streaming = arguments == ["--serve-overworld-streaming"];
     let serving_yard = arguments == ["--serve"];
-    if !checking && !advancing && !preview && !region && !serving_yard {
+    if !checking && !advancing && !preview && !region && !streaming && !serving_yard {
         eprintln!(
-            "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview or --serve-normal-region-preview."
+            "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview, --serve-normal-region-preview or --serve-overworld-streaming."
         );
         return ExitCode::from(64);
     }
@@ -73,6 +74,12 @@ fn main() -> ExitCode {
     };
     let world_mode = if checking {
         parsed_world_mode
+    } else if streaming {
+        if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::OverworldStreaming {
+            eprintln!("World mode disagrees with --serve-overworld-streaming");
+            return ExitCode::from(78);
+        }
+        RailwayWorldMode::OverworldStreaming
     } else if region {
         if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::NormalRegionPreview {
             eprintln!("World mode disagrees with --serve-normal-region-preview");
@@ -97,11 +104,17 @@ fn main() -> ExitCode {
         return ExitCode::from(78);
     };
     if world_mode.is_preview() && persistence.epoch().is_some() {
-        eprintln!("Normal region/surface preview requires in-memory mode");
+        eprintln!("Normal region/surface preview or overworld streaming requires in-memory mode");
         return ExitCode::from(78);
     }
-    if region_save_dir.is_some() && world_mode != RailwayWorldMode::NormalRegionPreview {
-        eprintln!("Region save directory requires normal-region-preview mode");
+    let supports_region_save = matches!(
+        world_mode,
+        RailwayWorldMode::NormalRegionPreview | RailwayWorldMode::OverworldStreaming
+    );
+    if region_save_dir.is_some() && !supports_region_save {
+        eprintln!(
+            "Region save directory requires normal-region-preview or overworld-streaming mode"
+        );
         return ExitCode::from(78);
     }
     if region_save_dir.is_some() && persistence.epoch().is_some() {
@@ -131,6 +144,11 @@ fn main() -> ExitCode {
             session_policy.play_seconds().unwrap_or(0),
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
+        if world_mode == RailwayWorldMode::OverworldStreaming {
+            println!(
+                "Original Ironleaf streaming Overworld enabled (radius=3, 7x7 resident window)."
+            );
+        }
         if has_region_save {
             println!("Original persistent Plains region save enabled.");
         }

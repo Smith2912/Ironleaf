@@ -13,6 +13,8 @@ use crate::{
     normal_native_sloped_cheese::{NativeSlopedError, NativeSlopedLimits},
     normal_planar_terrain::PlanarTerrainContext,
     overworld_caves::{MAX_SLID_CAVES_NODE_VISITS, NormalOverworldSlidCaves},
+    overworld_climate::ClimateBuildError,
+    overworld_router::{NormalOverworldInput, NormalOverworldRouterInputs},
     overworld_underground::UndergroundBuildError,
     unadjusted_normal_construction::ConstructionCredits,
     world_random_state::WorkCredits,
@@ -30,6 +32,7 @@ const CORNER_BYTES: usize = NORMAL_CORNER_COUNT * size_of::<f32>();
 pub enum NormalSurfacePreviewError {
     EqualStates,
     Setup(UndergroundBuildError),
+    Climate(ClimateBuildError),
     NativeDensity(NativeSlopedError),
     ScalarDensity(DensityError),
     Interpolation(InterpolationError),
@@ -151,6 +154,111 @@ pub struct NormalDepthMaterials {
     pub bedrock: BlockState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverworldBiome {
+    Plains,
+    Forest,
+    Meadow,
+    RockyPeaks,
+}
+
+#[derive(Debug)]
+pub struct OverworldDepthGenerator {
+    seed: i64,
+    caves: NormalOverworldSlidCaves,
+    router: NormalOverworldRouterInputs,
+}
+
+impl OverworldDepthGenerator {
+    pub fn new(seed: i64) -> Result<Self, NormalSurfacePreviewError> {
+        let mut base = Base3dCredits {
+            root_draws: 2,
+            resource_hashes: 1,
+            terrain_draws: 100_000,
+        };
+        let caves = NormalOverworldSlidCaves::new(seed, &mut base)
+            .map_err(NormalSurfacePreviewError::Setup)?;
+        let router =
+            NormalOverworldRouterInputs::new(seed).map_err(NormalSurfacePreviewError::Climate)?;
+        Ok(Self {
+            seed,
+            caves,
+            router,
+        })
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    pub fn classify_biome(
+        &mut self,
+        position: ChunkPos,
+    ) -> Result<OverworldBiome, NormalSurfacePreviewError> {
+        if (-1..=1).contains(&position.x) && (-1..=1).contains(&position.z) {
+            return Ok(OverworldBiome::Plains);
+        }
+        let sample_x = position
+            .x
+            .checked_mul(16)
+            .and_then(|v| v.checked_add(8))
+            .ok_or(NormalSurfacePreviewError::Interpolation(
+                InterpolationError::CoordinateOverflow,
+            ))?;
+        let sample_z = position
+            .z
+            .checked_mul(16)
+            .and_then(|v| v.checked_add(8))
+            .ok_or(NormalSurfacePreviewError::Interpolation(
+                InterpolationError::CoordinateOverflow,
+            ))?;
+        let point = [sample_x, 64, sample_z];
+        let temperature =
+            sample_router_field(&mut self.router, NormalOverworldInput::Temperature, point)?;
+        let vegetation =
+            sample_router_field(&mut self.router, NormalOverworldInput::Vegetation, point)?;
+        let erosion = sample_router_field(&mut self.router, NormalOverworldInput::Erosion, point)?;
+        if erosion < -0.35 {
+            Ok(OverworldBiome::RockyPeaks)
+        } else if vegetation > 0.15 {
+            Ok(OverworldBiome::Forest)
+        } else if temperature > 0.25 && vegetation < -0.15 {
+            Ok(OverworldBiome::Meadow)
+        } else {
+            Ok(OverworldBiome::Plains)
+        }
+    }
+
+    pub fn materialize_depth_chunk(
+        &mut self,
+        position: ChunkPos,
+        materials: NormalDepthMaterials,
+        biome: OverworldBiome,
+    ) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
+        materialize_depth_with_caves(&mut self.caves, position, materials, biome)
+    }
+}
+
+fn sample_router_field(
+    router: &mut NormalOverworldRouterInputs,
+    field: NormalOverworldInput,
+    point: [i32; 3],
+) -> Result<f32, NormalSurfacePreviewError> {
+    let mut work = WorkCredits {
+        resource_hashes: 6,
+        construction: ConstructionCredits {
+            parent_draws: 512,
+            child_draws: 131_072,
+            named_hashes: 1024,
+        },
+    };
+    let sample = router
+        .bind(field, &mut work)
+        .and_then(|mut bound| bound.sample(point, 3))
+        .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+    Ok(sample.value)
+}
+
 /// Materialize every positive block in the existing scalar cave-choice and
 /// slide field after 4×8 interpolation. The disposable Plains surface uses
 /// grass with up to three contiguous dirt layers and a bedrock floor.
@@ -159,6 +267,24 @@ pub fn materialize_normal_depth_preview(
     seed: i64,
     position: ChunkPos,
     materials: NormalDepthMaterials,
+) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
+    let mut owner = NormalOverworldSlidCaves::new(
+        seed,
+        &mut Base3dCredits {
+            root_draws: 2,
+            resource_hashes: 1,
+            terrain_draws: 100_000,
+        },
+    )
+    .map_err(NormalSurfacePreviewError::Setup)?;
+    materialize_depth_with_caves(&mut owner, position, materials, OverworldBiome::Plains)
+}
+
+fn materialize_depth_with_caves(
+    owner: &mut NormalOverworldSlidCaves,
+    position: ChunkPos,
+    materials: NormalDepthMaterials,
+    biome: OverworldBiome,
 ) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
     let NormalDepthMaterials {
         air,
@@ -179,15 +305,6 @@ pub fn materialize_normal_depth_preview(
             InterpolationError::CoordinateOverflow,
         ));
     }
-    let mut owner = NormalOverworldSlidCaves::new(
-        seed,
-        &mut Base3dCredits {
-            root_draws: 2,
-            resource_hashes: 1,
-            terrain_draws: 100_000,
-        },
-    )
-    .map_err(NormalSurfacePreviewError::Setup)?;
     let mut work = WorkCredits {
         resource_hashes: 32,
         construction: ConstructionCredits {
@@ -240,16 +357,23 @@ pub fn materialize_normal_depth_preview(
         let Some(top) = values.iter().rposition(|&value| value > 0.0) else {
             continue;
         };
-        let dirt_layers = values[..top]
-            .iter()
-            .rev()
-            .take(3)
-            .take_while(|&&v| v > 0.0)
-            .count();
+        let rocky_peak = biome == OverworldBiome::RockyPeaks && MINIMUM_Y + top as i32 >= 76;
+        let dirt_layers = if rocky_peak {
+            0
+        } else {
+            values[..top]
+                .iter()
+                .rev()
+                .take(3)
+                .take_while(|&&v| v > 0.0)
+                .count()
+        };
         for (y, &value) in values.iter().enumerate() {
             if value > 0.0 {
                 let state = if y == 0 {
                     bedrock
+                } else if rocky_peak {
+                    stone
                 } else if y == top {
                     grass
                 } else if y >= top - dirt_layers {
@@ -339,5 +463,69 @@ mod tests {
             ),
             Err(NormalSurfacePreviewError::EqualStates)
         ));
+    }
+
+    fn test_materials() -> NormalDepthMaterials {
+        NormalDepthMaterials {
+            air: BlockState(2),
+            stone: BlockState(9),
+            grass: BlockState(10),
+            dirt: BlockState(11),
+            bedrock: BlockState(12),
+        }
+    }
+
+    #[test]
+    fn overworld_depth_generator_matches_single_chunk_preview_bit_for_bit()
+    -> Result<(), NormalSurfacePreviewError> {
+        let materials = test_materials();
+        let mut generator = OverworldDepthGenerator::new(0)?;
+        assert_eq!(generator.seed(), 0);
+        for position in [
+            ChunkPos { x: 0, z: 0 },
+            ChunkPos { x: 1, z: 0 },
+            ChunkPos { x: -1, z: -1 },
+        ] {
+            let expected = materialize_normal_depth_preview(0, position, materials)?;
+            let actual =
+                generator.materialize_depth_chunk(position, materials, OverworldBiome::Plains)?;
+            assert_eq!(actual, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn overworld_depth_generator_classifies_multiple_biomes_and_keeps_origin_plains()
+    -> Result<(), NormalSurfacePreviewError> {
+        let mut generator = OverworldDepthGenerator::new(0)?;
+        for x in -1..=1 {
+            for z in -1..=1 {
+                assert_eq!(
+                    generator.classify_biome(ChunkPos { x, z })?,
+                    OverworldBiome::Plains
+                );
+            }
+        }
+        let mut seen = Vec::new();
+        let mut first_pass = Vec::new();
+        for x in (-64..=64).step_by(8) {
+            for z in (-64..=64).step_by(8) {
+                let pos = ChunkPos { x, z };
+                let biome = generator.classify_biome(pos)?;
+                if !seen.contains(&biome) {
+                    seen.push(biome);
+                }
+                first_pass.push((pos, biome));
+            }
+        }
+        assert!(
+            seen.len() >= 2,
+            "expected multiple distinct biomes across grid, saw {seen:?}"
+        );
+        let mut generator2 = OverworldDepthGenerator::new(0)?;
+        for (pos, expected) in first_pass {
+            assert_eq!(generator2.classify_biome(pos)?, expected);
+        }
+        Ok(())
     }
 }

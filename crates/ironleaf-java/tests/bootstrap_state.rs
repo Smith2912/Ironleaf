@@ -343,3 +343,35 @@ fn parent_relayed_id_and_payload_anchors_preserve_exact_float_bits() -> Result<(
     // radius is a change-event anchor, not evidence it is initially emitted.
     Ok(())
 }
+
+#[test]
+fn forget_chunk_roundtrips_positive_zero_and_negative_coordinates() -> Result<(), String> {
+    let cases = [
+        ((0, 0), [0_u8; 8]),
+        ((-1, -1), 0xFFFF_FFFF_FFFF_FFFF_u64.to_be_bytes()),
+        (
+            (-3, 5),
+            (((5_i32 as u32 as u64) << 32) | (-3_i32 as u32 as u64)).to_be_bytes(),
+        ),
+        (
+            (12, -9),
+            (((-9_i32 as u32 as u64) << 32) | (12_i32 as u32 as u64)).to_be_bytes(),
+        ),
+    ];
+    for ((x, z), expected_bytes) in cases {
+        let state = BootstrapState::ForgetChunk { x, z };
+        assert_eq!(state.id(), 0x26);
+        let encoded = encode_state(&state, limits()).map_err(show)?;
+        assert_eq!(encoded.as_bytes(), &expected_bytes);
+        let decoded = decode_state(0x26, &expected_bytes, limits()).map_err(show)?;
+        assert_eq!(decoded, state);
+    }
+    for short in 0..8 {
+        assert!(decode_state(0x26, &vec![0_u8; short], limits()).is_err());
+    }
+    assert_eq!(
+        decode_state(0x26, &[0_u8; 9], limits()),
+        Err(BootstrapStateError::TrailingPayload)
+    );
+    Ok(())
+}

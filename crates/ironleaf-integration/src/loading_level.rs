@@ -41,6 +41,26 @@ pub fn encode_candidate_level_with_region(
     limits: LevelLimits,
     region: bool,
 ) -> Result<CandidateLevel, CandidateLevelError> {
+    encode_candidate_level_with_mode(
+        profile,
+        center_x,
+        center_z,
+        packed_spawn,
+        limits,
+        region,
+        false,
+    )
+}
+
+pub fn encode_candidate_level_with_mode(
+    profile: &CandidateCoreProfile,
+    center_x: i32,
+    center_z: i32,
+    packed_spawn: i64,
+    limits: LevelLimits,
+    region: bool,
+    streaming: bool,
+) -> Result<CandidateLevel, CandidateLevelError> {
     let registry = profile
         .registries()
         .iter()
@@ -69,8 +89,19 @@ pub fn encode_candidate_level_with_region(
         limits,
     )
     .map_err(CandidateLevelError::Level)?;
-    let border = encode_level(
-        &LevelSetup::Border(Border {
+    let border_spec = if streaming {
+        Border {
+            center_x: 0.0,
+            center_z: 0.0,
+            current_size: 59_999_968.0,
+            target_size: 59_999_968.0,
+            remaining_ticks: 0,
+            absolute_maximum: 29_999_984,
+            warning_blocks: 0,
+            warning_ticks: 0,
+        }
+    } else {
+        Border {
             center_x: f64::from(center_x) * 16.0 + 8.0,
             center_z: f64::from(center_z) * 16.0 + 8.0,
             current_size: if region { 48.0 } else { 16.0 },
@@ -79,10 +110,10 @@ pub fn encode_candidate_level_with_region(
             absolute_maximum: 33_554_432,
             warning_blocks: 0,
             warning_ticks: 0,
-        }),
-        limits,
-    )
-    .map_err(CandidateLevelError::Level)?;
+        }
+    };
+    let border = encode_level(&LevelSetup::Border(border_spec), limits)
+        .map_err(CandidateLevelError::Level)?;
     let clocks = encode_level(
         &LevelSetup::Clocks {
             game_time: 0,
@@ -124,10 +155,10 @@ pub fn encode_candidate_level_with_region(
 
 #[cfg(test)]
 mod tests {
-    use super::encode_candidate_level_with_region;
+    use super::{encode_candidate_level_with_mode, encode_candidate_level_with_region};
     use ironleaf_java::{
         core_profile::CandidateCoreProfile,
-        level_setup::{LevelLimits, LevelSetup, decode_level},
+        level_setup::{Border, LevelLimits, LevelSetup, decode_level},
     };
 
     #[test]
@@ -164,6 +195,24 @@ mod tests {
                 yaw: -90.0,
                 pitch: 0.0,
             }
+        );
+
+        let streaming = encode_candidate_level_with_mode(&profile, 3, -4, 0, limits, true, true)
+            .map_err(|error| format!("{error:?}"))?;
+        let streaming_border = decode_level(0x2c, streaming.border.as_bytes(), limits)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            streaming_border,
+            LevelSetup::Border(Border {
+                center_x: 0.0,
+                center_z: 0.0,
+                current_size: 59_999_968.0,
+                target_size: 59_999_968.0,
+                remaining_ticks: 0,
+                absolute_maximum: 29_999_984,
+                warning_blocks: 0,
+                warning_ticks: 0,
+            })
         );
         Ok(())
     }

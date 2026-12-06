@@ -2605,6 +2605,15 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             && !self.core.quiescing
         {
             self.bootstrap.release_next_loading_group();
+            if self.core.play_started
+                && self.bootstrap.batch_received()
+                && self.bootstrap.queued_bootstrap() == 0
+                && self.bootstrap.gameplay().queued_outputs() == 0
+            {
+                self.bootstrap
+                    .release_next_streaming_packets()
+                    .map_err(DiagnosticError::Bootstrap)?;
+            }
         }
         self.stage_output()?;
         // A fragmented retained configuration frame must complete in its

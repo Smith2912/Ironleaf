@@ -14,7 +14,10 @@ use ironleaf_integration::{
     flat_initialization::FlatContext,
     fractional_survival::FractionalSessionParts,
     mining_resources::MiningResourceSnapshot,
-    normal_region::{AIR, GRASS, generate_full_depth_region, is_valid_region_block_state},
+    normal_region::{
+        AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, generate_full_depth_region,
+        is_valid_region_block_state,
+    },
     resource_custody::ResourceSessionSnapshot,
 };
 use ironleaf_java::configuration_exchange::ConfigurationExchange;
@@ -65,14 +68,25 @@ pub(crate) fn assemble_normal_region_preview(
     assemble_editor(editor, spawn, policy, yard_policy, false)
 }
 
-pub(crate) fn assemble_normal_region_from_checkpoint(
-    checkpoint: &RegionCheckpointV1,
+pub(crate) fn assemble_overworld_streaming(
     policy: SessionPolicy,
     yard_policy: YardPolicy,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let center = ChunkPos { x: 0, z: 0 };
-    if checkpoint.seed != SEED || checkpoint.center != center {
-        return Err("region checkpoint seed or center mismatch".into());
+    let snapshots = OverworldStreamer::new(SEED)
+        .map_err(show)?
+        .generate_window(center, STREAMING_OVERWORLD_RADIUS)
+        .map_err(show)?;
+    let editor =
+        ChunkEditor::new_streaming_overworld(center, STREAMING_OVERWORLD_RADIUS, snapshots)
+            .map_err(show)?;
+    let spawn = region_spawn(&editor).ok_or("Streaming overworld has no supported seam spawn")?;
+    assemble_editor(editor, spawn, policy, yard_policy, false)
+}
+
+fn validate_checkpoint_common(checkpoint: &RegionCheckpointV1) -> Result<(), String> {
+    if checkpoint.seed != SEED {
+        return Err("region checkpoint seed mismatch".into());
     }
     if checkpoint.generation == 0 {
         return Err("region checkpoint generation must be nonzero".into());
@@ -86,15 +100,87 @@ pub(crate) fn assemble_normal_region_from_checkpoint(
     if PLAYER_CUSTODY_SLOTS != REGION_INVENTORY_SLOTS {
         return Err("region inventory slot layout mismatch".into());
     }
-    let mut editor = generate_full_depth_region(SEED, center).map_err(show)?;
     for &(_, state) in &checkpoint.block_deltas {
         if !is_valid_region_block_state(state) {
             return Err("region checkpoint contains unsupported block state".into());
         }
     }
+    Ok(())
+}
+
+pub(crate) fn assemble_normal_region_from_checkpoint(
+    checkpoint: &RegionCheckpointV1,
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    let center = ChunkPos { x: 0, z: 0 };
+    if checkpoint.center != center {
+        return Err("region checkpoint seed or center mismatch".into());
+    }
+    validate_checkpoint_common(checkpoint)?;
+    let mut editor = generate_full_depth_region(SEED, center).map_err(show)?;
     editor
         .apply_region_deltas(&checkpoint.block_deltas, checkpoint.generation)
         .map_err(show)?;
+    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, None)
+}
+
+pub(crate) fn assemble_overworld_streaming_from_checkpoint(
+    checkpoint: &RegionCheckpointV1,
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    validate_checkpoint_common(checkpoint)?;
+    let snapshots = OverworldStreamer::new(SEED)
+        .map_err(show)?
+        .generate_window(checkpoint.center, STREAMING_OVERWORLD_RADIUS)
+        .map_err(show)?;
+    let material_state = ironleaf_model::BlockState(checkpoint.ledger.material_state);
+    let counts_as_material = |state| {
+        state == material_state
+            || (material_state == ironleaf_integration::normal_region::SURFACE
+                && ironleaf_integration::normal_region::is_region_breakable(state))
+    };
+    let has_outer_deltas = checkpoint.block_deltas.iter().any(|delta| {
+        let chunk = ironleaf_world::chunk_position(delta.0);
+        chunk.x.abs().max(chunk.z.abs()) > 1
+    });
+    let outer_ring_material = if checkpoint.center == (ChunkPos { x: 0, z: 0 }) && !has_outer_deltas
+    {
+        Some(
+            snapshots
+                .iter()
+                .filter(|s| s.position.x.abs().max(s.position.z.abs()) > 1)
+                .map(|s| {
+                    s.entries
+                        .iter()
+                        .filter(|&&(_, state)| counts_as_material(state))
+                        .count() as u64
+                })
+                .sum::<u64>(),
+        )
+    } else {
+        None
+    };
+    let mut editor = ChunkEditor::new_streaming_overworld(
+        checkpoint.center,
+        STREAMING_OVERWORLD_RADIUS,
+        snapshots,
+    )
+    .map_err(show)?;
+    editor
+        .apply_streaming_deltas(&checkpoint.block_deltas, checkpoint.generation)
+        .map_err(show)?;
+    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, outer_ring_material)
+}
+
+fn restore_region_bootstrap(
+    editor: ChunkEditor,
+    checkpoint: &RegionCheckpointV1,
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+    outer_ring_material: Option<u64>,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let config =
         resource_yard::resource_yard_config_for(yard_policy)?.for_full_depth_region(&editor);
     let profile = config.profile();
@@ -145,6 +231,80 @@ pub(crate) fn assemble_normal_region_from_checkpoint(
             jump_requested: motion.jump_requested,
         },
     });
+    let material_budget = if let Some(outer_material) = outer_ring_material {
+        use ironleaf_integration::normal_region::{
+            CRAFTING_TABLE, DIRT, GRASS, OAK_LEAVES, OAK_LOG, OAK_PLANKS, SHORT_GRASS, STONE,
+            SURFACE, is_region_resource_item,
+        };
+        let mut total_world = editor
+            .count_state_entries(
+                profile.material(),
+                ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+            )
+            .map_err(show)? as u64;
+        if profile.material() == SURFACE {
+            for state in [
+                STONE,
+                GRASS,
+                DIRT,
+                OAK_LOG,
+                OAK_LEAVES,
+                SHORT_GRASS,
+                OAK_PLANKS,
+                CRAFTING_TABLE,
+            ] {
+                total_world = total_world.saturating_add(
+                    editor
+                        .count_state_entries(
+                            state,
+                            ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+                        )
+                        .map_err(show)? as u64,
+                );
+            }
+        }
+        let inner_world = total_world
+            .checked_sub(outer_material)
+            .ok_or("region checkpoint outer material mismatch")?;
+        let mut held_material = 0_u64;
+        let is_mat_item = |item| {
+            item == profile.resource()
+                || (editor.is_disposable_region() && is_region_resource_item(item))
+        };
+        for stack in inventory
+            .slots()
+            .iter()
+            .flatten()
+            .chain(cursor_stack.iter())
+        {
+            if is_mat_item(stack.item()) {
+                held_material = held_material.saturating_add(u64::from(stack.count()));
+            }
+        }
+        for entry in &ground_entries {
+            if is_mat_item(entry.stack.item()) {
+                held_material = held_material.saturating_add(u64::from(entry.stack.count()));
+            }
+        }
+        let streaming_expected = total_world
+            .saturating_add(held_material)
+            .saturating_add(checkpoint.ledger.destroyed_material);
+        let phase2_expected = inner_world
+            .saturating_add(held_material)
+            .saturating_add(checkpoint.ledger.destroyed_material);
+        if checkpoint.ledger.material_budget == phase2_expected
+            && checkpoint.ledger.material_budget != streaming_expected
+        {
+            checkpoint
+                .ledger
+                .material_budget
+                .saturating_add(outer_material)
+        } else {
+            checkpoint.ledger.material_budget
+        }
+    } else {
+        checkpoint.ledger.material_budget
+    };
     let resources = ResourceSessionSnapshot {
         ground: GroundItemsSnapshot {
             revision: checkpoint.ground.revision,
@@ -155,7 +315,7 @@ pub(crate) fn assemble_normal_region_from_checkpoint(
         ledger: MiningResourceSnapshot {
             profile,
             revision: checkpoint.ledger.revision,
-            material_budget: checkpoint.ledger.material_budget,
+            material_budget,
             destroyed_material: checkpoint.ledger.destroyed_material,
             tool_budget: checkpoint.ledger.tool_budget,
             spent_wear: checkpoint.ledger.spent_wear,
@@ -227,9 +387,14 @@ pub(crate) fn capture_region_checkpoint(
     if !rotation.iter().all(|value| value.is_finite()) {
         return Err("region checkpoint rotation must be finite".into());
     }
-    let center = ChunkPos { x: 0, z: 0 };
-    let base = generate_full_depth_region(SEED, center).map_err(show)?;
-    let block_deltas = parts.editor.diff_region_from_base(&base).map_err(show)?;
+    let (center, block_deltas) = if parts.editor.is_streaming_overworld() {
+        (parts.editor.position(), parts.editor.streaming_deltas())
+    } else {
+        let center = ChunkPos { x: 0, z: 0 };
+        let base = generate_full_depth_region(SEED, center).map_err(show)?;
+        let deltas = parts.editor.diff_region_from_base(&base).map_err(show)?;
+        (center, deltas)
+    };
     let resources = parts
         .resources
         .as_ref()

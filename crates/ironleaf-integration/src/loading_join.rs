@@ -23,6 +23,26 @@ pub fn encode_candidate_join_with_region(
     dimension: ScopedId,
     region: bool,
 ) -> Result<Vec<u8>, JoinError> {
+    encode_candidate_join_with_radius(
+        player_id,
+        seed,
+        sea_level,
+        dimension,
+        region,
+        if region { 2 } else { 1 },
+        1,
+    )
+}
+
+pub fn encode_candidate_join_with_radius(
+    player_id: i32,
+    seed: i64,
+    sea_level: i32,
+    dimension: ScopedId,
+    region: bool,
+    chunk_radius: i32,
+    simulation_distance: i32,
+) -> Result<Vec<u8>, JoinError> {
     encode_join(
         JoinInput {
             dimensions: &["minecraft:overworld"],
@@ -30,8 +50,8 @@ pub fn encode_candidate_join_with_region(
                 player_id,
                 hardcore: false,
                 maximum_players: 1,
-                chunk_radius: if region { 2 } else { 1 },
-                simulation_distance: 1,
+                chunk_radius,
+                simulation_distance,
                 reduced_debug_info: false,
                 show_death_screen: true,
                 limited_crafting: false,
@@ -61,7 +81,7 @@ pub fn encode_candidate_join_with_region(
 
 #[cfg(test)]
 mod tests {
-    use super::encode_candidate_join_with_region;
+    use super::{encode_candidate_join_with_radius, encode_candidate_join_with_region};
     use ironleaf_java::{
         core_profile::CandidateCoreProfile,
         join::{JoinLimits, decode_join},
@@ -91,6 +111,14 @@ mod tests {
         assert_eq!(yard.fields().chunk_radius, 1);
         assert!(!region.fields().spawn.flat);
         assert_eq!(region.fields().chunk_radius, 2);
+
+        let streaming_raw = encode_candidate_join_with_radius(9, 123, 63, dimension, true, 3, 3)
+            .map_err(|error| format!("{error:?}"))?;
+        let streaming =
+            decode_join(&streaming_raw, limits).map_err(|error| format!("{error:?}"))?;
+        assert!(!streaming.fields().spawn.flat);
+        assert_eq!(streaming.fields().chunk_radius, 3);
+        assert_eq!(streaming.fields().simulation_distance, 3);
         Ok(())
     }
 }

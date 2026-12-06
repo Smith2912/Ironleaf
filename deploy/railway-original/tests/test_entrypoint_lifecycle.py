@@ -45,14 +45,19 @@ world_mode = os.environ.get('IRONLEAF_WORLD_MODE', 'yard')
 session_policy = os.environ.get('IRONLEAF_SESSION_POLICY', 'railway60')
 yard_profile = os.environ.get('IRONLEAF_YARD_PROFILE', 'legacy8')
 region_save_dir = os.environ.get('IRONLEAF_REGION_SAVE_DIR')
-preview = world_mode in ('normal-surface-preview', 'normal-region-preview')
+preview = world_mode in (
+    'normal-surface-preview',
+    'normal-region-preview',
+    'overworld-streaming',
+)
 expected_serve = {
     'yard': ['--serve'],
     'normal-surface-preview': ['--serve-normal-surface-preview'],
     'normal-region-preview': ['--serve-normal-region-preview'],
+    'overworld-streaming': ['--serve-overworld-streaming'],
 }.get(world_mode)
 valid_region_save = region_save_dir is None or (
-    world_mode == 'normal-region-preview'
+    world_mode in ('normal-region-preview', 'overworld-streaming')
     and not paired
     and bool(region_save_dir)
     and region_save_dir.startswith('/')
@@ -363,6 +368,46 @@ sys.exit(codes[index] if index < len(codes) else 78)
                     [0],
                     world_mode='normal-region-preview',
                     region_save_dir=bad_path,
+                )
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+                self.assertFalse(self.counter.exists())
+
+    def test_overworld_streaming_with_and_without_region_save_dir(self):
+        for save_dir in (None, '/var/lib/ironleaf-region/overworld'):
+            with self.subTest(region_save_dir=save_dir):
+                self.events.unlink(missing_ok=True)
+                self.limits.unlink(missing_ok=True)
+                self.counter.unlink(missing_ok=True)
+                result, events = self.run_entry(
+                    [0, 78],
+                    yard_profile='material64',
+                    world_mode='overworld-streaming',
+                    session_policy='alpha30',
+                    region_save_dir=save_dir,
+                )
+                self.assertEqual(result.returncode, 78, result.stderr)
+                self.assertEqual(
+                    [e['command'][0] for e in events],
+                    ['--check-config', '--serve-overworld-streaming', '--serve-overworld-streaming'],
+                )
+                for event in events:
+                    self.assertNotIn('IRONLEAF_SESSION_ROOT', event['environment'])
+                    self.assertNotIn('IRONLEAF_SESSION_EPOCH', event['environment'])
+                    if save_dir is None:
+                        self.assertNotIn('IRONLEAF_REGION_SAVE_DIR', event['environment'])
+                    else:
+                        self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], save_dir)
+
+    def test_overworld_streaming_refuses_session_persistence(self):
+        for save_dir in (None, '/var/lib/ironleaf-region/overworld'):
+            with self.subTest(region_save_dir=save_dir):
+                result, events = self.run_entry(
+                    [0],
+                    root=str(self.stage / 'owned'),
+                    epoch='fresh',
+                    world_mode='overworld-streaming',
+                    region_save_dir=save_dir,
                 )
                 self.assertEqual(result.returncode, 78)
                 self.assertEqual(events, [])

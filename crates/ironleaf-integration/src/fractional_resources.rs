@@ -908,7 +908,10 @@ impl FractionalSurvival {
         .map_err(|value| {
             FractionalError::Harvest(crate::mining_harvest::HarvestError::Pickup(value))
         })?;
-        let policy = if self.editor.is_disposable_region() {
+        let policy = if let Some(radius) = self.editor.streaming_radius() {
+            let radius = u32::try_from(radius).map_err(|_| FractionalError::Boundary)?;
+            policy.with_region_radius(radius)
+        } else if self.editor.is_disposable_region() {
             policy.with_region()
         } else {
             policy
