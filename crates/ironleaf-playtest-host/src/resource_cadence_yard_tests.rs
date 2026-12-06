@@ -1743,6 +1743,7 @@ fn normal_region_breaks_dirt_log_leaves_short_grass_and_replaces_short_grass() -
         send(connection, trace, start)?;
         for _ in 0..ticks {
             step(connection)?;
+            reply_pending_keepalive(connection, trace)?;
         }
         let stop_seq = *next_seq;
         *next_seq += 1;
@@ -2143,6 +2144,7 @@ fn normal_region_drops_picks_up_places_dirt_log_and_q_drops_region_items() -> Re
         send(connection, trace, start)?;
         for _ in 0..ticks {
             step(connection)?;
+            reply_pending_keepalive(connection, trace)?;
         }
         let stop_seq = *next_seq;
         *next_seq += 1;
@@ -2535,6 +2537,7 @@ fn plains_region_checkpoint_persists_world_inventory_wear_table_view_and_ground_
         send(connection, trace, start)?;
         for _ in 0..ticks {
             step(connection)?;
+            reply_pending_keepalive(connection, trace)?;
         }
         let stop_seq = *next_seq;
         *next_seq += 1;

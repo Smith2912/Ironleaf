@@ -234,6 +234,22 @@ fn pump(connection: &mut BoundedConnection<Script>) -> Result<(), String> {
     }
     Err("bounded scripted pump exhausted".into())
 }
+fn reply_pending_keepalive(
+    connection: &mut BoundedConnection<Script>,
+    trace: &Rc<RefCell<Trace>>,
+) -> Result<(), String> {
+    for _ in 0..4 {
+        let obs = connection.observation();
+        if obs.keepalives_issued <= obs.keepalives_accepted || trace.borrow().fail {
+            break;
+        }
+        let id = i64::from(obs.keepalives_issued);
+        let bytes = frame(0x1c, &id.to_be_bytes())?;
+        trace.borrow_mut().input.push_back(bytes);
+        pump(connection)?;
+    }
+    Ok(())
+}
 fn inject(
     connection: &mut BoundedConnection<Script>,
     trace: &Rc<RefCell<Trace>>,
@@ -250,7 +266,8 @@ fn inject(
     } else {
         trace.borrow_mut().input.push_back(bytes);
     }
-    pump(connection)
+    pump(connection)?;
+    reply_pending_keepalive(connection, trace)
 }
 fn send(
     connection: &mut BoundedConnection<Script>,
