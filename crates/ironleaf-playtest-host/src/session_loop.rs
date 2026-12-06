@@ -3229,6 +3229,7 @@ where
             if decision == TickDecision::Expired {
                 return Err(LaunchError::Runtime("original deadline expired"));
             }
+            let mut ticked = false;
             if matches!(decision, TickDecision::Ready(_))
                 && connection.bootstrap().ready_for_actions()
                 && connection.bootstrap().queued_bootstrap() == 0
@@ -3236,7 +3237,9 @@ where
             {
                 fresh(whole_deadline)?;
                 match connection.tick() {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        ticked = true;
+                    }
                     Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending)) => {}
                     Err(error) => {
                         eprintln!(
@@ -3259,11 +3262,15 @@ where
                     return Err(LaunchError::Runtime("original deadline expired"));
                 }
             };
-            let pause = Duration::from_nanos(wake_at_ns)
-                .saturating_sub(started.elapsed())
-                .min(whole_deadline.saturating_duration_since(Instant::now()))
-                .min(PAUSE);
-            tokio::time::sleep(pause).await;
+            if progress == DiagnosticProgress::Pending && !ticked {
+                let pause = Duration::from_nanos(wake_at_ns)
+                    .saturating_sub(started.elapsed())
+                    .min(whole_deadline.saturating_duration_since(Instant::now()))
+                    .min(PAUSE);
+                tokio::time::sleep(pause).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
         eprintln!(
             "{}",

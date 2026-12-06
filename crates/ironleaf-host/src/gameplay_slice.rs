@@ -1721,6 +1721,19 @@ impl<A: SessionAuthority> GameplaySlice<A> {
                 ingress.coalesce_position(target)
             };
             if !accepted {
+                if ordered && target.iter().all(|value| value.is_finite()) {
+                    self.last_movement_refusal = Some(MovementRefusal::ActionLimit);
+                    self.current_motion_correction(CurrentCorrection::Initial)?;
+                    return Ok(GameplayReport::Movement {
+                        result: Err(FractionalFailure {
+                            error: FractionalError::ActionLimit,
+                            correction: self.host.position(),
+                        }),
+                        position: self.host.position(),
+                        rotation: self.rotation,
+                        flags: self.flags,
+                    });
+                }
                 return Err(GameplaySliceError::MotionQueueFull);
             }
         }

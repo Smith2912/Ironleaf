@@ -33,6 +33,8 @@ pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
 pub const BOOTSTRAP_PACKETS: usize = 24;
 pub const MAXIMUM_REGION_LOADING_BYTES: usize = 768 * 1024;
 const REGION_GROUP_PAYLOAD_BYTES: usize = 200_000;
+const STREAMING_PLAY_BATCH_CHUNKS: usize = 2;
+const STREAMING_PLAY_BATCH_PAYLOAD_BYTES: usize = 100_000;
 /// An owning refusal; no authority extraction or release operation is exposed.
 #[must_use = "the exact controlled authority remains in this failure"]
 pub struct ControlledBootstrapFailure<A: SessionAuthority> {
@@ -1370,7 +1372,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
         }
         let mut staged = Vec::new();
         let mut batch_bytes = 0usize;
-        while staged.len() < 4 {
+        while staged.len() < STREAMING_PLAY_BATCH_CHUNKS {
             let Some(&pos) = streaming.pending_to_send.front() else {
                 break;
             };
@@ -1382,7 +1384,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             )
             .map_err(BootstrapError::Region)?;
             let next_bytes = batch_bytes.saturating_add(chunk.payload.len());
-            if !staged.is_empty() && next_bytes > REGION_GROUP_PAYLOAD_BYTES {
+            if !staged.is_empty() && next_bytes > STREAMING_PLAY_BATCH_PAYLOAD_BYTES {
                 break;
             }
             streaming.pending_to_send.pop_front();

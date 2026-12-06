@@ -4325,3 +4325,95 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     let _ = std::fs::remove_dir_all(&save_dir);
     Ok(())
 }
+
+#[test]
+fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_disconnect()
+-> Result<(), String> {
+    let (exchange, bootstrap) = crate::assembly::assemble_overworld_streaming(
+        SessionPolicy::Alpha30,
+        YardPolicy::Material64,
+    )?;
+    let (mut conn, trace, _) = drive_overworld_to_play(exchange, bootstrap)?;
+
+    // 1. Stream all 40 outer-ring chunks in Play and verify each batch stays <= 2 chunks.
+    let play_packets = stream_play_batches_until_idle(&mut conn, &trace)?;
+    assert_eq!(
+        play_packets.iter().filter(|(id, _)| *id == 0x2e).count(),
+        40
+    );
+    let mut current_batch: Option<usize> = None;
+    for (id, _) in &play_packets {
+        match *id {
+            0x0c => current_batch = Some(0),
+            0x2e => {
+                if let Some(count) = &mut current_batch {
+                    *count += 1;
+                }
+            }
+            0x0b => {
+                let count = current_batch.take().ok_or("0x0b without 0x0c")?;
+                assert!(
+                    (1..=2).contains(&count),
+                    "expected Play chunk batch count in 1..=2, got {count}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(current_batch.is_none());
+
+    // 2. Send a 17-packet movement burst without intervening ticks; must not disconnect,
+    //    issues ActionLimit + 0x49 correction, recovers on 0x00 ACK, and walks into (1, 0).
+    let [px, py, pz] = conn.bootstrap().gameplay().host().position();
+    for step_idx in 1..=17 {
+        send_fast(
+            &mut conn,
+            &trace,
+            ServerboundGameplay::Move(gameplay::Movement {
+                position: Some([px + 0.05 * f64::from(step_idx), py, pz]),
+                rotation: None,
+                flags: 1,
+            }),
+        )
+        .map_err(|e| format!("movement burst step {step_idx}: {e}"))?;
+    }
+    pump(&mut conn)?;
+    assert_eq!(
+        conn.bootstrap().gameplay().last_movement_refusal(),
+        Some(ironleaf_host::gameplay_slice::MovementRefusal::ActionLimit)
+    );
+    let pending = conn
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("expected 0x49 pending teleport after movement burst")?;
+    let burst_outputs = drain_framed_output(&trace)?;
+    assert!(burst_outputs.iter().any(|(id, _)| *id == 0x49));
+
+    let rot = conn.bootstrap().gameplay().rotation();
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: rot[0],
+            pitch: rot[1],
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    inject(&mut conn, &trace, 0, ack.as_bytes(), true)?;
+    assert!(conn.bootstrap().gameplay().pending_teleport().is_none());
+    step(&mut conn)?;
+    reply_pending_keepalive(&mut conn, &trace)?;
+
+    let mut next_seq = 1;
+    let mut walk_packets = Vec::new();
+    walk_to_chunk_x(&mut conn, &trace, &mut next_seq, 1, &mut walk_packets)?;
+    assert_eq!(
+        conn.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 1, z: 0 }
+    );
+    Ok(())
+}

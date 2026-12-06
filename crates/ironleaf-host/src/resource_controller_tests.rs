@@ -1336,3 +1336,90 @@ fn failed_resource_bootstrap_output_bound_preserves_projection_credits() -> Resu
     assert_eq!(credits, before);
     Ok(())
 }
+
+#[test]
+fn ordered_motion_queue_overflow_issues_action_limit_correction_and_recovers() -> Result<(), String>
+{
+    let mut owner = owner()?;
+    let start = owner.host().position();
+    assert_eq!(owner.ground_tick(), 0);
+    let move_pkt = |x: f64| {
+        ServerboundGameplay::Move(gameplay::Movement {
+            position: Some([x, start[1], start[2]]),
+            rotation: None,
+            flags: 1,
+        })
+    };
+
+    for step_idx in 1..=16 {
+        let report =
+            send(&mut owner, move_pkt(start[0] + 0.1 * f64::from(step_idx))).map_err(show)?;
+        assert!(matches!(report, GameplayReport::MotionQueued { .. }));
+    }
+    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.host().position(), start);
+
+    // 17th consecutive ordered Move without an intervening tick triggers a recoverable
+    // ActionLimit correction (0x49) rather than tearing down the session.
+    let overflow = send(&mut owner, move_pkt(start[0] + 1.7)).map_err(show)?;
+    assert!(matches!(
+        overflow,
+        GameplayReport::Movement {
+            result: Err(FractionalFailure {
+                error: FractionalError::ActionLimit,
+                ..
+            }),
+            ..
+        }
+    ));
+    assert_eq!(
+        owner.last_movement_refusal(),
+        Some(MovementRefusal::ActionLimit)
+    );
+    let pending = owner
+        .pending_teleport()
+        .ok_or("expected 0x49 pending teleport")?;
+    let outputs = drain(&mut owner);
+    assert!(outputs.iter().any(|packet| packet.id == 0x49));
+    assert_eq!(owner.ground_tick(), 0);
+    assert_eq!(owner.host().position(), start);
+
+    // 18th Move while correction is pending is deferred rather than rejected.
+    let deferred = send(&mut owner, move_pkt(start[0] + 0.2)).map_err(show)?;
+    assert!(matches!(
+        deferred,
+        GameplayReport::DeferredMovement {
+            reason: MovementDeferral::AwaitingCorrection
+        }
+    ));
+
+    // AcceptTeleportation clears pending_teleport(), allowing normal Move + tick recovery.
+    let ack = teleport::encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    assert!(matches!(
+        owner
+            .trusted_payload(teleport::ACCEPT_ID, ack.as_bytes())
+            .map_err(show)?,
+        GameplayReport::MotionAcknowledged { .. }
+    ));
+    assert!(owner.pending_teleport().is_none());
+
+    assert!(matches!(
+        send(&mut owner, move_pkt(start[0] + 0.1)).map_err(show)?,
+        GameplayReport::MotionQueued { .. }
+    ));
+    assert!(!owner.tick().map_err(show)?);
+    assert_eq!(owner.ground_tick(), 1);
+    assert!((owner.host().position()[0] - (start[0] + 0.1)).abs() < 1e-6);
+    Ok(())
+}
