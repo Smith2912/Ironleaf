@@ -1253,6 +1253,14 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
             .trusted_sprint(active)
             .map_err(BootstrapError::Gameplay)
     }
+    pub(crate) fn trusted_selected_slot(&mut self, selected: u8) -> Result<(), BootstrapError> {
+        if !self.loaded || !self.batch_received {
+            return Err(BootstrapError::LoadingPending);
+        }
+        self.gameplay
+            .trusted_selected_slot(selected)
+            .map_err(BootstrapError::Gameplay)
+    }
     /// Once Play started, closing during a position correction retains the cursor
     /// until that correction is acknowledged. It grants no initial admission.
     pub(crate) fn trusted_correction_close(

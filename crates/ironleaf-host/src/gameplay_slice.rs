@@ -1016,6 +1016,26 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         self.inputs += 1;
         Ok(())
     }
+    pub(crate) fn trusted_selected_slot(&mut self, selected: u8) -> Result<(), GameplaySliceError> {
+        self.host.check_mutation().map_err(authority_motion)?;
+        if self.peer.queued_outputs() != 0 {
+            return Err(GameplaySliceError::OutputPending);
+        }
+        if self.inputs >= self.host.policy().model_inputs() {
+            return Err(GameplaySliceError::InputLimit);
+        }
+        if selected >= 9 {
+            return Err(GameplaySliceError::Gameplay(
+                gameplay::GameplayError::InvalidSlot(i16::from(selected)),
+            ));
+        }
+        self.sequence
+            .select(selected)
+            .map_err(|_| GameplaySliceError::Unsupported)?;
+        self.selected = selected;
+        self.inputs += 1;
+        Ok(())
+    }
     fn accept_controls(&mut self, controls: GroundControls) -> Result<(), GameplaySliceError> {
         if matches!(self.locomotion, Locomotion::Motion(_)) {
             self.owned_motion_stamp()?;

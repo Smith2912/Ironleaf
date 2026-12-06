@@ -122,6 +122,7 @@ fn main() -> ExitCode {
         eprintln!("Explicit session policy configuration refused");
         return ExitCode::from(78);
     };
+    let has_region_save = config.region_save_dir().is_some();
     if checking {
         println!(
             "Original Railway worker config valid: TCP25565; world mode {}; session policy {} ({}-second Play); controlled cobblestone/resource yard; no storage/runtime/native/network started.",
@@ -130,7 +131,7 @@ fn main() -> ExitCode {
             session_policy.play_seconds().unwrap_or(0),
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
-        if config.region_save_dir().is_some() {
+        if has_region_save {
             println!("Original persistent Plains region save enabled.");
         }
         return ExitCode::SUCCESS;
@@ -182,6 +183,10 @@ fn main() -> ExitCode {
             if persistence.epoch().is_some() {
                 eprintln!(
                     "Original Railway login/session ended: {reason}; no new confirmed checkpoint"
+                );
+            } else if has_region_save {
+                eprintln!(
+                    "Original Railway login/session ended: {reason}; region checkpoint store active"
                 );
             } else {
                 eprintln!("Original Railway login/session ended: {reason}; world discarded");

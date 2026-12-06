@@ -393,3 +393,259 @@ fn fragmented_invalid_item_use_has_no_partial_effect() -> Result<(), String> {
     assert_eq!(t.borrow().drops, 1);
     Ok(())
 }
+
+#[test]
+fn resumed_region_accepts_preloading_selected_slot_and_rejects_invalid_slot() -> Result<(), String>
+{
+    use ironleaf_integration::{
+        actors::ActorState,
+        edit_owner::ChunkEditor,
+        fractional_survival::{FractionalSessionParts, ResourceModeConfig},
+        mining_harvest::HarvestPolicy,
+        mining_progress::MiningTiming,
+        mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+        normal_region::{AIR, GRASS, SURFACE, generate_full_depth_region},
+        resource_custody::ResourceSessionSnapshot,
+        section_projection::ProjectionCredits,
+    };
+    use ironleaf_java::{
+        gameplay::{GameplayError, ServerboundGameplay},
+        gameplay_inventory::InventoryLimits,
+        teleport::{TeleportAccept, TeleportLimits, encode_accept},
+    };
+    use ironleaf_model::BlockPos;
+    use ironleaf_sim::{
+        ground_items::GroundItems,
+        inventory::{Inventory, InventorySession, Stack, ToolWear},
+        player_motion::MotionProfile,
+    };
+
+    let editor: ChunkEditor =
+        generate_full_depth_region(0, ChunkPos { x: 0, z: 0 }).map_err(show)?;
+    let mut stand = None;
+    for x in 0..16 {
+        for z in 0..16 {
+            for y in 55..110 {
+                let candidate = BlockPos { x, y, z };
+                if editor.block(BlockPos { x, y: y - 1, z }) == Ok(GRASS)
+                    && editor.block(candidate) == Ok(AIR)
+                    && editor.block(BlockPos { x, y: y + 1, z }) == Ok(AIR)
+                {
+                    stand = Some(candidate);
+                    break;
+                }
+            }
+            if stand.is_some() {
+                break;
+            }
+        }
+        if stand.is_some() {
+            break;
+        }
+    }
+    let stand = stand.ok_or("missing grass stand position")?;
+    let config = ResourceModeConfig::new(
+        MiningResourceProfile::new(SURFACE, ItemId(23), 64, ItemId(24), 131).map_err(show)?,
+        MiningTiming::new(4, 2).map_err(show)?,
+        HarvestPolicy {
+            wear_cost: 1,
+            pickup_delay: 2,
+            maximum_staged_slots: 41,
+            maximum_staged_entries: 512,
+        },
+        8,
+        64,
+        2.0,
+    )
+    .map_err(show)?
+    .for_full_depth_region(&editor);
+    let mut inventory = Inventory::new(41, 41, 64).map_err(show)?;
+    inventory
+        .set_slot(
+            0,
+            Some(Stack::tool(
+                ItemId(24),
+                ToolWear::new(0, 131).map_err(show)?,
+            )),
+        )
+        .map_err(show)?;
+    let cursor = InventorySession::new();
+    let ground = GroundItems::new(config.maximum_ground_items(), config.maximum_ground_units())
+        .map_err(show)?;
+    let ledger = MiningResources::fresh(
+        config.profile(),
+        ResourceView {
+            editor: &editor,
+            inventory: &inventory,
+            cursor: cursor.cursor(),
+            ground: ground.items(),
+        },
+    )
+    .map_err(show)?;
+    let ledger_issued_wear = ledger.issued_wear();
+    let ledger_broken_wear = ledger.broken_wear();
+    let resources = ResourceSessionSnapshot::capture(&ground, &ledger).map_err(show)?;
+    let physics = MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(show)?;
+    let slice_host = SliceHost::restore_region_resource_mode(
+        FractionalSessionParts {
+            editor,
+            actor: ActorState {
+                position: stand,
+                inventory,
+            },
+            cursor,
+            motion: None,
+            resources: Some(resources),
+        },
+        FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: -64,
+            maximum_y: 319,
+        },
+        config,
+        Some((physics, 0)),
+        ledger_issued_wear,
+        ledger_broken_wear,
+    )
+    .map_err(show)?
+    .with_policy(SessionPolicy::Railway60)
+    .map_err(show)?;
+    let mut credits = ProjectionCredits {
+        cells: 98304,
+        comparisons: 196608,
+    };
+    let bootstrap = CandidateBootstrap::new_resource_motion_with_view(
+        slice_host,
+        GameplayMapping {
+            default_state: AIR,
+            fill_state: SURFACE,
+            default_id: 0,
+            fill_id: 14,
+            item: ItemId(23),
+            item_id: 62,
+        },
+        ToolProjection {
+            item: ItemId(24),
+            item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
+            durability: 131,
+        },
+        BootstrapSpec {
+            player_id: 1,
+            seed: 0,
+            sea_level: -64,
+        },
+        BootstrapLimits {
+            maximum_bytes: crate::candidate_bootstrap::MAXIMUM_BOOTSTRAP_BYTES,
+            chunk: crate::candidate_chunk::CandidateChunkLimits {
+                maximum_output_bytes: 131072,
+                maximum_cells: 98304,
+                maximum_comparisons: 196608,
+            },
+            gameplay: GameplaySliceLimits {
+                gameplay: GameplayLimits {
+                    maximum_payload_bytes: 64,
+                },
+                inventory: InventoryLimits {
+                    maximum_payload_bytes: 512,
+                },
+            },
+        },
+        &mut credits,
+        Some(RestoredPlayerView {
+            selected: 2,
+            rotation: [-45.0, 12.5],
+        }),
+    )
+    .map_err(show)?;
+
+    let mut preloading = gameplay_frame(ServerboundGameplay::SelectedSlot(2))?;
+    preloading.extend(gameplay_frame(ServerboundGameplay::SelectedSlot(5))?);
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let transport = Script {
+        trace: trace.clone(),
+        input: vec![vec![2, 7, 0], vec![1, 3], preloading].into(),
+        write_cap: 4096,
+        bad_write: false,
+    };
+    let mut c = BoundedConnection::new_bounded(
+        transport,
+        exchange()?,
+        bootstrap,
+        Instant::now() + Duration::from_secs(78),
+    )
+    .map_err(show)?;
+
+    // Drain initial bootstrap + preloading 0x36 packets without failing loading gate.
+    for _ in 0..256 {
+        c.poll().map_err(show)?;
+        if c.inner.core.output.is_empty()
+            && c.inner.staged_packet.is_none()
+            && c.bootstrap().queued_bootstrap() == 0
+            && !c.bootstrap().batch_received()
+            && trace.borrow().injected.is_empty()
+        {
+            t_push(&trace, wire(0x0b, &1_f32.to_be_bytes())?);
+        }
+        if c.bootstrap().batch_received() {
+            break;
+        }
+    }
+    assert!(c.bootstrap().batch_received());
+    assert!(!c.observation().play_started);
+
+    let pending = c
+        .bootstrap()
+        .gameplay()
+        .pending_teleport()
+        .ok_or("missing pending teleport")?;
+    let ack = encode_accept(
+        TeleportAccept {
+            id: pending.id(),
+            position: pending.position(),
+            yaw: -45.0,
+            pitch: 12.5,
+        },
+        TeleportLimits {
+            maximum_payload_bytes: 80,
+        },
+    )
+    .map_err(show)?;
+    let mut finish = wire(0x2c, &[])?;
+    finish.extend(wire(0, ack.as_bytes())?);
+    t_push(&trace, finish);
+    for _ in 0..128 {
+        c.poll().map_err(show)?;
+        if c.observation().play_started {
+            break;
+        }
+    }
+    assert!(c.observation().play_started);
+    assert!(c.observation().ready_for_actions);
+    assert_eq!(c.bootstrap().gameplay().selected_slot(), 5);
+    assert_eq!(c.bootstrap().gameplay().selected(), 5);
+    c.close();
+
+    // Out-of-range slot 9 before loading must still be refused cleanly.
+    let bad_slot = wire(0x36, &9_i16.to_be_bytes())?;
+    let (mut bad_c, _) = bounded_owner(bad_slot, Instant::now() + Duration::from_secs(78))?;
+    let mut refused = None;
+    for _ in 0..64 {
+        if let Err(err) = bad_c.poll() {
+            refused = Some(err);
+            break;
+        }
+    }
+    assert!(matches!(
+        refused,
+        Some(DiagnosticError::Bootstrap(BootstrapError::Gameplay(
+            GameplaySliceError::Gameplay(GameplayError::InvalidSlot(9))
+        )))
+    ));
+    assert!(bad_c.is_closed());
+    Ok(())
+}
+
+fn t_push(trace: &Rc<RefCell<Trace>>, bytes: Vec<u8>) {
+    trace.borrow_mut().injected.push_back(bytes);
+}

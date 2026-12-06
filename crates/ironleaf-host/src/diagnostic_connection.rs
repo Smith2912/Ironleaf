@@ -527,6 +527,7 @@ struct ConnectionCore<T: CandidateTransport> {
     hooks: Option<SessionHooks<T>>,
     play_started: bool,
     initial_player_input: Option<u8>,
+    initial_selected_slot: Option<u8>,
     actions: usize,
     last_frame: Option<InboundFrameMetadata>,
     budget: Option<DiagnosticBudget>,
@@ -836,6 +837,7 @@ fn prepare_configuration_core<T: BoundedTransport>(
         }),
         play_started: false,
         initial_player_input: None,
+        initial_selected_slot: None,
         actions: 0,
         last_frame: None,
         budget: None,
@@ -1547,6 +1549,7 @@ pub struct FrozenClosedHost {
     pre_probe_input_bytes: usize,
     configuration_plan_mode: ConfigurationPlanMode,
     initial_player_input: Option<u8>,
+    initial_selected_slot: Option<u8>,
     clock_origin: Instant,
     quiescing: bool,
     quiesce_drained: bool,
@@ -1583,6 +1586,7 @@ impl std::fmt::Debug for FrozenClosedHost {
             .field("pre_probe_input_bytes", &self.pre_probe_input_bytes)
             .field("configuration_plan_mode", &self.configuration_plan_mode)
             .field("initial_player_input", &self.initial_player_input)
+            .field("initial_selected_slot", &self.initial_selected_slot)
             .field("clock_origin", &self.clock_origin)
             .field("quiescing", &self.quiescing)
             .field("quiesce_drained", &self.quiesce_drained)
@@ -2134,6 +2138,7 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
                 }),
                 play_started: false,
                 initial_player_input: None,
+                initial_selected_slot: None,
                 actions: 0,
                 last_frame: None,
                 budget: None,
@@ -2269,6 +2274,7 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             pre_probe_input_bytes,
             configuration_plan_mode,
             initial_player_input,
+            initial_selected_slot,
             clock_origin,
             quiescing,
             quiesce_drained,
@@ -2309,6 +2315,7 @@ impl<T: BoundedTransport> BoundedConnection<T> {
             pre_probe_input_bytes,
             configuration_plan_mode,
             initial_player_input,
+            initial_selected_slot,
             clock_origin,
             quiescing,
             quiesce_drained,
@@ -2463,6 +2470,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                 hooks,
                 play_started: false,
                 initial_player_input: None,
+                initial_selected_slot: None,
                 actions: 0,
                 last_frame: None,
                 budget: None,
@@ -2710,6 +2718,41 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                     // physics, loading progress or identity follows from it.
                     self.core.initial_player_input = Some(input.flags);
                 }
+            } else if packet.id == 0x36 {
+                let ironleaf_java::gameplay::ServerboundGameplay::SelectedSlot(slot) =
+                    ironleaf_java::gameplay::decode_serverbound(
+                        packet.id,
+                        packet.payload,
+                        ironleaf_java::gameplay::GameplayLimits {
+                            maximum_payload_bytes: 2,
+                        },
+                    )
+                    .map_err(|error| {
+                        DiagnosticError::Bootstrap(BootstrapError::Gameplay(
+                            crate::gameplay_slice::GameplaySliceError::Gameplay(error),
+                        ))
+                    })?
+                else {
+                    return Err(DiagnosticError::Bootstrap(BootstrapError::Mapping));
+                };
+                let selected = u8::try_from(slot).map_err(|_| {
+                    DiagnosticError::Bootstrap(BootstrapError::Gameplay(
+                        crate::gameplay_slice::GameplaySliceError::Gameplay(
+                            ironleaf_java::gameplay::GameplayError::InvalidSlot(slot),
+                        ),
+                    ))
+                })?;
+                if !self.core.play_started {
+                    self.core.initial_selected_slot = Some(selected);
+                } else if !self.bootstrap.ready_for_actions() {
+                    self.bootstrap
+                        .trusted_selected_slot(selected)
+                        .map_err(DiagnosticError::Bootstrap)?;
+                } else {
+                    self.bootstrap
+                        .trusted_payload(packet.id, packet.payload)
+                        .map_err(DiagnosticError::Bootstrap)?;
+                }
             } else if matches!(packet.id, 0x28 | 0x2a | 0x2e | 0x2f) {
                 // Finite, version-pinned notifications only. The server's Join
                 // identity binds commands; validation grants no state/physics.
@@ -2864,6 +2907,11 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             if let Some(flags) = self.core.initial_player_input.take() {
                 self.bootstrap
                     .trusted_ground_input(flags)
+                    .map_err(DiagnosticError::Bootstrap)?;
+            }
+            if let Some(slot) = self.core.initial_selected_slot.take() {
+                self.bootstrap
+                    .trusted_selected_slot(slot)
                     .map_err(DiagnosticError::Bootstrap)?;
             }
             self.core.play_started = true;
