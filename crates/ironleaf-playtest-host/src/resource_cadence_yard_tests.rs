@@ -3991,7 +3991,7 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
 
     let preplay_chunks = preplay.iter().filter(|(id, _)| *id == 0x2e).count();
     let preplay_bytes: usize = preplay.iter().map(|(_, p)| p.len()).sum();
-    assert_eq!(preplay_chunks, 9);
+    assert_eq!(preplay_chunks, 25);
     assert!(preplay_bytes < 768 * 1024);
     assert!(preplay.len() < 256);
 
@@ -4198,19 +4198,46 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     );
     drop(store2);
 
-    // 3. Upgrade a Phase 2 checkpoint (center=(0,0)) into overworld-streaming seamlessly.
+    // 3. Upgrade a Phase 2 checkpoint (center=(0,0), player in (1,0)) into overworld-streaming.
     let (exchange_p2, bootstrap_p2) = crate::assembly::assemble_normal_region_preview(
         SessionPolicy::Alpha30,
         YardPolicy::Material64,
     )?;
     let (mut conn_p2, trace_p2, _) = drive_overworld_to_play(exchange_p2, bootstrap_p2)?;
-    let [p2x, p2y, p2z] = conn_p2.bootstrap().gameplay().host().position();
-    let p2_edit = BlockPos {
-        x: p2x.floor() as i32 + 1,
-        y: p2y.floor() as i32 - 1,
-        z: p2z.floor() as i32,
-    };
     let mut seq_p2 = 1;
+    let mut walk_p2 = Vec::new();
+    walk_to_chunk_x(&mut conn_p2, &trace_p2, &mut seq_p2, 1, &mut walk_p2)?;
+    assert_eq!(
+        conn_p2.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 1, z: 0 }
+    );
+    let [p2x, p2y, p2z] = conn_p2.bootstrap().gameplay().host().position();
+    let c2x = p2x.floor() as i32;
+    let c2y = p2y.floor() as i32;
+    let c2z = p2z.floor() as i32;
+    let p2_edit = [
+        BlockPos {
+            x: c2x + 1,
+            y: c2y - 1,
+            z: c2z + 1,
+        },
+        BlockPos {
+            x: c2x + 1,
+            y: c2y - 1,
+            z: c2z,
+        },
+        BlockPos {
+            x: c2x - 1,
+            y: c2y - 1,
+            z: c2z + 1,
+        },
+    ]
+    .into_iter()
+    .find(|&pos| {
+        ironleaf_world::chunk_position(pos) == ironleaf_model::ChunkPos { x: 1, z: 0 }
+            && conn_p2.bootstrap().gameplay().host().editor().block(pos) != Ok(AIR)
+    })
+    .ok_or("expected breakable surface block in chunk (1, 0)")?;
     let p2_state = conn_p2
         .bootstrap()
         .gameplay()
@@ -4253,7 +4280,29 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
         )?;
-    let (conn_up, _, _) = drive_overworld_to_play(exchange_up, bootstrap_up)?;
+    let (conn_up, _, preplay_up) = drive_overworld_to_play(exchange_up, bootstrap_up)?;
+    assert_eq!(
+        conn_up.bootstrap().gameplay().host().editor().position(),
+        ironleaf_model::ChunkPos { x: 1, z: 0 }
+    );
+    assert_eq!(
+        conn_up.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 1, z: 0 }
+    );
+    let saw_up_center = preplay_up.iter().any(|(id, payload)| {
+        *id == 0x60
+            && matches!(
+                ironleaf_java::bootstrap_state::decode_state(
+                    *id,
+                    payload,
+                    ironleaf_java::bootstrap_state::BootstrapStateLimits {
+                        maximum_payload_bytes: 16,
+                    },
+                ),
+                Ok(ironleaf_java::bootstrap_state::BootstrapState::CacheCenter { x: 1, z: 0 })
+            )
+    });
+    assert!(saw_up_center, "missing upgraded SetChunkCacheCenter (1, 0)");
     assert_eq!(
         conn_up
             .bootstrap()
@@ -4262,6 +4311,15 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
             .editor()
             .block(p2_edit),
         Ok(AIR)
+    );
+    assert!(
+        conn_up
+            .bootstrap()
+            .gameplay()
+            .host()
+            .resource_snapshot()
+            .map_err(show)?
+            .is_some()
     );
     let _ = DIRT;
     let _ = std::fs::remove_dir_all(&save_dir);

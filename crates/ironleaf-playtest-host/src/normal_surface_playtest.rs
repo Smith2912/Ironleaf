@@ -131,9 +131,20 @@ pub(crate) fn assemble_overworld_streaming_from_checkpoint(
     yard_policy: YardPolicy,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     validate_checkpoint_common(checkpoint)?;
+    let spawn_center = if let Some(motion) = checkpoint.motion {
+        if !motion.position.iter().all(|value| value.is_finite()) {
+            return Err("region checkpoint motion position must be finite".into());
+        }
+        ChunkPos {
+            x: (motion.position[0].floor() as i32).div_euclid(16),
+            z: (motion.position[2].floor() as i32).div_euclid(16),
+        }
+    } else {
+        ironleaf_world::chunk_position(checkpoint.actor_position)
+    };
     let snapshots = OverworldStreamer::new(SEED)
         .map_err(show)?
-        .generate_window(checkpoint.center, STREAMING_OVERWORLD_RADIUS)
+        .generate_window(spawn_center, STREAMING_OVERWORLD_RADIUS)
         .map_err(show)?;
     let material_state = ironleaf_model::BlockState(checkpoint.ledger.material_state);
     let counts_as_material = |state| {
@@ -145,7 +156,9 @@ pub(crate) fn assemble_overworld_streaming_from_checkpoint(
         let chunk = ironleaf_world::chunk_position(delta.0);
         chunk.x.abs().max(chunk.z.abs()) > 1
     });
-    let outer_ring_material = if checkpoint.center == (ChunkPos { x: 0, z: 0 }) && !has_outer_deltas
+    let outer_ring_material = if checkpoint.center == (ChunkPos { x: 0, z: 0 })
+        && !has_outer_deltas
+        && spawn_center.x.abs().max(spawn_center.z.abs()) <= 1
     {
         Some(
             snapshots
@@ -162,12 +175,9 @@ pub(crate) fn assemble_overworld_streaming_from_checkpoint(
     } else {
         None
     };
-    let mut editor = ChunkEditor::new_streaming_overworld(
-        checkpoint.center,
-        STREAMING_OVERWORLD_RADIUS,
-        snapshots,
-    )
-    .map_err(show)?;
+    let mut editor =
+        ChunkEditor::new_streaming_overworld(spawn_center, STREAMING_OVERWORLD_RADIUS, snapshots)
+            .map_err(show)?;
     editor
         .apply_streaming_deltas(&checkpoint.block_deltas, checkpoint.generation)
         .map_err(show)?;

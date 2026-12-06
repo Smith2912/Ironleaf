@@ -680,9 +680,14 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                 for chunk in &region {
                     sent_chunks.insert(chunk.position);
                 }
+                let halo = ironleaf_integration::loading_chunk::render_region_display_halo(
+                    center,
+                    limits.chunk,
+                )
+                .map_err(BootstrapError::Chunk)?;
                 bootstrap.stage_region_loading_from_prefix(
                     region,
-                    Vec::new(),
+                    halo,
                     bootstrap.initial_packet_count,
                 )?;
                 if bootstrap.initial_packet_count > 256 {
