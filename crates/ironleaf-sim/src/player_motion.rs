@@ -81,6 +81,7 @@ pub struct PlayerMotionState {
     profile: MotionProfile,
     snapshot: MotionSnapshot,
     tick: u64,
+    edge_support_tick: Option<u64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionChangeReport {
@@ -116,6 +117,7 @@ impl PlayerMotionState {
                 controls,
             },
             tick,
+            edge_support_tick: None,
         })
     }
     pub fn restore(
@@ -148,6 +150,7 @@ impl PlayerMotionState {
             profile,
             snapshot,
             tick,
+            edge_support_tick: None,
         })
     }
     pub fn snapshot(&self) -> MotionSnapshot {
@@ -196,6 +199,7 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            edge_support_tick: None,
         })
     }
 
@@ -228,9 +232,11 @@ impl PlayerMotionState {
             blocked_axes: [false; 3],
             queries: geometry.queries,
         };
+        let edge_support_tick = self.edge_support_tick;
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            edge_support_tick,
         })
     }
 
@@ -262,6 +268,7 @@ impl PlayerMotionState {
             profile: self.profile,
             snapshot: self.snapshot,
             tick: self.tick,
+            edge_support_tick: self.edge_support_tick,
         };
         let mut queries = 0;
         let mut exhausted = false;
@@ -302,6 +309,7 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            edge_support_tick: candidate.edge_support_tick,
         })
     }
 
@@ -340,13 +348,41 @@ impl PlayerMotionState {
             maximum_queries,
             &mut occupied,
         )?;
-        let supported =
+        let mut used = support.queries;
+        let mut supported =
             support.grounded && (self.snapshot.grounded || self.snapshot.vertical_velocity <= 0.0);
         let mut jump_delay = if self.snapshot.controls.jump_requested {
             self.snapshot.jump_delay.saturating_sub(1)
         } else {
             0
         };
+        let one_tick_fall_floor = -(self.profile.gravity * self.profile.vertical_drag + 1e-7);
+        if !supported
+            && self.snapshot.controls.jump_requested
+            && jump_delay == 0
+            && self.snapshot.vertical_velocity <= 0.0
+            && self.snapshot.vertical_velocity >= one_tick_fall_floor
+            && self.snapshot.position[1] == self.snapshot.position[1].floor()
+        {
+            if self.edge_support_tick == Some(self.tick) {
+                supported = true;
+            } else if horizontal[0] != 0.0 || horizontal[1] != 0.0 {
+                let remaining = maximum_queries
+                    .checked_sub(used)
+                    .ok_or(GroundMotionError::QueryLimit)?;
+                let dest = resolve_full_block_motion(
+                    self.snapshot.position,
+                    [horizontal[0], 0.0, horizontal[1]],
+                    self.snapshot.controls,
+                    remaining,
+                    &mut occupied,
+                )?;
+                used += dest.queries;
+                if !dest.blocked_axes[0] && !dest.blocked_axes[2] && dest.grounded {
+                    supported = true;
+                }
+            }
+        }
         let jumped = supported && self.snapshot.controls.jump_requested && jump_delay == 0;
         if jumped {
             jump_delay = 10;
@@ -361,7 +397,6 @@ impl PlayerMotionState {
         // Every trial reads the same immutable world and spends from ONE query
         // allowance. No candidate can publish position, time or support here.
         let (geometry, queries) = {
-            let mut used = support.queries;
             let mut resolve = |travel: [f64; 2]| {
                 let remaining = maximum_queries
                     .checked_sub(used)
@@ -419,6 +454,14 @@ impl PlayerMotionState {
         // at the apex can settle now; positive next velocity retains ascent.
         let grounded = geometry.grounded && (velocity <= 0.0 || next_velocity <= 0.0);
         let vertical_velocity = if grounded { 0.0 } else { next_velocity };
+        // Match MC 26.3's 1-tick post-support edge state when vertical contact
+        // settled or held at an integral floor before horizontal travel moved off
+        // the supporting block.
+        let next_edge_support_tick = (!grounded
+            && !jumped
+            && (supported || (velocity < 0.0 && geometry.blocked_axes[1]))
+            && geometry.position[1] == geometry.position[1].floor())
+        .then_some(next_tick);
         let snapshot = MotionSnapshot {
             position: geometry.position,
             vertical_velocity,
@@ -437,6 +480,7 @@ impl PlayerMotionState {
         Ok(PreparedMotionChange {
             owner: self,
             report,
+            edge_support_tick: next_edge_support_tick,
         })
     }
 }
@@ -449,6 +493,7 @@ impl PlayerMotionState {
 pub struct PreparedMotionChange<'a> {
     owner: &'a mut PlayerMotionState,
     report: MotionChangeReport,
+    edge_support_tick: Option<u64>,
 }
 impl PreparedMotionChange<'_> {
     pub fn preview(&self) -> MotionChangeReport {
@@ -457,6 +502,7 @@ impl PreparedMotionChange<'_> {
     pub fn commit(self) -> MotionChangeReport {
         self.owner.snapshot = self.report.snapshot;
         self.owner.tick = self.report.tick;
+        self.owner.edge_support_tick = self.edge_support_tick;
         self.report
     }
 }
@@ -922,6 +968,151 @@ mod ordered_step_tests {
                 .commit()
                 .jumped
         );
+        Ok(())
+    }
+
+    #[test]
+    fn transient_edge_step_and_destination_support_admit_jump_with_exact_impulse()
+    -> Result<(), MotionError> {
+        let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
+        let jump = GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        };
+
+        // 1. Step 1 tick off a supported ledge (`grounded` transiently false, `vy = -0.0784`),
+        //    then immediately request a jump: must emit exact +jump_impulse ascent.
+        let mut edge_owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 7, ledge)?;
+        let stepped_off = edge_owner
+            .prepare_step(8, [0.10, 0.0], 256, ledge)?
+            .commit();
+        assert!(!stepped_off.snapshot.grounded);
+        assert!(stepped_off.snapshot.vertical_velocity < 0.0);
+        edge_owner.prepare_controls(jump, ledge)?.commit();
+        let edge_jumped = edge_owner
+            .prepare_step(9, [0.05, 0.0], 256, ledge)?
+            .commit();
+        assert!(edge_jumped.jumped);
+        assert!((edge_jumped.snapshot.position[0] - 1.40).abs() < 1e-12);
+        assert!(
+            (edge_jumped.snapshot.position[1] - (1.0 + profile()?.jump_impulse())).abs() < 1e-9
+        );
+        assert!(!edge_jumped.snapshot.grounded);
+
+        // 2. Destination horizontal AABB rests on solid support at y=1 while start (`x=1.55`)
+        //    has no direct block underneath (`grounded=false`, 1-tick post-support `vy=-0.0784`).
+        let across_gap = |cell: BlockPos| {
+            Some(cell.y == 0 && ((cell.x == 0 && cell.z == 0) || (cell.x == 2 && cell.z == 0)))
+        };
+        let one_tick_vy = -(0.08 * 0.9800000190734863);
+        let mut dest_owner = PlayerMotionState::restore(
+            profile()?,
+            MotionSnapshot {
+                position: [1.55, 1.0, 0.5],
+                vertical_velocity: one_tick_vy,
+                grounded: false,
+                jump_held: false,
+                jump_delay: 0,
+                controls: jump,
+            },
+            0,
+            across_gap,
+        )?;
+        let dest_jumped = dest_owner
+            .prepare_step(1, [0.25, 0.0], 256, across_gap)?
+            .commit();
+        assert!(dest_jumped.jumped);
+        assert!((dest_jumped.snapshot.position[0] - 1.80).abs() < 1e-12);
+        assert!(
+            (dest_jumped.snapshot.position[1] - (1.0 + profile()?.jump_impulse())).abs() < 1e-9
+        );
+
+        // 3. Solid collision remains strictly enforced when destination is blocked by a wall.
+        let wall = |cell: BlockPos| {
+            Some(
+                (cell.y == 0 && ((cell.x == 0 || cell.x == 2) && cell.z == 0))
+                    || (cell.y == 1 && cell.x == 2 && cell.z == 0),
+            )
+        };
+        let sprint_jump = GroundControls {
+            sprinting: true,
+            jump_requested: true,
+            ..Default::default()
+        };
+        let mut wall_owner = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 0, wall)?;
+        wall_owner.prepare_step(1, [0.10, 0.0], 256, wall)?.commit();
+        wall_owner.prepare_controls(sprint_jump, wall)?.commit();
+        let blocked = wall_owner.prepare_step(2, [0.50, 0.0], 256, wall)?.commit();
+        assert!(blocked.jumped);
+        assert!(blocked.blocked_axes[0]);
+        assert!(blocked.snapshot.position[0] <= 1.7 + 1e-12);
+        Ok(())
+    }
+
+    #[test]
+    fn midair_jump_and_expired_edge_fly_are_refused() -> Result<(), MotionError> {
+        let ledge = |cell: BlockPos| Some(cell.y == 0 && cell.x == 0 && cell.z == 0);
+        let jump = GroundControls {
+            jump_requested: true,
+            ..Default::default()
+        };
+        let one_tick_vy = -(0.08 * 0.9800000190734863);
+
+        // 1. After 1 extra falling tick without jumping, edge tolerance expires and jump is refused.
+        let mut expired = PlayerMotionState::new(profile()?, [1.25, 1.0, 0.5], 7, ledge)?;
+        expired.prepare_step(8, [0.10, 0.0], 256, ledge)?.commit();
+        let fell_one = expired.prepare_step(9, [0.0, 0.0], 256, ledge)?.commit();
+        assert!(!fell_one.snapshot.grounded);
+        expired.prepare_controls(jump, ledge)?.commit();
+        let refused_edge = expired.prepare_step(10, [0.05, 0.0], 256, ledge)?.commit();
+        assert!(!refused_edge.jumped);
+        assert!(refused_edge.snapshot.position[1] < fell_one.snapshot.position[1]);
+
+        // 2. Pure mid-air state (even at -0.0784 vy) with no solid support refuses jump/fly.
+        let air_only = |_: BlockPos| Some(false);
+        let mut midair = PlayerMotionState::restore(
+            profile()?,
+            MotionSnapshot {
+                position: [5.0, 10.0, 5.0],
+                vertical_velocity: one_tick_vy,
+                grounded: false,
+                jump_held: false,
+                jump_delay: 0,
+                controls: jump,
+            },
+            0,
+            air_only,
+        )?;
+        let no_fly = midair.prepare_step(1, [0.2, 0.0], 256, air_only)?.commit();
+        assert!(!no_fly.jumped);
+        assert!((no_fly.snapshot.position[1] - (10.0 + one_tick_vy)).abs() < 1e-12);
+
+        // 3. Ceiling bump during jump cannot immediately double-jump in mid-air.
+        let ceiling_no_floor = |cell: BlockPos| {
+            Some((cell.y == 0 && cell.x == 0 && cell.z == 0) || (cell.y == 3 && cell.x == 1))
+        };
+        let sprint_jump = GroundControls {
+            sprinting: true,
+            jump_requested: true,
+            ..Default::default()
+        };
+        let mut double_jump =
+            PlayerMotionState::new(profile()?, [0.85, 1.0, 0.5], 0, ceiling_no_floor)?;
+        double_jump
+            .prepare_controls(sprint_jump, ceiling_no_floor)?
+            .commit();
+        let first_jump = double_jump
+            .prepare_step(1, [0.5, 0.0], 256, ceiling_no_floor)?
+            .commit();
+        assert!(first_jump.jumped);
+        let hit_ceiling = double_jump
+            .prepare_step(2, [0.2, 0.0], 256, ceiling_no_floor)?
+            .commit();
+        assert!(!hit_ceiling.snapshot.grounded);
+        let second = double_jump
+            .prepare_step(3, [0.0, 0.0], 256, ceiling_no_floor)?
+            .commit();
+        assert!(!second.jumped);
         Ok(())
     }
 }

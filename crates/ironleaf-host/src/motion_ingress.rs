@@ -52,6 +52,7 @@ pub(crate) struct MotionIngress {
     height_diagnostics: u8,
     jump_floor_y: f64,
     jump_floor_remaining: u8,
+    edge_step_tick: Option<u64>,
     // Minted only by GameplaySlice::tick after its resource output commits.
     // This is a single reserved server interval, never accumulated peer credit.
     owed_tick: Option<u64>,
@@ -74,6 +75,7 @@ impl MotionIngress {
             height_diagnostics: 0,
             jump_floor_y: 0.0,
             jump_floor_remaining: 0,
+            edge_step_tick: None,
             owed_tick: None,
         }
     }
@@ -108,6 +110,9 @@ impl MotionIngress {
         if stamp.snapshot.grounded {
             self.jump_floor_remaining = 0;
         }
+        if advances || stamp.snapshot.grounded {
+            self.edge_step_tick = None;
+        }
         if advances {
             self.heights[usize::from(self.next_height)] = stamp.snapshot.position[1];
             self.next_height = (self.next_height + 1) % RECENT_HEIGHTS as u8;
@@ -118,9 +123,15 @@ impl MotionIngress {
 
     pub(crate) fn remember_step(&mut self, stamp: MotionStamp, jumped: bool) {
         let origin = self.last.snapshot;
-        if self.remember(stamp) && jumped && origin.grounded && !stamp.snapshot.grounded {
-            self.jump_floor_y = origin.position[1];
-            self.jump_floor_remaining = JUMP_FLOOR_TICKS;
+        if self.remember(stamp) && origin.grounded && !stamp.snapshot.grounded {
+            if jumped {
+                self.jump_floor_y = origin.position[1];
+                self.jump_floor_remaining = JUMP_FLOOR_TICKS;
+            } else if (stamp.snapshot.position[1] - origin.position[1]).abs() <= VERTICAL_TOLERANCE
+                && stamp.snapshot.position[1] == stamp.snapshot.position[1].floor()
+            {
+                self.edge_step_tick = Some(stamp.tick);
+            }
         }
     }
 
@@ -154,7 +165,9 @@ impl MotionIngress {
     pub(crate) fn awaits_jump_input(&self, reported_y: f64, impulse: f64) -> bool {
         let snapshot = self.last.snapshot;
         let height = snapshot.position[1];
-        snapshot.grounded
+        let edge_supported =
+            self.edge_step_tick == Some(self.last.tick) && snapshot.vertical_velocity <= 0.0;
+        (snapshot.grounded || edge_supported)
             && !snapshot.controls.jump_requested
             && snapshot.jump_delay <= 1
             && reported_y > height
@@ -267,6 +280,7 @@ impl MotionIngress {
         self.position_controls = [EMPTY_CONTROLS; QUEUED_POSITIONS];
         self.position_count = 0;
         self.jump_floor_remaining = 0;
+        self.edge_step_tick = None;
     }
 
     pub(crate) fn defer_controls(&mut self, controls: GroundControls) {
@@ -512,5 +526,39 @@ mod tests {
             before
         );
         assert_eq!(ingress.stamp(), latest);
+    }
+
+    #[test]
+    fn edge_step_grants_one_tick_awaiting_jump_and_expires_on_fall_or_correction() {
+        let impulse = 0.41999998688697815;
+        let mut grounded = stamp(1.0, 0);
+        grounded.snapshot.grounded = true;
+        grounded.snapshot.vertical_velocity = 0.0;
+
+        let mut stepped_off = stamp(1.0, 1);
+        stepped_off.snapshot.grounded = false;
+        stepped_off.snapshot.vertical_velocity = -0.0784;
+
+        let mut ingress = MotionIngress::new(grounded);
+        ingress.remember_step(stepped_off, false);
+        assert!(ingress.awaits_jump_input(1.0 + impulse, impulse));
+        assert!(!ingress.awaits_jump_input(1.0 + impulse + 0.1, impulse));
+
+        // Advancing another ungrounded tick clears the 1-tick edge tolerance.
+        let mut falling = stamp(0.9216, 2);
+        falling.snapshot.vertical_velocity = -0.1552;
+        assert!(ingress.remember(falling));
+        assert!(!ingress.awaits_jump_input(0.9216 + impulse, impulse));
+
+        // Correction (`clear_horizontal`) also clears edge tolerance immediately.
+        let mut corrected = MotionIngress::new(grounded);
+        corrected.remember_step(stepped_off, false);
+        assert!(corrected.awaits_jump_input(1.0 + impulse, impulse));
+        corrected.clear_horizontal();
+        assert!(!corrected.awaits_jump_input(1.0 + impulse, impulse));
+
+        // Fresh mid-air state without prior ground never awaits jump input.
+        let midair = MotionIngress::new(stepped_off);
+        assert!(!midair.awaits_jump_input(1.0 + impulse, impulse));
     }
 }
