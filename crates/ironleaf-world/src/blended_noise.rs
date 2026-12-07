@@ -234,6 +234,135 @@ impl BlendedSampler {
             layer_samples: maximum_layer_samples - remaining,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scalar_column_group(
+        &self,
+        fx: f64,
+        fz: f64,
+        ys: &[i32],
+        range: Range<usize>,
+        scales: [f64; 2],
+        acc: &mut [f32],
+        mask: Option<&[bool]>,
+    ) -> Result<(), Base3dError> {
+        let scaled_x = fx * scales[0];
+        let scaled_z = fz * scales[0];
+        for index in range {
+            let layer = self.layers.get(index).ok_or(Base3dError::MissingLayer)?;
+            let xz = layer
+                .noise
+                .prepare_xz(scaled_x * layer.frequency, scaled_z * layer.frequency)
+                .map_err(|source| Base3dError::Smear {
+                    layer: index,
+                    source: crate::perlin_noise::SmearError::Input(source),
+                })?;
+            let y_scale = scales[1] * layer.frequency;
+            for (k, &cy) in ys.iter().enumerate() {
+                if mask.is_some_and(|m| !m[k]) {
+                    continue;
+                }
+                let sample = layer
+                    .noise
+                    .smeared_with_xz(&xz, f64::from(cy) * y_scale, layer.fudge_y_scale)
+                    .map_err(|source| Base3dError::Smear {
+                        layer: index,
+                        source,
+                    })?;
+                let contribution = layer.weight * sample;
+                acc[k] += contribution;
+                if !contribution.is_finite() || !acc[k].is_finite() {
+                    return Err(Base3dError::NonFinite { layer: index });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Column-batched scalar Base3D evaluation for up to 49 Y coordinates at
+    /// one `(x, z)` column, hoisting X/Z setup once per layer.
+    pub(crate) fn sample_scalar_column(
+        &self,
+        x: i32,
+        z: i32,
+        ys: &[i32],
+        out: &mut [f32],
+    ) -> Result<(), Base3dError> {
+        let count = ys.len();
+        if count > 49 || out.len() != count {
+            return Err(Base3dError::SampleLimit);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let fx = f64::from(x);
+        let fz = f64::from(z);
+
+        let mut main_acc = [0.0_f32; 49];
+        self.scalar_column_group(
+            fx,
+            fz,
+            ys,
+            32..40,
+            [XZ / 80.0, Y / 160.0],
+            &mut main_acc[..count],
+            None,
+        )?;
+
+        let mut choice = [0.0_f32; 49];
+        let mut need_first = [false; 49];
+        let mut need_second = [false; 49];
+        let mut any_first = false;
+        let mut any_second = false;
+        for k in 0..count {
+            let c = clamp_choice(main_acc[k] + 0.5_f32);
+            choice[k] = c;
+            let f = c != 1.0_f32;
+            let s = c != 0.0_f32;
+            need_first[k] = f;
+            need_second[k] = s;
+            any_first |= f;
+            any_second |= s;
+        }
+
+        let mut first_acc = [0.0_f32; 49];
+        if any_first {
+            self.scalar_column_group(
+                fx,
+                fz,
+                ys,
+                0..16,
+                [XZ, Y],
+                &mut first_acc[..count],
+                Some(&need_first[..count]),
+            )?;
+        }
+
+        let mut second_acc = [0.0_f32; 49];
+        if any_second {
+            self.scalar_column_group(
+                fx,
+                fz,
+                ys,
+                16..32,
+                [XZ, Y],
+                &mut second_acc[..count],
+                Some(&need_second[..count]),
+            )?;
+        }
+
+        for k in 0..count {
+            let c = choice[k];
+            out[k] = if c == 0.0_f32 {
+                first_acc[k]
+            } else if c == 1.0_f32 {
+                second_acc[k]
+            } else {
+                mix(c, first_acc[k], second_acc[k])
+            };
+        }
+        Ok(())
+    }
     fn volume_group(
         &self,
         geometry: Geometry,

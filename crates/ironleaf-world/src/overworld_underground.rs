@@ -445,7 +445,84 @@ impl FixedCavesComponents {
         charge(p.remaining)?; // RangeChoice, before its sloped selector
         let selector = sample_part(&self.roots[0], &mut inputs, &mut p)?;
         if (-1000000.0_f32..1.5625_f32).contains(&selector) {
+            if selector <= self.underground.bounds.entrance_lower * 5.0_f32 {
+                charge(p.remaining)?; // node 49 MinWithRightLowerBound
+                charge(p.remaining)?; // memoized node 21 left
+                return Ok(selector);
+            }
             cave[..22].copy_from_slice(&inputs[..22]);
+            sample_part(&self.roots[1], &mut cave, &mut p)
+        } else {
+            self.underground
+                .body_with_col_2d(&mut inputs, &mut cave, two_col, &mut p)
+        }
+    }
+
+    /// Fast column-batched sample reusing precomputed 2D column inputs and a
+    /// precomputed `NormalOverworldBase3d` scalar value for `cy`, bypassing
+    /// repeated `sloped_cheese` `bind_with_base3d` and recursion overhead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_with_column_base3d(
+        &self,
+        point: [i32; 3],
+        state: &mut WorldRandomState,
+        base: &NormalOverworldBase3d,
+        col_inputs: &[Option<f32>; MAX_DENSITY_NODES],
+        two_col: &mut Option<[Option<f32>; MAX_DENSITY_NODES]>,
+        base3d: f32,
+        remaining: &mut usize,
+    ) -> Result<f32, DensityError> {
+        let (Some(col_offset), Some(col_factor), Some(col_jagged)) =
+            (col_inputs[8], col_inputs[11], col_inputs[15])
+        else {
+            return self.sample_with_2d(point, state, base, col_inputs, two_col, remaining);
+        };
+        let cy = point[1];
+        // Exact node-visit budget and IEEE-754 order of normal_sloped_cheese_nodes[9..=21].
+        let y_grad = {
+            let factor = (-1.5_f32 - 1.5_f32) / (320_i32 - (-64_i32)) as f32;
+            let relative = cy.clamp(-64, 320) - (-64_i32);
+            1.5_f32 + relative as f32 * factor
+        };
+        let n10 = y_grad + col_offset;
+        let n16 = n10 + col_jagged;
+        let n17 = if n16 == 0.0_f32 {
+            0.0_f32
+        } else {
+            n16 * col_factor
+        };
+        let n18 = if n17 > 0.0_f32 { n17 } else { n17 * 0.25_f32 };
+        let n19 = n18 * 4.0_f32;
+        let selector = n19 + base3d;
+        if !selector.is_finite() {
+            return Err(DensityError::NonFinite { node: 21 });
+        }
+        let selector_visits = if n16 == 0.0_f32 { 10 } else { 11 };
+        if *remaining < selector_visits {
+            return Err(DensityError::NodeVisitLimit);
+        }
+        *remaining -= selector_visits;
+
+        let mut inputs = *col_inputs;
+        inputs[20] = Some(base3d);
+        inputs[21] = Some(selector);
+        let mut cave = [None; MAX_DENSITY_NODES];
+        let mut p = Point {
+            point,
+            state,
+            base,
+            remaining,
+            bindings: BindingWork::default(),
+            limits: CAVES_BINDING,
+        };
+        charge(p.remaining)?; // RangeChoice, before its sloped selector
+        if (-1000000.0_f32..1.5625_f32).contains(&selector) {
+            if selector <= self.underground.bounds.entrance_lower * 5.0_f32 {
+                charge(p.remaining)?; // node 49 MinWithRightLowerBound
+                charge(p.remaining)?; // memoized node 21 left
+                return Ok(selector);
+            }
+            cave[21] = Some(selector);
             sample_part(&self.roots[1], &mut cave, &mut p)
         } else {
             self.underground

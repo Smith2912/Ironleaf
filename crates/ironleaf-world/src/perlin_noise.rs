@@ -59,6 +59,75 @@ impl PerlinNoise {
             offsets,
         })
     }
+}
+
+/// Precomputed column-invariant X/Z wrapping, cell, fraction, smoothstep, and
+/// X permutation entries for reusing one `PerlinNoise` across multiple Y levels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedPerlinXz {
+    px0: i32,
+    px1: i32,
+    cell_z: i32,
+    fx: f32,
+    fz: f32,
+    ax: f32,
+    az: f32,
+}
+
+impl PerlinNoise {
+    /// Precompute all X/Z invariants for a vertical `(x, z)` column.
+    pub(crate) fn prepare_xz(&self, x: f64, z: f64) -> Result<PreparedPerlinXz, NoiseError> {
+        admit([x, 0.0, z])?;
+        let shifted_x = normal_wrap(x) + self.offsets[0];
+        let floor_x = shifted_x.floor();
+        let cell_x = floor_x as i32;
+        let fx = (shifted_x - floor_x) as f32;
+
+        let shifted_z = normal_wrap(z) + self.offsets[2];
+        let floor_z = shifted_z.floor();
+        let cell_z = floor_z as i32;
+        let fz = (shifted_z - floor_z) as f32;
+
+        Ok(PreparedPerlinXz {
+            px0: i32::from(self.permute(cell_x)),
+            px1: i32::from(self.permute(cell_x.wrapping_add(1))),
+            cell_z,
+            fx,
+            fz,
+            ax: smooth(fx),
+            az: smooth(fz),
+        })
+    }
+
+    /// Evaluate a smeared sample reusing precomputed X/Z column state.
+    pub(crate) fn smeared_with_xz(
+        &self,
+        xz: &PreparedPerlinXz,
+        y: f64,
+        scale: f64,
+    ) -> Result<f32, SmearError> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(SmearError::InvalidScale);
+        }
+        if !y.is_finite() {
+            return Err(SmearError::Input(NoiseError::NonFiniteCoordinate));
+        }
+        if y.abs() > MAX_NOISE_COORDINATE {
+            return Err(SmearError::Input(NoiseError::CoordinateLimit));
+        }
+        let shifted_y = normal_wrap(y) + self.offsets[1];
+        let floor_y = shifted_y.floor();
+        let cell_y = floor_y as i32;
+        let rel_y = shifted_y - floor_y;
+        let limit = if y >= 0.0 && y < rel_y { y } else { rel_y };
+        let floor = (limit / scale + 1.0000000116860974e-7_f64).floor();
+        if !floor.is_finite() || floor < f64::from(i32::MIN) || floor > f64::from(i32::MAX) {
+            return Err(SmearError::FudgeFloorLimit);
+        }
+        let fudge = f64::from(floor as i32) * scale;
+        let fy = (rel_y - fudge) as f32;
+        Ok(self.sample_cell_prepared(xz, cell_y, fy, rel_y as f32, false))
+    }
 
     /// Normal, debug-disabled scalar 3D path. Fractions are cast separately to
     /// f32 after f64 wrapping, offset addition, floor and subtraction.
@@ -84,33 +153,82 @@ impl PerlinNoise {
         original_y: f32,
         volume: bool,
     ) -> f32 {
-        // Index bits encode x, y, z respectively. Hash composition remains a
-        // separate lookup at each axis; all eight displacements use f32.
+        let xz = PreparedPerlinXz {
+            px0: i32::from(self.permute(cell[0])),
+            px1: i32::from(self.permute(cell[0].wrapping_add(1))),
+            cell_z: cell[2],
+            fx: fraction[0],
+            fz: fraction[2],
+            ax: smooth(fraction[0]),
+            az: smooth(fraction[2]),
+        };
+        self.sample_cell_prepared(&xz, cell[1], fraction[1], original_y, volume)
+    }
+
+    #[inline]
+    fn sample_cell_prepared(
+        &self,
+        xz: &PreparedPerlinXz,
+        cell_y: i32,
+        fy: f32,
+        original_y: f32,
+        volume: bool,
+    ) -> f32 {
+        let py00 = i32::from(self.permute(xz.px0 + cell_y));
+        let py10 = i32::from(self.permute(xz.px1 + cell_y));
+        let cy1 = cell_y.wrapping_add(1);
+        let py01 = i32::from(self.permute(xz.px0 + cy1));
+        let py11 = i32::from(self.permute(xz.px1 + cy1));
+
+        let cz0 = xz.cell_z;
+        let cz1 = cz0.wrapping_add(1);
+        let hashes = [
+            self.permute(py00 + cz0),
+            self.permute(py10 + cz0),
+            self.permute(py01 + cz0),
+            self.permute(py11 + cz0),
+            self.permute(py00 + cz1),
+            self.permute(py10 + cz1),
+            self.permute(py01 + cz1),
+            self.permute(py11 + cz1),
+        ];
+
+        let fx0 = xz.fx;
+        let fx1 = fx0 - 1.0_f32;
+        let fy0 = fy;
+        let fy1 = fy0 - 1.0_f32;
+        let fz0 = xz.fz;
+        let fz1 = fz0 - 1.0_f32;
+
+        let dx = [fx0, fx1, fx0, fx1, fx0, fx1, fx0, fx1];
+        let dy = [fy0, fy0, fy1, fy1, fy0, fy0, fy1, fy1];
+        let dz = [fz0, fz0, fz0, fz0, fz1, fz1, fz1, fz1];
+
         let mut corner_values = [0.0_f32; 8];
-        for (corner, value) in corner_values.iter_mut().enumerate() {
-            let mut displacement = fraction;
-            let mut hash = 0_i32;
-            for axis in 0..3 {
-                let upper = ((corner >> axis) & 1) as i32;
-                hash = i32::from(self.permute(hash + cell[axis] + upper));
-                displacement[axis] -= upper as f32;
+        if volume {
+            for i in 0..8 {
+                let g = GRAD_TABLE[usize::from(hashes[i] & 15)];
+                let xz_dot = g[0] * dx[i] + g[2] * dz[i];
+                corner_values[i] = xz_dot + g[1] * dy[i];
             }
-            *value = if volume {
-                gradient_dot_volume(hash as u8, displacement)
-            } else {
-                gradient_dot(hash as u8, displacement)
-            };
+        } else {
+            for i in 0..8 {
+                let g = GRAD_TABLE[usize::from(hashes[i] & 15)];
+                let xy_dot = g[0] * dx[i] + g[1] * dy[i];
+                corner_values[i] = xy_dot + g[2] * dz[i];
+            }
         }
 
-        let alpha = [smooth(fraction[0]), smooth(original_y), smooth(fraction[2])];
-        let mut planes = [0.0_f32; 2];
-        for (z, plane) in planes.iter_mut().enumerate() {
-            let start = z * 4;
-            let near = blend(alpha[0], corner_values[start], corner_values[start + 1]);
-            let far = blend(alpha[0], corner_values[start + 2], corner_values[start + 3]);
-            *plane = blend(alpha[1], near, far);
-        }
-        blend(alpha[2], planes[0], planes[1])
+        let ax = xz.ax;
+        let ay = smooth(original_y);
+        let az = xz.az;
+        let near0 = blend(ax, corner_values[0], corner_values[1]);
+        let far0 = blend(ax, corner_values[2], corner_values[3]);
+        let plane0 = blend(ay, near0, far0);
+        let near1 = blend(ax, corner_values[4], corner_values[5]);
+        let far1 = blend(ax, corner_values[6], corner_values[7]);
+        let plane1 = blend(ay, near1, far1);
+        blend(az, plane0, plane1)
     }
 
     /// The reference 2D arguments map to X and Z. Both are wrapped before the
@@ -191,33 +309,24 @@ fn normal_wrap(value: f64) -> f64 {
     }
 }
 
-fn gradient_coefficients(hash: u8) -> [f32; 3] {
-    let index = hash & 15;
-    let sign_a = if index & 1 == 0 { 1.0_f32 } else { -1.0 };
-    let sign_b = if index & 2 == 0 { 1.0_f32 } else { -1.0 };
-    match index {
-        0..=3 => [sign_a, sign_b, 0.0],
-        4..=7 => [sign_a, 0.0, sign_b],
-        8..=11 => [0.0, sign_a, sign_b],
-        12 => [1.0, 1.0, 0.0],
-        13 => [0.0, -1.0, 1.0],
-        14 => [-1.0, 1.0, 0.0],
-        _ => [0.0, -1.0, -1.0],
-    }
-}
-
-fn gradient_dot(hash: u8, point: [f32; 3]) -> f32 {
-    let coefficient = gradient_coefficients(hash);
-    // Include zero terms and preserve the prescribed x+y, then z grouping.
-    let xy = coefficient[0] * point[0] + coefficient[1] * point[1];
-    xy + coefficient[2] * point[2]
-}
-
-fn gradient_dot_volume(hash: u8, point: [f32; 3]) -> f32 {
-    let coefficient = gradient_coefficients(hash);
-    let xz = coefficient[0] * point[0] + coefficient[2] * point[2];
-    xz + coefficient[1] * point[1]
-}
+const GRAD_TABLE: [[f32; 3]; 16] = [
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [1.0, -1.0, 0.0],
+    [-1.0, -1.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [-1.0, 0.0, 1.0],
+    [1.0, 0.0, -1.0],
+    [-1.0, 0.0, -1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0],
+    [1.0, 1.0, 0.0],
+    [0.0, -1.0, 1.0],
+    [-1.0, 1.0, 0.0],
+    [0.0, -1.0, -1.0],
+];
 
 fn smooth(t: f32) -> f32 {
     let square = t * t;

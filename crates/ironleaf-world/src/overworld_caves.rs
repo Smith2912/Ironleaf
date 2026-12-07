@@ -126,13 +126,26 @@ impl NormalOverworldSlidCaves {
                 first + alpha * (second - first)
             }
         };
+        const ACTIVE_YS: [i32; 39] = {
+            let mut ys = [0_i32; 39];
+            let mut i = 0;
+            while i < 39 {
+                ys[i] = -64 + (i as i32 + 1) * 8;
+                i += 1;
+            }
+            ys
+        };
         for (z, z_slice) in out.chunks_exact_mut(5 * 49).enumerate() {
             let cz = origin[1] + z as i32 * 4;
             for (x, col_slice) in z_slice.chunks_exact_mut(49).enumerate() {
                 let cx = origin[0] + x as i32 * 4;
-                let mut col_inputs: Option<
-                    [Option<f32>; crate::density_program::MAX_DENSITY_NODES],
-                > = None;
+                let col_inputs =
+                    FixedCavesComponents::prepare_column_2d(cx, cz, &mut self.state, &self.base)?;
+                let mut base3d_col = [0.0_f32; 39];
+                self.base
+                    .sampler()
+                    .sample_scalar_column(cx, cz, &ACTIVE_YS, &mut base3d_col)
+                    .map_err(DensityError::Base3d)?;
                 let mut two_col: Option<[Option<f32>; crate::density_program::MAX_DENSITY_NODES]> =
                     None;
                 for (y, slot) in col_slice.iter_mut().enumerate() {
@@ -158,24 +171,13 @@ impl NormalOverworldSlidCaves {
                                 return Err(DensityError::NodeVisitLimit);
                             }
                             remaining -= 1; // node 2 (NormalOverworldCaves)
-                            let inputs_ref = match &col_inputs {
-                                Some(existing) => existing,
-                                None => {
-                                    let built = FixedCavesComponents::prepare_column_2d(
-                                        cx,
-                                        cz,
-                                        &mut self.state,
-                                        &self.base,
-                                    )?;
-                                    col_inputs.insert(built)
-                                }
-                            };
-                            let cave = self.components.sample_with_2d(
+                            let cave = self.components.sample_with_column_base3d(
                                 [cx, cy, cz],
                                 &mut self.state,
                                 &self.base,
-                                inputs_ref,
+                                &col_inputs,
                                 &mut two_col,
+                                base3d_col[y - 1],
                                 &mut remaining,
                             )?;
                             const_first_lerp(alpha1, -0.078125_f32, cave)
