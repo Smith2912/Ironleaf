@@ -25,7 +25,7 @@ RUN echo '603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  /tmp
 ENV IRONLEAF_OPENSSL_359_PREFIX=/opt/ironleaf/native/openssl-3.5.9 \
     OPENSSL_DIR=/opt/ironleaf/native/openssl-3.5.9 OPENSSL_NO_VENDOR=1 \
     CARGO_BUILD_JOBS=1 \
-    RUSTFLAGS="-C link-arg=-Wl,-rpath,/opt/ironleaf/native/openssl-3.5.9/lib"
+    RUSTFLAGS="-C target-cpu=x86-64-v3 -C link-arg=-Wl,-rpath,/opt/ironleaf/native/openssl-3.5.9/lib"
 COPY --from=source / /
 COPY deploy/disposable/expiry_control.rs /build/deploy/disposable/expiry_control.rs
 RUN rustc --edition=2024 --target x86_64-unknown-linux-gnu -C opt-level=2 -C debuginfo=0 \
