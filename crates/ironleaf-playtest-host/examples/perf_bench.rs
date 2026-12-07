@@ -9,14 +9,18 @@
 //! 5. `chunk_encode_us`   - microseconds/chunk to project & encode (`stage_single_editor_chunk` & parallel batch)
 //! 6. `shift17_drain_ms`  - end-to-end 17-chunk border-shift generate + stream + drain latency
 //! 7. `tick_mspt_us`      - microseconds per active gameplay tick (`connection.step()`)
+//! 8. Multi-player soak   - 10/50/100 concurrent active players sharing 25x25 Overworld
+//!
+//! Pass `--check-perf` to enforce Ironleaf Performance Standard regression gates.
 #![forbid(unsafe_code)]
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     hint::black_box,
     mem::size_of,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -52,7 +56,7 @@ use ironleaf_java::{
     configuration_nested::NestedLimits,
     core_profile::CandidateCoreProfile,
     driver::{BoundedTransport, CandidateTransport, ReadResult, TransportFault, WriteResult},
-    gameplay::{self, GameplayLimits, ServerboundGameplay},
+    gameplay::{self, ClientboundGameplay, GameplayLimits, ServerboundGameplay},
     gameplay_inventory::InventoryLimits,
     teleport::{self, TeleportAccept, TeleportLimits},
 };
@@ -65,7 +69,9 @@ use ironleaf_playtest_host::{
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     ground_items::GroundItems,
+    ground_locomotion::MAXIMUM_FULL_BLOCK_QUERIES,
     inventory::{Inventory, ItemId, Stack},
+    player_motion::{MotionProfile, PlayerMotionState},
 };
 use ironleaf_wire::frame::{
     FrameLimits, decode_uncompressed, encode_compressed, encode_uncompressed,
@@ -80,6 +86,15 @@ const BLOCK_READ_ROUNDS: usize = 3;
 const ENCODE_ITERS: usize = 3;
 const ACTIVE_MOVE_TICKS: usize = 100;
 const IDLE_STEP_TICKS: usize = 500;
+const SOAK_WARMUP_TICKS: usize = 6;
+const SOAK_TICKS: usize = 50;
+const MULTIPLAYER_TIERS: [usize; 3] = [10, 50, 100];
+
+const GATE_MAX_CHUNK_RAM_KB: f64 = 16.0;
+const GATE_MAX_COMPRESSED_WIRE_BYTES: f64 = 2500.0;
+const GATE_MAX_GEN_PARALLEL_MS: f64 = 0.65;
+const GATE_MAX_BLOCK_READ_NS: f64 = 80.0;
+const GATE_MAX_100P_TICK_MS: f64 = 5.0;
 
 fn show(error: impl core::fmt::Debug) -> String {
     format!("{error:?}")
@@ -512,6 +527,188 @@ fn drive_overworld_to_play(
     Ok((conn, trace))
 }
 
+struct MultiPlayerTierStats {
+    players: usize,
+    total_ram_mb: f64,
+    session_ram_mb: f64,
+    tick_ms: f64,
+    fanout_kb_per_tick: f64,
+    cached_chunk_hits: usize,
+}
+
+struct MockPlayerSession {
+    motion: PlayerMotionState,
+    _inventory: Inventory,
+    chunk: ChunkPos,
+    outbound_ring: Vec<u8>,
+    pending_chunks: VecDeque<ChunkPos>,
+    seq: i32,
+}
+
+impl MockPlayerSession {
+    fn estimated_heap_bytes(&self) -> usize {
+        self.outbound_ring.capacity()
+            + self.pending_chunks.capacity() * size_of::<ChunkPos>()
+            + std::mem::size_of_val(self._inventory.slots())
+    }
+}
+
+fn find_valid_player_spawns(editor: &ChunkEditor, target: usize) -> Vec<BlockPos> {
+    let mut spawns = Vec::with_capacity(target);
+    let mut z = -64_i32;
+    while z <= 64 && spawns.len() < target {
+        let mut x = -64_i32;
+        while x <= 64 && spawns.len() < target {
+            for y in (-63..318).rev() {
+                let clear = [x, x + 1].into_iter().all(|cx| {
+                    editor
+                        .block(BlockPos { x: cx, y: y - 1, z })
+                        .is_ok_and(|s| s != AIR)
+                        && editor.block(BlockPos { x: cx, y, z }) == Ok(AIR)
+                        && editor.block(BlockPos { x: cx, y: y + 1, z }) == Ok(AIR)
+                });
+                if clear {
+                    spawns.push(BlockPos { x, y, z });
+                    break;
+                }
+            }
+            x += 4;
+        }
+        z += 4;
+    }
+    spawns
+}
+
+fn run_multiplayer_soak(
+    editor: &ChunkEditor,
+    profile: &CandidateCoreProfile,
+    motion_profile: MotionProfile,
+    compressed_cache: &BTreeMap<ChunkPos, Arc<[u8]>>,
+    compressed_cache_bytes: usize,
+    spawns: &[BlockPos],
+    player_count: usize,
+) -> Result<MultiPlayerTierStats, String> {
+    if spawns.is_empty() || compressed_cache.is_empty() {
+        return Err("missing spawns or compressed chunk cache for multiplayer soak".into());
+    }
+    let chunk_keys: Vec<ChunkPos> = compressed_cache.keys().copied().collect();
+    let mut sessions = Vec::with_capacity(player_count);
+    for idx in 0..player_count {
+        let spawn = spawns[idx % spawns.len()];
+        let pos = [
+            f64::from(spawn.x) + 0.5,
+            f64::from(spawn.y),
+            f64::from(spawn.z) + 0.5,
+        ];
+        let motion = PlayerMotionState::new(motion_profile, pos, 0, |cell| {
+            editor.block(cell).ok().map(|s| s != AIR)
+        })
+        .map_err(show)?;
+        let inventory =
+            Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 64).map_err(show)?;
+        let chunk = ChunkPos {
+            x: spawn.x.div_euclid(16),
+            z: spawn.z.div_euclid(16),
+        };
+        let mut pending_chunks = VecDeque::with_capacity(25);
+        pending_chunks.push_back(chunk);
+        sessions.push(MockPlayerSession {
+            motion,
+            _inventory: inventory,
+            chunk,
+            outbound_ring: Vec::with_capacity(4096),
+            pending_chunks,
+            seq: 1,
+        });
+    }
+
+    let session_bytes: usize = sessions
+        .iter()
+        .map(|s| size_of::<MockPlayerSession>() + s.estimated_heap_bytes())
+        .sum();
+    let total_ram_bytes = editor
+        .resident_memory_bytes()
+        .saturating_add(compressed_cache_bytes)
+        .saturating_add(session_bytes);
+    let session_ram_mb = (session_bytes as f64) / (1024.0 * 1024.0);
+    let total_ram_mb = (total_ram_bytes as f64) / (1024.0 * 1024.0);
+
+    let gp_limits = GameplayLimits {
+        maximum_payload_bytes: 64,
+    };
+
+    let mut run_ticks = |ticks: usize, start_tick: usize| -> Result<(usize, usize), String> {
+        let mut total_wire_bytes = 0_usize;
+        let mut cached_hits = 0_usize;
+        for step_idx in 0..ticks {
+            let t = start_tick + step_idx;
+            let dx = if t % 2 == 0 { 0.15 } else { -0.15 };
+            for (p_idx, session) in sessions.iter_mut().enumerate() {
+                let next_tick = session.motion.tick() + 1;
+                session
+                    .motion
+                    .prepare_step(next_tick, [dx, 0.0], MAXIMUM_FULL_BLOCK_QUERIES, |cell| {
+                        editor.block(cell).ok().map(|s| s != AIR)
+                    })
+                    .map_err(show)?
+                    .commit();
+
+                let [px, _, pz] = session.motion.snapshot().position;
+                session.chunk = ChunkPos {
+                    x: (px.floor() as i32).div_euclid(16),
+                    z: (pz.floor() as i32).div_euclid(16),
+                };
+
+                session.outbound_ring.clear();
+                let ack = gameplay::encode_clientbound(
+                    &ClientboundGameplay::Acknowledgement(session.seq),
+                    gp_limits,
+                )
+                .map_err(show)?;
+                session.seq = session.seq.wrapping_add(1);
+                session.outbound_ring.extend_from_slice(ack.as_bytes());
+                total_wire_bytes += ack.as_bytes().len() + 2;
+
+                if (t + p_idx) % 4 == 0 {
+                    let target_chunk = chunk_keys
+                        [(t + p_idx + session.chunk.x.unsigned_abs() as usize) % chunk_keys.len()];
+                    let raw_arc = stage_single_editor_chunk_cached(
+                        editor,
+                        target_chunk,
+                        profile,
+                        MAXIMUM_CHUNK_BYTES,
+                    )
+                    .map_err(show)?;
+                    black_box(raw_arc.len());
+                    if let Some(comp_arc) = compressed_cache.get(&target_chunk) {
+                        let cloned = Arc::clone(comp_arc);
+                        total_wire_bytes += cloned.len();
+                        cached_hits += 1;
+                        black_box(cloned.len());
+                    }
+                }
+            }
+        }
+        Ok((total_wire_bytes, cached_hits))
+    };
+
+    let _ = run_ticks(SOAK_WARMUP_TICKS, 0)?;
+    let start = Instant::now();
+    let (total_wire_bytes, cached_chunk_hits) = run_ticks(SOAK_TICKS, SOAK_WARMUP_TICKS)?;
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let tick_ms = elapsed_ms / (SOAK_TICKS as f64);
+    let fanout_kb_per_tick = (total_wire_bytes as f64) / (SOAK_TICKS as f64) / 1024.0;
+
+    Ok(MultiPlayerTierStats {
+        players: player_count,
+        total_ram_mb,
+        session_ram_mb,
+        tick_ms,
+        fanout_kb_per_tick,
+        cached_chunk_hits,
+    })
+}
+
 struct BenchMetrics {
     gen_chunk_single_ms: f64,
     gen_window_289_ms: f64,
@@ -539,6 +736,7 @@ struct BenchMetrics {
     shift17_emitted_forgets: usize,
     tick_mspt_us: f64,
     idle_step_us: f64,
+    multiplayer_tiers: Vec<MultiPlayerTierStats>,
 }
 
 fn run_bench() -> Result<BenchMetrics, String> {
@@ -737,15 +935,23 @@ fn run_bench() -> Result<BenchMetrics, String> {
         maximum_body_bytes: MAXIMUM_CHUNK_BYTES * 2,
         maximum_length_prefix_bytes: 5,
     };
+    let mut compressed_cache: BTreeMap<ChunkPos, Arc<[u8]>> = BTreeMap::new();
+    let mut compressed_cache_bytes = 0_usize;
     let mut compress_total = Duration::ZERO;
     let mut shift17_compressed_bytes = 0_usize;
     for iter in 0..ENCODE_ITERS {
         let start = Instant::now();
         let mut iter_bytes = 0_usize;
-        for payload in &first_batch_payloads {
+        for (&pos, payload) in shift17_positions.iter().zip(first_batch_payloads.iter()) {
             let framed = encode_compressed(0x2e, payload, 256, compress_limits).map_err(show)?;
             iter_bytes += framed.len();
-            black_box(framed.len());
+            if iter == 0 {
+                let arc: Arc<[u8]> = Arc::from(framed);
+                compressed_cache_bytes += arc.len() + 48;
+                compressed_cache.insert(pos, arc);
+            } else {
+                black_box(framed.len());
+            }
         }
         compress_total += start.elapsed();
         if iter == 0 {
@@ -761,6 +967,22 @@ fn run_bench() -> Result<BenchMetrics, String> {
     } else {
         1.0
     };
+
+    // 5b. Multi-player scaling & soak (10, 50, 100 concurrent active players on shared 25x25 Overworld)
+    let motion_profile = resource_yard_motion_profile()?;
+    let spawns = find_valid_player_spawns(&editor, 100);
+    let mut multiplayer_tiers = Vec::with_capacity(MULTIPLAYER_TIERS.len());
+    for &player_count in &MULTIPLAYER_TIERS {
+        multiplayer_tiers.push(run_multiplayer_soak(
+            &editor,
+            &profile,
+            motion_profile,
+            &compressed_cache,
+            compressed_cache_bytes,
+            &spawns,
+            player_count,
+        )?);
+    }
 
     // 6 & 7. End-to-end 17-chunk border-shift drain latency + active gameplay tick MSPT
     let (exchange, bootstrap) =
@@ -885,10 +1107,67 @@ fn run_bench() -> Result<BenchMetrics, String> {
         shift17_emitted_forgets,
         tick_mspt_us,
         idle_step_us,
+        multiplayer_tiers,
     })
 }
 
-fn print_report(m: &BenchMetrics) {
+struct GateCheck {
+    name: &'static str,
+    actual: f64,
+    threshold: f64,
+    unit: &'static str,
+    passed: bool,
+}
+
+fn evaluate_perf_gates(m: &BenchMetrics) -> Result<(bool, Vec<GateCheck>), String> {
+    let tick_100p_ms = m
+        .multiplayer_tiers
+        .iter()
+        .find(|t| t.players == 100)
+        .map(|t| t.tick_ms)
+        .ok_or_else(|| String::from("missing 100-player soak tier"))?;
+    let gates = vec![
+        GateCheck {
+            name: "chunk_ram_kb",
+            actual: m.chunk_ram_kb,
+            threshold: GATE_MAX_CHUNK_RAM_KB,
+            unit: "KiB",
+            passed: m.chunk_ram_kb <= GATE_MAX_CHUNK_RAM_KB,
+        },
+        GateCheck {
+            name: "chunk_wire_compressed_bytes",
+            actual: m.chunk_wire_compressed_bytes,
+            threshold: GATE_MAX_COMPRESSED_WIRE_BYTES,
+            unit: "B",
+            passed: m.chunk_wire_compressed_bytes <= GATE_MAX_COMPRESSED_WIRE_BYTES,
+        },
+        GateCheck {
+            name: "gen_chunk_parallel_ms",
+            actual: m.gen_chunk_parallel_ms,
+            threshold: GATE_MAX_GEN_PARALLEL_MS,
+            unit: "ms",
+            passed: m.gen_chunk_parallel_ms <= GATE_MAX_GEN_PARALLEL_MS,
+        },
+        GateCheck {
+            name: "block_read_ns",
+            actual: m.block_read_ns,
+            threshold: GATE_MAX_BLOCK_READ_NS,
+            unit: "ns",
+            passed: m.block_read_ns <= GATE_MAX_BLOCK_READ_NS,
+        },
+        GateCheck {
+            name: "100p_tick_ms",
+            actual: tick_100p_ms,
+            threshold: GATE_MAX_100P_TICK_MS,
+            unit: "ms",
+            passed: tick_100p_ms <= GATE_MAX_100P_TICK_MS,
+        },
+    ];
+    let all_passed = gates.iter().all(|g| g.passed);
+    Ok((all_passed, gates))
+}
+
+fn print_report(m: &BenchMetrics, check_perf: bool, gates: &[GateCheck], gates_passed: bool) {
     let side = STREAMING_OVERWORLD_RADIUS * 2 + 1;
     let total_chunks = side * side;
     println!(
@@ -963,7 +1242,56 @@ fn print_report(m: &BenchMetrics) {
     );
     println!();
     println!(
-        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_cold_us\":{:.2},\"chunk_encode_us\":{:.2},\"chunk_encode_cached_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4}}}",
+        "### Multi-Player Scaling & Soak ({side}x{side} Shared Overworld, {SOAK_TICKS} ticks)"
+    );
+    println!();
+    println!(
+        "| Players | Shared+Session RAM | Session RAM | Tick Latency | Fanout Bandwidth | Cached Chunk Hits |"
+    );
+    println!("| ---: | ---: | ---: | ---: | ---: | ---: |");
+    for tier in &m.multiplayer_tiers {
+        println!(
+            "| {} | {:.2} MiB | {:.2} MiB | {:.3} ms/tick | {:.2} KB/tick | {} |",
+            tier.players,
+            tier.total_ram_mb,
+            tier.session_ram_mb,
+            tier.tick_ms,
+            tier.fanout_kb_per_tick,
+            tier.cached_chunk_hits
+        );
+    }
+    if check_perf {
+        println!();
+        println!("### `--check-perf` Regression Gates");
+        println!();
+        println!("| Gate | Actual | Limit | Status |");
+        println!("| --- | ---: | ---: | --- |");
+        for g in gates {
+            println!(
+                "| `{}` | {:.4} {} | <= {:.2} {} | {} |",
+                g.name,
+                g.actual,
+                g.unit,
+                g.threshold,
+                g.unit,
+                if g.passed { "PASS" } else { "FAIL" }
+            );
+        }
+    }
+    let tier_by = |players: usize| -> (f64, f64, f64) {
+        m.multiplayer_tiers
+            .iter()
+            .find(|t| t.players == players)
+            .map_or((0.0, 0.0, 0.0), |t| {
+                (t.total_ram_mb, t.tick_ms, t.fanout_kb_per_tick)
+            })
+    };
+    let (p10_ram, p10_tick, p10_bw) = tier_by(10);
+    let (p50_ram, p50_tick, p50_bw) = tier_by(50);
+    let (p100_ram, p100_tick, p100_bw) = tier_by(100);
+    println!();
+    println!(
+        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_cold_us\":{:.2},\"chunk_encode_us\":{:.2},\"chunk_encode_cached_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4},\"soak_10p_ram_mb\":{:.4},\"soak_10p_tick_ms\":{:.4},\"soak_10p_kb_per_tick\":{:.2},\"soak_50p_ram_mb\":{:.4},\"soak_50p_tick_ms\":{:.4},\"soak_50p_kb_per_tick\":{:.2},\"soak_100p_ram_mb\":{:.4},\"100p_tick_ms\":{:.4},\"soak_100p_kb_per_tick\":{:.2},\"check_perf_passed\":{}}}",
         m.gen_chunk_single_ms,
         m.gen_chunk_parallel_ms,
         m.gen_window_289_ms,
@@ -985,13 +1313,51 @@ fn print_report(m: &BenchMetrics) {
         m.chunk_encode_batch_us,
         m.shift17_drain_ms,
         m.tick_mspt_us,
-        m.idle_step_us
+        m.idle_step_us,
+        p10_ram,
+        p10_tick,
+        p10_bw,
+        p50_ram,
+        p50_tick,
+        p50_bw,
+        p100_ram,
+        p100_tick,
+        p100_bw,
+        gates_passed
     );
 }
 
+fn parse_args() -> Result<bool, String> {
+    let mut check_perf = false;
+    for arg in std::env::args().skip(1) {
+        if arg == "--check-perf" {
+            check_perf = true;
+        } else {
+            return Err(format!("unknown argument: {arg} (supported: --check-perf)"));
+        }
+    }
+    Ok(check_perf)
+}
+
 fn main() {
-    match run_bench() {
-        Ok(metrics) => print_report(&metrics),
+    let check_perf = match parse_args() {
+        Ok(flag) => flag,
+        Err(err) => {
+            eprintln!("perf_bench argument error: {err}");
+            std::process::exit(1);
+        }
+    };
+    match run_bench().and_then(|metrics| {
+        let (gates_passed, gates) = evaluate_perf_gates(&metrics)?;
+        Ok((metrics, gates_passed, gates))
+    }) {
+        Ok((metrics, gates_passed, gates)) => {
+            print_report(&metrics, check_perf, &gates, gates_passed);
+            if check_perf && !gates_passed {
+                eprintln!("perf_bench --check-perf FAILED one or more regression gates");
+                std::process::exit(1);
+            }
+        }
         Err(err) => {
             eprintln!("perf_bench failed: {err}");
             std::process::exit(1);
