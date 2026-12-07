@@ -49,15 +49,17 @@ preview = world_mode in (
     'normal-surface-preview',
     'normal-region-preview',
     'overworld-streaming',
+    'overworld-multiplayer',
 )
 expected_serve = {
     'yard': ['--serve'],
     'normal-surface-preview': ['--serve-normal-surface-preview'],
     'normal-region-preview': ['--serve-normal-region-preview'],
     'overworld-streaming': ['--serve-overworld-streaming'],
+    'overworld-multiplayer': ['--serve-overworld-multiplayer'],
 }.get(world_mode)
 valid_region_save = region_save_dir is None or (
-    world_mode in ('normal-region-preview', 'overworld-streaming')
+    world_mode in ('normal-region-preview', 'overworld-streaming', 'overworld-multiplayer')
     and not paired
     and bool(region_save_dir)
     and region_save_dir.startswith('/')
@@ -126,17 +128,21 @@ sys.exit(codes[index] if index < len(codes) else 78)
         self.entry.write_text(source)
 
     def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
-                  world_mode=None, session_policy=None, region_save_dir=None):
+                  world_mode=None, session_policy=None, region_save_dir=None,
+                  allowed_uuids=None, include_single_uuid=True):
         self.plan.write_text(json.dumps({'codes': codes}))
         if self.limits.exists():
             self.limits.unlink()
         environment = {
             'PATH': '/usr/bin:/bin',
-            'IRONLEAF_ALLOWED_UUID': '01010101-0101-0101-0101-010101010101',
             'IRONLEAF_TEST_SECRET': 'must-not-reach-worker',
             'HTTPS_PROXY': 'http://invalid.test:1',
             'OPENSSL_CONF': '/must-not-reach-worker',
         }
+        if include_single_uuid:
+            environment['IRONLEAF_ALLOWED_UUID'] = '01010101-0101-0101-0101-010101010101'
+        if allowed_uuids is not None:
+            environment['IRONLEAF_ALLOWED_UUIDS'] = allowed_uuids
         if root is not None:
             environment['IRONLEAF_SESSION_ROOT'] = root
         if epoch is not None:
@@ -412,6 +418,53 @@ sys.exit(codes[index] if index < len(codes) else 78)
                 self.assertEqual(result.returncode, 78)
                 self.assertEqual(events, [])
                 self.assertFalse(self.counter.exists())
+
+    def test_overworld_multiplayer_with_multi_uuids_and_region_save_dir(self):
+        multi = '02020202-0202-0202-0202-020202020202,03030303-0303-0303-0303-030303030303'
+        for save_dir in (None, '/var/lib/ironleaf-region/overworld'):
+            with self.subTest(region_save_dir=save_dir):
+                self.events.unlink(missing_ok=True)
+                self.limits.unlink(missing_ok=True)
+                self.counter.unlink(missing_ok=True)
+                result, events = self.run_entry(
+                    [0, 78],
+                    yard_profile='material64',
+                    world_mode='overworld-multiplayer',
+                    session_policy='alpha30',
+                    region_save_dir=save_dir,
+                    allowed_uuids=multi,
+                    include_single_uuid=False,
+                )
+                self.assertEqual(result.returncode, 78, result.stderr)
+                self.assertEqual(
+                    [e['command'][0] for e in events],
+                    ['--check-config', '--serve-overworld-multiplayer', '--serve-overworld-multiplayer'],
+                )
+                for event in events:
+                    self.assertNotIn('IRONLEAF_ALLOWED_UUID', event['environment'])
+                    self.assertEqual(event['environment']['IRONLEAF_ALLOWED_UUIDS'], multi)
+                    if save_dir is None:
+                        self.assertNotIn('IRONLEAF_REGION_SAVE_DIR', event['environment'])
+                    else:
+                        self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], save_dir)
+
+    def test_overworld_multiplayer_refuses_session_persistence_and_missing_uuids(self):
+        result, events = self.run_entry(
+            [0],
+            root=str(self.stage / 'owned'),
+            epoch='fresh',
+            world_mode='overworld-multiplayer',
+            region_save_dir='/var/lib/ironleaf-region/overworld',
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual(events, [])
+        result_no_uuid, events_no_uuid = self.run_entry(
+            [0],
+            world_mode='overworld-multiplayer',
+            include_single_uuid=False,
+        )
+        self.assertEqual(result_no_uuid.returncode, 78)
+        self.assertEqual(events_no_uuid, [])
 
 
 if __name__ == '__main__':

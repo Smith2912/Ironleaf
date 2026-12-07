@@ -1,8 +1,8 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::{
-        RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV,
-        session_policy_from_option,
+        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV,
+        WORLD_MODE_ENV, session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{
@@ -18,10 +18,12 @@ fn main() -> ExitCode {
     let preview = arguments == ["--serve-normal-surface-preview"];
     let region = arguments == ["--serve-normal-region-preview"];
     let streaming = arguments == ["--serve-overworld-streaming"];
+    let multiplayer = arguments == ["--serve-overworld-multiplayer"];
     let serving_yard = arguments == ["--serve"];
-    if !checking && !advancing && !preview && !region && !streaming && !serving_yard {
+    if !checking && !advancing && !preview && !region && !streaming && !multiplayer && !serving_yard
+    {
         eprintln!(
-            "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview, --serve-normal-region-preview or --serve-overworld-streaming."
+            "Use --check-config, --advance-session-epoch, --serve, --serve-normal-surface-preview, --serve-normal-region-preview, --serve-overworld-streaming or --serve-overworld-multiplayer."
         );
         return ExitCode::from(64);
     }
@@ -46,11 +48,29 @@ fn main() -> ExitCode {
         eprintln!("Persistent epoch exhausted; writable session startup refused");
         return ExitCode::from(78);
     }
-    let Ok(uuid) = std::env::var("IRONLEAF_ALLOWED_UUID") else {
+    let single_uuid = match std::env::var(ALLOWED_UUID_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            eprintln!("Eligible UUID configuration refused");
+            return ExitCode::from(78);
+        }
+    };
+    let multi_uuids = match std::env::var(ALLOWED_UUIDS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            eprintln!("Eligible UUID configuration refused");
+            return ExitCode::from(78);
+        }
+    };
+    if single_uuid.is_none() && multi_uuids.is_none() {
         eprintln!("One eligible UUID is required");
         return ExitCode::from(78);
-    };
-    let Ok(config) = RailwayConfig::new(&uuid) else {
+    }
+    let Ok(config) =
+        RailwayConfig::from_uuid_sources(single_uuid.as_deref(), multi_uuids.as_deref())
+    else {
         eprintln!("Eligible UUID configuration refused");
         return ExitCode::from(78);
     };
@@ -74,6 +94,12 @@ fn main() -> ExitCode {
     };
     let world_mode = if checking {
         parsed_world_mode
+    } else if multiplayer {
+        if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::OverworldMultiplayer {
+            eprintln!("World mode disagrees with --serve-overworld-multiplayer");
+            return ExitCode::from(78);
+        }
+        RailwayWorldMode::OverworldMultiplayer
     } else if streaming {
         if env_world_mode.is_some() && parsed_world_mode != RailwayWorldMode::OverworldStreaming {
             eprintln!("World mode disagrees with --serve-overworld-streaming");
@@ -107,13 +133,10 @@ fn main() -> ExitCode {
         eprintln!("Normal region/surface preview or overworld streaming requires in-memory mode");
         return ExitCode::from(78);
     }
-    let supports_region_save = matches!(
-        world_mode,
-        RailwayWorldMode::NormalRegionPreview | RailwayWorldMode::OverworldStreaming
-    );
+    let supports_region_save = world_mode.supports_region_save();
     if region_save_dir.is_some() && !supports_region_save {
         eprintln!(
-            "Region save directory requires normal-region-preview or overworld-streaming mode"
+            "Region save directory requires normal-region-preview, overworld-streaming or overworld-multiplayer mode"
         );
         return ExitCode::from(78);
     }
@@ -144,7 +167,10 @@ fn main() -> ExitCode {
             session_policy.play_seconds().unwrap_or(0),
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
-        if world_mode == RailwayWorldMode::OverworldStreaming {
+        if matches!(
+            world_mode,
+            RailwayWorldMode::OverworldStreaming | RailwayWorldMode::OverworldMultiplayer
+        ) {
             let radius = ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS;
             let side = radius * 2 + 1;
             println!(

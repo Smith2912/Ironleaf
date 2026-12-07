@@ -3,7 +3,7 @@
 # Never read/write/chown the existing /pumpkin volume. No alternate command.
 set -eu
 [ "$#" -eq 0 ] || exit 64
-[ -n "${IRONLEAF_ALLOWED_UUID-}" ] || { echo 'One eligible UUID is required' >&2; exit 78; }
+[ -n "${IRONLEAF_ALLOWED_UUID-}" ] || [ -n "${IRONLEAF_ALLOWED_UUIDS-}" ] || { echo 'One eligible UUID is required' >&2; exit 78; }
 # Persistence is explicitly paired and opt-in. Neither path creation nor epoch
 # discovery is allowed. The native store still verifies the actual owned root,
 # writer fence, complete coherent record and exact expected epoch before use.
@@ -19,6 +19,7 @@ case "$world_mode" in
     normal-surface-preview) serve_flag=--serve-normal-surface-preview ;;
     normal-region-preview) serve_flag=--serve-normal-region-preview ;;
     overworld-streaming) serve_flag=--serve-overworld-streaming ;;
+    overworld-multiplayer) serve_flag=--serve-overworld-multiplayer ;;
     *) echo 'Controlled world mode configuration refused' >&2; exit 78 ;;
 esac
 session_policy=${IRONLEAF_SESSION_POLICY-railway60}
@@ -47,7 +48,7 @@ if [ "${IRONLEAF_REGION_SAVE_DIR+x}" = x ]; then
     has_region_save=1
 fi
 case "$world_mode" in
-    normal-surface-preview|normal-region-preview|overworld-streaming)
+    normal-surface-preview|normal-region-preview|overworld-streaming|overworld-multiplayer)
         if [ "$persistence" -eq 1 ]; then
             echo 'Preview world mode requires in-memory session configuration' >&2
             exit 78
@@ -56,9 +57,9 @@ case "$world_mode" in
 esac
 if [ "$has_region_save" -eq 1 ]; then
     case "$world_mode" in
-        normal-region-preview|overworld-streaming) ;;
+        normal-region-preview|overworld-streaming|overworld-multiplayer) ;;
         *)
-            echo 'Region save directory requires normal-region-preview or overworld-streaming mode' >&2
+            echo 'Region save directory requires normal-region-preview, overworld-streaming or overworld-multiplayer mode' >&2
             exit 78
             ;;
     esac
@@ -87,9 +88,15 @@ fi
 # This function is invoked only in a subshell: exec preserves the timeout PID and
 # its signal forwarding. No ambient loader/proxy or command override is passed.
 exec_clean() {
+    if [ "${IRONLEAF_ALLOWED_UUID+x}" = x ] && [ "${IRONLEAF_ALLOWED_UUIDS+x}" = x ]; then
+        set -- IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" IRONLEAF_ALLOWED_UUIDS="$IRONLEAF_ALLOWED_UUIDS" "$@"
+    elif [ "${IRONLEAF_ALLOWED_UUID+x}" = x ]; then
+        set -- IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" "$@"
+    elif [ "${IRONLEAF_ALLOWED_UUIDS+x}" = x ]; then
+        set -- IRONLEAF_ALLOWED_UUIDS="$IRONLEAF_ALLOWED_UUIDS" "$@"
+    fi
     if [ "$persistence" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
             IRONLEAF_WORLD_MODE="$world_mode" \
             IRONLEAF_SESSION_POLICY="$session_policy" \
             IRONLEAF_YARD_PROFILE="$yard_profile" \
@@ -97,14 +104,12 @@ exec_clean() {
             IRONLEAF_SESSION_EPOCH="$session_epoch" "$@"
     elif [ "$has_region_save" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
             IRONLEAF_WORLD_MODE="$world_mode" \
             IRONLEAF_SESSION_POLICY="$session_policy" \
             IRONLEAF_YARD_PROFILE="$yard_profile" \
             IRONLEAF_REGION_SAVE_DIR="$region_save_dir" "$@"
     else
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
-            IRONLEAF_ALLOWED_UUID="$IRONLEAF_ALLOWED_UUID" \
             IRONLEAF_WORLD_MODE="$world_mode" \
             IRONLEAF_SESSION_POLICY="$session_policy" \
             IRONLEAF_YARD_PROFILE="$yard_profile" "$@"

@@ -14,6 +14,8 @@ pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 pub const ALPHA30_WORKER_LIMIT: Duration = Duration::from_secs(1970);
 pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
 pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
+pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
+pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailwayConfigError;
@@ -25,14 +27,16 @@ pub enum RailwayWorldMode {
     NormalSurfacePreview,
     NormalRegionPreview,
     OverworldStreaming,
+    OverworldMultiplayer,
 }
 
 impl RailwayWorldMode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Yard,
         Self::NormalSurfacePreview,
         Self::NormalRegionPreview,
         Self::OverworldStreaming,
+        Self::OverworldMultiplayer,
     ];
 
     pub fn from_option(value: Option<&OsStr>) -> Result<Self, RailwayConfigError> {
@@ -42,6 +46,7 @@ impl RailwayWorldMode {
             Some(v) if v == "normal-surface-preview" => Ok(Self::NormalSurfacePreview),
             Some(v) if v == "normal-region-preview" => Ok(Self::NormalRegionPreview),
             Some(v) if v == "overworld-streaming" => Ok(Self::OverworldStreaming),
+            Some(v) if v == "overworld-multiplayer" => Ok(Self::OverworldMultiplayer),
             Some(_) => Err(RailwayConfigError),
         }
     }
@@ -52,11 +57,19 @@ impl RailwayWorldMode {
             Self::NormalSurfacePreview => "normal-surface-preview",
             Self::NormalRegionPreview => "normal-region-preview",
             Self::OverworldStreaming => "overworld-streaming",
+            Self::OverworldMultiplayer => "overworld-multiplayer",
         }
     }
 
     pub const fn is_preview(self) -> bool {
         !matches!(self, Self::Yard)
+    }
+
+    pub const fn supports_region_save(self) -> bool {
+        matches!(
+            self,
+            Self::NormalRegionPreview | Self::OverworldStreaming | Self::OverworldMultiplayer
+        )
     }
 }
 
@@ -72,8 +85,121 @@ pub fn session_policy_from_option(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct MultiUuidAllowlist {
+    entries: Vec<([u8; 16], UuidAllowlist)>,
+}
+
+impl std::fmt::Debug for MultiUuidAllowlist {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MultiUuidAllowlist")
+            .field("count", &self.entries.len())
+            .finish()
+    }
+}
+
+fn parse_uuid_bytes(value: &str) -> Result<[u8; 16], MembershipError> {
+    if value.len() != 36 || !value.is_ascii() {
+        return Err(MembershipError::InvalidUuid);
+    }
+    let mut bytes = [0u8; 16];
+    let mut n = 0;
+    for (i, b) in value.bytes().enumerate() {
+        if [8, 13, 18, 23].contains(&i) {
+            if b != b'-' {
+                return Err(MembershipError::InvalidUuid);
+            }
+            continue;
+        }
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return Err(MembershipError::InvalidUuid),
+        };
+        bytes[n / 2] = (bytes[n / 2] << 4) | digit;
+        n += 1;
+    }
+    if bytes == [0; 16] {
+        return Err(MembershipError::NilUuid);
+    }
+    Ok(bytes)
+}
+
+impl MultiUuidAllowlist {
+    pub fn single(value: &str) -> Result<Self, MembershipError> {
+        let bytes = parse_uuid_bytes(value)?;
+        let allowlist = UuidAllowlist::single(value)?;
+        Ok(Self {
+            entries: vec![(bytes, allowlist)],
+        })
+    }
+
+    pub fn from_sources(
+        single: Option<&str>,
+        multi_csv: Option<&str>,
+    ) -> Result<Self, MembershipError> {
+        let mut entries = Vec::new();
+        if let Some(uuid) = single {
+            Self::push_unique(&mut entries, uuid)?;
+        }
+        if let Some(csv) = multi_csv {
+            if csv.is_empty() {
+                return Err(MembershipError::InvalidUuid);
+            }
+            for item in csv.split(',') {
+                Self::push_unique(&mut entries, item)?;
+            }
+        }
+        if entries.is_empty() {
+            return Err(MembershipError::InvalidUuid);
+        }
+        Ok(Self { entries })
+    }
+
+    fn push_unique(
+        entries: &mut Vec<([u8; 16], UuidAllowlist)>,
+        value: &str,
+    ) -> Result<(), MembershipError> {
+        let bytes = parse_uuid_bytes(value)?;
+        let allowlist = UuidAllowlist::single(value)?;
+        if !entries.iter().any(|(existing, _)| existing == &bytes) {
+            entries.push((bytes, allowlist));
+        }
+        Ok(())
+    }
+
+    pub fn primary(&self) -> Option<&UuidAllowlist> {
+        self.entries.first().map(|(_, allowlist)| allowlist)
+    }
+
+    pub fn contains(&self, uuid: &[u8; 16]) -> bool {
+        self.entries.iter().any(|(bytes, _)| bytes == uuid)
+    }
+
+    pub fn allowlist_for(&self, uuid: &[u8; 16]) -> Option<&UuidAllowlist> {
+        self.entries
+            .iter()
+            .find(|(bytes, _)| bytes == uuid)
+            .map(|(_, allowlist)| allowlist)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn uuids(&self) -> Vec<[u8; 16]> {
+        self.entries.iter().map(|(bytes, _)| *bytes).collect()
+    }
+}
+
 pub struct RailwayConfig {
     membership: UuidAllowlist,
+    multi_membership: MultiUuidAllowlist,
     gameplay: crate::gameplay_mode::GameplayMode,
     yard_policy: YardPolicy,
     session_policy: SessionPolicy,
@@ -84,6 +210,7 @@ impl std::fmt::Debug for RailwayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RailwayConfig")
             .field("membership", &self.membership)
+            .field("multi_membership", &self.multi_membership)
             .field("gameplay", &self.gameplay)
             .field("yard_policy", &self.yard_policy)
             .field("session_policy", &self.session_policy)
@@ -101,17 +228,39 @@ enum NormalPreview {
     Surface,
     Region,
     OverworldStreaming,
+    OverworldMultiplayer,
 }
 impl RailwayConfig {
     pub fn new(uuid: &str) -> Result<Self, MembershipError> {
+        Self::from_uuid_sources(Some(uuid), None)
+    }
+    pub fn from_uuid_sources(
+        single: Option<&str>,
+        multi_csv: Option<&str>,
+    ) -> Result<Self, MembershipError> {
+        let multi_membership = MultiUuidAllowlist::from_sources(single, multi_csv)?;
+        let membership = multi_membership
+            .primary()
+            .cloned()
+            .ok_or(MembershipError::InvalidUuid)?;
         Ok(Self {
-            membership: UuidAllowlist::single(uuid)?,
+            membership,
+            multi_membership,
             gameplay: Default::default(),
             yard_policy: YardPolicy::default(),
             session_policy: SessionPolicy::Railway60,
             preview: NormalPreview::Off,
             region_save_dir: None,
         })
+    }
+    pub fn with_allowed_uuids_csv(mut self, csv: &str) -> Result<Self, MembershipError> {
+        if csv.is_empty() {
+            return Err(MembershipError::InvalidUuid);
+        }
+        for item in csv.split(',') {
+            MultiUuidAllowlist::push_unique(&mut self.multi_membership.entries, item)?;
+        }
+        Ok(self)
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
         self.gameplay
@@ -148,6 +297,7 @@ impl RailwayConfig {
             RailwayWorldMode::NormalSurfacePreview => NormalPreview::Surface,
             RailwayWorldMode::NormalRegionPreview => NormalPreview::Region,
             RailwayWorldMode::OverworldStreaming => NormalPreview::OverworldStreaming,
+            RailwayWorldMode::OverworldMultiplayer => NormalPreview::OverworldMultiplayer,
         };
         self
     }
@@ -157,6 +307,7 @@ impl RailwayConfig {
             NormalPreview::Surface => RailwayWorldMode::NormalSurfacePreview,
             NormalPreview::Region => RailwayWorldMode::NormalRegionPreview,
             NormalPreview::OverworldStreaming => RailwayWorldMode::OverworldStreaming,
+            NormalPreview::OverworldMultiplayer => RailwayWorldMode::OverworldMultiplayer,
         }
     }
     /// Explicit one-chunk preview. The worker refuses persistence for this mode.
@@ -181,6 +332,13 @@ impl RailwayConfig {
     pub fn overworld_streaming(&self) -> bool {
         self.preview == NormalPreview::OverworldStreaming
     }
+    pub fn with_overworld_multiplayer(mut self) -> Self {
+        self.preview = NormalPreview::OverworldMultiplayer;
+        self
+    }
+    pub fn overworld_multiplayer(&self) -> bool {
+        self.preview == NormalPreview::OverworldMultiplayer
+    }
     pub fn with_region_save_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.region_save_dir = dir;
         self
@@ -193,6 +351,12 @@ impl RailwayConfig {
     }
     pub fn membership(&self) -> &UuidAllowlist {
         &self.membership
+    }
+    pub fn multi_membership(&self) -> &MultiUuidAllowlist {
+        &self.multi_membership
+    }
+    pub fn allows_uuid(&self, uuid: &[u8; 16]) -> bool {
+        self.multi_membership.contains(uuid)
     }
 }
 pub const fn worker_limit(policy: SessionPolicy) -> Duration {
@@ -330,6 +494,56 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("secret-region-save"));
         assert!(rendered.contains("[redacted]"));
+        Ok(())
+    }
+
+    #[test]
+    fn multi_uuid_allowlist_supports_single_multi_and_redacted_debug() -> Result<(), String> {
+        let u1 = "01010101-0101-0101-0101-010101010101";
+        let u2 = "02020202-0202-0202-0202-020202020202";
+        let u3 = "03030303-0303-0303-0303-030303030303";
+        let csv = format!("{u2},{u3},{u2}");
+        let config = RailwayConfig::from_uuid_sources(Some(u1), Some(&csv))
+            .map_err(|_| "valid multi uuid sources")?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        assert!(config.overworld_multiplayer());
+        assert_eq!(config.world_mode(), RailwayWorldMode::OverworldMultiplayer);
+        assert!(config.world_mode().is_preview());
+        assert!(config.world_mode().supports_region_save());
+        assert_eq!(config.multi_membership().len(), 3);
+        assert!(config.allows_uuid(&[1; 16]));
+        assert!(config.allows_uuid(&[2; 16]));
+        assert!(config.allows_uuid(&[3; 16]));
+        assert!(!config.allows_uuid(&[4; 16]));
+        assert!(config.membership().contains(&[1; 16]));
+        assert!(!config.membership().contains(&[2; 16]));
+        assert!(
+            config
+                .multi_membership()
+                .allowlist_for(&[2; 16])
+                .is_some_and(|a| a.contains(&[2; 16]) && !a.contains(&[1; 16]))
+        );
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(u1));
+        assert!(!debug.contains(u2));
+        assert!(!debug.contains(u3));
+
+        let multi_only = RailwayConfig::from_uuid_sources(None, Some(&format!("{u2},{u3}")))
+            .map_err(|_| "valid csv only")?;
+        assert!(multi_only.allows_uuid(&[2; 16]));
+        assert!(multi_only.allows_uuid(&[3; 16]));
+        assert!(multi_only.membership().contains(&[2; 16]));
+
+        for bad_csv in [
+            "",
+            ",",
+            "01010101-0101-0101-0101-010101010101,",
+            "00000000-0000-0000-0000-000000000000",
+            "not-a-uuid",
+        ] {
+            assert!(RailwayConfig::from_uuid_sources(None, Some(bad_csv)).is_err());
+        }
+        assert!(RailwayConfig::from_uuid_sources(None, None).is_err());
         Ok(())
     }
 }

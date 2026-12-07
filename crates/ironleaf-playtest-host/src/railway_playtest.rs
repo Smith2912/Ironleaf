@@ -92,6 +92,86 @@ async fn serve_status(mut stream: TcpStream, deadline: Instant) -> Result<(), Ra
     }
     Err(RailwayError::Connection("status poll budget exhausted"))
 }
+enum RegionPersistenceHandle {
+    Sync(ironleaf_storage::host::region::RegionStore),
+    Async(ironleaf_storage::host::async_region::AsyncRegionWriter),
+}
+
+impl RegionPersistenceHandle {
+    fn next_generation(&self) -> Result<u64, RailwayError> {
+        match self {
+            Self::Sync(store) => store
+                .next_generation()
+                .map_err(|_| RailwayError::Setup("region save next generation failed")),
+            Self::Async(writer) => writer
+                .next_generation()
+                .map_err(|_| RailwayError::Setup("region save next generation failed")),
+        }
+    }
+
+    fn commit_checkpoint(
+        self,
+        checkpoint: ironleaf_storage::region_checkpoint::RegionCheckpointV1,
+    ) -> Result<u64, RailwayError> {
+        match self {
+            Self::Sync(mut store) => store
+                .commit(&checkpoint)
+                .map_err(|_| RailwayError::Setup("region checkpoint commit failed")),
+            Self::Async(writer) => {
+                writer
+                    .enqueue(checkpoint)
+                    .map_err(|_| RailwayError::Setup("region checkpoint enqueue failed"))?;
+                writer
+                    .shutdown()
+                    .map_err(|_| RailwayError::Setup("region checkpoint flush failed"))
+            }
+        }
+    }
+}
+
+fn peek_login_uuid(bytes: &[u8]) -> Option<[u8; 16]> {
+    let limits = ironleaf_wire::frame::FrameLimits {
+        maximum_body_bytes: 1024,
+        maximum_length_prefix_bytes: 3,
+    };
+    let handshake = ironleaf_wire::frame::decode_uncompressed(bytes, limits).ok()??;
+    let rest = bytes.get(handshake.consumed..)?;
+    let login_start = ironleaf_wire::frame::decode_uncompressed(rest, limits).ok()??;
+    if login_start.id != 0 {
+        return None;
+    }
+    let mut reader = ironleaf_wire::primitive::Reader::new(login_start.payload);
+    let _username = reader
+        .string_utf8(ironleaf_wire::primitive::StringLimits {
+            maximum_bytes: 64,
+            maximum_utf16_units: 16,
+        })
+        .ok()?;
+    let uuid_slice = reader.take(16, 16).ok()?;
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(uuid_slice);
+    Some(uuid)
+}
+
+fn select_login_membership<'a>(
+    stream: &TcpStream,
+    config: &'a RailwayConfig,
+) -> &'a ironleaf_host::uuid_allowlist::UuidAllowlist {
+    if config.multi_membership().len() <= 1 {
+        return config.membership();
+    }
+    let mut buf = [0u8; railway_status::INPUT_BYTES];
+    let Ok(n) = stream.peek(&mut buf) else {
+        return config.membership();
+    };
+    if let Some(uuid) = peek_login_uuid(&buf[..n])
+        && let Some(allowlist) = config.multi_membership().allowlist_for(&uuid)
+    {
+        return allowlist;
+    }
+    config.membership()
+}
+
 pub fn run(
     config: RailwayConfig,
     persistence: &crate::session_lifecycle::SessionPersistence,
@@ -106,17 +186,24 @@ pub fn run(
             "Overworld streaming requires in-memory mode",
         ));
     }
+    if config.overworld_multiplayer() && persistence.epoch().is_some() {
+        return Err(RailwayError::Setup(
+            "Overworld multiplayer requires in-memory mode",
+        ));
+    }
     if config.normal_surface_preview() && persistence.epoch().is_some() {
         return Err(RailwayError::Setup(
             "Normal surface preview requires in-memory mode",
         ));
     }
-    let supports_region_save = config.normal_region_preview() || config.overworld_streaming();
+    let supports_region_save = config.normal_region_preview()
+        || config.overworld_streaming()
+        || config.overworld_multiplayer();
     if config.region_save_dir().is_some()
         && (!supports_region_save || persistence.epoch().is_some())
     {
         return Err(RailwayError::Setup(
-            "Region save directory requires normal-region-preview or overworld-streaming in-memory mode",
+            "Region save directory requires normal-region-preview, overworld-streaming, or overworld-multiplayer in-memory mode",
         ));
     }
     persistence
@@ -124,23 +211,33 @@ pub fn run(
         .map_err(|_| RailwayError::Setup("persistent epoch exhausted; writable session refused"))?;
     let (region_store, saved_region) = match config.region_save_dir() {
         Some(save_dir) => {
-            let (store, saved) =
-                ironleaf_storage::host::region::RegionStore::open_or_init(save_dir)
-                    .map_err(|_| RailwayError::Setup("region store initialization failed"))?;
+            let (handle, saved) = if config.overworld_multiplayer() {
+                let (writer, saved) =
+                    ironleaf_storage::host::async_region::AsyncRegionWriter::open_or_init(save_dir)
+                        .map_err(|_| RailwayError::Setup("region store initialization failed"))?;
+                (RegionPersistenceHandle::Async(writer), saved)
+            } else {
+                let (store, saved) =
+                    ironleaf_storage::host::region::RegionStore::open_or_init(save_dir)
+                        .map_err(|_| RailwayError::Setup("region store initialization failed"))?;
+                (RegionPersistenceHandle::Sync(store), saved)
+            };
             if let Some(ref checkpoint) = saved
-                && !config.membership().contains(&checkpoint.player_uuid)
+                && !config.allows_uuid(&checkpoint.player_uuid)
             {
                 return Err(RailwayError::Setup(
                     "region checkpoint player UUID disagrees with allowlist",
                 ));
             }
-            (Some(store), saved)
+            (Some(handle), saved)
         }
         None => (None, None),
     };
     let process_started = Instant::now();
     let policy = config.session_policy();
-    let (configuration, bootstrap) = if config.overworld_streaming() {
+    let (configuration, bootstrap) = if config.overworld_streaming()
+        || config.overworld_multiplayer()
+    {
         match saved_region.as_ref() {
             Some(checkpoint) => assembly::assemble_overworld_streaming_from_checkpoint(
                 checkpoint,
@@ -219,8 +316,9 @@ pub fn run(
                         InitialKind::Login=>println!("Original Railway connection classified: login; original authentication deadline retained."),
                     }
                     let plan=assembly::session_plan(auth_deadline,whole_deadline,&configuration,reservation.as_ref().unwrap_or(&bootstrap)).map_err(|_|RailwayError::Setup("finite reservations refused"))?;
+                    let membership = select_login_membership(&stream, &config);
                     let stop=Cancellation::new(); // no stdin/EOF cancellation in headless mode
-                    return session_loop::run(SessionInput {stream,login,plan,configuration,bootstrap,membership:config.membership(),started,auth_deadline,whole_deadline,
+                    return session_loop::run(SessionInput {stream,login,plan,configuration,bootstrap,membership,started,auth_deadline,whole_deadline,
                         resumed:store.as_ref().and_then(|store|store.resumed()),maximum_bootstrap_bytes},Some(&stop)).await.map(Some).map_err(RailwayError::Session);
                 },
                 Err(e) if e.kind()==ErrorKind::WouldBlock=>{},
@@ -236,7 +334,7 @@ pub fn run(
         Err(RailwayError::Session(crate::launch::LaunchError::ClosedNative(slot)))
             if region_store.is_some() =>
         {
-            let Some(mut region_store) = region_store else {
+            let Some(region_store) = region_store else {
                 return Err(RailwayError::Setup("region store missing after session"));
             };
             let Some(closed) = slot.into_inner() else {
@@ -244,9 +342,7 @@ pub fn run(
             };
             match closed.into_region_checkpoint_parts() {
                 Ok(extracted) => {
-                    let generation = region_store
-                        .next_generation()
-                        .map_err(|_| RailwayError::Setup("region save next generation failed"))?;
+                    let generation = region_store.next_generation()?;
                     let checkpoint = assembly::capture_region_checkpoint(
                         generation,
                         extracted.player_uuid,
@@ -256,9 +352,7 @@ pub fn run(
                         extracted.wear_totals,
                     )
                     .map_err(|_| RailwayError::Setup("region checkpoint capture failed"))?;
-                    let committed = region_store
-                        .commit(&checkpoint)
-                        .map_err(|_| RailwayError::Setup("region checkpoint commit failed"))?;
+                    let committed = region_store.commit_checkpoint(checkpoint)?;
                     eprintln!("Private Plains region checkpoint committed generation={committed}");
                     if let Some(session_err) = extracted.session_error {
                         return Err(RailwayError::Session(session_err));
@@ -517,6 +611,35 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_uuid_login_peek_selects_matching_allowlist_without_consuming_bytes()
+    -> Result<(), String> {
+        let (server, mut client) = pair()?;
+        let u1 = "01010101-0101-0101-0101-010101010101";
+        let u2 = "02020202-0202-0202-0202-020202020202";
+        let config = RailwayConfig::from_uuid_sources(Some(u1), Some(u2))
+            .map_err(|_| "valid multi uuid config")?;
+
+        let mut input = handshake(2)?;
+        input.extend(frame(
+            0,
+            &[1, b'p', 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        )?);
+        assert_eq!(peek_login_uuid(&input), Some([2; 16]));
+        client.write_all(&input).map_err(|e| e.to_string())?;
+
+        let mut server = server;
+        server.set_nonblocking(false).map_err(|e| e.to_string())?;
+        let selected = select_login_membership(&server, &config);
+        assert!(selected.contains(&[2; 16]));
+        assert!(!selected.contains(&[1; 16]));
+
+        let mut drained = vec![0u8; input.len()];
+        server.read_exact(&mut drained).map_err(|e| e.to_string())?;
+        assert_eq!(drained, input);
         Ok(())
     }
 }

@@ -40,6 +40,7 @@ mod shared_alpha_worker;
 #[cfg(feature = "native-http")]
 mod shared_frontend;
 
+pub mod multiplayer_host;
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]
 pub mod railway_playtest;
