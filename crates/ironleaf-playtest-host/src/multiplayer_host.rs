@@ -251,6 +251,7 @@ pub struct MultiplayerWorldCoordinator {
     world_tick: u64,
     world_time: i64,
     day_time: i64,
+    daylight_frozen: bool,
     next_entity_id: i32,
     shards: BTreeMap<RegionShardId, RegionShard>,
     player_shards: BTreeMap<[u8; 16], RegionShardId>,
@@ -479,6 +480,7 @@ impl MultiplayerWorldCoordinator {
             world_tick: 0,
             world_time,
             day_time,
+            daylight_frozen: false,
             next_entity_id: 1,
             shards,
             player_shards: BTreeMap::new(),
@@ -515,6 +517,10 @@ impl MultiplayerWorldCoordinator {
 
     pub fn day_time(&self) -> i64 {
         self.day_time
+    }
+
+    pub fn daylight_frozen(&self) -> bool {
+        self.daylight_frozen
     }
 
     pub fn active_shard_count(&self) -> usize {
@@ -938,63 +944,81 @@ impl MultiplayerWorldCoordinator {
                     joined
                 ))
             }
-            "time" => {
-                match parts.next() {
+            "time" => match parts.next() {
+                None => Ok(format!(
+                    "The time is {} (world_time={})",
+                    self.day_time, self.world_time
+                )),
+                Some("query") => match parts.next() {
                     None => Ok(format!(
                         "The time is {} (world_time={})",
                         self.day_time, self.world_time
                     )),
-                    Some("query") => match parts.next() {
-                        Some("daytime") | Some("day") if parts.next().is_none() => {
-                            Ok(format!("The time is {}", self.day_time.rem_euclid(24_000)))
-                        }
-                        Some("gametime") if parts.next().is_none() => {
-                            Ok(format!("The time is {}", self.world_time))
-                        }
-                        _ => Err(MultiplayerError::InvalidIntent("invalid /time query")),
-                    },
-                    Some("set") => {
-                        let Some(arg) = parts.next() else {
-                            return Err(MultiplayerError::InvalidIntent("missing /time set value"));
-                        };
-                        if parts.next().is_some() {
-                            return Err(MultiplayerError::InvalidIntent(
-                                "unexpected arguments for /time set",
-                            ));
-                        }
-                        let next_time = match arg {
-                            "day" => 1_000,
-                            "noon" => 6_000,
-                            "night" => 13_000,
-                            "midnight" => 18_000,
-                            num => num.parse::<i64>().ok().filter(|&v| v >= 0).ok_or(
-                                MultiplayerError::InvalidIntent("invalid /time set value"),
-                            )?,
-                        };
-                        self.day_time = next_time;
-                        self.dirty_since_enqueue = true;
-                        Ok(format!("Set the time to {}", self.day_time))
+                    Some("daytime") | Some("day") if parts.next().is_none() => {
+                        Ok(format!("The time is {}", self.day_time.rem_euclid(24_000)))
                     }
-                    Some("add") => {
-                        let Some(arg) = parts.next() else {
-                            return Err(MultiplayerError::InvalidIntent("missing /time add value"));
-                        };
-                        if parts.next().is_some() {
-                            return Err(MultiplayerError::InvalidIntent(
-                                "unexpected arguments for /time add",
-                            ));
-                        }
-                        let delta =
-                            arg.parse::<i64>().ok().filter(|&v| v >= 0).ok_or(
-                                MultiplayerError::InvalidIntent("invalid /time add value"),
-                            )?;
-                        self.day_time = self.day_time.saturating_add(delta);
-                        self.dirty_since_enqueue = true;
-                        Ok(format!("Set the time to {}", self.day_time))
+                    Some("gametime") if parts.next().is_none() => {
+                        Ok(format!("The time is {}", self.world_time))
                     }
-                    _ => Err(MultiplayerError::InvalidIntent("invalid /time subcommand")),
+                    _ => Err(MultiplayerError::InvalidIntent("invalid /time query")),
+                },
+                Some("set") => {
+                    let Some(arg) = parts.next() else {
+                        return Err(MultiplayerError::InvalidIntent("missing /time set value"));
+                    };
+                    if parts.next().is_some() {
+                        return Err(MultiplayerError::InvalidIntent(
+                            "unexpected arguments for /time set",
+                        ));
+                    }
+                    let next_time = match arg {
+                        "day" => 1_000,
+                        "noon" => 6_000,
+                        "sunset" => 12_000,
+                        "night" => 13_000,
+                        "midnight" => 18_000,
+                        num => num
+                            .parse::<i64>()
+                            .ok()
+                            .filter(|&v| v >= 0)
+                            .map(|v| v % 24_000)
+                            .ok_or(MultiplayerError::InvalidIntent("invalid /time set value"))?,
+                    };
+                    self.day_time = next_time;
+                    self.dirty_since_enqueue = true;
+                    Ok(format!("Set the time to {}", self.day_time))
                 }
-            }
+                Some("add") => {
+                    let Some(arg) = parts.next() else {
+                        return Err(MultiplayerError::InvalidIntent("missing /time add value"));
+                    };
+                    if parts.next().is_some() {
+                        return Err(MultiplayerError::InvalidIntent(
+                            "unexpected arguments for /time add",
+                        ));
+                    }
+                    let delta = arg
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|&v| v >= 0)
+                        .ok_or(MultiplayerError::InvalidIntent("invalid /time add value"))?;
+                    self.day_time =
+                        (self.day_time.rem_euclid(24_000).saturating_add(delta)) % 24_000;
+                    self.dirty_since_enqueue = true;
+                    Ok(format!("Set the time to {}", self.day_time))
+                }
+                Some("freeze") if parts.next().is_none() => {
+                    self.daylight_frozen = true;
+                    self.dirty_since_enqueue = true;
+                    Ok(format!("Daylight cycle frozen at {}", self.day_time))
+                }
+                Some("resume") if parts.next().is_none() => {
+                    self.daylight_frozen = false;
+                    self.dirty_since_enqueue = true;
+                    Ok(format!("Daylight cycle resumed at {}", self.day_time))
+                }
+                _ => Err(MultiplayerError::InvalidIntent("invalid /time subcommand")),
+            },
             _ => Err(MultiplayerError::InvalidIntent("unsupported command")),
         }
     }
@@ -1152,7 +1176,10 @@ impl MultiplayerWorldCoordinator {
 
         self.world_tick = self.world_tick.saturating_add(1);
         self.world_time = self.world_time.saturating_add(1);
-        self.day_time = self.day_time.saturating_add(1);
+        if !self.daylight_frozen {
+            self.day_time = (self.day_time.rem_euclid(24_000) + 1) % 24_000;
+            self.dirty_since_enqueue = true;
+        }
         let checkpoint_enqueued_generation = match self.auto_checkpoint_interval {
             Some(interval)
                 if self.dirty_since_enqueue
@@ -2266,6 +2293,58 @@ mod tests {
             coord
                 .player(&[1; 16])
                 .is_some_and(|p| p.dead && p.health == 0.0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn day_night_cycle_wraps_at_24000_and_time_freeze_resume_work() -> Result<(), String> {
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let config = RailwayConfig::new(u1_str)
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            4,
+        )
+        .map_err(show)?;
+        coord.admit_player([1; 16]).map_err(show)?;
+
+        assert_eq!(
+            coord
+                .handle_command([1; 16], "/time set sunset")
+                .map_err(show)?,
+            "Set the time to 12000"
+        );
+        coord
+            .handle_command([1; 16], "/time set 23999")
+            .map_err(show)?;
+        let report = coord.step_tick(&[]).map_err(show)?;
+        assert_eq!(report.day_time, 0);
+        assert_eq!(report.world_time, 1);
+
+        coord
+            .handle_command([1; 16], "/time freeze")
+            .map_err(show)?;
+        assert!(coord.daylight_frozen());
+        let frozen_tick = coord.step_tick(&[]).map_err(show)?;
+        assert_eq!(frozen_tick.day_time, 0);
+        assert_eq!(frozen_tick.world_time, 2);
+
+        coord
+            .handle_command([1; 16], "/time resume")
+            .map_err(show)?;
+        assert!(!coord.daylight_frozen());
+        let resumed_tick = coord.step_tick(&[]).map_err(show)?;
+        assert_eq!(resumed_tick.day_time, 1);
+        assert!(
+            coord
+                .handle_command([1; 16], "/time query")
+                .map_err(show)?
+                .contains("world_time=3")
         );
         Ok(())
     }

@@ -3,6 +3,9 @@
 //! commit `70d6596173e53d4191e0b815ccc6f1af45bda098` (`GameProtocols.java`).
 #![forbid(unsafe_code)]
 
+use crate::chunk_semantics::{
+    self, ChunkGeometry, LIGHT_ARRAY_BYTES, LightInput, SemanticError, SemanticLimits,
+};
 use crate::join::CommonSpawnInfo;
 use crate::packed_position;
 use ironleaf_nbt::parse_prefix;
@@ -22,6 +25,7 @@ pub const CLIENTBOUND_BLOCK_UPDATE_ID: i32 = 0x08;
 pub const CLIENTBOUND_DAMAGE_EVENT_ID: i32 = 0x19;
 pub const CLIENTBOUND_ENTITY_POSITION_SYNC_ID: i32 = 0x23;
 pub const CLIENTBOUND_HURT_ANIMATION_ID: i32 = 0x2b;
+pub const CLIENTBOUND_LIGHT_UPDATE_ID: i32 = 0x31;
 pub const CLIENTBOUND_MOVE_ENTITY_POS_ID: i32 = 0x36;
 pub const CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID: i32 = 0x37;
 pub const CLIENTBOUND_MOVE_ENTITY_ROT_ID: i32 = 0x39;
@@ -47,6 +51,7 @@ pub const SERVERBOUND_INTERACT_ID: i32 = 0x1a;
 pub const SERVERBOUND_SWING_ID: i32 = 0x2e;
 
 pub const MAXIMUM_PAYLOAD_BYTES: usize = 16_384;
+pub const MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES: usize = chunk_semantics::MAXIMUM_SEMANTIC_BYTES;
 pub const MAXIMUM_ENTRIES: usize = 128;
 pub const MAXIMUM_CHAT_TEXT_BYTES: usize = 512;
 pub const MAXIMUM_COMMAND_BYTES: usize = 512;
@@ -373,6 +378,17 @@ pub enum ClientboundMultiplayer {
         entity_id: i32,
         slots: Vec<EquipmentEntry>,
     },
+    /// `0x31`: `ClientboundLightUpdatePacket`
+    LightUpdate {
+        chunk_x: i32,
+        chunk_z: i32,
+        sky_y_mask: u32,
+        block_y_mask: u32,
+        empty_sky_y_mask: u32,
+        empty_block_y_mask: u32,
+        sky_updates: Vec<Vec<u8>>,
+        block_updates: Vec<Vec<u8>>,
+    },
     /// `0x73`: `ClientboundSetTimePacket` (updates `minecraft:overworld` clock `id = 0`)
     SetTime {
         game_time: i64,
@@ -409,6 +425,7 @@ impl ClientboundMultiplayer {
             Self::BlockUpdate { .. } => CLIENTBOUND_BLOCK_UPDATE_ID,
             Self::SetEquipment { .. } => CLIENTBOUND_SET_EQUIPMENT_ID,
             Self::SetTime { .. } => CLIENTBOUND_SET_TIME_ID,
+            Self::LightUpdate { .. } => CLIENTBOUND_LIGHT_UPDATE_ID,
             Self::SystemChat { .. } => CLIENTBOUND_SYSTEM_CHAT_ID,
         }
     }
@@ -793,6 +810,37 @@ fn check_f64_arr<const N: usize>(vals: &[f64; N]) -> Result<(), MultiplayerPacke
     }
 }
 
+fn map_semantic_error(err: SemanticError) -> MultiplayerPacketError {
+    match err {
+        SemanticError::ByteLimit | SemanticError::ArrayLength => {
+            MultiplayerPacketError::PayloadLimit
+        }
+        SemanticError::ArrayCount => MultiplayerPacketError::CollectionLimit,
+        SemanticError::AllocationCapacity => MultiplayerPacketError::AllocationCapacity,
+        SemanticError::Wire(w) => MultiplayerPacketError::Wire(w),
+        _ => MultiplayerPacketError::InvalidScalar,
+    }
+}
+
+fn convert_light_layers(
+    layers: &[Vec<u8>],
+) -> Result<Vec<[u8; LIGHT_ARRAY_BYTES]>, MultiplayerPacketError> {
+    if layers.len() > chunk_semantics::MAXIMUM_LIGHT_LAYERS {
+        return Err(MultiplayerPacketError::CollectionLimit);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(layers.len())
+        .map_err(|_| MultiplayerPacketError::AllocationCapacity)?;
+    for layer in layers {
+        let arr: [u8; LIGHT_ARRAY_BYTES] = layer
+            .as_slice()
+            .try_into()
+            .map_err(|_| MultiplayerPacketError::PayloadLimit)?;
+        out.push(arr);
+    }
+    Ok(out)
+}
+
 fn encode_common_spawn_info(
     out: &mut Vec<u8>,
     info: &RespawnInfo,
@@ -1148,6 +1196,40 @@ pub fn encode_clientbound(
                 }
             }
         }
+        ClientboundMultiplayer::LightUpdate {
+            chunk_x,
+            chunk_z,
+            sky_y_mask,
+            block_y_mask,
+            empty_sky_y_mask,
+            empty_block_y_mask,
+            sky_updates,
+            block_updates,
+        } => {
+            let geom = ChunkGeometry::new(-64, 384).map_err(map_semantic_error)?;
+            let sky_arrays = convert_light_layers(sky_updates)?;
+            let block_arrays = convert_light_layers(block_updates)?;
+            let light_bytes = chunk_semantics::encode_light(
+                LightInput {
+                    masks: [
+                        *sky_y_mask,
+                        *block_y_mask,
+                        *empty_sky_y_mask,
+                        *empty_block_y_mask,
+                    ],
+                    sky: &sky_arrays,
+                    block: &block_arrays,
+                },
+                geom,
+                SemanticLimits {
+                    maximum_bytes: MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(map_semantic_error)?;
+            push_varint(&mut out, *chunk_x);
+            push_varint(&mut out, *chunk_z);
+            out.extend_from_slice(&light_bytes);
+        }
         ClientboundMultiplayer::SetTime {
             game_time,
             overworld_ticks,
@@ -1167,7 +1249,12 @@ pub fn encode_clientbound(
             out.push(u8::from(*overlay));
         }
     }
-    if out.len() > MAXIMUM_PAYLOAD_BYTES {
+    let maximum_out = if matches!(packet, ClientboundMultiplayer::LightUpdate { .. }) {
+        MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES
+    } else {
+        MAXIMUM_PAYLOAD_BYTES
+    };
+    if out.len() > maximum_out {
         return Err(MultiplayerPacketError::PayloadLimit);
     }
     Ok(out)
@@ -1177,7 +1264,12 @@ pub fn decode_clientbound(
     id: i32,
     payload: &[u8],
 ) -> Result<ClientboundMultiplayer, MultiplayerPacketError> {
-    if payload.len() > MAXIMUM_PAYLOAD_BYTES {
+    let maximum_in = if id == CLIENTBOUND_LIGHT_UPDATE_ID {
+        MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES
+    } else {
+        MAXIMUM_PAYLOAD_BYTES
+    };
+    if payload.len() > maximum_in {
         return Err(MultiplayerPacketError::PayloadLimit);
     }
     let mut r = Reader::new(payload);
@@ -1532,6 +1624,40 @@ pub fn decode_clientbound(
                 overworld_ticks,
                 partial_tick,
                 rate,
+            }
+        }
+        CLIENTBOUND_LIGHT_UPDATE_ID => {
+            let chunk_x = r.varint()?;
+            let chunk_z = r.varint()?;
+            let geom = ChunkGeometry::new(-64, 384).map_err(map_semantic_error)?;
+            let remaining = r.remaining();
+            let light = chunk_semantics::decode_light(
+                remaining,
+                geom,
+                SemanticLimits {
+                    maximum_bytes: MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(map_semantic_error)?;
+            let len = remaining.len();
+            r.take(len, len)?;
+            let [
+                sky_y_mask,
+                block_y_mask,
+                empty_sky_y_mask,
+                empty_block_y_mask,
+            ] = light.masks();
+            let sky_updates = light.sky_arrays().map(|a| a.to_vec()).collect();
+            let block_updates = light.block_arrays().map(|a| a.to_vec()).collect();
+            ClientboundMultiplayer::LightUpdate {
+                chunk_x,
+                chunk_z,
+                sky_y_mask,
+                block_y_mask,
+                empty_sky_y_mask,
+                empty_block_y_mask,
+                sky_updates,
+                block_updates,
             }
         }
         CLIENTBOUND_SYSTEM_CHAT_ID => {
@@ -1939,6 +2065,53 @@ mod tests {
                 _ => assert_eq!(pkt, &decoded),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn light_update_roundtrip_and_validation() -> Result<(), MultiplayerPacketError> {
+        let pkt = ClientboundMultiplayer::LightUpdate {
+            chunk_x: -3,
+            chunk_z: 14,
+            sky_y_mask: 0b0101,
+            block_y_mask: 0b0010,
+            empty_sky_y_mask: 0b0010,
+            empty_block_y_mask: 0b0101,
+            sky_updates: vec![vec![0xFF; LIGHT_ARRAY_BYTES], vec![0xAA; LIGHT_ARRAY_BYTES]],
+            block_updates: vec![vec![0x34; LIGHT_ARRAY_BYTES]],
+        };
+        let bytes = encode_clientbound(&pkt)?;
+        let decoded = decode_clientbound(CLIENTBOUND_LIGHT_UPDATE_ID, &bytes)?;
+        assert_eq!(pkt, decoded);
+
+        // Wrong array length fails closed.
+        let bad_len = ClientboundMultiplayer::LightUpdate {
+            chunk_x: 0,
+            chunk_z: 0,
+            sky_y_mask: 1,
+            block_y_mask: 0,
+            empty_sky_y_mask: 0,
+            empty_block_y_mask: 0,
+            sky_updates: vec![vec![0xFF; 10]],
+            block_updates: Vec::new(),
+        };
+        assert_eq!(
+            encode_clientbound(&bad_len),
+            Err(MultiplayerPacketError::PayloadLimit)
+        );
+
+        // Overlapping mask + empty mask fails closed.
+        let overlap = ClientboundMultiplayer::LightUpdate {
+            chunk_x: 0,
+            chunk_z: 0,
+            sky_y_mask: 1,
+            block_y_mask: 0,
+            empty_sky_y_mask: 1,
+            empty_block_y_mask: 0,
+            sky_updates: vec![vec![0xFF; LIGHT_ARRAY_BYTES]],
+            block_updates: Vec::new(),
+        };
+        assert!(encode_clientbound(&overlap).is_err());
         Ok(())
     }
 }

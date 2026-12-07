@@ -67,6 +67,7 @@ pub(crate) const WORLD_SEED: i64 = 0;
 pub(crate) const DEFAULT_MAX_PLAYERS: usize = 64;
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 600;
+pub(crate) const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
 pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
 pub(crate) const STREAMING_BATCH_CHUNKS: usize = 16;
 pub(crate) const MAX_OUTBOUND_QUEUE_FRAMES: usize = 1024;
@@ -537,12 +538,7 @@ impl MultiplayerWorld {
         for frame in initial_frames {
             player.push_frame(frame);
         }
-        if let Ok(time_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetTime {
-            game_time: self.coordinator.world_time(),
-            overworld_ticks: self.coordinator.day_time(),
-            partial_tick: 0.0,
-            rate: 1.0,
-        }) {
+        if let Ok(time_frame) = self.encode_set_time_frame() {
             player.push_frame(time_frame);
         }
         if let Ok(health_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
@@ -1628,11 +1624,25 @@ impl MultiplayerWorld {
         }
     }
 
+    fn encode_set_time_frame(&self) -> Result<Vec<u8>, &'static str> {
+        encode_multiplayer_frame(&ClientboundMultiplayer::SetTime {
+            game_time: self.coordinator.world_time(),
+            overworld_ticks: self.coordinator.day_time(),
+            partial_tick: 0.0,
+            rate: if self.coordinator.daylight_frozen() {
+                0.0
+            } else {
+                1.0
+            },
+        })
+    }
+
     fn handle_command(&mut self, entity_id: i32, raw_command: &str) {
         let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) else {
             return;
         };
         let prev_day_time = self.coordinator.day_time();
+        let prev_frozen = self.coordinator.daylight_frozen();
         match self.coordinator.handle_command(uuid, raw_command) {
             Ok(reply) => {
                 if let Ok(frame) = encode_system_chat_frame(reply)
@@ -1641,14 +1651,9 @@ impl MultiplayerWorld {
                     player.push_frame(frame);
                 }
                 let next_day_time = self.coordinator.day_time();
-                if next_day_time != prev_day_time
-                    && let Ok(time_frame) =
-                        encode_multiplayer_frame(&ClientboundMultiplayer::SetTime {
-                            game_time: self.coordinator.world_time(),
-                            overworld_ticks: next_day_time,
-                            partial_tick: 0.0,
-                            rate: 1.0,
-                        })
+                let next_frozen = self.coordinator.daylight_frozen();
+                if (next_day_time != prev_day_time || next_frozen != prev_frozen)
+                    && let Ok(time_frame) = self.encode_set_time_frame()
                 {
                     for player in self.players.values_mut() {
                         player.push_frame(time_frame.clone());
@@ -1656,9 +1661,9 @@ impl MultiplayerWorld {
                 }
             }
             Err(_) => {
-                if let Ok(frame) =
-                    encode_system_chat_frame("Supported commands: /list, /time [query|set|add]")
-                    && let Some(player) = self.players.get_mut(&entity_id)
+                if let Ok(frame) = encode_system_chat_frame(
+                    "Supported commands: /list, /time [query|set|add|freeze|resume]",
+                ) && let Some(player) = self.players.get_mut(&entity_id)
                 {
                     player.push_frame(frame);
                 }
@@ -1742,23 +1747,20 @@ impl MultiplayerWorld {
             }
         }
 
-        // Periodic keepalive & time sync every 200 ticks (10s).
+        // Broadcast SetTime every 20 ticks (1s) and KeepAlive every 200 ticks (10s).
+        if self.world_tick % TIME_SYNC_INTERVAL_TICKS == 0
+            && let Ok(time_frame) = self.encode_set_time_frame()
+        {
+            for player in self.players.values_mut() {
+                player.push_frame(time_frame.clone());
+            }
+        }
         if self.world_tick % KEEPALIVE_INTERVAL_TICKS == 0 {
             let ka_id = self.world_tick as i64;
-            let ka_frame = encode_play_frame(0x2d, &ka_id.to_be_bytes());
-            let time_frame = encode_multiplayer_frame(&ClientboundMultiplayer::SetTime {
-                game_time: report.world_time,
-                overworld_ticks: report.day_time,
-                partial_tick: 0.0,
-                rate: 1.0,
-            });
-            for player in self.players.values_mut() {
-                if let Ok(ref ka) = ka_frame {
+            if let Ok(ka_frame) = encode_play_frame(0x2d, &ka_id.to_be_bytes()) {
+                for player in self.players.values_mut() {
                     player.last_keepalive_id = Some(ka_id);
-                    player.push_frame(ka.clone());
-                }
-                if let Ok(ref tf) = time_frame {
-                    player.push_frame(tf.clone());
+                    player.push_frame(ka_frame.clone());
                 }
             }
         }
@@ -2743,6 +2745,107 @@ mod tests {
         }
         assert!(saw_fall_damage_id);
 
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn daylight_sync_broadcasts_every_20_ticks_and_reflects_freeze_rate() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        let e1 = world
+            .admit_player([1; 16], "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+
+        // Freeze sends immediate SetTime with rate=0.0.
+        let freeze_cmd =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ChatCommand {
+                command: "time freeze".into(),
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID,
+            &freeze_cmd,
+        );
+        let freeze_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        let set_time = freeze_frames
+            .iter()
+            .filter(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_TIME_ID)
+            .map(|(_, payload)| {
+                multiplayer_packets::decode_clientbound(
+                    multiplayer_packets::CLIENTBOUND_SET_TIME_ID,
+                    payload,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            set_time.as_slice(),
+            [ClientboundMultiplayer::SetTime { rate, .. }] if *rate == 0.0
+        ));
+
+        // Bob joining while frozen receives live SetTime with rate=0.0 on join.
+        let e2 = world
+            .admit_player([2; 16], "Bob".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let bob_join_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing e2")?.outbound)?;
+        let (_, last_time_payload) = bob_join_frames
+            .iter()
+            .rfind(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_TIME_ID)
+            .ok_or("missing SetTime on join")?;
+        let bob_time = multiplayer_packets::decode_clientbound(
+            multiplayer_packets::CLIENTBOUND_SET_TIME_ID,
+            last_time_payload,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            bob_time,
+            ClientboundMultiplayer::SetTime { rate, .. } if rate == 0.0
+        ));
+
+        // Resume sends immediate SetTime with rate=1.0, and 20 ticks triggers periodic SetTime.
+        let resume_cmd =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ChatCommand {
+                command: "time resume".into(),
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID,
+            &resume_cmd,
+        );
+        let resume_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        let (_, resume_payload) = resume_frames
+            .iter()
+            .rfind(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_TIME_ID)
+            .ok_or("missing SetTime on resume")?;
+        let resume_time = multiplayer_packets::decode_clientbound(
+            multiplayer_packets::CLIENTBOUND_SET_TIME_ID,
+            resume_payload,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            resume_time,
+            ClientboundMultiplayer::SetTime { rate, .. } if rate == 1.0
+        ));
+
+        for _ in 0..TIME_SYNC_INTERVAL_TICKS {
+            world.step_world_tick()?;
+        }
+        let periodic =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(
+            periodic
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_TIME_ID)
+        );
         let _ = world.coordinator.shutdown();
         Ok(())
     }
