@@ -2786,7 +2786,7 @@ fn streaming_overworld_origin_matches_full_depth_and_stages_single_chunks() -> R
     let editor =
         ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, snapshots)
             .map_err(show)?;
-    assert_eq!(STREAMING_OVERWORLD_RADIUS, 8);
+    assert_eq!(STREAMING_OVERWORLD_RADIUS, 12);
     assert!(editor.is_streaming_overworld());
     assert_eq!(editor.streaming_radius(), Some(STREAMING_OVERWORLD_RADIUS));
 

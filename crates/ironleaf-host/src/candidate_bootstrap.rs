@@ -33,8 +33,8 @@ pub const MAXIMUM_BOOTSTRAP_BYTES: usize = 262_144;
 pub const BOOTSTRAP_PACKETS: usize = 24;
 pub const MAXIMUM_REGION_LOADING_BYTES: usize = 768 * 1024;
 const REGION_GROUP_PAYLOAD_BYTES: usize = 200_000;
-const STREAMING_PLAY_BATCH_CHUNKS: usize = 17;
-const STREAMING_PLAY_BATCH_PAYLOAD_BYTES: usize = 1_200_000;
+const STREAMING_PLAY_BATCH_CHUNKS: usize = 25;
+const STREAMING_PLAY_BATCH_PAYLOAD_BYTES: usize = 1_800_000;
 /// An owning refusal; no authority extraction or release operation is exposed.
 #[must_use = "the exact controlled authority remains in this failure"]
 pub struct ControlledBootstrapFailure<A: SessionAuthority> {

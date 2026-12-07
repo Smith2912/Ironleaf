@@ -47,7 +47,7 @@ use ironleaf_world::{
 
 pub const REGION_CHUNKS: usize = 9;
 pub const REGION_CHUNK_BIOMES: usize = 24 * 64;
-pub const STREAMING_OVERWORLD_RADIUS: i32 = 8;
+pub const STREAMING_OVERWORLD_RADIUS: i32 = 12;
 pub const AIR: BlockState = BlockState(2);
 pub const SURFACE: BlockState = BlockState(9);
 pub const STONE: BlockState = BlockState(10);
@@ -612,7 +612,7 @@ pub fn generate_full_depth_region(
     ChunkEditor::new_full_depth_region(center, snapshots).map_err(NormalRegionError::Editor)
 }
 
-const MAX_PREFETCH_CACHE: usize = 128;
+const MAX_PREFETCH_CACHE: usize = 256;
 
 fn parallel_workers(item_count: usize, cap: usize) -> usize {
     std::thread::available_parallelism()

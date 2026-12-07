@@ -179,7 +179,7 @@ pub(crate) fn assemble_overworld_streaming_from_checkpoint_with_radius(
         chunk.x.abs().max(chunk.z.abs()) > 1
     });
     let mut prior_world_totals = Vec::new();
-    for old_r in [1_i32, 3_i32] {
+    for old_r in [1_i32, 3_i32, 8_i32] {
         if old_r >= radius {
             continue;
         }

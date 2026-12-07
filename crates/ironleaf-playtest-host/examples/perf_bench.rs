@@ -567,7 +567,11 @@ fn run_bench() -> Result<BenchMetrics, String> {
     let gen_chunk_single_ms =
         (single_start.elapsed().as_secs_f64() * 1_000.0) / (SINGLE_GEN_SAMPLES as f64);
 
-    // 1b. Parallel 17x17 window generation (`OverworldStreamer::generate_window((0,0), 8)`)
+    let side = (STREAMING_OVERWORLD_RADIUS * 2 + 1) as usize;
+    let expected_window_chunks = side * side;
+    let expected_outer_chunks = expected_window_chunks - 9;
+
+    // 1b. Parallel window generation (`OverworldStreamer::generate_window((0,0), radius)`)
     let mut parallel_total = Duration::ZERO;
     let mut latest_snapshots = Vec::new();
     for _ in 0..PARALLEL_WINDOW_ITERS {
@@ -579,8 +583,10 @@ fn run_bench() -> Result<BenchMetrics, String> {
         latest_snapshots = snaps;
     }
     let chunk_count_289 = latest_snapshots.len();
-    if chunk_count_289 != 289 {
-        return Err(format!("expected 289 chunks, got {chunk_count_289}"));
+    if chunk_count_289 != expected_window_chunks {
+        return Err(format!(
+            "expected {expected_window_chunks} chunks, got {chunk_count_289}"
+        ));
     }
     let gen_window_289_ms =
         (parallel_total.as_secs_f64() * 1_000.0) / (PARALLEL_WINDOW_ITERS as f64);
@@ -605,8 +611,8 @@ fn run_bench() -> Result<BenchMetrics, String> {
     let mut rng_state = 0x1234_5678_9abc_def0_u64;
     for _ in 0..BLOCK_READ_QUERIES {
         rng_state = splitmix64(rng_state);
-        let cx = ((rng_state % 17) as i32) - 8;
-        let cz = (((rng_state >> 8) % 17) as i32) - 8;
+        let cx = ((rng_state % (side as u64)) as i32) - STREAMING_OVERWORLD_RADIUS;
+        let cz = (((rng_state >> 8) % (side as u64)) as i32) - STREAMING_OVERWORLD_RADIUS;
         let lx = ((rng_state >> 16) & 15) as i32;
         let lz = ((rng_state >> 20) & 15) as i32;
         let y = (((rng_state >> 24) % 384) as i32) - 64;
@@ -643,7 +649,7 @@ fn run_bench() -> Result<BenchMetrics, String> {
     let loading_halo_wire_bytes = halo_packets.first().map_or(0, Vec::len);
 
     let profile = CandidateCoreProfile::new().map_err(show)?;
-    let mut shift17_positions = Vec::with_capacity(17);
+    let mut shift17_positions = Vec::with_capacity(side);
     for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
         shift17_positions.push(ChunkPos {
             x: STREAMING_OVERWORLD_RADIUS,
@@ -762,9 +768,9 @@ fn run_bench() -> Result<BenchMetrics, String> {
     let (mut conn, trace) = drive_overworld_to_play(exchange, bootstrap)?;
     let initial_outer = stream_play_batches_until_idle(&mut conn, &trace)?;
     let initial_chunk_count = initial_outer.iter().filter(|(id, _)| *id == 0x2e).count();
-    if initial_chunk_count != 280 {
+    if initial_chunk_count != expected_outer_chunks {
         return Err(format!(
-            "expected 280 outer chunks during play drain, got {initial_chunk_count}"
+            "expected {expected_outer_chunks} outer chunks during play drain, got {initial_chunk_count}"
         ));
     }
 
@@ -816,9 +822,9 @@ fn run_bench() -> Result<BenchMetrics, String> {
                 )
         })
         .count();
-    if shift17_emitted_chunks != 17 || shift17_emitted_forgets != 17 {
+    if shift17_emitted_chunks != side || shift17_emitted_forgets != side {
         return Err(format!(
-            "expected 17 entering chunks & 17 forgets on border shift, got chunks={shift17_emitted_chunks} forgets={shift17_emitted_forgets}"
+            "expected {side} entering chunks & {side} forgets on border shift, got chunks={shift17_emitted_chunks} forgets={shift17_emitted_forgets}"
         ));
     }
 
@@ -883,7 +889,11 @@ fn run_bench() -> Result<BenchMetrics, String> {
 }
 
 fn print_report(m: &BenchMetrics) {
-    println!("# Ironleaf Overworld Streaming Benchmark (17x17, radius=8, seed=0)");
+    let side = STREAMING_OVERWORLD_RADIUS * 2 + 1;
+    let total_chunks = side * side;
+    println!(
+        "# Ironleaf Overworld Streaming Benchmark ({side}x{side}, radius={STREAMING_OVERWORLD_RADIUS}, seed=0)"
+    );
     println!();
     println!(
         "Size inventory: `LocalBlockPos`={}B, `BlockState`={}B, `ChunkEditor`={}B",
@@ -892,7 +902,7 @@ fn print_report(m: &BenchMetrics) {
         size_of::<ChunkEditor>()
     );
     println!(
-        "289-chunk resident stats: total_entries={}, mean_entries/chunk={:.1}, raw_kv={:.2} KiB/chunk, paletted_resident={:.2} KiB/chunk ({:.2} MiB total)",
+        "{total_chunks}-chunk resident stats: total_entries={}, mean_entries/chunk={:.1}, raw_kv={:.2} KiB/chunk, paletted_resident={:.2} KiB/chunk ({:.2} MiB total)",
         m.total_entries_289,
         m.mean_entries_per_chunk,
         m.kv_raw_kb_per_chunk,
@@ -900,7 +910,7 @@ fn print_report(m: &BenchMetrics) {
         m.total_289_ram_mb
     );
     println!(
-        "Verification: checksum={}, loading_halo_wire={}B, shift17_chunks={}, shift17_forgets={}",
+        "Verification: checksum={}, loading_halo_wire={}B, border_shift_chunks={}, border_shift_forgets={}",
         m.block_read_checksum,
         m.loading_halo_wire_bytes,
         m.shift17_emitted_chunks,
@@ -914,11 +924,11 @@ fn print_report(m: &BenchMetrics) {
         m.gen_chunk_single_ms, SINGLE_GEN_SAMPLES
     );
     println!(
-        "| `gen_chunk_ms` (parallel) | {:.3} ms | `generate_window((0,0), 8)` {:.2} ms total / 289 chunks |",
+        "| `gen_chunk_ms` (parallel) | {:.3} ms | `generate_window((0,0), {STREAMING_OVERWORLD_RADIUS})` {:.2} ms total / {total_chunks} chunks |",
         m.gen_chunk_parallel_ms, m.gen_window_289_ms
     );
     println!(
-        "| `chunk_ram_kb` | {:.2} KiB | Real paletted `resident_memory_bytes()` ({:.2} MiB / 289 chunks) |",
+        "| `chunk_ram_kb` | {:.2} KiB | Real paletted `resident_memory_bytes()` ({:.2} MiB / {total_chunks} chunks) |",
         m.chunk_ram_kb, m.total_289_ram_mb
     );
     println!(
@@ -926,11 +936,11 @@ fn print_report(m: &BenchMetrics) {
         m.block_read_ns, BLOCK_READ_ROUNDS, BLOCK_READ_QUERIES
     );
     println!(
-        "| `chunk_wire_bytes` (raw) | {:.0} B | Mean raw terrain chunk payload ({} B for 17-chunk shift; halo={} B) |",
+        "| `chunk_wire_bytes` (raw) | {:.0} B | Mean raw terrain chunk payload ({} B for {side}-chunk shift; halo={} B) |",
         m.chunk_wire_bytes, m.shift17_wire_bytes, m.loading_halo_wire_bytes
     );
     println!(
-        "| `chunk_wire_bytes` (zlib) | {:.0} B | Mean framed zlib-256 chunk ({} B for 17-chunk shift; {:.1}x smaller, +{:.1} us/chunk) |",
+        "| `chunk_wire_bytes` (zlib) | {:.0} B | Mean framed zlib-256 chunk ({} B for {side}-chunk shift; {:.1}x smaller, +{:.1} us/chunk) |",
         m.chunk_wire_compressed_bytes,
         m.shift17_compressed_bytes,
         m.compression_ratio,
@@ -944,7 +954,7 @@ fn print_report(m: &BenchMetrics) {
         m.chunk_encode_batch_us
     );
     println!(
-        "| `shift17_drain_ms` | {:.2} ms | End-to-end 17-chunk border-shift generate+stream+drain |",
+        "| `shift_border_drain_ms` | {:.2} ms | End-to-end {side}-chunk border-shift generate+stream+drain |",
         m.shift17_drain_ms
     );
     println!(

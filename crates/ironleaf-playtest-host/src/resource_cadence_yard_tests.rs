@@ -3969,8 +3969,8 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
         },
     )
     .map_err(show)?;
-    assert_eq!(join.fields().chunk_radius, 8);
-    assert_eq!(join.fields().simulation_distance, 8);
+    assert_eq!(join.fields().chunk_radius, 12);
+    assert_eq!(join.fields().simulation_distance, 12);
 
     let border_pkt = preplay
         .iter()
@@ -3998,10 +3998,10 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
     assert!(preplay_bytes < 768 * 1024);
     assert!(preplay.len() < 256);
 
-    // Stream remaining 280 chunks of the initial 17x17 window in Play (overwriting the 16 void halo chunks).
+    // Stream remaining 616 chunks of the initial 25x25 window in Play (overwriting the 16 void halo chunks).
     let mut play_packets = stream_play_batches_until_idle(&mut conn, &trace)?;
     let outer_chunks = play_packets.iter().filter(|(id, _)| *id == 0x2e).count();
-    assert_eq!(outer_chunks, 280);
+    assert_eq!(outer_chunks, 616);
 
     // Walk east across the old 48x48 boundary into chunk (2, 0).
     let mut next_seq = 1;
@@ -4031,8 +4031,8 @@ fn overworld_streaming_join_border_outer_ring_and_chunk_window_shifting() -> Res
     }
     assert!(saw_cache_center_2, "missing SetChunkCacheCenter (2, 0)");
     assert!(
-        forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -8, z: 0 })
-            && forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -7, z: 0 }),
+        forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -12, z: 0 })
+            && forgotten_chunks.contains(&ironleaf_model::ChunkPos { x: -11, z: 0 }),
         "expected left-behind chunks forgotten, got {forgotten_chunks:?}"
     );
     assert!(
@@ -4330,21 +4330,21 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
     );
 
     // 4. Upgrade a radius=3 off-origin checkpoint (center=(4, 0) with out-of-window edit in (0, 0))
-    //    to radius=8: chunk (0, 0) is immediately resident and conserves material seamlessly.
-    let (exchange_r3_to_8, bootstrap_r3_to_8) =
+    //    to radius=12: chunk (0, 0) is immediately resident and conserves material seamlessly.
+    let (exchange_r3_to_12, bootstrap_r3_to_12) =
         crate::assembly::assemble_overworld_streaming_from_checkpoint(
             &saved_cp1,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
         )
-        .map_err(|e| format!("part4 saved_cp1 r=3->8 upgrade: {e}"))?;
-    let (conn_r3_to_8, _, _) = drive_overworld_to_play(exchange_r3_to_8, bootstrap_r3_to_8)?;
+        .map_err(|e| format!("part4 saved_cp1 r=3->12 upgrade: {e}"))?;
+    let (conn_r3_to_12, _, _) = drive_overworld_to_play(exchange_r3_to_12, bootstrap_r3_to_12)?;
     assert_eq!(
-        conn_r3_to_8.bootstrap().gameplay().player_chunk(),
+        conn_r3_to_12.bootstrap().gameplay().player_chunk(),
         ironleaf_model::ChunkPos { x: 4, z: 0 }
     );
     assert_eq!(
-        conn_r3_to_8
+        conn_r3_to_12
             .bootstrap()
             .gameplay()
             .host()
@@ -4353,7 +4353,61 @@ fn overworld_streaming_out_of_window_edits_and_phase2_checkpoint_upgrade_persist
         Ok(AIR)
     );
     assert!(
-        conn_r3_to_8
+        conn_r3_to_12
+            .bootstrap()
+            .gameplay()
+            .host()
+            .resource_snapshot()
+            .map_err(show)?
+            .is_some()
+    );
+
+    // 5. Upgrade a radius=8 checkpoint (off-origin center=(4, 0) with edit in (0, 0)) to radius=12.
+    let (exchange_r8_init, bootstrap_r8_init) =
+        crate::assembly::assemble_overworld_streaming_from_checkpoint_with_radius(
+            &saved_cp1,
+            8,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+        )
+        .map_err(|e| format!("part5 r=3->8 prep: {e}"))?;
+    let (mut conn_r8, trace_r8, _) = drive_overworld_to_play(exchange_r8_init, bootstrap_r8_init)?;
+    let _ = stream_play_batches_until_idle(&mut conn_r8, &trace_r8)?;
+    let closed_r8 = conn_r8.detach_closed();
+    let (parts_r8, sel_r8, rot_r8, wear_r8) = closed_r8
+        .into_region_parts()
+        .map_err(|e| format!("{e:?}"))?;
+    let cp_r8 = crate::assembly::capture_region_checkpoint(
+        saved_cp1.generation + 1,
+        player_uuid,
+        &parts_r8,
+        sel_r8,
+        rot_r8,
+        wear_r8,
+    )?;
+    let (exchange_r8_to_12, bootstrap_r8_to_12) =
+        crate::assembly::assemble_overworld_streaming_from_checkpoint(
+            &cp_r8,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+        )
+        .map_err(|e| format!("part5 cp_r8 r=8->12 upgrade: {e}"))?;
+    let (conn_r8_to_12, _, _) = drive_overworld_to_play(exchange_r8_to_12, bootstrap_r8_to_12)?;
+    assert_eq!(
+        conn_r8_to_12.bootstrap().gameplay().player_chunk(),
+        ironleaf_model::ChunkPos { x: 4, z: 0 }
+    );
+    assert_eq!(
+        conn_r8_to_12
+            .bootstrap()
+            .gameplay()
+            .host()
+            .editor()
+            .block(marker_cell),
+        Ok(AIR)
+    );
+    assert!(
+        conn_r8_to_12
             .bootstrap()
             .gameplay()
             .host()
@@ -4375,11 +4429,11 @@ fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_dis
     )?;
     let (mut conn, trace, _) = drive_overworld_to_play(exchange, bootstrap)?;
 
-    // 1. Stream all 280 outer chunks in Play and verify each batch stays <= 17 chunks (<= 22 batches).
+    // 1. Stream all 616 outer chunks in Play and verify each batch stays <= 25 chunks (<= 32 batches).
     let play_packets = stream_play_batches_until_idle(&mut conn, &trace)?;
     assert_eq!(
         play_packets.iter().filter(|(id, _)| *id == 0x2e).count(),
-        280
+        616
     );
     let mut current_batch: Option<usize> = None;
     let mut outer_batch_count = 0usize;
@@ -4394,8 +4448,8 @@ fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_dis
             0x0b => {
                 let count = current_batch.take().ok_or("0x0b without 0x0c")?;
                 assert!(
-                    (1..=17).contains(&count),
-                    "expected Play chunk batch count in 1..=17, got {count}"
+                    (1..=25).contains(&count),
+                    "expected Play chunk batch count in 1..=25, got {count}"
                 );
                 outer_batch_count += 1;
             }
@@ -4404,8 +4458,8 @@ fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_dis
     }
     assert!(current_batch.is_none());
     assert!(
-        outer_batch_count <= 22,
-        "expected <= 22 Play chunk batches for 280 outer chunks, got {outer_batch_count}"
+        outer_batch_count <= 32,
+        "expected <= 32 Play chunk batches for 616 outer chunks, got {outer_batch_count}"
     );
 
     // 2. Send a 17-packet movement burst without intervening ticks; must not disconnect,
