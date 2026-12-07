@@ -371,6 +371,44 @@ impl ChunkEditor {
         })
     }
 
+    /// Bounded nonallocating count of breakable region blocks within one resident
+    /// chunk of this editor.
+    pub fn count_chunk_region_breakable(
+        &self,
+        chunk: ChunkPos,
+        maximum_entries: usize,
+    ) -> Result<usize, SnapshotCaptureError> {
+        if maximum_entries > self.entry_ceiling() {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        if !self.contains_chunk(chunk) {
+            return Err(SnapshotCaptureError::Unavailable);
+        }
+        self.world.count_entries_matching(
+            chunk,
+            maximum_entries,
+            crate::normal_region::is_region_breakable,
+        )
+    }
+
+    /// Bounded nonallocating count of explicit entries matching `state` within
+    /// one resident chunk of this editor.
+    pub fn count_chunk_state_entries(
+        &self,
+        chunk: ChunkPos,
+        state: BlockState,
+        maximum_entries: usize,
+    ) -> Result<usize, SnapshotCaptureError> {
+        if maximum_entries > self.entry_ceiling() {
+            return Err(SnapshotCaptureError::Capacity);
+        }
+        if !self.contains_chunk(chunk) {
+            return Err(SnapshotCaptureError::Unavailable);
+        }
+        self.world
+            .count_state_entries(chunk, state, maximum_entries)
+    }
+
     /// Bounded immutable source capture for projection preflight. This does not
     /// acknowledge a checkpoint or certify a persisted generation as durable.
     pub fn capture_projection_source(

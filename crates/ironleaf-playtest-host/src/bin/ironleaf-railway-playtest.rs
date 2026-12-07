@@ -145,8 +145,10 @@ fn main() -> ExitCode {
         );
         println!("Original controlled yard profile: {}", yard_policy.label());
         if world_mode == RailwayWorldMode::OverworldStreaming {
+            let radius = ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS;
+            let side = radius * 2 + 1;
             println!(
-                "Original Ironleaf streaming Overworld enabled (radius=3, 7x7 resident window)."
+                "Original Ironleaf streaming Overworld enabled (radius={radius}, {side}x{side} resident window)."
             );
         }
         if has_region_save {

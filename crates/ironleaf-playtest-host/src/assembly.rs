@@ -35,6 +35,11 @@ pub(crate) use normal_surface_playtest::{
     assemble_normal_surface_preview, assemble_overworld_streaming,
     assemble_overworld_streaming_from_checkpoint, capture_region_checkpoint,
 };
+#[cfg(test)]
+pub(crate) use normal_surface_playtest::{
+    assemble_overworld_streaming_from_checkpoint_with_radius,
+    assemble_overworld_streaming_with_radius,
+};
 pub use resource_yard::{
     assemble_resource_yard, assemble_resource_yard_with_policy, resource_yard_config,
     resource_yard_config_for, resource_yard_motion_profile,

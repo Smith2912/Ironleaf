@@ -2786,6 +2786,7 @@ fn streaming_overworld_origin_matches_full_depth_and_stages_single_chunks() -> R
     let editor =
         ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, snapshots)
             .map_err(show)?;
+    assert_eq!(STREAMING_OVERWORLD_RADIUS, 8);
     assert!(editor.is_streaming_overworld());
     assert_eq!(editor.streaming_radius(), Some(STREAMING_OVERWORLD_RADIUS));
 
@@ -2844,15 +2845,15 @@ fn streaming_overworld_origin_matches_full_depth_and_stages_single_chunks() -> R
 #[test]
 fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() -> Result<(), String>
 {
+    const TEST_STREAMING_RADIUS: i32 = 3;
     let seed = 7_i64;
     let mut streamer = OverworldStreamer::new(seed).map_err(show)?;
     let origin = ChunkPos { x: 0, z: 0 };
     let initial = streamer
-        .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+        .generate_window(origin, TEST_STREAMING_RADIUS)
         .map_err(show)?;
-    let mut editor =
-        ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, initial)
-            .map_err(show)?;
+    let mut editor = ChunkEditor::new_streaming_overworld(origin, TEST_STREAMING_RADIUS, initial)
+        .map_err(show)?;
 
     let target = (-48..=-33)
         .flat_map(|x| (2..=12).flat_map(move |z| (50..=80).map(move |y| BlockPos { x, y, z })))
@@ -2877,7 +2878,7 @@ fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() 
         &mut streamer,
         origin,
         ChunkPos { x: 1, z: 0 },
-        STREAMING_OVERWORLD_RADIUS,
+        TEST_STREAMING_RADIUS,
     )?;
     editor
         .shift_streaming_window(ChunkPos { x: 1, z: 0 }, &leaving, entering)
@@ -2891,7 +2892,7 @@ fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() 
         &mut streamer,
         ChunkPos { x: 1, z: 0 },
         origin,
-        STREAMING_OVERWORLD_RADIUS,
+        TEST_STREAMING_RADIUS,
     )?;
     editor
         .shift_streaming_window(origin, &leaving_back, entering_back)
@@ -2915,9 +2916,9 @@ fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() 
     canonical.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
     let mut fresh = ChunkEditor::new_streaming_overworld(
         origin,
-        STREAMING_OVERWORLD_RADIUS,
+        TEST_STREAMING_RADIUS,
         streamer
-            .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+            .generate_window(origin, TEST_STREAMING_RADIUS)
             .map_err(show)?,
     )
     .map_err(show)?;
@@ -2926,7 +2927,7 @@ fn streaming_overworld_deltas_persist_across_window_unload_reload_and_restore() 
     let mut cur = origin;
     for next_x in [-1, -2] {
         let next = ChunkPos { x: next_x, z: 0 };
-        let (l, e) = diff_window_chunks(&mut streamer, cur, next, STREAMING_OVERWORLD_RADIUS)?;
+        let (l, e) = diff_window_chunks(&mut streamer, cur, next, TEST_STREAMING_RADIUS)?;
         fresh.shift_streaming_window(next, &l, e).map_err(show)?;
         cur = next;
     }
@@ -2951,13 +2952,14 @@ fn streaming_overworld_mining_resources_conserves_across_shifts_and_radius_three
         inventory::{Inventory, InventorySession},
     };
 
+    const TEST_STREAMING_RADIUS: i32 = 3;
     let seed = 11_i64;
     let mut streamer = OverworldStreamer::new(seed).map_err(show)?;
     let origin = ChunkPos { x: 0, z: 0 };
     let initial = streamer
-        .generate_window(origin, STREAMING_OVERWORLD_RADIUS)
+        .generate_window(origin, TEST_STREAMING_RADIUS)
         .map_err(show)?;
-    let editor = ChunkEditor::new_streaming_overworld(origin, STREAMING_OVERWORLD_RADIUS, initial)
+    let editor = ChunkEditor::new_streaming_overworld(origin, TEST_STREAMING_RADIUS, initial)
         .map_err(show)?;
 
     // Stand in chunk (1, 0) near the (0, 0) border so we can mine GRASS in (0, 0)
@@ -3100,7 +3102,7 @@ fn streaming_overworld_mining_resources_conserves_across_shifts_and_radius_three
     for next_x in 1..=4 {
         let next = ChunkPos { x: next_x, z: 0 };
         let (leaving, entering) =
-            diff_window_chunks(&mut streamer, cur, next, STREAMING_OVERWORLD_RADIUS)?;
+            diff_window_chunks(&mut streamer, cur, next, TEST_STREAMING_RADIUS)?;
         survival
             .shift_streaming_window(next, &leaving, entering)
             .map_err(show)?;

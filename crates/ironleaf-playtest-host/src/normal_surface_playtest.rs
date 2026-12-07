@@ -72,14 +72,20 @@ pub(crate) fn assemble_overworld_streaming(
     policy: SessionPolicy,
     yard_policy: YardPolicy,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    assemble_overworld_streaming_with_radius(STREAMING_OVERWORLD_RADIUS, policy, yard_policy)
+}
+
+pub(crate) fn assemble_overworld_streaming_with_radius(
+    radius: i32,
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let center = ChunkPos { x: 0, z: 0 };
     let snapshots = OverworldStreamer::new(SEED)
         .map_err(show)?
-        .generate_window(center, STREAMING_OVERWORLD_RADIUS)
+        .generate_window(center, radius)
         .map_err(show)?;
-    let editor =
-        ChunkEditor::new_streaming_overworld(center, STREAMING_OVERWORLD_RADIUS, snapshots)
-            .map_err(show)?;
+    let editor = ChunkEditor::new_streaming_overworld(center, radius, snapshots).map_err(show)?;
     let spawn = region_spawn(&editor).ok_or("Streaming overworld has no supported seam spawn")?;
     assemble_editor(editor, spawn, policy, yard_policy, false)
 }
@@ -122,11 +128,25 @@ pub(crate) fn assemble_normal_region_from_checkpoint(
     editor
         .apply_region_deltas(&checkpoint.block_deltas, checkpoint.generation)
         .map_err(show)?;
-    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, None)
+    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, &[])
 }
 
 pub(crate) fn assemble_overworld_streaming_from_checkpoint(
     checkpoint: &RegionCheckpointV1,
+    policy: SessionPolicy,
+    yard_policy: YardPolicy,
+) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
+    assemble_overworld_streaming_from_checkpoint_with_radius(
+        checkpoint,
+        STREAMING_OVERWORLD_RADIUS,
+        policy,
+        yard_policy,
+    )
+}
+
+pub(crate) fn assemble_overworld_streaming_from_checkpoint_with_radius(
+    checkpoint: &RegionCheckpointV1,
+    radius: i32,
     policy: SessionPolicy,
     yard_policy: YardPolicy,
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
@@ -144,44 +164,64 @@ pub(crate) fn assemble_overworld_streaming_from_checkpoint(
     };
     let snapshots = OverworldStreamer::new(SEED)
         .map_err(show)?
-        .generate_window(spawn_center, STREAMING_OVERWORLD_RADIUS)
+        .generate_window(spawn_center, radius)
         .map_err(show)?;
+    let mut editor =
+        ChunkEditor::new_streaming_overworld(spawn_center, radius, snapshots).map_err(show)?;
+    editor
+        .apply_streaming_deltas(&checkpoint.block_deltas, checkpoint.generation)
+        .map_err(show)?;
+
     let material_state = ironleaf_model::BlockState(checkpoint.ledger.material_state);
-    let counts_as_material = |state| {
-        state == material_state
-            || (material_state == ironleaf_integration::normal_region::SURFACE
-                && ironleaf_integration::normal_region::is_region_breakable(state))
-    };
+    let is_surface_mode = material_state == ironleaf_integration::normal_region::SURFACE;
     let has_outer_deltas = checkpoint.block_deltas.iter().any(|delta| {
         let chunk = ironleaf_world::chunk_position(delta.0);
         chunk.x.abs().max(chunk.z.abs()) > 1
     });
-    let outer_ring_material = if checkpoint.center == (ChunkPos { x: 0, z: 0 })
-        && !has_outer_deltas
-        && spawn_center.x.abs().max(spawn_center.z.abs()) <= 1
-    {
-        Some(
-            snapshots
-                .iter()
-                .filter(|s| s.position.x.abs().max(s.position.z.abs()) > 1)
-                .map(|s| {
-                    s.entries
-                        .iter()
-                        .filter(|&&(_, state)| counts_as_material(state))
-                        .count() as u64
-                })
-                .sum::<u64>(),
-        )
-    } else {
-        None
-    };
-    let mut editor =
-        ChunkEditor::new_streaming_overworld(spawn_center, STREAMING_OVERWORLD_RADIUS, snapshots)
-            .map_err(show)?;
-    editor
-        .apply_streaming_deltas(&checkpoint.block_deltas, checkpoint.generation)
-        .map_err(show)?;
-    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, outer_ring_material)
+    let mut prior_world_totals = Vec::new();
+    for old_r in [1_i32, 3_i32] {
+        if old_r >= radius {
+            continue;
+        }
+        if old_r == 1 && (checkpoint.center != (ChunkPos { x: 0, z: 0 }) || has_outer_deltas) {
+            continue;
+        }
+        let max_offset = (radius - old_r) as u32;
+        if spawn_center.x.abs_diff(checkpoint.center.x) > max_offset
+            || spawn_center.z.abs_diff(checkpoint.center.z) > max_offset
+        {
+            continue;
+        }
+        let mut old_world = 0_u64;
+        for dz in -old_r..=old_r {
+            for dx in -old_r..=old_r {
+                let chunk = ChunkPos {
+                    x: checkpoint.center.x + dx,
+                    z: checkpoint.center.z + dz,
+                };
+                let count = if is_surface_mode {
+                    editor
+                        .count_chunk_region_breakable(
+                            chunk,
+                            ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+                        )
+                        .map_err(show)?
+                } else {
+                    editor
+                        .count_chunk_state_entries(
+                            chunk,
+                            material_state,
+                            ironleaf_integration::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+                        )
+                        .map_err(show)?
+                };
+                old_world = old_world.saturating_add(count as u64);
+            }
+        }
+        prior_world_totals.push(old_world);
+    }
+
+    restore_region_bootstrap(editor, checkpoint, policy, yard_policy, &prior_world_totals)
 }
 
 fn restore_region_bootstrap(
@@ -189,7 +229,7 @@ fn restore_region_bootstrap(
     checkpoint: &RegionCheckpointV1,
     policy: SessionPolicy,
     yard_policy: YardPolicy,
-    outer_ring_material: Option<u64>,
+    prior_world_totals: &[u64],
 ) -> Result<(ConfigurationExchange, CandidateBootstrap), String> {
     let config =
         resource_yard::resource_yard_config_for(yard_policy)?.for_full_depth_region(&editor);
@@ -241,7 +281,7 @@ fn restore_region_bootstrap(
             jump_requested: motion.jump_requested,
         },
     });
-    let material_budget = if let Some(outer_material) = outer_ring_material {
+    let material_budget = if !prior_world_totals.is_empty() {
         use ironleaf_integration::normal_region::{SURFACE, is_region_resource_item};
         let total_world = if profile.material() == SURFACE {
             editor
@@ -257,9 +297,6 @@ fn restore_region_bootstrap(
                 )
                 .map_err(show)? as u64
         };
-        let inner_world = total_world
-            .checked_sub(outer_material)
-            .ok_or("region checkpoint outer material mismatch")?;
         let mut held_material = 0_u64;
         let is_mat_item = |item| {
             item == profile.resource()
@@ -280,19 +317,14 @@ fn restore_region_bootstrap(
                 held_material = held_material.saturating_add(u64::from(entry.stack.count()));
             }
         }
-        let streaming_expected = total_world
-            .saturating_add(held_material)
-            .saturating_add(checkpoint.ledger.destroyed_material);
-        let phase2_expected = inner_world
-            .saturating_add(held_material)
-            .saturating_add(checkpoint.ledger.destroyed_material);
-        if checkpoint.ledger.material_budget == phase2_expected
-            && checkpoint.ledger.material_budget != streaming_expected
+        let non_world = held_material.saturating_add(checkpoint.ledger.destroyed_material);
+        let streaming_expected = total_world.saturating_add(non_world);
+        if checkpoint.ledger.material_budget != streaming_expected
+            && prior_world_totals.iter().any(|&old_world| {
+                old_world.saturating_add(non_world) == checkpoint.ledger.material_budget
+            })
         {
-            checkpoint
-                .ledger
-                .material_budget
-                .saturating_add(outer_material)
+            streaming_expected
         } else {
             checkpoint.ledger.material_budget
         }
