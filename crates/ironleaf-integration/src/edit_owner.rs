@@ -6,6 +6,7 @@ use std::{
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
+use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::{
     CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
     SnapshotError, chunk_position,
@@ -95,6 +96,16 @@ struct CachedWirePayload {
     payload: Arc<[u8]>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedCompressedFrame {
+    revision: u64,
+    context_key: Option<u128>,
+    raw_len: usize,
+    maximum_body_bytes: usize,
+    maximum_length_prefix_bytes: usize,
+    frame: Arc<[u8]>,
+}
+
 /// Owns one checkpointable chunk or one disposable 3x3 region. All mutable
 /// resident state shares this owner's edit revision and simulation clock.
 #[derive(Debug)]
@@ -112,6 +123,7 @@ pub struct ChunkEditor {
     persisted_delta_count: usize,
     region_breakable_count: u64,
     wire_payload_cache: RwLock<BTreeMap<ChunkPos, CachedWirePayload>>,
+    compressed_frame_cache: RwLock<BTreeMap<(ChunkPos, usize), CachedCompressedFrame>>,
 }
 
 impl ChunkEditor {
@@ -196,6 +208,7 @@ impl ChunkEditor {
             persisted_delta_count: 0,
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
+            compressed_frame_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -241,6 +254,7 @@ impl ChunkEditor {
             persisted_delta_count: 0,
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
+            compressed_frame_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -279,6 +293,7 @@ impl ChunkEditor {
             persisted_delta_count: 0,
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
+            compressed_frame_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -402,6 +417,15 @@ impl ChunkEditor {
                     + entry.payload.len();
             }
         }
+        if let Ok(guard) = self.compressed_frame_cache.read() {
+            for entry in guard.values() {
+                total += core::mem::size_of::<(ChunkPos, usize)>()
+                    + core::mem::size_of::<CachedCompressedFrame>()
+                    + BTREE_ENTRY_OVERHEAD
+                    + ARC_HEADER_BYTES
+                    + entry.frame.len();
+            }
+        }
         total
     }
 
@@ -464,6 +488,115 @@ impl ChunkEditor {
                     payload,
                 },
             );
+        }
+    }
+
+    /// Returns a cached pre-compressed wire frame for `(chunk, self.revision, threshold)`
+    /// if present and valid under `limits`.
+    pub fn cached_compressed_frame(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        limits: FrameLimits,
+    ) -> Option<Arc<[u8]>> {
+        self.lookup_compressed_frame(chunk, threshold, None, usize::MAX, limits)
+    }
+
+    /// Stores a pre-compressed wire frame for `(chunk, self.revision, threshold)`.
+    pub fn cache_compressed_frame(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        limits: FrameLimits,
+        frame: Arc<[u8]>,
+    ) {
+        self.store_compressed_frame(chunk, threshold, None, 0, limits, frame);
+    }
+
+    pub(crate) fn cached_compressed_frame_for_context(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        context_key: u128,
+        maximum_raw_bytes: usize,
+        limits: FrameLimits,
+    ) -> Option<Arc<[u8]>> {
+        self.lookup_compressed_frame(
+            chunk,
+            threshold,
+            Some(context_key),
+            maximum_raw_bytes,
+            limits,
+        )
+    }
+
+    pub(crate) fn cache_compressed_frame_for_context(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        context_key: u128,
+        raw_len: usize,
+        limits: FrameLimits,
+        frame: Arc<[u8]>,
+    ) {
+        self.store_compressed_frame(chunk, threshold, Some(context_key), raw_len, limits, frame);
+    }
+
+    fn lookup_compressed_frame(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        context_key: Option<u128>,
+        maximum_raw_bytes: usize,
+        limits: FrameLimits,
+    ) -> Option<Arc<[u8]>> {
+        if !self.contains_chunk(chunk) {
+            return None;
+        }
+        let guard = self.compressed_frame_cache.read().ok()?;
+        let entry = guard.get(&(chunk, threshold))?;
+        (entry.revision == self.revision
+            && entry.context_key == context_key
+            && entry.raw_len <= maximum_raw_bytes
+            && limits.maximum_body_bytes >= entry.maximum_body_bytes
+            && limits.maximum_length_prefix_bytes.min(5)
+                >= entry.maximum_length_prefix_bytes.min(5))
+        .then(|| Arc::clone(&entry.frame))
+    }
+
+    fn store_compressed_frame(
+        &self,
+        chunk: ChunkPos,
+        threshold: usize,
+        context_key: Option<u128>,
+        raw_len: usize,
+        limits: FrameLimits,
+        frame: Arc<[u8]>,
+    ) {
+        if !self.contains_chunk(chunk) {
+            return;
+        }
+        if let Ok(mut guard) = self.compressed_frame_cache.write() {
+            guard.insert(
+                (chunk, threshold),
+                CachedCompressedFrame {
+                    revision: self.revision,
+                    context_key,
+                    raw_len,
+                    maximum_body_bytes: limits.maximum_body_bytes,
+                    maximum_length_prefix_bytes: limits.maximum_length_prefix_bytes,
+                    frame,
+                },
+            );
+        }
+    }
+
+    fn clear_wire_caches(&self) {
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.compressed_frame_cache.write() {
+            guard.clear();
         }
     }
 
@@ -651,6 +784,7 @@ impl ChunkEditor {
             persisted_delta_count: self.persisted_delta_count,
             region_breakable_count: self.region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
+            compressed_frame_cache: RwLock::new(BTreeMap::new()),
         };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
@@ -701,9 +835,7 @@ impl ChunkEditor {
             }
             self.revision = next_revision;
             self.dirty = true;
-            if let Ok(mut guard) = self.wire_payload_cache.write() {
-                guard.clear();
-            }
+            self.clear_wire_caches();
         }
         Ok(event)
     }
@@ -965,9 +1097,7 @@ impl ChunkEditor {
         self.region_breakable_count = candidate_breakable_count;
         self.persisted_generation = Some(generation);
         self.dirty = false;
-        if let Ok(mut guard) = self.wire_payload_cache.write() {
-            guard.clear();
-        }
+        self.clear_wire_caches();
         Ok(())
     }
 
@@ -1015,9 +1145,7 @@ impl ChunkEditor {
         self.persisted_delta_count = deltas.len();
         self.persisted_generation = Some(generation);
         self.dirty = false;
-        if let Ok(mut guard) = self.wire_payload_cache.write() {
-            guard.clear();
-        }
+        self.clear_wire_caches();
         Ok(())
     }
 
@@ -1117,6 +1245,9 @@ impl ChunkEditor {
             for &chunk in leaving {
                 guard.remove(&chunk);
             }
+        }
+        if let Ok(mut guard) = self.compressed_frame_cache.write() {
+            guard.retain(|(chunk, _), _| !seen_leaving.contains(chunk));
         }
         Ok((removed_materials, added_materials))
     }
@@ -1648,6 +1779,165 @@ mod disposable_region_tests {
                 .map_err(EditError::SnapshotCapture)?,
             brute_force(&stream).map_err(EditError::SnapshotCapture)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_frame_cache_tracks_revision_threshold_limits_deltas_and_unload()
+    -> Result<(), EditError> {
+        use crate::normal_region::{AIR, BEDROCK, STONE};
+        use ironleaf_world::LocalBlockPos;
+
+        let make_chunk = |position: ChunkPos| ChunkSnapshot {
+            position,
+            default_state: AIR,
+            entries: vec![(LocalBlockPos { x: 0, y: 0, z: 0 }, BEDROCK)],
+        };
+        let origin = ChunkPos { x: 0, z: 0 };
+        let stream_snaps: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| make_chunk(ChunkPos { x: dx, z: dz })))
+            .collect();
+        let mut stream = ChunkEditor::new_streaming_overworld(origin, 1, stream_snaps)?;
+        let baseline_mem = stream.resident_memory_bytes();
+
+        let limits = FrameLimits {
+            maximum_body_bytes: 262_144,
+            maximum_length_prefix_bytes: 5,
+        };
+        let looser_limits = FrameLimits {
+            maximum_body_bytes: 524_288,
+            maximum_length_prefix_bytes: 5,
+        };
+        let tighter_limits = FrameLimits {
+            maximum_body_bytes: 1024,
+            maximum_length_prefix_bytes: 5,
+        };
+        let pos_leave = ChunkPos { x: -1, z: 0 };
+        let pos_keep = ChunkPos { x: 1, z: 0 };
+
+        let frame_256: Arc<[u8]> = Arc::from(vec![1_u8; 64]);
+        let frame_512: Arc<[u8]> = Arc::from(vec![2_u8; 96]);
+        let frame_keep: Arc<[u8]> = Arc::from(vec![3_u8; 80]);
+
+        stream.cache_compressed_frame(pos_leave, 256, limits, Arc::clone(&frame_256));
+        stream.cache_compressed_frame(pos_leave, 512, limits, Arc::clone(&frame_512));
+        stream.cache_compressed_frame(pos_keep, 256, limits, Arc::clone(&frame_keep));
+
+        let hit_256 = stream
+            .cached_compressed_frame(pos_leave, 256, limits)
+            .ok_or(EditError::InvalidRegion)?;
+        assert!(Arc::ptr_eq(&frame_256, &hit_256));
+        assert!(Arc::ptr_eq(
+            &frame_256,
+            &stream
+                .cached_compressed_frame(pos_leave, 256, looser_limits)
+                .ok_or(EditError::InvalidRegion)?
+        ));
+        assert!(
+            stream
+                .cached_compressed_frame(pos_leave, 256, tighter_limits)
+                .is_none()
+        );
+        assert!(Arc::ptr_eq(
+            &frame_512,
+            &stream
+                .cached_compressed_frame(pos_leave, 512, limits)
+                .ok_or(EditError::InvalidRegion)?
+        ));
+        assert!(stream.resident_memory_bytes() > baseline_mem + 64 + 96 + 80);
+
+        // No-op apply must preserve cached compressed frames.
+        stream.apply(BlockCommand {
+            position: BlockPos { x: 16, y: 0, z: 0 },
+            expected: BEDROCK,
+            replacement: BEDROCK,
+        })?;
+        assert!(
+            stream
+                .cached_compressed_frame(pos_keep, 256, limits)
+                .is_some()
+        );
+
+        // Real edit bumps revision and clears all thresholds.
+        stream.apply(BlockCommand {
+            position: BlockPos { x: 16, y: 1, z: 0 },
+            expected: AIR,
+            replacement: STONE,
+        })?;
+        assert!(
+            stream
+                .cached_compressed_frame(pos_leave, 256, limits)
+                .is_none()
+        );
+        assert!(
+            stream
+                .cached_compressed_frame(pos_leave, 512, limits)
+                .is_none()
+        );
+        assert!(
+            stream
+                .cached_compressed_frame(pos_keep, 256, limits)
+                .is_none()
+        );
+
+        // Re-populate, then verify apply_streaming_deltas (which does not bump revision) clears cache.
+        stream.cache_compressed_frame(pos_keep, 256, limits, Arc::clone(&frame_keep));
+        stream.apply_streaming_deltas(&[(BlockPos { x: 16, y: 2, z: 0 }, STONE)], 1)?;
+        assert!(
+            stream
+                .cached_compressed_frame(pos_keep, 256, limits)
+                .is_none()
+        );
+
+        // Re-populate both leaving & kept chunks, then verify shift_streaming_window evicts only leaving.
+        stream.cache_compressed_frame(pos_leave, 256, limits, Arc::clone(&frame_256));
+        stream.cache_compressed_frame(pos_keep, 256, limits, Arc::clone(&frame_keep));
+        let leaving = vec![
+            ChunkPos { x: -1, z: -1 },
+            ChunkPos { x: -1, z: 0 },
+            ChunkPos { x: -1, z: 1 },
+        ];
+        let entering = vec![
+            make_chunk(ChunkPos { x: 2, z: -1 }),
+            make_chunk(ChunkPos { x: 2, z: 0 }),
+            make_chunk(ChunkPos { x: 2, z: 1 }),
+        ];
+        stream.shift_streaming_window(ChunkPos { x: 1, z: 0 }, &leaving, entering)?;
+        assert!(
+            stream
+                .cached_compressed_frame(pos_leave, 256, limits)
+                .is_none()
+        );
+        let mem_with_keep = stream.resident_memory_bytes();
+        let kept = stream
+            .cached_compressed_frame(pos_keep, 256, limits)
+            .ok_or(EditError::InvalidRegion)?;
+        assert!(Arc::ptr_eq(&frame_keep, &kept));
+
+        // Unloading x=0/1 leaves pos_keep evicted cleanly too.
+        let leaving_2 = vec![
+            ChunkPos { x: 0, z: -1 },
+            ChunkPos { x: 0, z: 0 },
+            ChunkPos { x: 0, z: 1 },
+            ChunkPos { x: 1, z: -1 },
+            ChunkPos { x: 1, z: 0 },
+            ChunkPos { x: 1, z: 1 },
+        ];
+        let entering_2 = vec![
+            make_chunk(ChunkPos { x: 3, z: -1 }),
+            make_chunk(ChunkPos { x: 3, z: 0 }),
+            make_chunk(ChunkPos { x: 3, z: 1 }),
+            make_chunk(ChunkPos { x: 4, z: -1 }),
+            make_chunk(ChunkPos { x: 4, z: 0 }),
+            make_chunk(ChunkPos { x: 4, z: 1 }),
+        ];
+        stream.shift_streaming_window(ChunkPos { x: 3, z: 0 }, &leaving_2, entering_2)?;
+        assert!(
+            stream
+                .cached_compressed_frame(pos_keep, 256, limits)
+                .is_none()
+        );
+        assert!(stream.resident_memory_bytes() < mem_with_keep);
         Ok(())
     }
 }

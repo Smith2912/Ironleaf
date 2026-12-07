@@ -37,6 +37,10 @@ use ironleaf_sim::{
     inventory::ItemId,
     mining_tools::{ToolFamily, ToolTier},
 };
+use ironleaf_wire::{
+    WireError,
+    frame::{FrameLimits, encode_compressed},
+};
 use ironleaf_world::{
     ChunkSnapshot, SnapshotCaptureError,
     normal_surface_preview::{
@@ -48,6 +52,7 @@ use ironleaf_world::{
 pub const REGION_CHUNKS: usize = 9;
 pub const REGION_CHUNK_BIOMES: usize = 24 * 64;
 pub const STREAMING_OVERWORLD_RADIUS: i32 = 12;
+pub const CHUNK_WITH_LIGHT_PACKET_ID: i32 = 0x2e;
 pub const AIR: BlockState = BlockState(2);
 pub const SURFACE: BlockState = BlockState(9);
 pub const STONE: BlockState = BlockState(10);
@@ -384,6 +389,7 @@ pub enum NormalRegionError {
     Mapping(ProjectionError),
     Catalogue(SectionError),
     Chunk(CandidateChunkError),
+    Wire(WireError),
 }
 
 #[derive(Debug)]
@@ -1191,6 +1197,169 @@ pub fn stage_single_editor_chunk(
     })
 }
 
+fn map_items_parallel<Item: Copy + Sync, Out: Send>(
+    items: &[Item],
+    max_workers: usize,
+    map_one: impl Fn(Item) -> Result<Out, NormalRegionError> + Sync,
+) -> Result<Vec<Out>, NormalRegionError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(items.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    if items.len() < 2 {
+        for &item in items {
+            result.push(map_one(item)?);
+        }
+        return Ok(result);
+    }
+    let slots: Vec<Mutex<Option<Result<Out, NormalRegionError>>>> =
+        (0..items.len()).map(|_| Mutex::new(None)).collect();
+    let next_idx = AtomicUsize::new(0);
+    let worker_count = parallel_workers(items.len(), max_workers);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    let res = map_one(items[idx]);
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+        }
+    });
+    for slot in &slots {
+        let out = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or(NormalRegionError::AllocationCapacity)??;
+        result.push(out);
+    }
+    Ok(result)
+}
+
+fn plains_compressed_context_key(
+    profile: &CandidateCoreProfile,
+) -> Result<u128, NormalRegionError> {
+    let wire_id = profile
+        .id("minecraft:worldgen/biome", "minecraft:plains")
+        .map_err(NormalRegionError::Profile)?
+        .wire_id();
+    Ok(u128::from(wire_id as u32))
+}
+
+/// Stage a single resident chunk from an active region or streaming editor as a
+/// pre-compressed `0x2e` wire frame (`[PacketLength][DataLength][body]`), caching
+/// the resulting `Arc<[u8]>` by `(position, editor.revision(), threshold)` so
+/// concurrent player broadcasts share one zlib pass per chunk revision.
+pub fn stage_single_editor_chunk_compressed_cached(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Arc<[u8]>, NormalRegionError> {
+    if !editor.is_disposable_region() || !editor.contains_chunk(position) {
+        return Err(NormalRegionError::UnavailableResident(position));
+    }
+    let output_limit = maximum_bytes.min(MAXIMUM_CHUNK_BYTES);
+    let context_key = plains_compressed_context_key(profile)?;
+    if let Some(cached) = editor.cached_compressed_frame_for_context(
+        position,
+        threshold,
+        context_key,
+        output_limit,
+        limits,
+    ) {
+        return Ok(cached);
+    }
+    let renderer = cached_region_renderer()?;
+    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+    renderer.render_and_cache_compressed_frame(
+        editor,
+        position,
+        &plains,
+        profile,
+        editor.entry_ceiling(),
+        output_limit,
+        context_key,
+        threshold,
+        limits,
+    )
+}
+
+/// Stage multiple resident chunks as pre-compressed `0x2e` wire frames (`Arc<[u8]>`)
+/// in parallel on cache misses while serving cache hits lock-free via `Arc::clone`.
+pub fn stage_editor_chunks_compressed_cached_parallel(
+    editor: &ChunkEditor,
+    positions: &[ChunkPos],
+    profile: &CandidateCoreProfile,
+    maximum_chunk_bytes: usize,
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Vec<Arc<[u8]>>, NormalRegionError> {
+    if !editor.is_disposable_region() {
+        return Err(NormalRegionError::UnavailableResident(editor.position()));
+    }
+    let output_limit = maximum_chunk_bytes.min(MAXIMUM_CHUNK_BYTES);
+    let context_key = plains_compressed_context_key(profile)?;
+    let mut staged: Vec<Option<Arc<[u8]>>> = Vec::new();
+    staged
+        .try_reserve_exact(positions.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    let mut misses: Vec<usize> = Vec::new();
+    for (idx, &position) in positions.iter().enumerate() {
+        if !editor.contains_chunk(position) {
+            return Err(NormalRegionError::UnavailableResident(position));
+        }
+        if let Some(cached) = editor.cached_compressed_frame_for_context(
+            position,
+            threshold,
+            context_key,
+            output_limit,
+            limits,
+        ) {
+            staged.push(Some(cached));
+        } else {
+            staged.push(None);
+            misses.push(idx);
+        }
+    }
+    if !misses.is_empty() {
+        let renderer = cached_region_renderer()?;
+        let maximum_entries = editor.entry_ceiling();
+        let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+        let encoded_misses = map_items_parallel(&misses, 8, |idx| {
+            renderer.render_and_cache_compressed_frame(
+                editor,
+                positions[idx],
+                &plains,
+                profile,
+                maximum_entries,
+                output_limit,
+                context_key,
+                threshold,
+                limits,
+            )
+        })?;
+        for (idx, frame) in misses.into_iter().zip(encoded_misses) {
+            staged[idx] = Some(frame);
+        }
+    }
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(staged.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for slot in staged {
+        result.push(slot.ok_or(NormalRegionError::AllocationCapacity)?);
+    }
+    Ok(result)
+}
+
 /// Stage multiple resident chunks in parallel while preserving exact `positions` order.
 pub fn stage_editor_chunks_parallel(
     editor: &ChunkEditor,
@@ -1211,69 +1380,21 @@ pub fn stage_editor_chunks_parallel(
     let revision = editor.revision();
     let output_limit = maximum_chunk_bytes.min(MAXIMUM_CHUNK_BYTES);
     let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(positions.len())
-        .map_err(|_| NormalRegionError::AllocationCapacity)?;
-    if positions.len() < 2 {
-        for &position in positions {
-            let payload = renderer.render_editor(
-                editor,
-                position,
-                &plains,
-                profile,
-                maximum_entries,
-                output_limit,
-            )?;
-            result.push(StagedRegionChunk {
-                position,
-                revision,
-                payload: payload.to_vec(),
-            });
-        }
-        return Ok(result);
-    }
-    let slots: Vec<Mutex<Option<Result<StagedRegionChunk, NormalRegionError>>>> =
-        (0..positions.len()).map(|_| Mutex::new(None)).collect();
-    let next_idx = AtomicUsize::new(0);
-    let worker_count = parallel_workers(positions.len(), 8);
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| {
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= positions.len() {
-                        break;
-                    }
-                    let position = positions[idx];
-                    let res = renderer
-                        .render_editor(
-                            editor,
-                            position,
-                            &plains,
-                            profile,
-                            maximum_entries,
-                            output_limit,
-                        )
-                        .map(|payload| StagedRegionChunk {
-                            position,
-                            revision,
-                            payload: payload.to_vec(),
-                        });
-                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
-                }
-            });
-        }
-    });
-    for slot in &slots {
-        let chunk = slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or(NormalRegionError::AllocationCapacity)??;
-        result.push(chunk);
-    }
-    Ok(result)
+    map_items_parallel(positions, 8, |position| {
+        let payload = renderer.render_editor(
+            editor,
+            position,
+            &plains,
+            profile,
+            maximum_entries,
+            output_limit,
+        )?;
+        Ok(StagedRegionChunk {
+            position,
+            revision,
+            payload: payload.to_vec(),
+        })
+    })
 }
 
 /// Stage from the same editor that will own private player actions.
@@ -1395,6 +1516,41 @@ impl RegionChunkRenderer {
             revision,
             payload,
         })
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn render_and_cache_compressed_frame(
+        &self,
+        editor: &ChunkEditor,
+        position: ChunkPos,
+        plains: &[&str; REGION_CHUNK_BIOMES],
+        profile: &CandidateCoreProfile,
+        maximum_entries: usize,
+        output_limit: usize,
+        context_key: u128,
+        threshold: usize,
+        limits: FrameLimits,
+    ) -> Result<Arc<[u8]>, NormalRegionError> {
+        let payload = self.render_editor(
+            editor,
+            position,
+            plains,
+            profile,
+            maximum_entries,
+            output_limit,
+        )?;
+        let framed = encode_compressed(CHUNK_WITH_LIGHT_PACKET_ID, &payload, threshold, limits)
+            .map_err(NormalRegionError::Wire)?;
+        let arc_frame: Arc<[u8]> = Arc::from(framed);
+        editor.cache_compressed_frame_for_context(
+            position,
+            threshold,
+            context_key,
+            payload.len(),
+            limits,
+            Arc::clone(&arc_frame),
+        );
+        Ok(arc_frame)
     }
 
     fn render_editor(
@@ -1700,5 +1856,179 @@ mod streaming_parallel_tests {
             .position(|&p| p == ChunkPos { x: -7, z: 0 })
             .unwrap_or(0);
         assert!(leading_pos < trailing_pos);
+    }
+
+    #[test]
+    fn compressed_chunk_cache_matches_encode_compressed_and_invalidates_on_edit_and_unload()
+    -> Result<(), NormalRegionError> {
+        use ironleaf_wire::frame::decode_compressed;
+        use std::{hint::black_box, time::Instant};
+
+        let mut streamer = OverworldStreamer::new(7)?;
+        let window_center = ChunkPos { x: 2, z: 1 };
+        let window = streamer.generate_window(window_center, 2)?;
+        let mut editor = ChunkEditor::new_streaming_overworld(window_center, 2, window)
+            .map_err(NormalRegionError::Editor)?;
+        let profile = CandidateCoreProfile::new().map_err(NormalRegionError::Profile)?;
+        let limits = FrameLimits {
+            maximum_body_bytes: MAXIMUM_CHUNK_BYTES * 2,
+            maximum_length_prefix_bytes: 5,
+        };
+        let threshold = 256_usize;
+        let targets = [
+            ChunkPos { x: 0, z: 1 },
+            ChunkPos { x: 2, z: 1 },
+            ChunkPos { x: 3, z: 1 },
+            ChunkPos { x: 4, z: 2 },
+        ];
+
+        let parallel_frames = stage_editor_chunks_compressed_cached_parallel(
+            &editor,
+            &targets,
+            &profile,
+            MAXIMUM_CHUNK_BYTES,
+            threshold,
+            limits,
+        )?;
+        assert_eq!(parallel_frames.len(), targets.len());
+
+        for (frame, &pos) in parallel_frames.iter().zip(&targets) {
+            let raw =
+                stage_single_editor_chunk_cached(&editor, pos, &profile, MAXIMUM_CHUNK_BYTES)?;
+            let expected = encode_compressed(CHUNK_WITH_LIGHT_PACKET_ID, &raw, threshold, limits)
+                .map_err(NormalRegionError::Wire)?;
+            assert_eq!(frame.as_ref(), expected.as_slice());
+
+            let decoded = decode_compressed(frame.as_ref(), threshold, limits)
+                .map_err(NormalRegionError::Wire)?
+                .ok_or(NormalRegionError::OutputBudget)?;
+            assert_eq!(decoded.id, CHUNK_WITH_LIGHT_PACKET_ID);
+            assert_eq!(decoded.consumed, frame.len());
+            assert_eq!(decoded.payload.as_ref(), raw.as_ref());
+
+            let hit = stage_single_editor_chunk_compressed_cached(
+                &editor,
+                pos,
+                &profile,
+                MAXIMUM_CHUNK_BYTES,
+                threshold,
+                limits,
+            )?;
+            assert!(Arc::ptr_eq(frame, &hit));
+        }
+
+        // Tighter raw budget and tighter FrameLimits must fail closed despite cache warm state.
+        assert!(matches!(
+            stage_single_editor_chunk_compressed_cached(
+                &editor, targets[1], &profile, 64, threshold, limits,
+            ),
+            Err(NormalRegionError::Chunk(CandidateChunkError::OutputLimit))
+        ));
+        assert!(matches!(
+            stage_single_editor_chunk_compressed_cached(
+                &editor,
+                targets[1],
+                &profile,
+                MAXIMUM_CHUNK_BYTES,
+                threshold,
+                FrameLimits {
+                    maximum_body_bytes: 64,
+                    maximum_length_prefix_bytes: 5,
+                },
+            ),
+            Err(NormalRegionError::Wire(WireError::LimitExceeded))
+        ));
+
+        // 100-player concurrent broadcast simulation shares the same Arc<[u8]> per chunk.
+        let broadcast_start = Instant::now();
+        let mut total_broadcast_bytes = 0_usize;
+        for _ in 0..100 {
+            let hit = stage_single_editor_chunk_compressed_cached(
+                &editor,
+                targets[1],
+                &profile,
+                MAXIMUM_CHUNK_BYTES,
+                threshold,
+                limits,
+            )?;
+            assert!(Arc::ptr_eq(&parallel_frames[1], &hit));
+            total_broadcast_bytes += black_box(hit.len());
+        }
+        let per_player_us = (broadcast_start.elapsed().as_secs_f64() * 1_000_000.0) / 100.0;
+        assert_eq!(total_broadcast_bytes, parallel_frames[1].len() * 100);
+        #[cfg(not(debug_assertions))]
+        assert!(
+            per_player_us <= 1.0,
+            "expected <= 1.0 us per cached player chunk broadcast in release, got {per_player_us:.4} us"
+        );
+        eprintln!("cached_100p_chunk_broadcast_us={per_player_us:.4}");
+
+        // Block mutation invalidates cached frames and recomputes byte-exact output.
+        let edit_pos = BlockPos {
+            x: targets[1].x * 16,
+            y: 300,
+            z: targets[1].z * 16,
+        };
+        editor
+            .apply(BlockCommand {
+                position: edit_pos,
+                expected: AIR,
+                replacement: STONE,
+            })
+            .map_err(NormalRegionError::Editor)?;
+        let edited_frame = stage_single_editor_chunk_compressed_cached(
+            &editor,
+            targets[1],
+            &profile,
+            MAXIMUM_CHUNK_BYTES,
+            threshold,
+            limits,
+        )?;
+        assert!(!Arc::ptr_eq(&parallel_frames[1], &edited_frame));
+        assert_ne!(edited_frame.as_ref(), parallel_frames[1].as_ref());
+        let edited_raw =
+            stage_single_editor_chunk_cached(&editor, targets[1], &profile, MAXIMUM_CHUNK_BYTES)?;
+        let expected_edited =
+            encode_compressed(CHUNK_WITH_LIGHT_PACKET_ID, &edited_raw, threshold, limits)
+                .map_err(NormalRegionError::Wire)?;
+        assert_eq!(edited_frame.as_ref(), expected_edited.as_slice());
+
+        // Window shift evicts leaving chunks cleanly while retaining resident cached frames.
+        let kept = stage_single_editor_chunk_compressed_cached(
+            &editor,
+            targets[2],
+            &profile,
+            MAXIMUM_CHUNK_BYTES,
+            threshold,
+            limits,
+        )?;
+        let leaving: Vec<ChunkPos> = (-1..=3).map(|z| ChunkPos { x: 0, z }).collect();
+        let entering: Vec<ChunkSnapshot> = (-1..=3)
+            .map(|z| streamer.generate_base_chunk(ChunkPos { x: 5, z }))
+            .collect::<Result<_, _>>()?;
+        editor
+            .shift_streaming_window(ChunkPos { x: 3, z: 1 }, &leaving, entering)
+            .map_err(NormalRegionError::Editor)?;
+        assert!(matches!(
+            stage_single_editor_chunk_compressed_cached(
+                &editor,
+                targets[0],
+                &profile,
+                MAXIMUM_CHUNK_BYTES,
+                threshold,
+                limits,
+            ),
+            Err(NormalRegionError::UnavailableResident(pos)) if pos == targets[0]
+        ));
+        let kept_after = stage_single_editor_chunk_compressed_cached(
+            &editor,
+            targets[2],
+            &profile,
+            MAXIMUM_CHUNK_BYTES,
+            threshold,
+            limits,
+        )?;
+        assert!(Arc::ptr_eq(&kept, &kept_after));
+        Ok(())
     }
 }
