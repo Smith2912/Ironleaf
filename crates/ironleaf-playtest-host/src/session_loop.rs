@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 const MAXIMUM_POLLS: usize = 4096;
-const PAUSE: Duration = Duration::from_millis(10);
+const PAUSE: Duration = Duration::from_millis(5);
 
 /// Original pre-authentication clock and cancellation lineage. This is not
 /// authentication evidence. Only this module can construct it at SessionInput.
@@ -2990,6 +2990,7 @@ pub(crate) async fn run(
         resumed,
         maximum_bootstrap_bytes,
     } = input;
+    let _ = stream.set_nodelay(true);
     let policy = bootstrap.policy();
     eprintln!(
         "Original session policy profile={} whole_seconds={} envelopes={} frames={} polls={} cipher_updates={} cipher_bytes_per_direction={}",

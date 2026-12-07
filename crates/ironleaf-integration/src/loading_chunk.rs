@@ -1,9 +1,7 @@
 //! Original bounded chunk rendering helpers; no authentication or output grant.
 #[cfg(feature = "shared-snapshot-renderer")]
 use crate::edit_owner::MAXIMUM_STAGED_WORLD_ENTRIES;
-use crate::section_projection::{
-    ProjectionCredits, ProjectionError, ProjectionLimits, StateRegistryMap,
-};
+use crate::section_projection::{ProjectionCredits, ProjectionError, StateRegistryMap};
 #[cfg(feature = "shared-snapshot-renderer")]
 use ironleaf_java::core_profile::CandidateCoreProfile;
 use ironleaf_java::{
@@ -188,44 +186,115 @@ pub(crate) fn render_mapped_snapshot_chunk(
             return Err(CandidateChunkError::UnmappedState(*state));
         }
     }
-    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
-    let light = encode_uniform_light(
-        geometry,
-        SemanticLimits {
-            maximum_bytes: MAXIMUM_CHUNK_BYTES,
-        },
-    )
-    .map_err(CandidateChunkError::Semantic)?;
+    let total_comparisons =
+        CHUNK_CELLS
+            .checked_mul(map.len())
+            .ok_or(CandidateChunkError::Projection(
+                ProjectionError::SizeOverflow,
+            ))?;
+    let mut staged_credits = *credits;
+    if staged_credits.cells < CHUNK_CELLS || staged_credits.comparisons < total_comparisons {
+        return Err(CandidateChunkError::Projection(ProjectionError::WorkLimit));
+    }
+    let default_id = map
+        .get(snapshot.default_state)
+        .ok_or(CandidateChunkError::Projection(
+            ProjectionError::UnmappedState(snapshot.default_state),
+        ))?
+        .value();
+    staged_credits.cells -= CHUNK_CELLS;
+    staged_credits.comparisons -= total_comparisons;
+
+    let light = cached_uniform_light()?;
+    let mut section_buckets: [Vec<(u16, i32)>; 24] = core::array::from_fn(|_| Vec::new());
+    for &(pos, state) in &snapshot.entries {
+        let y_off = (pos.y + 64) as usize;
+        let sec = y_off / 16;
+        let idx = (y_off % 16) * 256 + usize::from(pos.z) * 16 + usize::from(pos.x);
+        let id = map
+            .get(state)
+            .ok_or(CandidateChunkError::UnmappedState(state))?
+            .value();
+        section_buckets[sec].push((idx as u16, id));
+    }
+
+    let mut heights = [[0_u16; 256]; 3];
+    let default_is_air = default_id == catalogue.air();
+    if default_is_air {
+        for (sec, bucket) in section_buckets.iter().enumerate() {
+            for &(idx, id) in bucket {
+                if id != catalogue.air() {
+                    let index = usize::from(idx);
+                    let height = (sec * 16 + index / 256 + 1) as u16;
+                    let column = index % 256;
+                    heights[0][column] = heights[0][column].max(height);
+                    if limits.ground_cover_id != Some(id) {
+                        heights[1][column] = heights[1][column].max(height);
+                        if limits.leaves_id != Some(id) {
+                            heights[2][column] = heights[2][column].max(height);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut sections = Vec::new();
     sections
         .try_reserve_exact(24 * MAXIMUM_FINITE_SECTION_BYTES)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
-    let mut staged_credits = *credits;
-    let mut heights = [[0_u16; 256]; 3];
+    let mut blocks = [default_id; 4096];
+    let mut cached_empty_section: Option<(i32, Vec<u8>)> = None;
     for (section, biomes) in biome_sections.iter().enumerate() {
-        let projected = crate::editor_section_projection::project_sorted_snapshot_section(
-            snapshot,
-            map,
-            -64 + section as i32 * 16,
-            ProjectionLimits {
-                maximum_cells: 4096,
-                maximum_comparisons: 4096 * map.len(),
-            },
-            &mut staged_credits,
-        )
-        .map_err(CandidateChunkError::Projection)?;
-        let mut blocks = [0_i32; 4096];
-        for (index, state) in projected.iter().enumerate() {
-            let id = state.value();
-            blocks[index] = id;
-            if id != catalogue.air() {
-                let height = (section * 16 + index / 256 + 1) as u16;
-                let column = index % 256;
-                heights[0][column] = height;
-                if limits.ground_cover_id != Some(id) {
-                    heights[1][column] = height;
-                    if limits.leaves_id != Some(id) {
-                        heights[2][column] = height;
+        let bucket = &section_buckets[section];
+        if bucket.is_empty() && default_is_air {
+            let uniform_biome = biomes
+                .iter()
+                .all(|&biome| biome == biomes[0])
+                .then_some(biomes[0]);
+            if let Some(biome) = uniform_biome
+                && let Some((cached_biome, cached_bytes)) = &cached_empty_section
+                && *cached_biome == biome
+            {
+                sections.extend_from_slice(cached_bytes);
+                continue;
+            }
+            let encoded = encode_section_with_catalogue(
+                SectionInput {
+                    blocks: &blocks,
+                    biomes,
+                },
+                catalogue,
+                SectionLimits {
+                    maximum_bytes: MAXIMUM_FINITE_SECTION_BYTES,
+                    maximum_cells: 4160,
+                    maximum_comparisons: catalogue.comparison_ceiling(),
+                },
+            )
+            .map_err(CandidateChunkError::Section)?;
+            if encoded.len() > MAXIMUM_FINITE_SECTION_BYTES {
+                return Err(CandidateChunkError::OutputLimit);
+            }
+            if let Some(biome) = uniform_biome {
+                cached_empty_section = Some((biome, encoded.clone()));
+            }
+            sections.extend_from_slice(&encoded);
+            continue;
+        }
+        for &(idx, id) in bucket {
+            blocks[usize::from(idx)] = id;
+        }
+        if !default_is_air {
+            for (index, &id) in blocks.iter().enumerate() {
+                if id != catalogue.air() {
+                    let height = (section * 16 + index / 256 + 1) as u16;
+                    let column = index % 256;
+                    heights[0][column] = height;
+                    if limits.ground_cover_id != Some(id) {
+                        heights[1][column] = height;
+                        if limits.leaves_id != Some(id) {
+                            heights[2][column] = height;
+                        }
                     }
                 }
             }
@@ -243,6 +312,9 @@ pub(crate) fn render_mapped_snapshot_chunk(
             },
         )
         .map_err(CandidateChunkError::Section)?;
+        for &(idx, _) in bucket {
+            blocks[usize::from(idx)] = default_id;
+        }
         if encoded.len() > MAXIMUM_FINITE_SECTION_BYTES {
             return Err(CandidateChunkError::OutputLimit);
         }
@@ -253,10 +325,30 @@ pub(crate) fn render_mapped_snapshot_chunk(
         limits.maximum_output_bytes,
         &sections,
         &heights,
-        &light,
+        light,
     )?;
     *credits = staged_credits;
     Ok(payload)
+}
+
+fn cached_uniform_light() -> Result<&'static [u8], CandidateChunkError> {
+    static UNIFORM_LIGHT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if let Some(bytes) = UNIFORM_LIGHT.get() {
+        return Ok(bytes.as_slice());
+    }
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    let light = encode_uniform_light(
+        geometry,
+        SemanticLimits {
+            maximum_bytes: MAXIMUM_CHUNK_BYTES,
+        },
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+    let _ = UNIFORM_LIGHT.set(light);
+    UNIFORM_LIGHT
+        .get()
+        .map(Vec::as_slice)
+        .ok_or(CandidateChunkError::AllocationCapacity)
 }
 fn assemble_chunk_payload(
     chunk: ChunkPos,

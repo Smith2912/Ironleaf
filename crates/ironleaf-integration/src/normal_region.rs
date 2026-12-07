@@ -2,6 +2,15 @@
 //! Staging uses the qualified Plains-only configuration.
 mod vegetation;
 
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use crate::{
     edit_owner::{ChunkEditor, EditError, MAXIMUM_STAGED_WORLD_ENTRIES},
     lifecycle::{UnloadPolicy, UnloadReport},
@@ -585,6 +594,11 @@ pub fn generate_full_depth_region(
     seed: i64,
     center: ChunkPos,
 ) -> Result<ChunkEditor, NormalRegionError> {
+    if seed == 0 && center == (ChunkPos { x: 0, z: 0 }) {
+        let snapshots = cached_seed_zero_origin()?.iter().cloned().collect();
+        return ChunkEditor::new_full_depth_region(center, snapshots)
+            .map_err(NormalRegionError::Editor);
+    }
     let mut snapshots = Vec::new();
     snapshots
         .try_reserve_exact(REGION_CHUNKS)
@@ -598,42 +612,388 @@ pub fn generate_full_depth_region(
     ChunkEditor::new_full_depth_region(center, snapshots).map_err(NormalRegionError::Editor)
 }
 
+const MAX_PREFETCH_CACHE: usize = 64;
+
+fn parallel_workers(item_count: usize, cap: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(2, cap)
+        .min(item_count.max(1))
+}
+
+fn build_origin_region(seed: i64) -> Result<[ChunkSnapshot; REGION_CHUNKS], NormalRegionError> {
+    let origin = ChunkPos { x: 0, z: 0 };
+    let targets = positions(origin)?;
+    let slots: [Mutex<Option<Result<ChunkSnapshot, NormalRegionError>>>; REGION_CHUNKS] =
+        core::array::from_fn(|_| Mutex::new(None));
+    let next_idx = AtomicUsize::new(0);
+    let worker_count = parallel_workers(REGION_CHUNKS, 8);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                let mut generator = match OverworldDepthGenerator::new(seed) {
+                    Ok(generator) => generator,
+                    Err(err) => {
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= REGION_CHUNKS {
+                                break;
+                            }
+                            *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(Err(NormalRegionError::Generation(
+                                    NormalSurfacePreviewError::EqualStates,
+                                )));
+                            let _ = &err;
+                        }
+                        return;
+                    }
+                };
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= REGION_CHUNKS {
+                        break;
+                    }
+                    let res = generator
+                        .materialize_depth_chunk(
+                            targets[idx],
+                            FULL_DEPTH_MATERIALS,
+                            OverworldBiome::Plains,
+                        )
+                        .map_err(NormalRegionError::Generation);
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+        }
+    });
+    let mut snapshots = Vec::new();
+    snapshots
+        .try_reserve_exact(REGION_CHUNKS)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for slot in &slots {
+        let item = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_else(|| {
+                materialize_normal_depth_preview(seed, origin, FULL_DEPTH_MATERIALS)
+                    .map_err(NormalRegionError::Generation)
+            })?;
+        snapshots.push(item);
+    }
+    vegetation::decorate(seed, origin, &mut snapshots)?;
+    snapshots
+        .try_into()
+        .map_err(|_| NormalRegionError::AllocationCapacity)
+}
+
+fn cached_seed_zero_origin() -> Result<Arc<[ChunkSnapshot; REGION_CHUNKS]>, NormalRegionError> {
+    static SEED_ZERO_ORIGIN: OnceLock<Arc<[ChunkSnapshot; REGION_CHUNKS]>> = OnceLock::new();
+    if let Some(origin) = SEED_ZERO_ORIGIN.get() {
+        return Ok(Arc::clone(origin));
+    }
+    let built = Arc::new(build_origin_region(0)?);
+    let _ = SEED_ZERO_ORIGIN.set(Arc::clone(&built));
+    Ok(SEED_ZERO_ORIGIN.get().map_or(built, Arc::clone))
+}
+
+struct PrefetchState {
+    center: ChunkPos,
+    queue: VecDeque<ChunkPos>,
+    in_flight: BTreeSet<ChunkPos>,
+    pinned: BTreeSet<ChunkPos>,
+    cache: BTreeMap<ChunkPos, ChunkSnapshot>,
+    errors: BTreeMap<ChunkPos, NormalRegionError>,
+    shutdown: bool,
+}
+
+struct OverworldPrefetchPool {
+    shared: Arc<(Mutex<PrefetchState>, Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl OverworldPrefetchPool {
+    fn new(seed: i64) -> Self {
+        let shared = Arc::new((
+            Mutex::new(PrefetchState {
+                center: ChunkPos { x: 0, z: 0 },
+                queue: VecDeque::new(),
+                in_flight: BTreeSet::new(),
+                pinned: BTreeSet::new(),
+                cache: BTreeMap::new(),
+                errors: BTreeMap::new(),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_count = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(2, 4);
+        let mut workers = Vec::with_capacity(worker_count);
+        for worker_idx in 0..worker_count {
+            let shared = Arc::clone(&shared);
+            let spawned = std::thread::Builder::new()
+                .name(format!("ironleaf-prefetch-{worker_idx}"))
+                .spawn(move || {
+                    let mut generator: Option<OverworldDepthGenerator> = None;
+                    let (lock, cvar) = &*shared;
+                    loop {
+                        let pos = {
+                            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            while !state.shutdown && state.queue.is_empty() {
+                                state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                            }
+                            if state.shutdown {
+                                break;
+                            }
+                            let Some(pos) = state.queue.pop_front() else {
+                                continue;
+                            };
+                            if state.cache.contains_key(&pos) || state.in_flight.contains(&pos) {
+                                continue;
+                            }
+                            state.in_flight.insert(pos);
+                            pos
+                        };
+                        let result = (|| -> Result<ChunkSnapshot, NormalRegionError> {
+                            let generator = match generator.as_mut() {
+                                Some(existing) => existing,
+                                None => {
+                                    let created = OverworldDepthGenerator::new(seed)
+                                        .map_err(NormalRegionError::Generation)?;
+                                    generator.insert(created)
+                                }
+                            };
+                            let biome = generator
+                                .classify_biome(pos)
+                                .map_err(NormalRegionError::Generation)?;
+                            let mut snapshot = generator
+                                .materialize_depth_chunk(pos, FULL_DEPTH_MATERIALS, biome)
+                                .map_err(NormalRegionError::Generation)?;
+                            vegetation::decorate_streaming_chunk(seed, biome, &mut snapshot)?;
+                            Ok(snapshot)
+                        })();
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        state.in_flight.remove(&pos);
+                        match result {
+                            Ok(snapshot) => {
+                                while state.cache.len() >= MAX_PREFETCH_CACHE {
+                                    let center = state.center;
+                                    let evict = state
+                                        .cache
+                                        .keys()
+                                        .filter(|k| !state.pinned.contains(k))
+                                        .copied()
+                                        .max_by_key(|k| {
+                                            let dx = i64::from(k.x) - i64::from(center.x);
+                                            let dz = i64::from(k.z) - i64::from(center.z);
+                                            dx * dx + dz * dz
+                                        });
+                                    if let Some(key) = evict {
+                                        state.cache.remove(&key);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                state.errors.remove(&pos);
+                                state.cache.insert(pos, snapshot);
+                            }
+                            Err(err) => {
+                                state.errors.insert(pos, err);
+                            }
+                        }
+                        cvar.notify_all();
+                    }
+                });
+            if let Ok(handle) = spawned {
+                workers.push(handle);
+            }
+        }
+        Self { shared, workers }
+    }
+}
+
+impl Drop for OverworldPrefetchPool {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            state.queue.clear();
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl fmt::Debug for OverworldPrefetchPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverworldPrefetchPool")
+            .field("workers", &self.workers.len())
+            .finish()
+    }
+}
+
 /// Deterministic streaming overworld base-chunk generator.
 /// The 3x3 origin around `(0, 0)` matches `generate_full_depth_region`; chunks outside it
 /// are biome-classified and decorated within their single-chunk footprint.
 #[derive(Debug)]
 pub struct OverworldStreamer {
     generator: OverworldDepthGenerator,
-    origin_region: [ChunkSnapshot; REGION_CHUNKS],
+    origin_region: Arc<[ChunkSnapshot; REGION_CHUNKS]>,
+    prefetch: Option<OverworldPrefetchPool>,
 }
 
 impl OverworldStreamer {
     pub fn new(seed: i64) -> Result<Self, NormalRegionError> {
-        let mut generator =
+        let generator =
             OverworldDepthGenerator::new(seed).map_err(NormalRegionError::Generation)?;
-        let origin = ChunkPos { x: 0, z: 0 };
-        let mut snapshots = Vec::new();
-        snapshots
-            .try_reserve_exact(REGION_CHUNKS)
-            .map_err(|_| NormalRegionError::AllocationCapacity)?;
-        for position in positions(origin)? {
-            let snapshot = generator
-                .materialize_depth_chunk(position, FULL_DEPTH_MATERIALS, OverworldBiome::Plains)
-                .map_err(NormalRegionError::Generation)?;
-            snapshots.push(snapshot);
-        }
-        vegetation::decorate(seed, origin, &mut snapshots)?;
-        let origin_region: [ChunkSnapshot; REGION_CHUNKS] = snapshots
-            .try_into()
-            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        let origin_region = if seed == 0 {
+            cached_seed_zero_origin()?
+        } else {
+            Arc::new(build_origin_region(seed)?)
+        };
         Ok(Self {
             generator,
             origin_region,
+            prefetch: None,
         })
     }
 
     pub fn seed(&self) -> i64 {
         self.generator.seed()
+    }
+
+    pub fn enable_background_prefetch(&mut self) {
+        if self.prefetch.is_none() {
+            self.prefetch = Some(OverworldPrefetchPool::new(self.seed()));
+        }
+    }
+
+    pub fn prefetch_ring(&mut self, center: ChunkPos, ring_radius: i32) {
+        let Some(pool) = &self.prefetch else {
+            return;
+        };
+        if ring_radius <= 0 {
+            return;
+        }
+        let mut ring = Vec::new();
+        for dz in -ring_radius..=ring_radius {
+            let Some(z) = center.z.checked_add(dz) else {
+                continue;
+            };
+            if z.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
+                continue;
+            }
+            for dx in -ring_radius..=ring_radius {
+                if dx.abs().max(dz.abs()) != ring_radius {
+                    continue;
+                }
+                let Some(x) = center.x.checked_add(dx) else {
+                    continue;
+                };
+                if x.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
+                    continue;
+                }
+                if (-1..=1).contains(&x) && (-1..=1).contains(&z) {
+                    continue;
+                }
+                let dist = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+                ring.push((dist, ChunkPos { x, z }));
+            }
+        }
+        ring.sort_unstable_by_key(|&(dist, pos)| (dist, pos.x, pos.z));
+        let keep_bound = u32::try_from(ring_radius).unwrap_or(0).saturating_add(2);
+        let (lock, cvar) = &*pool.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        state.center = center;
+        let pinned = &state.pinned;
+        state.cache.retain(|k, _| {
+            k.x.abs_diff(center.x).max(k.z.abs_diff(center.z)) <= keep_bound || pinned.contains(k)
+        });
+        for (_, pos) in ring {
+            if !state.cache.contains_key(&pos)
+                && !state.in_flight.contains(&pos)
+                && !state.queue.contains(&pos)
+            {
+                state.queue.push_back(pos);
+            }
+        }
+        cvar.notify_all();
+    }
+
+    pub fn take_or_generate_batch(
+        &mut self,
+        positions: &[ChunkPos],
+    ) -> Result<Vec<ChunkSnapshot>, NormalRegionError> {
+        let mut results: Vec<Option<ChunkSnapshot>> = vec![None; positions.len()];
+        let mut misses = Vec::new();
+        for (idx, &pos) in positions.iter().enumerate() {
+            if let Some(cached) = self
+                .origin_region
+                .iter()
+                .find(|snapshot| snapshot.position == pos)
+            {
+                results[idx] = Some(cached.clone());
+            } else {
+                misses.push((idx, pos));
+            }
+        }
+        if !misses.is_empty()
+            && let Some(pool) = &self.prefetch
+        {
+            let (lock, cvar) = &*pool.shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for &(_, pos) in &misses {
+                state.pinned.insert(pos);
+            }
+            let mut fallback = Vec::new();
+            loop {
+                let mut pushed = false;
+                for &(idx, pos) in &misses {
+                    if results[idx].is_some() || fallback.iter().any(|&(f_idx, _)| f_idx == idx) {
+                        continue;
+                    }
+                    if let Some(snap) = state.cache.remove(&pos) {
+                        results[idx] = Some(snap);
+                    } else if state.errors.remove(&pos).is_some()
+                        || state.shutdown
+                        || pool.workers.is_empty()
+                    {
+                        fallback.push((idx, pos));
+                    } else if !state.in_flight.contains(&pos) && !state.queue.contains(&pos) {
+                        state.queue.push_front(pos);
+                        pushed = true;
+                    }
+                }
+                if pushed {
+                    cvar.notify_all();
+                }
+                if misses.iter().all(|&(idx, _)| {
+                    results[idx].is_some() || fallback.iter().any(|&(f_idx, _)| f_idx == idx)
+                }) {
+                    break;
+                }
+                state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+            for &(_, pos) in &misses {
+                state.pinned.remove(&pos);
+            }
+        }
+        for (idx, pos) in misses {
+            if results[idx].is_none() {
+                results[idx] = Some(self.generate_base_chunk(pos)?);
+            }
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(positions.len())
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        for slot in results {
+            out.push(slot.ok_or(NormalRegionError::AllocationCapacity)?);
+        }
+        Ok(out)
     }
 
     pub fn generate_base_chunk(
@@ -675,8 +1035,8 @@ impl OverworldStreamer {
         let count = side
             .checked_mul(side)
             .ok_or(NormalRegionError::CoordinateOverflow)?;
-        let mut snapshots = Vec::new();
-        snapshots
+        let mut targets = Vec::new();
+        targets
             .try_reserve_exact(count)
             .map_err(|_| NormalRegionError::AllocationCapacity)?;
         for dz in -radius..=radius {
@@ -695,10 +1055,94 @@ impl OverworldStreamer {
                 x.checked_mul(16)
                     .and_then(|origin| origin.checked_add(19))
                     .ok_or(NormalRegionError::CoordinateOverflow)?;
-                snapshots.push(self.generate_base_chunk(ChunkPos { x, z })?);
+                targets.push(ChunkPos { x, z });
             }
         }
-        Ok(snapshots)
+
+        let mut snapshots: Vec<Option<ChunkSnapshot>> = vec![None; count];
+        let mut misses = Vec::new();
+        for (slot_idx, &pos) in targets.iter().enumerate() {
+            if let Some(cached) = self
+                .origin_region
+                .iter()
+                .find(|snapshot| snapshot.position == pos)
+            {
+                snapshots[slot_idx] = Some(cached.clone());
+            } else {
+                misses.push((slot_idx, pos));
+            }
+        }
+        if misses.len() < 2 {
+            for (slot_idx, pos) in misses {
+                snapshots[slot_idx] = Some(self.generate_base_chunk(pos)?);
+            }
+        } else {
+            let seed = self.seed();
+            let miss_slots: Vec<Mutex<Option<Result<ChunkSnapshot, NormalRegionError>>>> =
+                (0..misses.len()).map(|_| Mutex::new(None)).collect();
+            let next_idx = AtomicUsize::new(0);
+            let worker_count = parallel_workers(misses.len(), 8);
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| {
+                        let mut generator = match OverworldDepthGenerator::new(seed) {
+                            Ok(generator) => generator,
+                            Err(err) => {
+                                loop {
+                                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                                    if idx >= misses.len() {
+                                        break;
+                                    }
+                                    *miss_slots[idx].lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(Err(NormalRegionError::Generation(
+                                            NormalSurfacePreviewError::EqualStates,
+                                        )));
+                                    let _ = &err;
+                                }
+                                return;
+                            }
+                        };
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= misses.len() {
+                                break;
+                            }
+                            let (_, pos) = misses[idx];
+                            let res = (|| {
+                                let biome = generator
+                                    .classify_biome(pos)
+                                    .map_err(NormalRegionError::Generation)?;
+                                let mut snapshot = generator
+                                    .materialize_depth_chunk(pos, FULL_DEPTH_MATERIALS, biome)
+                                    .map_err(NormalRegionError::Generation)?;
+                                vegetation::decorate_streaming_chunk(seed, biome, &mut snapshot)?;
+                                Ok(snapshot)
+                            })();
+                            *miss_slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                        }
+                    });
+                }
+            });
+            for (miss_idx, &(slot_idx, pos)) in misses.iter().enumerate() {
+                let res = miss_slots[miss_idx]
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                let snapshot = match res {
+                    Some(res) => res?,
+                    None => self.generate_base_chunk(pos)?,
+                };
+                snapshots[slot_idx] = Some(snapshot);
+            }
+        }
+
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| NormalRegionError::AllocationCapacity)?;
+        for slot in snapshots {
+            out.push(slot.ok_or(NormalRegionError::AllocationCapacity)?);
+        }
+        Ok(out)
     }
 }
 
@@ -724,7 +1168,7 @@ pub fn stage_single_editor_chunk(
     if !editor.is_disposable_region() || !editor.contains_chunk(position) {
         return Err(NormalRegionError::UnavailableResident(position));
     }
-    let renderer = RegionChunkRenderer::new()?;
+    let renderer = cached_region_renderer()?;
     let snapshot = editor
         .capture_resident_projection_source(position, editor.entry_ceiling())
         .map_err(NormalRegionError::Capture)?;
@@ -738,6 +1182,37 @@ pub fn stage_single_editor_chunk(
         editor.entry_ceiling(),
         maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
     )
+}
+
+/// Stage multiple resident chunks in parallel while preserving exact `positions` order.
+pub fn stage_editor_chunks_parallel(
+    editor: &ChunkEditor,
+    positions: &[ChunkPos],
+    profile: &CandidateCoreProfile,
+    maximum_chunk_bytes: usize,
+) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+    if !editor.is_disposable_region() {
+        return Err(NormalRegionError::UnavailableResident(editor.position()));
+    }
+    let renderer = cached_region_renderer()?;
+    let maximum_entries = editor.entry_ceiling();
+    let revision = editor.revision();
+    let output_limit = maximum_chunk_bytes.min(MAXIMUM_CHUNK_BYTES);
+    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+    let mut captured = Vec::new();
+    captured
+        .try_reserve_exact(positions.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    for &position in positions {
+        if !editor.contains_chunk(position) {
+            return Err(NormalRegionError::UnavailableResident(position));
+        }
+        let snapshot = editor
+            .capture_resident_projection_source(position, maximum_entries)
+            .map_err(NormalRegionError::Capture)?;
+        captured.push((position, revision, snapshot, &plains[..]));
+    }
+    encode_captured_chunks_parallel(renderer, &captured, profile, maximum_entries, output_limit)
 }
 
 /// Stage from the same editor that will own private player actions.
@@ -768,6 +1243,16 @@ pub fn stage_disposable_editor_chunk_batch(
 struct RegionChunkRenderer {
     map: StateRegistryMap,
     catalogue: FiniteBlockCatalogue,
+}
+
+fn cached_region_renderer() -> Result<&'static RegionChunkRenderer, NormalRegionError> {
+    static RENDERER: OnceLock<RegionChunkRenderer> = OnceLock::new();
+    if let Some(renderer) = RENDERER.get() {
+        return Ok(renderer);
+    }
+    let renderer = RegionChunkRenderer::new()?;
+    let _ = RENDERER.set(renderer);
+    RENDERER.get().ok_or(NormalRegionError::AllocationCapacity)
 }
 
 impl RegionChunkRenderer {
@@ -805,18 +1290,27 @@ impl RegionChunkRenderer {
         position: ChunkPos,
         revision: u64,
         snapshot: &ChunkSnapshot,
-        names: &[&str; REGION_CHUNK_BIOMES],
+        names: &[&str],
         profile: &CandidateCoreProfile,
         maximum_entries: usize,
         maximum_output_bytes: usize,
     ) -> Result<StagedRegionChunk, NormalRegionError> {
-        let mut biome_sections = [[0; 64]; 24];
-        for (id, name) in biome_sections.iter_mut().flatten().zip(names) {
-            *id = profile
-                .id("minecraft:worldgen/biome", name)
+        let biome_sections = if !names.is_empty() && names.iter().all(|&name| name == names[0]) {
+            let wire_id = profile
+                .id("minecraft:worldgen/biome", names[0])
                 .map_err(NormalRegionError::Profile)?
                 .wire_id();
-        }
+            [[wire_id; 64]; 24]
+        } else {
+            let mut sections = [[0; 64]; 24];
+            for (id, name) in sections.iter_mut().flatten().zip(names) {
+                *id = profile
+                    .id("minecraft:worldgen/biome", name)
+                    .map_err(NormalRegionError::Profile)?
+                    .wire_id();
+            }
+            sections
+        };
         let payload = render_mapped_snapshot_chunk(
             snapshot,
             &self.map,
@@ -842,6 +1336,69 @@ impl RegionChunkRenderer {
     }
 }
 
+fn encode_captured_chunks_parallel(
+    renderer: &RegionChunkRenderer,
+    captured: &[(ChunkPos, u64, ChunkSnapshot, &[&str])],
+    profile: &CandidateCoreProfile,
+    maximum_entries: usize,
+    maximum_output_bytes: usize,
+) -> Result<Vec<StagedRegionChunk>, NormalRegionError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(captured.len())
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    if captured.len() < 2 {
+        for (position, revision, snapshot, names) in captured {
+            result.push(renderer.render(
+                *position,
+                *revision,
+                snapshot,
+                names,
+                profile,
+                maximum_entries,
+                maximum_output_bytes,
+            )?);
+        }
+        return Ok(result);
+    }
+    let slots: Vec<Mutex<Option<Result<StagedRegionChunk, NormalRegionError>>>> =
+        (0..captured.len()).map(|_| Mutex::new(None)).collect();
+    let next_idx = AtomicUsize::new(0);
+    let worker_count = parallel_workers(captured.len(), 8);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= captured.len() {
+                        break;
+                    }
+                    let (position, revision, ref snapshot, names) = captured[idx];
+                    let res = renderer.render(
+                        position,
+                        revision,
+                        snapshot,
+                        names,
+                        profile,
+                        maximum_entries,
+                        maximum_output_bytes,
+                    );
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+        }
+    });
+    for slot in &slots {
+        let chunk = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or(NormalRegionError::AllocationCapacity)??;
+        result.push(chunk);
+    }
+    Ok(result)
+}
+
 fn stage_region_chunk_batch<'a>(
     center: ChunkPos,
     profile: &CandidateCoreProfile,
@@ -853,26 +1410,26 @@ fn stage_region_chunk_batch<'a>(
     if maximum_bytes > REGION_CHUNKS * MAXIMUM_CHUNK_BYTES {
         return Err(NormalRegionError::OutputBudget);
     }
-    let renderer = RegionChunkRenderer::new()?;
-    let mut result = Vec::new();
-    result
+    let renderer = cached_region_renderer()?;
+    let mut captured = Vec::new();
+    captured
         .try_reserve_exact(REGION_CHUNKS)
         .map_err(|_| NormalRegionError::AllocationCapacity)?;
-    let mut remaining = maximum_bytes;
     for position in positions(center)? {
         let (snapshot, revision) = capture(position)?;
         let names = biomes(position).ok_or(NormalRegionError::MissingBiomes(position))?;
-        let chunk = renderer.render(
-            position,
-            revision,
-            &snapshot,
-            names,
-            profile,
-            maximum_entries,
-            remaining.min(MAXIMUM_CHUNK_BYTES),
-        )?;
-        remaining -= chunk.payload.len();
-        result.push(chunk);
+        captured.push((position, revision, snapshot, &names[..]));
+    }
+    let result = encode_captured_chunks_parallel(
+        renderer,
+        &captured,
+        profile,
+        maximum_entries,
+        maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
+    )?;
+    let total_bytes: usize = result.iter().map(|chunk| chunk.payload.len()).sum();
+    if total_bytes > maximum_bytes {
+        return Err(NormalRegionError::OutputBudget);
     }
     Ok(result)
 }
@@ -925,4 +1482,55 @@ fn positions(center: ChunkPos) -> Result<[ChunkPos; REGION_CHUNKS], NormalRegion
         }
     }
     Ok(positions)
+}
+
+#[cfg(test)]
+mod streaming_parallel_tests {
+    use super::*;
+
+    #[test]
+    fn parallel_generate_window_and_stage_match_sequential_and_prefetch_recovers_cleanly()
+    -> Result<(), NormalRegionError> {
+        let mut streamer = OverworldStreamer::new(7)?;
+        let window_center = ChunkPos { x: 2, z: 1 };
+        let window = streamer.generate_window(window_center, 2)?;
+        assert_eq!(window.len(), 25);
+        for snapshot in &window {
+            assert_eq!(snapshot, &streamer.generate_base_chunk(snapshot.position)?);
+        }
+
+        let editor = ChunkEditor::new_streaming_overworld(window_center, 2, window)
+            .map_err(NormalRegionError::Editor)?;
+        let profile = CandidateCoreProfile::new().map_err(NormalRegionError::Profile)?;
+        let targets = [
+            ChunkPos { x: 2, z: 1 },
+            ChunkPos { x: 3, z: 1 },
+            ChunkPos { x: 4, z: 1 },
+            ChunkPos { x: 4, z: 2 },
+        ];
+        let parallel_staged =
+            stage_editor_chunks_parallel(&editor, &targets, &profile, MAXIMUM_CHUNK_BYTES)?;
+        assert_eq!(parallel_staged.len(), targets.len());
+        for (staged, &pos) in parallel_staged.iter().zip(&targets) {
+            let single = stage_single_editor_chunk(&editor, pos, &profile, MAXIMUM_CHUNK_BYTES)?;
+            assert_eq!(staged.position, single.position);
+            assert_eq!(staged.revision, single.revision);
+            assert_eq!(staged.payload, single.payload);
+        }
+
+        streamer.enable_background_prefetch();
+        streamer.prefetch_ring(window_center, 3);
+        let batch_positions = [
+            ChunkPos { x: 5, z: 1 },
+            ChunkPos { x: 0, z: 0 },
+            ChunkPos { x: 5, z: 2 },
+        ];
+        let prefetched = streamer.take_or_generate_batch(&batch_positions)?;
+        assert_eq!(prefetched.len(), batch_positions.len());
+        for (snap, &pos) in prefetched.iter().zip(&batch_positions) {
+            assert_eq!(snap.position, pos);
+            assert_eq!(snap, &streamer.generate_base_chunk(pos)?);
+        }
+        Ok(())
+    }
 }

@@ -196,10 +196,11 @@ pub fn run(
         let listener=TcpListener::bind(config.bind()).map_err(|_|RailwayError::Setup("TCP25565 bind failed"))?;
         listener.set_nonblocking(true).map_err(|_|RailwayError::Setup("nonblocking listener failed"))?;
         println!("Original Ironleaf Railway worker listening on TCP25565; explicit session policy, online authentication, one attempt.");
-        for _ in 0..1200 {
+        for _ in 0..12_000 {
             if Instant::now()>=idle_deadline { return Ok(None); }
             match listener.accept() {
                 Ok((stream,_peer))=>{
+                    let _ = stream.set_nodelay(true);
                     drop(listener);
                     let started=Instant::now();
                     if started>=idle_deadline { return Ok(None); }
@@ -222,7 +223,7 @@ pub fn run(
                 Err(e) if e.kind()==ErrorKind::WouldBlock=>{},
                 Err(_)=>return Err(RailwayError::Setup("listener accept failed")),
             }
-            tokio::time::sleep(Duration::from_millis(100).min(idle_deadline.saturating_duration_since(Instant::now()))).await;
+            tokio::time::sleep(Duration::from_millis(10).min(idle_deadline.saturating_duration_since(Instant::now()))).await;
         }
         Ok(None)
     });

@@ -353,46 +353,57 @@ fn materialize_depth_with_caves(
     entries
         .try_reserve_exact(count)
         .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
-    for (column, values) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
-        let Some(top) = values.iter().rposition(|&value| value > 0.0) else {
+    let density_values = density.values();
+    let mut top = [None; COLUMN_COUNT];
+    let mut dirt_layers = [0_usize; COLUMN_COUNT];
+    for (column, values) in density_values.chunks_exact(COLUMN_HEIGHT).enumerate() {
+        let Some(column_top) = values.iter().rposition(|&value| value > 0.0) else {
             continue;
         };
-        let rocky_peak = biome == OverworldBiome::RockyPeaks && MINIMUM_Y + top as i32 >= 76;
-        let dirt_layers = if rocky_peak {
-            0
-        } else {
-            values[..top]
+        top[column] = Some(column_top);
+        if biome != OverworldBiome::RockyPeaks || MINIMUM_Y + (column_top as i32) < 76 {
+            dirt_layers[column] = values[..column_top]
                 .iter()
                 .rev()
                 .take(3)
                 .take_while(|&&v| v > 0.0)
-                .count()
-        };
-        for (y, &value) in values.iter().enumerate() {
-            if value > 0.0 {
-                let state = if y == 0 {
-                    bedrock
-                } else if rocky_peak {
-                    stone
-                } else if y == top {
-                    grass
-                } else if y >= top - dirt_layers {
-                    dirt
-                } else {
-                    stone
+                .count();
+        }
+    }
+    for x in 0..16_usize {
+        for y in 0..COLUMN_HEIGHT {
+            for z in 0..16_usize {
+                let column = x + z * 16;
+                let Some(column_top) = top[column] else {
+                    continue;
                 };
-                entries.push((
-                    LocalBlockPos {
-                        x: (column % 16) as u8,
-                        y: MINIMUM_Y + y as i32,
-                        z: (column / 16) as u8,
-                    },
-                    state,
-                ));
+                if density_values[column * COLUMN_HEIGHT + y] > 0.0 {
+                    let rocky_peak =
+                        biome == OverworldBiome::RockyPeaks && MINIMUM_Y + column_top as i32 >= 76;
+                    let state = if y == 0 {
+                        bedrock
+                    } else if rocky_peak {
+                        stone
+                    } else if y == column_top {
+                        grass
+                    } else if y >= column_top - dirt_layers[column] {
+                        dirt
+                    } else {
+                        stone
+                    };
+                    entries.push((
+                        LocalBlockPos {
+                            x: x as u8,
+                            y: MINIMUM_Y + y as i32,
+                            z: z as u8,
+                        },
+                        state,
+                    ));
+                }
             }
         }
     }
-    entries.sort_unstable_by_key(|(position, _)| *position);
+    debug_assert!(entries.windows(2).all(|w| w[0].0 < w[1].0));
     Ok(ChunkSnapshot {
         position,
         default_state: air,

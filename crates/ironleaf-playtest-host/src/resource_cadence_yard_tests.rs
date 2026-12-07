@@ -4335,13 +4335,14 @@ fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_dis
     )?;
     let (mut conn, trace, _) = drive_overworld_to_play(exchange, bootstrap)?;
 
-    // 1. Stream all 40 outer-ring chunks in Play and verify each batch stays <= 2 chunks.
+    // 1. Stream all 40 outer-ring chunks in Play and verify each batch stays <= 7 chunks (<= 8 batches).
     let play_packets = stream_play_batches_until_idle(&mut conn, &trace)?;
     assert_eq!(
         play_packets.iter().filter(|(id, _)| *id == 0x2e).count(),
         40
     );
     let mut current_batch: Option<usize> = None;
+    let mut outer_batch_count = 0usize;
     for (id, _) in &play_packets {
         match *id {
             0x0c => current_batch = Some(0),
@@ -4353,14 +4354,19 @@ fn overworld_streaming_handles_movement_burst_during_chunk_streaming_without_dis
             0x0b => {
                 let count = current_batch.take().ok_or("0x0b without 0x0c")?;
                 assert!(
-                    (1..=2).contains(&count),
-                    "expected Play chunk batch count in 1..=2, got {count}"
+                    (1..=7).contains(&count),
+                    "expected Play chunk batch count in 1..=7, got {count}"
                 );
+                outer_batch_count += 1;
             }
             _ => {}
         }
     }
     assert!(current_batch.is_none());
+    assert!(
+        outer_batch_count <= 8,
+        "expected <= 8 Play chunk batches for 40 outer chunks, got {outer_batch_count}"
+    );
 
     // 2. Send a 17-packet movement burst without intervening ticks; must not disconnect,
     //    issues ActionLimit + 0x49 correction, recovers on 0x00 ACK, and walks into (1, 0).

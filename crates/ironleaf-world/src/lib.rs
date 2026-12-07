@@ -251,19 +251,31 @@ impl ChunkStore {
         if !self.is_loaded(snapshot.position) && self.chunks.len() >= self.max_chunks {
             return Err(SnapshotError::World(WorldError::Capacity));
         }
-        let mut restored = BTreeMap::new();
-        for &(position, state) in &snapshot.entries {
-            if i32::from(position.x) >= CHUNK_WIDTH || i32::from(position.z) >= CHUNK_WIDTH {
-                return Err(SnapshotError::InvalidLocalCoordinate { position });
+        let restored = if snapshot.entries.windows(2).all(|w| w[0].0 < w[1].0) {
+            for &(position, state) in &snapshot.entries {
+                if i32::from(position.x) >= CHUNK_WIDTH || i32::from(position.z) >= CHUNK_WIDTH {
+                    return Err(SnapshotError::InvalidLocalCoordinate { position });
+                }
+                if state == self.default_state {
+                    return Err(SnapshotError::RedundantDefaultEntry { position });
+                }
             }
-            if state == self.default_state {
-                return Err(SnapshotError::RedundantDefaultEntry { position });
+            snapshot.entries.iter().copied().collect()
+        } else {
+            let mut restored = BTreeMap::new();
+            for &(position, state) in &snapshot.entries {
+                if i32::from(position.x) >= CHUNK_WIDTH || i32::from(position.z) >= CHUNK_WIDTH {
+                    return Err(SnapshotError::InvalidLocalCoordinate { position });
+                }
+                if state == self.default_state {
+                    return Err(SnapshotError::RedundantDefaultEntry { position });
+                }
+                if restored.insert(position, state).is_some() {
+                    return Err(SnapshotError::DuplicateEntry { position });
+                }
             }
-            if restored.contains_key(&position) {
-                return Err(SnapshotError::DuplicateEntry { position });
-            }
-            restored.insert(position, state);
-        }
+            restored
+        };
         // The live store is touched only after validation of the entire snapshot.
         self.chunks.insert(snapshot.position, Arc::new(restored));
         Ok(())
@@ -307,5 +319,104 @@ impl BlockWorld for ChunkStore {
             Arc::make_mut(chunk).insert(local, state);
         }
         Ok(previous)
+    }
+}
+
+#[cfg(test)]
+mod restore_chunk_tests {
+    use super::*;
+
+    #[test]
+    fn sorted_bulk_and_unsorted_restore_match_reads_and_error_precedence() {
+        let air = BlockState(0);
+        let stone = BlockState(1);
+        let dirt = BlockState(2);
+        let pos = ChunkPos { x: 0, z: 0 };
+        let sorted_entries = vec![
+            (LocalBlockPos { x: 0, y: 1, z: 0 }, stone),
+            (LocalBlockPos { x: 1, y: 5, z: 2 }, dirt),
+            (
+                LocalBlockPos {
+                    x: 15,
+                    y: 64,
+                    z: 15,
+                },
+                stone,
+            ),
+        ];
+        let unsorted_entries = vec![
+            (
+                LocalBlockPos {
+                    x: 15,
+                    y: 64,
+                    z: 15,
+                },
+                stone,
+            ),
+            (LocalBlockPos { x: 0, y: 1, z: 0 }, stone),
+            (LocalBlockPos { x: 1, y: 5, z: 2 }, dirt),
+        ];
+        let mut s1 = ChunkStore::new(air, 1, 8);
+        let mut s2 = ChunkStore::new(air, 1, 8);
+        assert_eq!(
+            s1.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: sorted_entries,
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            s2.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: unsorted_entries,
+            }),
+            Ok(())
+        );
+        assert_eq!(s1.snapshot_chunk(pos), s2.snapshot_chunk(pos));
+
+        let bad_coord = LocalBlockPos { x: 16, y: 1, z: 0 };
+        assert_eq!(
+            s1.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: vec![(bad_coord, air)],
+            }),
+            Err(SnapshotError::InvalidLocalCoordinate {
+                position: bad_coord
+            })
+        );
+        assert_eq!(
+            s1.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: vec![(LocalBlockPos { x: 2, y: 1, z: 0 }, air)],
+            }),
+            Err(SnapshotError::RedundantDefaultEntry {
+                position: LocalBlockPos { x: 2, y: 1, z: 0 }
+            })
+        );
+        let dup = LocalBlockPos { x: 3, y: 1, z: 0 };
+        assert_eq!(
+            s1.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: vec![(dup, stone), (dup, dirt)],
+            }),
+            Err(SnapshotError::DuplicateEntry { position: dup })
+        );
+        let mut small = ChunkStore::new(air, 1, 1);
+        assert_eq!(
+            small.restore_chunk(&ChunkSnapshot {
+                position: pos,
+                default_state: air,
+                entries: vec![
+                    (LocalBlockPos { x: 0, y: 1, z: 0 }, stone),
+                    (LocalBlockPos { x: 0, y: 2, z: 0 }, stone),
+                ],
+            }),
+            Err(SnapshotError::World(WorldError::Capacity))
+        );
     }
 }
