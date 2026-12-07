@@ -20,9 +20,8 @@ use ironleaf_integration::{
     loading_state::encode_candidate_state,
     normal_region::{
         AIR, CRAFTING_TABLE_ITEM, DIRT_ITEM, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
-        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, is_region_breakable,
-        is_region_replaceable, region_placeable_block, region_tool_spec,
-        stage_single_editor_chunk_compressed_cached,
+        OverworldStreamer, STONE_PICKAXE_ITEM, is_region_breakable, is_region_replaceable,
+        region_placeable_block, region_tool_spec, stage_single_editor_chunk_compressed_cached,
     },
 };
 use ironleaf_java::{
@@ -72,6 +71,7 @@ pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
 pub(crate) const STREAMING_BATCH_CHUNKS: usize = 16;
 pub(crate) const MAX_OUTBOUND_QUEUE_FRAMES: usize = 1024;
 pub(crate) const MAX_EXTRA_CHUNK_EDITORS: usize = 256;
+#[cfg(test)]
 pub(crate) const INITIAL_PLAYER_HEALTH: f32 = 20.0;
 
 pub(crate) fn wire_frame_limits() -> FrameLimits {
@@ -281,6 +281,7 @@ pub(crate) struct MultiplayerWorld {
     pub streamer: OverworldStreamer,
     pub origin_editor: ChunkEditor,
     pub extra_editors: BTreeMap<ChunkPos, ChunkEditor>,
+    pub streaming_radius: i32,
     pub spawn_pos: [f64; 3],
     pub max_players: usize,
     pub world_tick: u64,
@@ -290,17 +291,32 @@ pub(crate) struct MultiplayerWorld {
 }
 
 impl MultiplayerWorld {
+    #[cfg(feature = "native-http")]
     pub(crate) fn open(
         config: &RailwayConfig,
         yard_policy: YardPolicy,
         max_players: usize,
+    ) -> Result<Self, String> {
+        Self::open_with_radius(
+            config,
+            yard_policy,
+            max_players,
+            ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS,
+        )
+    }
+
+    pub(crate) fn open_with_radius(
+        config: &RailwayConfig,
+        yard_policy: YardPolicy,
+        max_players: usize,
+        streaming_radius: i32,
     ) -> Result<Self, String> {
         let max_players = max_players.max(1);
         let mut coordinator = MultiplayerWorldCoordinator::open_with_shard_radius(
             config,
             SessionPolicy::Multiplayer,
             yard_policy,
-            STREAMING_OVERWORLD_RADIUS,
+            streaming_radius,
             max_players,
         )
         .map_err(|e| format!("{e:?}"))?;
@@ -311,10 +327,10 @@ impl MultiplayerWorld {
         streamer.enable_background_prefetch();
         let center = ChunkPos { x: 0, z: 0 };
         let snapshots = streamer
-            .generate_window(center, STREAMING_OVERWORLD_RADIUS)
+            .generate_window(center, streaming_radius)
             .map_err(|e| format!("{e:?}"))?;
         let mut origin_editor =
-            ChunkEditor::new_streaming_overworld(center, STREAMING_OVERWORLD_RADIUS, snapshots)
+            ChunkEditor::new_streaming_overworld(center, streaming_radius, snapshots)
                 .map_err(|e| format!("{e:?}"))?;
 
         if let Some(checkpoint) = coordinator.loaded_checkpoint() {
@@ -330,7 +346,7 @@ impl MultiplayerWorld {
                     .map_err(|e| format!("{e:?}"))?;
             }
         }
-        streamer.prefetch_ring(center, STREAMING_OVERWORLD_RADIUS + 1);
+        streamer.prefetch_ring(center, streaming_radius + 1);
 
         let spawn_block =
             find_surface_spawn(&origin_editor).unwrap_or(BlockPos { x: 8, y: 65, z: 8 });
@@ -346,6 +362,7 @@ impl MultiplayerWorld {
             streamer,
             origin_editor,
             extra_editors: BTreeMap::new(),
+            streaming_radius,
             spawn_pos,
             max_players,
             world_tick: 0,
@@ -547,9 +564,10 @@ impl MultiplayerWorld {
         }
 
         // Collect all chunks in radius window outside the 3x3 inner batch, nearest first.
+        let radius = self.streaming_radius;
         let mut outer = Vec::new();
-        for dx in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
-            for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
                 let pos = ChunkPos {
                     x: center_chunk.x + dx,
                     z: center_chunk.z + dz,
@@ -647,7 +665,7 @@ impl MultiplayerWorld {
                     player_id: player.entity_id,
                     hardcore: false,
                     maximum_players: max_players_i32,
-                    chunk_radius: STREAMING_OVERWORLD_RADIUS,
+                    chunk_radius: self.streaming_radius,
                     simulation_distance: 10,
                     reduced_debug_info: false,
                     show_death_screen: true,
@@ -1018,12 +1036,12 @@ impl MultiplayerWorld {
         _old_center: ChunkPos,
         new_center: ChunkPos,
     ) {
+        let radius = self.streaming_radius;
         let Some(player) = self.players.get_mut(&entity_id) else {
             return;
         };
         let in_window = |pos: ChunkPos| {
-            (pos.x - new_center.x).abs() <= STREAMING_OVERWORLD_RADIUS
-                && (pos.z - new_center.z).abs() <= STREAMING_OVERWORLD_RADIUS
+            (pos.x - new_center.x).abs() <= radius && (pos.z - new_center.z).abs() <= radius
         };
         if let Ok(cache_payload) = encode_state(
             &BootstrapState::CacheCenter {
@@ -1058,8 +1076,8 @@ impl MultiplayerWorld {
         }
         player.pending_chunks.retain(|pos| in_window(*pos));
 
-        for dx in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
-            for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
                 let pos = ChunkPos {
                     x: new_center.x + dx,
                     z: new_center.z + dz,
@@ -1070,8 +1088,7 @@ impl MultiplayerWorld {
             }
         }
         sort_chunks_by_distance(player.pending_chunks.make_contiguous(), new_center);
-        self.streamer
-            .prefetch_ring(new_center, STREAMING_OVERWORLD_RADIUS + 1);
+        self.streamer.prefetch_ring(new_center, radius + 1);
     }
 
     pub(crate) fn pump_chunk_batches(&mut self, entity_id: i32) {
@@ -2464,7 +2481,12 @@ mod tests {
     #[test]
     fn admit_two_players_stages_join_chunks_and_remote_visibility() -> Result<(), String> {
         let cfg = test_config()?;
-        let mut world = MultiplayerWorld::open(&cfg, YardPolicy::Material64, DEFAULT_MAX_PLAYERS)?;
+        let mut world = MultiplayerWorld::open_with_radius(
+            &cfg,
+            YardPolicy::Material64,
+            DEFAULT_MAX_PLAYERS,
+            2,
+        )?;
         assert_eq!(TICK_INTERVAL, Duration::from_millis(50));
         assert_eq!(CHECKPOINT_INTERVAL_TICKS, 600);
         let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
@@ -2552,7 +2574,7 @@ mod tests {
     #[test]
     fn pvp_combat_respawn_fall_damage_and_chat_commands() -> Result<(), String> {
         let cfg = test_config()?;
-        let mut world = MultiplayerWorld::open(&cfg, YardPolicy::Material64, 8)?;
+        let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
