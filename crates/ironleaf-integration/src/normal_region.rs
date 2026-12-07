@@ -698,6 +698,7 @@ fn cached_seed_zero_origin() -> Result<Arc<[ChunkSnapshot; REGION_CHUNKS]>, Norm
 
 struct PrefetchState {
     center: ChunkPos,
+    heading: (i64, i64),
     queue: VecDeque<ChunkPos>,
     in_flight: BTreeSet<ChunkPos>,
     pinned: BTreeSet<ChunkPos>,
@@ -716,6 +717,7 @@ impl OverworldPrefetchPool {
         let shared = Arc::new((
             Mutex::new(PrefetchState {
                 center: ChunkPos { x: 0, z: 0 },
+                heading: (0, 0),
                 queue: VecDeque::new(),
                 in_flight: BTreeSet::new(),
                 pinned: BTreeSet::new(),
@@ -878,42 +880,24 @@ impl OverworldStreamer {
         if ring_radius <= 0 {
             return;
         }
-        let mut ring = Vec::new();
-        for dz in -ring_radius..=ring_radius {
-            let Some(z) = center.z.checked_add(dz) else {
-                continue;
-            };
-            if z.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
-                continue;
-            }
-            for dx in -ring_radius..=ring_radius {
-                if dx.abs().max(dz.abs()) != ring_radius {
-                    continue;
-                }
-                let Some(x) = center.x.checked_add(dx) else {
-                    continue;
-                };
-                if x.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
-                    continue;
-                }
-                if (-1..=1).contains(&x) && (-1..=1).contains(&z) {
-                    continue;
-                }
-                let dist = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-                ring.push((dist, ChunkPos { x, z }));
-            }
-        }
-        ring.sort_unstable_by_key(|&(dist, pos)| (dist, pos.x, pos.z));
         let keep_bound = u32::try_from(ring_radius).unwrap_or(0).saturating_add(2);
         let (lock, cvar) = &*pool.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         let state = &mut *state;
-        state.center = center;
+        if center != state.center {
+            state.heading = (
+                i64::from(center.x) - i64::from(state.center.x),
+                i64::from(center.z) - i64::from(state.center.z),
+            );
+            state.center = center;
+        }
+        let heading = state.heading;
+        let ring = ordered_ring_positions(center, heading, ring_radius);
         let pinned = &state.pinned;
         state.cache.retain(|k, _| {
             k.x.abs_diff(center.x).max(k.z.abs_diff(center.z)) <= keep_bound || pinned.contains(k)
         });
-        for (_, pos) in ring {
+        for pos in ring {
             if !state.cache.contains_key(&pos)
                 && !state.in_flight.contains(&pos)
                 && !state.queue.contains(&pos)
@@ -921,6 +905,17 @@ impl OverworldStreamer {
                 state.queue.push_back(pos);
             }
         }
+        state.queue.retain(|pos| {
+            pinned.contains(pos)
+                || (pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) <= keep_bound
+                    && !state.cache.contains_key(pos))
+        });
+        state.queue.make_contiguous().sort_by_key(|&pos| {
+            (
+                !pinned.contains(&pos),
+                prefetch_priority_key(center, heading, pos),
+            )
+        });
         cvar.notify_all();
     }
 
@@ -1484,6 +1479,51 @@ fn positions(center: ChunkPos) -> Result<[ChunkPos; REGION_CHUNKS], NormalRegion
     Ok(positions)
 }
 
+fn prefetch_priority_key(
+    center: ChunkPos,
+    heading: (i64, i64),
+    pos: ChunkPos,
+) -> (i64, i64, i32, i32) {
+    let dx = i64::from(pos.x) - i64::from(center.x);
+    let dz = i64::from(pos.z) - i64::from(center.z);
+    let dot = dx * heading.0 + dz * heading.1;
+    let dist = dx * dx + dz * dz;
+    (-dot, dist, pos.x, pos.z)
+}
+
+fn ordered_ring_positions(
+    center: ChunkPos,
+    heading: (i64, i64),
+    ring_radius: i32,
+) -> Vec<ChunkPos> {
+    let mut ring = Vec::new();
+    for dz in -ring_radius..=ring_radius {
+        let Some(z) = center.z.checked_add(dz) else {
+            continue;
+        };
+        if z.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
+            continue;
+        }
+        for dx in -ring_radius..=ring_radius {
+            if dx.abs().max(dz.abs()) != ring_radius {
+                continue;
+            }
+            let Some(x) = center.x.checked_add(dx) else {
+                continue;
+            };
+            if x.checked_mul(16).and_then(|o| o.checked_add(19)).is_none() {
+                continue;
+            }
+            if (-1..=1).contains(&x) && (-1..=1).contains(&z) {
+                continue;
+            }
+            ring.push(ChunkPos { x, z });
+        }
+    }
+    ring.sort_unstable_by_key(|&pos| prefetch_priority_key(center, heading, pos));
+    ring
+}
+
 #[cfg(test)]
 mod streaming_parallel_tests {
     use super::*;
@@ -1532,5 +1572,21 @@ mod streaming_parallel_tests {
             assert_eq!(snap, &streamer.generate_base_chunk(pos)?);
         }
         Ok(())
+    }
+
+    #[test]
+    fn prefetch_ring_orders_leading_heading_chunks_ahead_of_trailing_chunks() {
+        let center = ChunkPos { x: 2, z: 0 };
+        let east_ring = ordered_ring_positions(center, (1, 0), 9);
+        assert_eq!(east_ring.first().copied(), Some(ChunkPos { x: 11, z: 0 }));
+        let leading_pos = east_ring
+            .iter()
+            .position(|&p| p == ChunkPos { x: 11, z: 0 })
+            .unwrap_or(usize::MAX);
+        let trailing_pos = east_ring
+            .iter()
+            .position(|&p| p == ChunkPos { x: -7, z: 0 })
+            .unwrap_or(0);
+        assert!(leading_pos < trailing_pos);
     }
 }

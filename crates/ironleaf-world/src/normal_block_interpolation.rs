@@ -208,20 +208,25 @@ impl SuppliedNormal4x8Corners {
                             let mut current = lower + step * y0;
                             let block_x = (cell_x * 4 + x - self.origin[0]) as usize;
                             let block_z = (cell_z * 4 + z - self.origin[1]) as usize;
-                            for y in y_start..y_end {
-                                let index =
-                                    (y - minimum_y) as usize + (block_x + block_z * 16) * height;
+                            let col_base = (block_x + block_z * 16) * height;
+                            let y_off_start = (y_start - minimum_y) as usize;
+                            let y_off_end = (y_end - minimum_y) as usize;
+                            let out_slice =
+                                &mut values[col_base + y_off_start..col_base + y_off_end];
+                            for (dy, slot) in out_slice.iter_mut().enumerate() {
                                 if !current.is_finite() {
-                                    return Err(InterpolationError::NonFiniteOutput { index });
+                                    return Err(InterpolationError::NonFiniteOutput {
+                                        index: col_base + y_off_start + dy,
+                                    });
                                 }
-                                values[index] = current;
-                                work.output_samples += 1;
+                                *slot = current;
                                 // Source adds after each write, including the
                                 // last unused value. Do not reject that unused
                                 // overflow when every published value is finite.
                                 current += step;
-                                work.y_additions += 1;
                             }
+                            work.output_samples += out_slice.len();
+                            work.y_additions += out_slice.len();
                         }
                     }
                 }

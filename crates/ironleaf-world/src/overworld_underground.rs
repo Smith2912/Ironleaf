@@ -246,6 +246,21 @@ impl FixedUndergroundComponents {
         two: &mut [Option<f32>; MAX_DENSITY_NODES],
         p: &mut Point<'_>,
     ) -> Result<f32, DensityError> {
+        let mut cached = Some(*two);
+        let value = self.body_with_col_2d(inputs, cave, &mut cached, p)?;
+        if let Some(updated) = cached {
+            *two = updated;
+        }
+        Ok(value)
+    }
+
+    fn body_with_col_2d(
+        &self,
+        inputs: &mut [Option<f32>; MAX_DENSITY_NODES],
+        cave: &mut [Option<f32>; MAX_DENSITY_NODES],
+        two_col: &mut Option<[Option<f32>; MAX_DENSITY_NODES]>,
+        p: &mut Point<'_>,
+    ) -> Result<f32, DensityError> {
         charge(p.remaining)?; // final Max, before its left child
         charge(p.remaining)?; // outer Min
         charge(p.remaining)?; // inner Min
@@ -255,7 +270,21 @@ impl FixedUndergroundComponents {
         }
         if value > self.bounds.spaghetti_roughness_lower {
             charge(p.remaining)?; // Add: 2D first, then shared roughness
-            let spaghetti = self.part(2, two, p)?;
+            let mut two = match two_col {
+                Some(existing) => *existing,
+                None => {
+                    let programs = cached_column_2d_programs()?;
+                    let mut memo = [None; MAX_DENSITY_NODES];
+                    let mut rem = crate::overworld_caves::MAX_SLID_CAVES_NODE_VISITS;
+                    programs
+                        .two_elevation
+                        .bind_with_base3d(p.state, p.base, &mut zero_work())?
+                        .sample_fixed_component([p.point[0], 0, p.point[2]], &mut memo, &mut rem)?;
+                    *two_col = Some(memo);
+                    memo
+                }
+            };
+            let spaghetti = self.part(2, &mut two, p)?;
             let roughness = self.part(3, cave, p)?;
             let sum = spaghetti + roughness;
             if !sum.is_finite() {
@@ -368,6 +397,87 @@ impl FixedCavesComponents {
             bindings: p.bindings,
         })
     }
+
+    pub(crate) fn prepare_column_2d(
+        cx: i32,
+        cz: i32,
+        state: &mut WorldRandomState,
+        base: &NormalOverworldBase3d,
+    ) -> Result<[Option<f32>; MAX_DENSITY_NODES], DensityError> {
+        let programs = cached_column_2d_programs()?;
+        let mut memo = [None; MAX_DENSITY_NODES];
+        let mut rem = crate::overworld_caves::MAX_SLID_CAVES_NODE_VISITS;
+        let pt = [cx, 0, cz];
+        programs
+            .planar_offset
+            .bind_with_base3d(state, base, &mut zero_work())?
+            .sample_fixed_component(pt, &mut memo, &mut rem)?;
+        programs
+            .planar_factor
+            .bind_with_base3d(state, base, &mut zero_work())?
+            .sample_fixed_component(pt, &mut memo, &mut rem)?;
+        programs
+            .planar_jagged
+            .bind_with_base3d(state, base, &mut zero_work())?
+            .sample_fixed_component(pt, &mut memo, &mut rem)?;
+        Ok(memo)
+    }
+
+    pub(crate) fn sample_with_2d(
+        &self,
+        point: [i32; 3],
+        state: &mut WorldRandomState,
+        base: &NormalOverworldBase3d,
+        col_inputs: &[Option<f32>; MAX_DENSITY_NODES],
+        two_col: &mut Option<[Option<f32>; MAX_DENSITY_NODES]>,
+        remaining: &mut usize,
+    ) -> Result<f32, DensityError> {
+        let mut inputs = *col_inputs;
+        let mut cave = [None; MAX_DENSITY_NODES];
+        let mut p = Point {
+            point,
+            state,
+            base,
+            remaining,
+            bindings: BindingWork::default(),
+            limits: CAVES_BINDING,
+        };
+        charge(p.remaining)?; // RangeChoice, before its sloped selector
+        let selector = sample_part(&self.roots[0], &mut inputs, &mut p)?;
+        if (-1000000.0_f32..1.5625_f32).contains(&selector) {
+            cave[..22].copy_from_slice(&inputs[..22]);
+            sample_part(&self.roots[1], &mut cave, &mut p)
+        } else {
+            self.underground
+                .body_with_col_2d(&mut inputs, &mut cave, two_col, &mut p)
+        }
+    }
+}
+
+struct Column2dPrograms {
+    planar_offset: DensityProgram,
+    planar_factor: DensityProgram,
+    planar_jagged: DensityProgram,
+    two_elevation: DensityProgram,
+}
+
+fn cached_column_2d_programs() -> Result<&'static Column2dPrograms, DensityError> {
+    static CACHE: std::sync::OnceLock<Column2dPrograms> = std::sync::OnceLock::new();
+    if let Some(programs) = CACHE.get() {
+        return Ok(programs);
+    }
+    let inputs = crate::overworld_sloped_cheese::normal_sloped_cheese_nodes()
+        .map_err(|_| DensityError::InvalidParameter { node: 0 })?;
+    let two = prepare_underground_spaghetti(true)
+        .map_err(|_| DensityError::InvalidParameter { node: 0 })?;
+    let built = Column2dPrograms {
+        planar_offset: DensityProgram::new(&inputs[..=8], 8)?,
+        planar_factor: DensityProgram::new(&inputs[..=11], 11)?,
+        planar_jagged: DensityProgram::new(&inputs[..=15], 15)?,
+        two_elevation: two.elevation_program,
+    };
+    let _ = CACHE.set(built);
+    CACHE.get().ok_or(DensityError::AllocationCapacity)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -72,6 +72,103 @@ impl NormalOverworldSlidCaves {
         self.entry
             .bind_fixed_caves(&mut self.state, &self.base, &self.components, credits)
     }
+
+    /// Evaluate the 5x5x49 corner grid using 2D `(x, z)` column hoisting so
+    /// planar terrain and splines run 25 times per chunk instead of 1,225 times.
+    pub(crate) fn sample_4x8_corners(
+        &mut self,
+        origin: [i32; 2],
+        credits: &mut WorkCredits,
+        maximum_node_visits: usize,
+    ) -> Result<Vec<f32>, DensityError> {
+        {
+            let _bound = self.bind(credits)?;
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(5 * 5 * 49)
+            .map_err(|_| DensityError::AllocationCapacity)?;
+        let y_gradient = |cy: i32, from_y: i32, to_y: i32, from_val: f32, to_val: f32| {
+            let factor = (to_val - from_val) / to_y.wrapping_sub(from_y) as f32;
+            let relative = cy
+                .clamp(from_y.min(to_y), from_y.max(to_y))
+                .wrapping_sub(from_y);
+            from_val + relative as f32 * factor
+        };
+        let const_first_lerp = |alpha: f32, first: f32, second: f32| {
+            if alpha == 0.0 {
+                first
+            } else if alpha == 1.0 {
+                second
+            } else {
+                first + alpha * (second - first)
+            }
+        };
+        for z in 0..5_i32 {
+            let cz = origin[1] + z * 4;
+            for x in 0..5_i32 {
+                let cx = origin[0] + x * 4;
+                let mut col_inputs: Option<
+                    [Option<f32>; crate::density_program::MAX_DENSITY_NODES],
+                > = None;
+                let mut two_col: Option<[Option<f32>; crate::density_program::MAX_DENSITY_NODES]> =
+                    None;
+                for y in 0..49_i32 {
+                    let cy = -64 + y * 8;
+                    let mut remaining = maximum_node_visits;
+                    if remaining < 2 {
+                        return Err(DensityError::NodeVisitLimit);
+                    }
+                    remaining -= 2; // node 4 (ConstFirstLerp) + node 0 (YGradient)
+                    let alpha0 = y_gradient(cy, -64, -40, 0.0, 1.0);
+                    let value = if alpha0 == 0.0 {
+                        0.1171875_f32
+                    } else {
+                        if remaining < 2 {
+                            return Err(DensityError::NodeVisitLimit);
+                        }
+                        remaining -= 2; // node 3 (ConstFirstLerp) + node 1 (YGradient)
+                        let alpha1 = y_gradient(cy, 240, 256, 1.0, 0.0);
+                        let v3 = if alpha1 == 0.0 {
+                            -0.078125_f32
+                        } else {
+                            if remaining == 0 {
+                                return Err(DensityError::NodeVisitLimit);
+                            }
+                            remaining -= 1; // node 2 (NormalOverworldCaves)
+                            let inputs_ref = match &col_inputs {
+                                Some(existing) => existing,
+                                None => {
+                                    let built = FixedCavesComponents::prepare_column_2d(
+                                        cx,
+                                        cz,
+                                        &mut self.state,
+                                        &self.base,
+                                    )?;
+                                    col_inputs.insert(built)
+                                }
+                            };
+                            let cave = self.components.sample_with_2d(
+                                [cx, cy, cz],
+                                &mut self.state,
+                                &self.base,
+                                inputs_ref,
+                                &mut two_col,
+                                &mut remaining,
+                            )?;
+                            const_first_lerp(alpha1, -0.078125_f32, cave)
+                        };
+                        const_first_lerp(alpha0, 0.1171875_f32, v3)
+                    };
+                    if !value.is_finite() {
+                        return Err(DensityError::NonFinite { node: 4 });
+                    }
+                    values.push(value);
+                }
+            }
+        }
+        Ok(values)
+    }
 }
 
 impl NormalOverworldSlidCaves {

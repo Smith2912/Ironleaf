@@ -158,6 +158,7 @@ pub struct NormalOverworldSpaghetti2d {
 }
 pub(crate) struct SpaghettiPreparation {
     pub(crate) program: DensityProgram,
+    pub(crate) elevation_program: DensityProgram,
     pub(crate) definitions: Vec<NoiseDefinition>,
     pub(crate) output_range: Option<[f32; 2]>,
 }
@@ -178,7 +179,10 @@ pub(crate) fn prepare_underground_spaghetti(
     ];
     let keys = std::array::from_fn(|i| plans[i].metadata().key);
     let c = contract(r)?;
-    let program = DensityProgram::new(&nodes(keys, c), 16).map_err(ClimateBuildError::Program)?;
+    let built_nodes = nodes(keys, c);
+    let program = DensityProgram::new(&built_nodes, 16).map_err(ClimateBuildError::Program)?;
+    let elevation_program =
+        DensityProgram::new(&built_nodes[..=3], 3).map_err(ClimateBuildError::Program)?;
     // Old construction computes no new range arithmetic or refusal here.
     let output_range = composition.then(|| {
         [
@@ -193,6 +197,7 @@ pub(crate) fn prepare_underground_spaghetti(
     definitions.extend(plans.into_iter().map(ClimateNoisePlan::into_definition));
     Ok(SpaghettiPreparation {
         program,
+        elevation_program,
         definitions,
         output_range,
     })

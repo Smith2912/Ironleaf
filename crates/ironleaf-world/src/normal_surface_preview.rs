@@ -313,54 +313,30 @@ fn materialize_depth_with_caves(
             named_hashes: 1024,
         },
     };
-    let mut field = owner
-        .bind(&mut work)
+    let values = owner
+        .sample_4x8_corners(
+            [origin[0] as i32, origin[1] as i32],
+            &mut work,
+            MAX_SLID_CAVES_NODE_VISITS,
+        )
         .map_err(NormalSurfacePreviewError::ScalarDensity)?;
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(NORMAL_CORNER_COUNT)
-        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
-    for z in 0..5 {
-        for x in 0..5 {
-            for y in 0..49 {
-                let sample = field
-                    .sample(
-                        [
-                            (origin[0] + x * 4) as i32,
-                            MINIMUM_Y + y * 8,
-                            (origin[1] + z * 4) as i32,
-                        ],
-                        MAX_SLID_CAVES_NODE_VISITS,
-                    )
-                    .map_err(NormalSurfacePreviewError::ScalarDensity)?;
-                values.push(sample.value);
-            }
-        }
-    }
     let corners = SuppliedNormal4x8Corners::new(position, &values, CORNER_BYTES)
         .map_err(NormalSurfacePreviewError::Interpolation)?;
     drop(values);
     let density = interpolate_preview(&corners)?;
-    let count = density
-        .values()
-        .iter()
-        .filter(|&&value| value > 0.0)
-        .count();
-    if count == 0 {
-        return Err(NormalSurfacePreviewError::NoPositiveDensity);
-    }
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(count)
-        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
     let density_values = density.values();
     let mut top = [None; COLUMN_COUNT];
     let mut dirt_layers = [0_usize; COLUMN_COUNT];
+    let mut count = 0_usize;
     for (column, values) in density_values.chunks_exact(COLUMN_HEIGHT).enumerate() {
         let Some(column_top) = values.iter().rposition(|&value| value > 0.0) else {
             continue;
         };
         top[column] = Some(column_top);
+        count += values[..=column_top]
+            .iter()
+            .filter(|&&value| value > 0.0)
+            .count();
         if biome != OverworldBiome::RockyPeaks || MINIMUM_Y + (column_top as i32) < 76 {
             dirt_layers[column] = values[..column_top]
                 .iter()
@@ -370,6 +346,13 @@ fn materialize_depth_with_caves(
                 .count();
         }
     }
+    if count == 0 {
+        return Err(NormalSurfacePreviewError::NoPositiveDensity);
+    }
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(count)
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
     for x in 0..16_usize {
         for y in 0..COLUMN_HEIGHT {
             for z in 0..16_usize {
@@ -537,6 +520,164 @@ mod tests {
         for (pos, expected) in first_pass {
             assert_eq!(generator2.classify_biome(pos)?, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hoisted_2d_column_generation_matches_scalar_reference_across_diverse_chunks()
+    -> Result<(), NormalSurfacePreviewError> {
+        let materials = test_materials();
+        let coords = [
+            (0, 0),
+            (1, 0),
+            (-1, -1),
+            (1, 1),
+            (-1, 1),
+            (2, 0),
+            (-3, 2),
+            (5, -4),
+            (-8, -7),
+            (12, 9),
+            (-15, 4),
+            (20, -18),
+            (-25, -25),
+            (32, 16),
+        ];
+        let mut checked = 0usize;
+        let mut materialize_elapsed = std::time::Duration::ZERO;
+        let mut scalar_corners_elapsed = std::time::Duration::ZERO;
+        let mut hoisted_corners_elapsed = std::time::Duration::ZERO;
+        for seed in [0_i64, 42_i64] {
+            let mut generator = OverworldDepthGenerator::new(seed)?;
+            let mut scalar_owner = NormalOverworldSlidCaves::new(
+                seed,
+                &mut Base3dCredits {
+                    root_draws: 2,
+                    resource_hashes: 1,
+                    terrain_draws: 100_000,
+                },
+            )
+            .map_err(NormalSurfacePreviewError::Setup)?;
+            for &(cx, cz) in &coords {
+                let pos = ChunkPos { x: cx, z: cz };
+                let biome = generator.classify_biome(pos)?;
+                let mat_start = std::time::Instant::now();
+                let hoisted_snapshot = generator.materialize_depth_chunk(pos, materials, biome)?;
+                materialize_elapsed += mat_start.elapsed();
+
+                // Reference scalar corner sampling without 2D column hoisting.
+                let origin = [cx * 16, cz * 16];
+                let mut work = WorkCredits {
+                    resource_hashes: 32,
+                    construction: ConstructionCredits {
+                        parent_draws: 512,
+                        child_draws: 131_072,
+                        named_hashes: 1024,
+                    },
+                };
+                let mut field = scalar_owner
+                    .bind(&mut work)
+                    .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+                let mut scalar_values = Vec::with_capacity(NORMAL_CORNER_COUNT);
+                let scalar_start = std::time::Instant::now();
+                for z in 0..5 {
+                    for x in 0..5 {
+                        for y in 0..49 {
+                            let sample = field
+                                .sample(
+                                    [origin[0] + x * 4, MINIMUM_Y + y * 8, origin[1] + z * 4],
+                                    MAX_SLID_CAVES_NODE_VISITS,
+                                )
+                                .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+                            scalar_values.push(sample.value);
+                        }
+                    }
+                }
+                scalar_corners_elapsed += scalar_start.elapsed();
+                let mut hoisted_owner_work = WorkCredits {
+                    resource_hashes: 32,
+                    construction: ConstructionCredits {
+                        parent_draws: 512,
+                        child_draws: 131_072,
+                        named_hashes: 1024,
+                    },
+                };
+                let hoisted_start = std::time::Instant::now();
+                let hoisted_values = scalar_owner
+                    .sample_4x8_corners(origin, &mut hoisted_owner_work, MAX_SLID_CAVES_NODE_VISITS)
+                    .map_err(NormalSurfacePreviewError::ScalarDensity)?;
+                hoisted_corners_elapsed += hoisted_start.elapsed();
+                assert_eq!(hoisted_values.len(), scalar_values.len());
+                for (idx, (h, s)) in hoisted_values.iter().zip(&scalar_values).enumerate() {
+                    assert_eq!(
+                        h.to_bits(),
+                        s.to_bits(),
+                        "bit mismatch at seed={seed} pos={pos:?} idx={idx}"
+                    );
+                }
+
+                // Compare full snapshot produced from scalar corners vs `materialize_depth_chunk`.
+                let corners = SuppliedNormal4x8Corners::new(pos, &scalar_values, CORNER_BYTES)
+                    .map_err(NormalSurfacePreviewError::Interpolation)?;
+                let density = interpolate_preview(&corners)?;
+                let mut scalar_entries = Vec::new();
+                for (column, col_vals) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
+                    let Some(top) = col_vals.iter().rposition(|&v| v > 0.0) else {
+                        continue;
+                    };
+                    let rocky =
+                        biome == OverworldBiome::RockyPeaks && MINIMUM_Y + (top as i32) >= 76;
+                    let dirt_layers = if rocky {
+                        0
+                    } else {
+                        col_vals[..top]
+                            .iter()
+                            .rev()
+                            .take(3)
+                            .take_while(|&&v| v > 0.0)
+                            .count()
+                    };
+                    for (y, &val) in col_vals.iter().enumerate() {
+                        if val > 0.0 {
+                            let state = if y == 0 {
+                                materials.bedrock
+                            } else if rocky {
+                                materials.stone
+                            } else if y == top {
+                                materials.grass
+                            } else if y >= top - dirt_layers {
+                                materials.dirt
+                            } else {
+                                materials.stone
+                            };
+                            scalar_entries.push((
+                                LocalBlockPos {
+                                    x: (column % 16) as u8,
+                                    y: MINIMUM_Y + y as i32,
+                                    z: (column / 16) as u8,
+                                },
+                                state,
+                            ));
+                        }
+                    }
+                }
+                scalar_entries.sort_unstable_by_key(|(p, _)| *p);
+                let expected_snapshot = ChunkSnapshot {
+                    position: pos,
+                    default_state: materials.air,
+                    entries: scalar_entries,
+                };
+                assert_eq!(hoisted_snapshot, expected_snapshot);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 25);
+        println!(
+            "hoisted_timing chunks={checked} scalar_corners_ms={:.3} hoisted_corners_ms={:.3} materialize_chunk_ms={:.3}",
+            scalar_corners_elapsed.as_secs_f64() * 1000.0,
+            hoisted_corners_elapsed.as_secs_f64() * 1000.0,
+            materialize_elapsed.as_secs_f64() * 1000.0,
+        );
         Ok(())
     }
 }
