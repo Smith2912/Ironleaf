@@ -30,6 +30,7 @@ pub mod normal_surface_preview;
 pub mod overworld_cave_entrances;
 pub mod overworld_caves;
 pub mod overworld_climate;
+pub mod overworld_environment;
 pub mod overworld_router;
 pub mod overworld_shape;
 pub mod overworld_sloped_cheese;

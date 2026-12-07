@@ -359,17 +359,18 @@ pub fn decode_section_with_fill_id(
 }
 const _: () = assert!(core::mem::size_of::<SectionData>() <= 16648);
 
-/// Explicit original caller-declared air/solid, nonfluid catalogue. These IDs
-/// carry no registry-membership, material-property or lighting qualification.
+/// Explicit original caller-declared air/solid/optional-fluid catalogue. These IDs
+/// carry no registry-membership,material-property or lighting qualification.
 /// Existing air0/1|14 wrappers remain unchanged.
-pub const MAXIMUM_FINITE_STATES: usize = 14;
+pub const MAXIMUM_FINITE_STATES: usize = 64;
 pub const MAXIMUM_FINITE_SECTION_BYTES: usize =
-    4 + (2 + MAXIMUM_FINITE_STATES * 5 + 256 * 8) + (2 + 8 * 5 + 4 * 8);
+    4 + (2 + MAXIMUM_FINITE_STATES * 5 + BLOCK_CELLS.div_ceil(64 / 6) * 8) + (2 + 8 * 5 + 4 * 8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FiniteBlockCatalogue {
     ids: [i32; MAXIMUM_FINITE_STATES],
     length: usize,
     air: i32,
+    fluid: Option<i32>,
 }
 impl FiniteBlockCatalogue {
     pub fn new(air: i32, ids: &[i32]) -> Result<Self, SectionError> {
@@ -391,9 +392,20 @@ impl FiniteBlockCatalogue {
             ids: [0; MAXIMUM_FINITE_STATES],
             length: ids.len(),
             air,
+            fluid: None,
         };
         result.ids[..ids.len()].copy_from_slice(ids);
         Ok(result)
+    }
+    pub fn with_fluid_id(mut self, fluid_id: i32) -> Result<Self, SectionError> {
+        if fluid_id < 0 {
+            return Err(SectionError::NegativeId);
+        }
+        if fluid_id == self.air || !self.ids().contains(&fluid_id) {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        self.fluid = Some(fluid_id);
+        Ok(self)
     }
     pub fn ids(&self) -> &[i32] {
         &self.ids[..self.length]
@@ -401,25 +413,32 @@ impl FiniteBlockCatalogue {
     pub fn air(&self) -> i32 {
         self.air
     }
+    pub fn fluid_id(&self) -> Option<i32> {
+        self.fluid
+    }
     /// Covers membership/replanning and palette searches for both directions.
-    /// Constructor's at-most14 squared identity comparisons are separate.
+    /// Constructor's at-most64 squared identity comparisons are separate.
     pub fn comparison_ceiling(&self) -> usize {
         3 * BLOCK_CELLS * self.length
             + 2 * BIOME_CELLS * 8
             + MAXIMUM_FINITE_STATES * MAXIMUM_FINITE_STATES
             + 8 * 8
     }
-    fn nonair(&self, blocks: &[i32; BLOCK_CELLS]) -> Result<u16, SectionError> {
-        let mut count = 0;
+    fn counts(&self, blocks: &[i32; BLOCK_CELLS]) -> Result<(u16, u16), SectionError> {
+        let mut nonair = 0_u16;
+        let mut fluids = 0_u16;
         for &id in blocks {
             if !self.ids().contains(&id) {
                 return Err(SectionError::UnsupportedBlock);
             }
             if id != self.air {
-                count += 1;
+                nonair += 1;
+            }
+            if self.fluid == Some(id) {
+                fluids += 1;
             }
         }
-        Ok(count)
+        Ok((nonair, fluids))
     }
 }
 /// New finite entry, not a widening of the old restricted section wrappers.
@@ -430,12 +449,12 @@ pub fn encode_section_with_catalogue(
     policy: SectionLimits,
 ) -> Result<Vec<u8>, SectionError> {
     limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
-    let nonair = catalogue.nonair(input.blocks)?;
+    let (nonair, fluids) = catalogue.counts(input.blocks)?;
     let blocks = stage(input.blocks, catalogue.length, 4)?;
     let biomes = stage(input.biomes, 8, 1)?;
     let mut output = reserve(4 + blocks.bytes + biomes.bytes, policy)?;
     output.extend_from_slice(&(nonair as i16).to_be_bytes());
-    output.extend_from_slice(&0_i16.to_be_bytes());
+    output.extend_from_slice(&(fluids as i16).to_be_bytes());
     render(&blocks, &mut output);
     render(&biomes, &mut output);
     Ok(output)
@@ -456,15 +475,18 @@ pub fn decode_section_with_catalogue(
     let bytes = take(&mut input, 4)?;
     let count = i16::from_be_bytes([bytes[0], bytes[1]]);
     let fluid = i16::from_be_bytes([bytes[2], bytes[3]]);
-    if !(0..=4096).contains(&count) || fluid != 0 {
+    if !(0..=4096).contains(&count)
+        || !(0..=4096).contains(&fluid)
+        || (catalogue.fluid_id().is_none() && fluid != 0)
+    {
         return Err(SectionError::Count);
     }
-    let blocks = decode(&mut input, catalogue.length, 4, 4)?;
+    let blocks = decode(&mut input, catalogue.length, 4, 6)?;
     let biomes = decode(&mut input, 8, 1, 3)?;
     if !input.is_empty() {
         return Err(SectionError::TrailingPayload);
     }
-    if catalogue.nonair(&blocks)? != count as u16 {
+    if catalogue.counts(&blocks)? != (count as u16, fluid as u16) {
         return Err(SectionError::Count);
     }
     let canonical = encode_section_with_catalogue(
@@ -480,7 +502,7 @@ pub fn decode_section_with_catalogue(
     }
     Ok(SectionData {
         nonair_count: count as u16,
-        fluid_count: 0,
+        fluid_count: fluid as u16,
         blocks,
         biomes,
     })

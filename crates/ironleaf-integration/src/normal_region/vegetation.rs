@@ -7,10 +7,20 @@ use ironleaf_world::{
     positional_random::PositionalXoroshiro, xoroshiro::Xoroshiro128PlusPlus,
 };
 
-use super::{AIR, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG, SHORT_GRASS};
+use super::{
+    AIR, BIRCH_LEAVES, BIRCH_LOG, DANDELION, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG, POPPY,
+    SHORT_GRASS, SPRUCE_LEAVES, SPRUCE_LOG,
+};
 
 const MAXIMUM_TREES: usize = 8;
 const TREE_SPACING: u32 = 6;
+
+#[derive(Clone, Copy)]
+enum TreeKind {
+    Oak,
+    Birch,
+    Spruce,
+}
 
 pub(super) fn decorate(
     seed: i64,
@@ -91,11 +101,34 @@ pub(super) fn decorate_streaming_chunk(
     biome: OverworldBiome,
     snapshot: &mut ChunkSnapshot,
 ) -> Result<(), NormalRegionError> {
+    decorate_streaming_chunk_with_mode(seed, biome, false, snapshot)
+}
+
+pub(super) fn decorate_environment_streaming_chunk(
+    seed: i64,
+    biome: OverworldBiome,
+    snapshot: &mut ChunkSnapshot,
+) -> Result<(), NormalRegionError> {
+    decorate_streaming_chunk_with_mode(seed, biome, true, snapshot)
+}
+
+fn decorate_streaming_chunk_with_mode(
+    seed: i64,
+    biome: OverworldBiome,
+    environment_pack: bool,
+    snapshot: &mut ChunkSnapshot,
+) -> Result<(), NormalRegionError> {
     let (maximum_trees, spacing, grass_divisor) = match biome {
         OverworldBiome::Forest => (5, 4, 8),
         OverworldBiome::Plains => (2, 5, 10),
         OverworldBiome::Meadow => (1, 6, 5),
-        OverworldBiome::RockyPeaks => (0, 1, 16),
+        OverworldBiome::RockyPeaks => {
+            if environment_pack {
+                (2, 6, 16)
+            } else {
+                (0, 1, 16)
+            }
+        }
     };
     let mut random = Xoroshiro128PlusPlus::from_seed(seed);
     let oak = PositionalXoroshiro::fork_from(&mut random);
@@ -132,25 +165,70 @@ pub(super) fn decorate_streaming_chunk(
             {
                 continue;
             }
-            if stage_tree(
+            let kind = if environment_pack {
+                select_biome_tree(biome, rank)
+            } else {
+                TreeKind::Oak
+            };
+            if stage_biome_tree(
                 core::slice::from_ref(snapshot),
                 &mut edits,
                 base,
-                4 + (rank % 2) as i32,
+                rank,
+                kind,
             ) {
                 trunks.push(base);
             }
         }
     }
     for &(_, base, _) in &candidates {
-        if cover.at(base.x, base.y, base.z).next_u64() % grass_divisor == 0
-            && terrain(core::slice::from_ref(snapshot), base) == Some(AIR)
-            && !edits.contains_key(&base)
+        if terrain(core::slice::from_ref(snapshot), base) != Some(AIR) || edits.contains_key(&base)
         {
+            continue;
+        }
+        let roll = cover.at(base.x, base.y, base.z).next_u64();
+        if roll % grass_divisor == 0 {
             edits.insert(base, SHORT_GRASS);
+        } else if environment_pack {
+            let (dandelion_mod, poppy_mod) = match biome {
+                OverworldBiome::Meadow => (10_u64, 12_u64),
+                OverworldBiome::Forest => (24_u64, 24_u64),
+                OverworldBiome::Plains => (28_u64, 36_u64),
+                OverworldBiome::RockyPeaks => (32_u64, 40_u64),
+            };
+            if roll % dandelion_mod == 1 {
+                edits.insert(base, DANDELION);
+            } else if roll % poppy_mod == 2 {
+                edits.insert(base, POPPY);
+            }
         }
     }
     apply_chunk_edits(snapshot, &edits)
+}
+
+fn select_biome_tree(biome: OverworldBiome, rank: u64) -> TreeKind {
+    match biome {
+        OverworldBiome::Plains => {
+            if rank % 4 == 0 {
+                TreeKind::Birch
+            } else {
+                TreeKind::Oak
+            }
+        }
+        OverworldBiome::Forest => match rank % 20 {
+            0..=8 => TreeKind::Oak,
+            9..=16 => TreeKind::Birch,
+            _ => TreeKind::Spruce,
+        },
+        OverworldBiome::Meadow => {
+            if rank % 5 < 3 {
+                TreeKind::Birch
+            } else {
+                TreeKind::Oak
+            }
+        }
+        OverworldBiome::RockyPeaks => TreeKind::Spruce,
+    }
 }
 
 fn apply_chunk_edits(
@@ -180,6 +258,45 @@ fn stage_tree(
     base: BlockPos,
     height: i32,
 ) -> bool {
+    stage_rounded_tree(snapshots, edits, base, height, OAK_LOG, OAK_LEAVES)
+}
+
+fn stage_biome_tree(
+    snapshots: &[ChunkSnapshot],
+    edits: &mut BTreeMap<BlockPos, BlockState>,
+    base: BlockPos,
+    rank: u64,
+    kind: TreeKind,
+) -> bool {
+    match kind {
+        TreeKind::Oak => stage_rounded_tree(
+            snapshots,
+            edits,
+            base,
+            4 + (rank % 2) as i32,
+            OAK_LOG,
+            OAK_LEAVES,
+        ),
+        TreeKind::Birch => stage_rounded_tree(
+            snapshots,
+            edits,
+            base,
+            5 + (rank % 3) as i32,
+            BIRCH_LOG,
+            BIRCH_LEAVES,
+        ),
+        TreeKind::Spruce => stage_spruce_tree(snapshots, edits, base, 6 + (rank % 3) as i32),
+    }
+}
+
+fn stage_rounded_tree(
+    snapshots: &[ChunkSnapshot],
+    edits: &mut BTreeMap<BlockPos, BlockState>,
+    base: BlockPos,
+    height: i32,
+    log: BlockState,
+    leaves: BlockState,
+) -> bool {
     let mut tree = Vec::with_capacity(96);
     for dy in 0..height {
         tree.push((
@@ -187,7 +304,7 @@ fn stage_tree(
                 y: base.y + dy,
                 ..base
             },
-            OAK_LOG,
+            log,
         ));
     }
     for dy in height - 2..=height + 1 {
@@ -206,18 +323,80 @@ fn stage_tree(
                         y: base.y + dy,
                         z,
                     },
-                    OAK_LEAVES,
+                    leaves,
                 ));
             }
         }
     }
+    commit_staged_tree(snapshots, edits, &tree)
+}
+
+fn stage_spruce_tree(
+    snapshots: &[ChunkSnapshot],
+    edits: &mut BTreeMap<BlockPos, BlockState>,
+    base: BlockPos,
+    height: i32,
+) -> bool {
+    let mut tree = Vec::with_capacity(96);
+    for dy in 0..height {
+        tree.push((
+            BlockPos {
+                y: base.y + dy,
+                ..base
+            },
+            SPRUCE_LOG,
+        ));
+    }
+    // Conical needle cap and tiered foliage rings descending from height + 1 down to 2.
+    tree.push((
+        BlockPos {
+            y: base.y + height + 1,
+            ..base
+        },
+        SPRUCE_LEAVES,
+    ));
+    for dy in 2..=height {
+        let from_top = height - dy;
+        let radius: i32 = match from_top {
+            0 => 1,
+            1 => 2,
+            2 => 1,
+            _ => 2,
+        };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx.abs() + dz.abs() > radius + 1 || (dx == 0 && dz == 0 && dy < height) {
+                    continue;
+                }
+                let (Some(x), Some(z)) = (base.x.checked_add(dx), base.z.checked_add(dz)) else {
+                    return false;
+                };
+                tree.push((
+                    BlockPos {
+                        x,
+                        y: base.y + dy,
+                        z,
+                    },
+                    SPRUCE_LEAVES,
+                ));
+            }
+        }
+    }
+    commit_staged_tree(snapshots, edits, &tree)
+}
+
+fn commit_staged_tree(
+    snapshots: &[ChunkSnapshot],
+    edits: &mut BTreeMap<BlockPos, BlockState>,
+    tree: &[(BlockPos, BlockState)],
+) -> bool {
     if tree
         .iter()
         .any(|&(pos, _)| terrain(snapshots, pos) != Some(AIR) || edits.contains_key(&pos))
     {
         return false;
     }
-    edits.extend(tree);
+    edits.extend(tree.iter().copied());
     true
 }
 

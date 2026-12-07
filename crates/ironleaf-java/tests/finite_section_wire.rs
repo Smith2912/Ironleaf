@@ -57,10 +57,11 @@ fn fourteen_states_have_literal_nibbles_exact_counts_and_new_byte_work_bounds() 
     )
     .map_err(show)?;
     assert_eq!(encoded.len(), 2198);
-    assert_eq!(MAXIMUM_FINITE_SECTION_BYTES, 2198);
+    assert_eq!(MAXIMUM_FINITE_STATES, 64);
+    assert_eq!(MAXIMUM_FINITE_SECTION_BYTES, 3680);
     assert_eq!(&encoded[..6], &[0x0e, 0xdb, 0, 0, 4, 14]); // 4096 cells less293 air cells.
     assert_eq!(&encoded[76..84], &0x10dcba9876543210u64.to_be_bytes());
-    assert_eq!(catalogue.comparison_ceiling(), 173316);
+    assert_eq!(catalogue.comparison_ceiling(), 177_216);
     let decoded = decode_section_with_catalogue(&encoded, &catalogue, limits()).map_err(show)?;
     assert_eq!(decoded.blocks, blocks);
     assert_eq!(decoded.biomes, biomes);
@@ -80,7 +81,7 @@ fn fourteen_states_have_literal_nibbles_exact_counts_and_new_byte_work_bounds() 
         .is_err()
     );
     short = limits();
-    short.maximum_comparisons = 173315;
+    short.maximum_comparisons = catalogue.comparison_ceiling() - 1;
     assert!(decode_section_with_catalogue(&encoded, &catalogue, short).is_err());
     Ok(())
 }
@@ -120,7 +121,7 @@ fn malformed_truncated_unused_palette_and_incomplete_catalogues_refuse() -> Resu
         (0, vec![0, 0]),
         (0, vec![7]),
         (0, vec![0, -1]),
-        (0, (0..15).collect()),
+        (0, (0..65).collect()),
     ] {
         assert!(FiniteBlockCatalogue::new(air, &ids).is_err());
     }
@@ -151,5 +152,70 @@ fn malformed_truncated_unused_palette_and_incomplete_catalogues_refuse() -> Resu
     let index = padding.len() - 8;
     padding[index] |= 0x80;
     assert!(decode_section_with_catalogue(&padding, &c, limits()).is_err());
+    Ok(())
+}
+
+#[test]
+fn sixty_four_states_use_six_bit_packing_within_maximum_bytes() -> Result<(), String> {
+    let ids: [i32; 64] = core::array::from_fn(|i| 268_435_456 + i as i32);
+    let catalogue = FiniteBlockCatalogue::new(ids[0], &ids).map_err(show)?;
+    let blocks = core::array::from_fn(|i| ids[i % 64]);
+    let biomes = core::array::from_fn(|i| 268_435_456 + (i % 8) as i32);
+    let encoded = encode_section_with_catalogue(
+        SectionInput {
+            blocks: &blocks,
+            biomes: &biomes,
+        },
+        &catalogue,
+        limits(),
+    )
+    .map_err(show)?;
+    assert_eq!(encoded.len(), MAXIMUM_FINITE_SECTION_BYTES);
+    assert!(encoded.len() <= MAXIMUM_BYTES);
+    assert_eq!(encoded[4], 6);
+    assert_eq!(encoded[5], 64);
+    let decoded = decode_section_with_catalogue(&encoded, &catalogue, limits()).map_err(show)?;
+    assert_eq!(decoded.blocks, blocks);
+    assert_eq!(decoded.biomes, biomes);
+    assert_eq!(decoded.nonair_count, 4032);
+    assert_eq!(decoded.fluid_count, 0);
+    Ok(())
+}
+
+#[test]
+fn fluid_catalogue_tracks_fluid_count_and_rejects_invalid_headers() -> Result<(), String> {
+    let base = FiniteBlockCatalogue::new(0, &[0, 1, 89]).map_err(show)?;
+    assert_eq!(base.fluid_id(), None);
+    assert!(base.with_fluid_id(-1).is_err());
+    assert!(base.with_fluid_id(0).is_err());
+    assert!(base.with_fluid_id(99).is_err());
+
+    let catalogue = base.with_fluid_id(89).map_err(show)?;
+    assert_eq!(catalogue.fluid_id(), Some(89));
+    let mut blocks = [0_i32; 4096];
+    blocks[..120].fill(89);
+    blocks[120..200].fill(1);
+    let encoded = encode_section_with_catalogue(
+        SectionInput {
+            blocks: &blocks,
+            biomes: &[0; 64],
+        },
+        &catalogue,
+        limits(),
+    )
+    .map_err(show)?;
+    let decoded = decode_section_with_catalogue(&encoded, &catalogue, limits()).map_err(show)?;
+    assert_eq!(decoded.nonair_count, 200);
+    assert_eq!(decoded.fluid_count, 120);
+    assert!(matches!(
+        decode_section_with_catalogue(&encoded, &base, limits()),
+        Err(SectionError::Count)
+    ));
+    let mut tampered = encoded;
+    tampered[2..4].copy_from_slice(&121_i16.to_be_bytes());
+    assert!(matches!(
+        decode_section_with_catalogue(&tampered, &catalogue, limits()),
+        Err(SectionError::Count)
+    ));
     Ok(())
 }
