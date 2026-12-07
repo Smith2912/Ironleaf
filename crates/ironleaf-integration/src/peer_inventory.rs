@@ -2002,8 +2002,18 @@ impl HostPeerProtocol {
         } else {
             *self.state.inventory_clicks
         };
+        let is_quick_move = matches!(mode, RegionCraftTakeMode::QuickMoveToInventory);
         let candidate = match owner.prepare_region_player_craft_take(mode) {
             Ok(v) => v,
+            Err(
+                FractionalError::Craft(CraftError::NoRecipe)
+                | FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CraftingReturnCapacity,
+                ),
+            ) if is_quick_move => {
+                return self
+                    .publish_region_craft_noop(owner, request, current, next, history, wire);
+            }
             Err(
                 FractionalError::Craft(CraftError::NoRecipe | CraftError::OutputCapacity)
                 | FractionalError::InventoryTransaction(
@@ -2050,13 +2060,68 @@ impl HostPeerProtocol {
             wire.limits,
         )
         .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+
         history.entries[history.length] = Some(InventoryClickEntry {
             key,
             published_state: next,
         });
         history.length += 1;
-        candidate.commit();
-        Self::commit_spills(visible, &spill_ids)?;
+        self.install_region_packets(packets, next, false, Some(history));
+        Ok(LegacyInventoryTransition::Applied { state_id: next })
+    }
+
+    fn publish_region_craft_noop(
+        &mut self,
+        owner: &crate::fractional_survival::FractionalSurvival,
+        request: &ironleaf_java::play_inventory_request::InventoryRequest,
+        current: bool,
+        next: i32,
+        mut history: InventoryClickHistory,
+        wire: LegacyWireContext,
+    ) -> Result<LegacyInventoryTransition, LegacyPeerError> {
+        let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+        let count = actor.inventory.slots().len();
+        if count != 41 {
+            return Err(LegacyPeerError::Mapping);
+        }
+        let mut after = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+        after[..count].copy_from_slice(actor.inventory.slots());
+        let key = InventoryClickKey {
+            base_state: request.state_id,
+            action: InventoryClickAction::Region {
+                slot: request.slot,
+                mode: request.mode,
+                button: request.button,
+            },
+            owned_slots: count as u8,
+            slots: after,
+            cursor: owner.cursor(),
+            controlled: None,
+        };
+        if !current && history.contains(key) {
+            return self.legacy_refuse(owner, wire, InventoryRefusal::Replay);
+        }
+        let content = legacy_snapshot(
+            wire.mapping,
+            wire.tool,
+            next,
+            actor.inventory,
+            owner.cursor(),
+        )?;
+        let packets = crate::peer_publication::PacketPlan::region_content_with_spills(
+            0,
+            &content,
+            &[],
+            wire.limits,
+        )
+        .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        history.entries[history.length] = Some(InventoryClickEntry {
+            key,
+            published_state: next,
+        });
+        history.length += 1;
         self.install_region_packets(packets, next, false, Some(history));
         Ok(LegacyInventoryTransition::Applied { state_id: next })
     }
@@ -2270,6 +2335,8 @@ impl HostPeerProtocol {
         } else {
             *self.state.inventory_clicks
         };
+        let is_table_quick_craft =
+            request.slot == 0 && request.mode == 1 && matches!(request.button, 0 | 1);
         let candidate = match owner.prepare_region_table_click(request) {
             Ok(v) => v,
             Err(FractionalError::Unsupported) => {
@@ -2277,6 +2344,58 @@ impl HostPeerProtocol {
             }
             Err(FractionalError::Reach) => {
                 return self.apply_region_table_close(owner, visible, wire);
+            }
+            Err(
+                FractionalError::Craft(CraftError::NoRecipe)
+                | FractionalError::InventoryTransaction(
+                    InventoryTransactionError::CraftingReturnCapacity,
+                ),
+            ) if is_table_quick_craft => {
+                let actor = owner.actor().map_err(LegacyPeerError::Actor)?;
+                let count = actor.inventory.slots().len();
+                if count != 41 {
+                    return Err(LegacyPeerError::Mapping);
+                }
+                let mut after_slots = [None; MAXIMUM_OWNED_INVENTORY_SLOTS];
+                after_slots[..count].copy_from_slice(actor.inventory.slots());
+                let key = InventoryClickKey {
+                    base_state: request.state_id,
+                    action: InventoryClickAction::Region {
+                        slot: request.slot,
+                        mode: request.mode,
+                        button: request.button,
+                    },
+                    owned_slots: count as u8,
+                    slots: after_slots,
+                    cursor: owner.cursor(),
+                    controlled: None,
+                };
+                if !current && history.contains(key) {
+                    return self.legacy_refuse(owner, wire, InventoryRefusal::Replay);
+                }
+                let after_env = region_table_snapshot(
+                    wire.mapping,
+                    wire.tool,
+                    container_id,
+                    next,
+                    actor.inventory,
+                    &before_table,
+                    owner.cursor(),
+                )?;
+                let packets = crate::peer_publication::PacketPlan::region_content_with_spills(
+                    container_id,
+                    &after_env.content,
+                    &[],
+                    wire.limits,
+                )
+                .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+                history.entries[history.length] = Some(InventoryClickEntry {
+                    key,
+                    published_state: next,
+                });
+                history.length += 1;
+                self.install_region_packets(packets, next, false, Some(history));
+                return Ok(LegacyInventoryTransition::Applied { state_id: next });
             }
             Err(
                 FractionalError::Craft(CraftError::NoRecipe | CraftError::OutputCapacity)
@@ -2337,13 +2456,14 @@ impl HostPeerProtocol {
             wire.limits,
         )
         .map_err(|e| LegacyPeerError::Publication(HostPublicationError::Plan(e)))?;
+        candidate.commit();
+        Self::commit_spills(visible, &spill_ids)?;
+
         history.entries[history.length] = Some(InventoryClickEntry {
             key,
             published_state: next,
         });
         history.length += 1;
-        candidate.commit();
-        Self::commit_spills(visible, &spill_ids)?;
         self.install_region_packets(packets, next, false, Some(history));
         Ok(LegacyInventoryTransition::Applied { state_id: next })
     }
@@ -2939,6 +3059,453 @@ mod publication_tests {
             ironleaf_java::gameplay_inventory::InventoryPayload::Selected(2).id()
         );
         assert_eq!(peer.queued_outputs(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn quick_move_mode1_handles_hotbar_main_partial_merge_noop_mismatch_and_craft_batch()
+    -> Result<(), String> {
+        use crate::{
+            actors::ActorState,
+            edit_owner::ChunkEditor,
+            flat_initialization::FlatContext,
+            fractional_survival::{FractionalSessionParts, FractionalSurvival, ResourceModeConfig},
+            mining_harvest::HarvestPolicy,
+            mining_progress::MiningTiming,
+            mining_resources::{MiningResourceProfile, MiningResources, ResourceView},
+            normal_region::{
+                COBBLESTONE_ITEM, DIRT_ITEM, OAK_LOG_ITEM, OAK_PLANKS_ITEM, STONE,
+                STONE_PICKAXE_ITEM, SURFACE, generate_full_depth_region, region_wire_item_id,
+            },
+            resource_custody::ResourceSessionSnapshot,
+        };
+        use ironleaf_java::play_inventory_request::{InventoryRequest, MENU_SLOTS, PredictedStack};
+        use ironleaf_model::BlockPos;
+        use ironleaf_sim::{
+            ground_items::{GroundItems, GroundItemsSnapshot},
+            inventory::{Inventory, InventorySession, Stack},
+            player_motion::MotionProfile,
+        };
+
+        let show = |e: &dyn core::fmt::Debug| format!("{e:?}");
+        let center = ironleaf_model::ChunkPos { x: 0, z: 0 };
+        let editor = generate_full_depth_region(0, center).map_err(|e| show(&e))?;
+        let mut stand = BlockPos { x: 8, y: 64, z: 8 };
+        for y in (-63..318).rev() {
+            if editor
+                .block(BlockPos {
+                    x: 8,
+                    y: y - 1,
+                    z: 8,
+                })
+                .is_ok_and(|s| s != crate::normal_region::AIR)
+                && editor.block(BlockPos { x: 8, y, z: 8 }) == Ok(crate::normal_region::AIR)
+                && editor.block(BlockPos {
+                    x: 8,
+                    y: y + 1,
+                    z: 8,
+                }) == Ok(crate::normal_region::AIR)
+            {
+                stand = BlockPos { x: 8, y, z: 8 };
+                break;
+            }
+        }
+        let mut inv = Inventory::new(41, 41, 64).map_err(|e| show(&e))?;
+        inv.set_slot(0, Some(Stack::new(DIRT_ITEM, 50).map_err(|e| show(&e))?))
+            .map_err(|e| show(&e))?;
+        inv.set_slot(9, Some(Stack::new(DIRT_ITEM, 30).map_err(|e| show(&e))?))
+            .map_err(|e| show(&e))?;
+        for h in 1..9 {
+            inv.set_slot(
+                h,
+                Some(Stack::new(COBBLESTONE_ITEM, 64).map_err(|e| show(&e))?),
+            )
+            .map_err(|e| show(&e))?;
+        }
+        let cursor = InventorySession::new();
+        let profile =
+            MiningResourceProfile::new(SURFACE, COBBLESTONE_ITEM, 64, STONE_PICKAXE_ITEM, 131)
+                .map_err(|e| show(&e))?;
+        let timing = MiningTiming::new(30, 15)
+            .map_err(|e| show(&e))?
+            .with_delayed_completion(30, 15)
+            .map_err(|e| show(&e))?;
+        let config = ResourceModeConfig::new(
+            profile,
+            timing,
+            HarvestPolicy {
+                wear_cost: 1,
+                pickup_delay: 2,
+                maximum_staged_slots: 41,
+                maximum_staged_entries: 512,
+            },
+            64,
+            1024,
+            2.0,
+        )
+        .map_err(|e| show(&e))?
+        .for_full_depth_region(&editor);
+        let empty_ground = GroundItems::from_snapshot(
+            &GroundItemsSnapshot {
+                revision: 0,
+                tick: 0,
+                next_id: 1,
+                entries: Vec::new(),
+            },
+            config.maximum_ground_items(),
+            config.maximum_ground_units(),
+        )
+        .map_err(|e| show(&e))?;
+        let ledger = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &editor,
+                inventory: &inv,
+                cursor: cursor.cursor(),
+                ground: empty_ground.items(),
+            },
+        )
+        .map_err(|e| show(&e))?;
+        let resources =
+            ResourceSessionSnapshot::capture(&empty_ground, &ledger).map_err(|e| show(&e))?;
+        let context = FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: -64,
+            maximum_y: 319,
+        };
+        let motion_profile = MotionProfile::new(0.5, 0.125, 1.0, 4.0).map_err(|e| show(&e))?;
+        let mut survival = FractionalSurvival::restore_region_resource_mode(
+            FractionalSessionParts {
+                editor,
+                actor: ActorState {
+                    position: stand,
+                    inventory: inv,
+                },
+                cursor,
+                motion: None,
+                resources: Some(resources),
+            },
+            context,
+            config,
+            Some((motion_profile, 0)),
+            ledger.issued_wear(),
+            ledger.broken_wear(),
+        )
+        .map_err(|e| show(&e))?;
+
+        let mapping = GameplayMapping {
+            default_state: crate::normal_region::AIR,
+            fill_state: STONE,
+            default_id: 0,
+            fill_id: 14,
+            item: COBBLESTONE_ITEM,
+            item_id: 62,
+        };
+        let tool = Some(ToolProjection {
+            item: STONE_PICKAXE_ITEM,
+            item_id: ToolProjection::STONE_PICKAXE_26_3_ITEM_ID,
+            durability: 131,
+        });
+        let limits = InventoryLimits {
+            maximum_payload_bytes: 512,
+        };
+        let gameplay_limits = GameplayLimits {
+            maximum_payload_bytes: 64,
+        };
+        let initial_content = legacy_snapshot(
+            mapping,
+            tool,
+            0,
+            survival.actor().map_err(|e| show(&e))?.inventory,
+            survival.cursor(),
+        )
+        .map_err(|e| show(&e))?;
+        let mut peer = HostPeerInitialization::reserve(None)
+            .map_err(|e| show(&e))?
+            .initial_player(initial_content, limits, gameplay_limits)
+            .map_err(|e| show(&e))?;
+        while peer.pop_output().is_some() {}
+        let mut visible = VisibleItems::new(1);
+        let wire = LegacyWireContext {
+            mapping,
+            tool,
+            limits,
+            tick: 0,
+        };
+
+        let make_req =
+            |state_id: i32, slot: i16, button: i8, changes: &[(i16, Option<(i32, u32)>)]| {
+                let mut predicted_slots = [None; MENU_SLOTS];
+                let mut changed_mask = 0u64;
+                for &(s, stack) in changes {
+                    changed_mask |= 1u64 << (s as usize);
+                    predicted_slots[s as usize] = stack.map(|(item_id, count)| PredictedStack {
+                        item_id,
+                        count,
+                        damage_hash: None,
+                    });
+                }
+                InventoryRequest {
+                    state_id,
+                    slot,
+                    button,
+                    mode: 1,
+                    changed_slots: changes.len() as u8,
+                    changed_mask,
+                    predicted_slots,
+                    carried: None,
+                    opaque_components: false,
+                }
+            };
+
+        let dirt_wire = region_wire_item_id(DIRT_ITEM).ok_or("dirt wire")?;
+        let cobble_wire = 62;
+        let log_wire = region_wire_item_id(OAK_LOG_ITEM).ok_or("log wire")?;
+
+        // 1. Main (slot 9: 30 dirt) -> Hotbar (slot 36: 50 dirt) partial merge leaves 16 dirt in slot 9.
+        let req1 = make_req(
+            peer.inventory_state(),
+            9,
+            0,
+            &[(9, Some((dirt_wire, 16))), (36, Some((dirt_wire, 64)))],
+        );
+        let t1 = survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req1),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(
+            t1,
+            LegacyInventoryTransition::Applied { state_id: 1 }
+        ));
+        while peer.pop_output().is_some() {}
+
+        // 2. Full hotbar no-op on slot 9 (right-click quick-move button=1) advances state_id with 0 refusals.
+        let req2 = make_req(peer.inventory_state(), 9, 1, &[]);
+        let t2 = survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req2),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(
+            t2,
+            LegacyInventoryTransition::Applied { state_id: 2 }
+        ));
+        assert_eq!(peer.inventory_refusals(), 0);
+        while peer.pop_output().is_some() {}
+
+        // 3. Hotbar (slot 36: 64 dirt) -> Main empty slot 10 (merges into 9 first, remainder 16 into 10).
+        let req3 = make_req(
+            peer.inventory_state(),
+            36,
+            0,
+            &[
+                (36, None),
+                (9, Some((dirt_wire, 64))),
+                (10, Some((dirt_wire, 16))),
+            ],
+        );
+        let t3 = survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req3),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(
+            t3,
+            LegacyInventoryTransition::Applied { state_id: 3 }
+        ));
+        while peer.pop_output().is_some() {}
+
+        // 4. Prediction mismatch on QuickMove refuses with PredictionMismatch and emits full resync.
+        let bad_req = make_req(peer.inventory_state(), 10, 0, &[(10, None)]);
+        let t4 = survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&bad_req),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(
+            t4,
+            LegacyInventoryTransition::Refused {
+                reason: InventoryRefusal::PredictionMismatch,
+                ..
+            }
+        ));
+        while peer.pop_output().is_some() {}
+
+        // 5. Empty craft-result shift-click (slot 0, mode 1, button 0) is a clean no-op (no UnsupportedMode!).
+        let req_empty_craft = make_req(peer.inventory_state(), 0, 0, &[]);
+        let t5 = survival
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req_empty_craft),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(t5, LegacyInventoryTransition::Applied { .. }));
+        assert_ne!(
+            peer.last_inventory_refusal(),
+            Some(InventoryRefusal::UnsupportedMode)
+        );
+        while peer.pop_output().is_some() {}
+
+        // 6. Craft-result shift-click (slot 0, mode 1, button 0) crafts 1 recipe per click into
+        // inventory (matching region survival loop & yard cadence expectations) and becomes a
+        // clean no-op once the grid is empty.
+        let mut parts = survival.into_motion_session_parts().map_err(|e| show(&e))?;
+        parts
+            .actor
+            .inventory
+            .set_slot(36, Some(Stack::new(OAK_LOG_ITEM, 4).map_err(|e| show(&e))?))
+            .map_err(|e| show(&e))?;
+        let ledger2 = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &parts.editor,
+                inventory: &parts.actor.inventory,
+                cursor: parts.cursor.cursor(),
+                ground: empty_ground.items(),
+            },
+        )
+        .map_err(|e| show(&e))?;
+        let res2 =
+            ResourceSessionSnapshot::capture(&empty_ground, &ledger2).map_err(|e| show(&e))?;
+        parts.resources = Some(res2);
+        let mut survival2 = FractionalSurvival::restore_region_resource_mode(
+            parts,
+            context,
+            config,
+            Some((motion_profile, 0)),
+            ledger2.issued_wear(),
+            ledger2.broken_wear(),
+        )
+        .map_err(|e| show(&e))?;
+        for craft_idx in 1..=4_u32 {
+            let req_craft = make_req(peer.inventory_state(), 0, 0, &[]);
+            let t6 = survival2
+                .apply_legacy_peer_inventory(
+                    &mut peer,
+                    &mut visible,
+                    LegacyInventoryInput::Click(&req_craft),
+                    wire,
+                )
+                .map_err(|e| show(&e))?;
+            assert!(matches!(t6, LegacyInventoryTransition::Applied { .. }));
+            let inv_after_craft = survival2.actor().map_err(|e| show(&e))?.inventory;
+            let expected_logs = 4 - craft_idx;
+            assert_eq!(
+                inv_after_craft.slots()[36].map(|s| s.count()),
+                (expected_logs > 0).then_some(expected_logs)
+            );
+            assert_eq!(
+                inv_after_craft
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .filter(|s| s.item() == OAK_PLANKS_ITEM)
+                    .map(|s| s.count())
+                    .sum::<u32>(),
+                craft_idx * 4
+            );
+            while peer.pop_output().is_some() {}
+        }
+        let req_trailing_empty = make_req(peer.inventory_state(), 0, 0, &[]);
+        let t6_noop = survival2
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req_trailing_empty),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(t6_noop, LegacyInventoryTransition::Applied { .. }));
+        assert_ne!(
+            peer.last_inventory_refusal(),
+            Some(InventoryRefusal::UnsupportedMode)
+        );
+        while peer.pop_output().is_some() {}
+
+        // 7. Craft grid (slot 1 -> main/hotbar) + full inventory craft-result no-op.
+        let mut parts3 = survival2
+            .into_motion_session_parts()
+            .map_err(|e| show(&e))?;
+        for slot in 0..36 {
+            parts3
+                .actor
+                .inventory
+                .set_slot(
+                    slot,
+                    Some(Stack::new(COBBLESTONE_ITEM, 64).map_err(|e| show(&e))?),
+                )
+                .map_err(|e| show(&e))?;
+        }
+        parts3
+            .actor
+            .inventory
+            .set_slot(36, Some(Stack::new(OAK_LOG_ITEM, 2).map_err(|e| show(&e))?))
+            .map_err(|e| show(&e))?;
+        let ledger3 = MiningResources::fresh(
+            profile,
+            ResourceView {
+                editor: &parts3.editor,
+                inventory: &parts3.actor.inventory,
+                cursor: parts3.cursor.cursor(),
+                ground: empty_ground.items(),
+            },
+        )
+        .map_err(|e| show(&e))?;
+        parts3.resources =
+            Some(ResourceSessionSnapshot::capture(&empty_ground, &ledger3).map_err(|e| show(&e))?);
+        let mut survival3 = FractionalSurvival::restore_region_resource_mode(
+            parts3,
+            context,
+            config,
+            Some((motion_profile, 0)),
+            ledger3.issued_wear(),
+            ledger3.broken_wear(),
+        )
+        .map_err(|e| show(&e))?;
+        // Crafting grid quick-move when storage is full is a clean no-op.
+        let req_grid_noop = make_req(peer.inventory_state(), 1, 0, &[]);
+        let t7 = survival3
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req_grid_noop),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(t7, LegacyInventoryTransition::Applied { .. }));
+        while peer.pop_output().is_some() {}
+        // Craft result quick-move when inventory is full is a clean no-op (no crash, no UnsupportedMode).
+        let req_full_craft = make_req(peer.inventory_state(), 0, 0, &[]);
+        let t8 = survival3
+            .apply_legacy_peer_inventory(
+                &mut peer,
+                &mut visible,
+                LegacyInventoryInput::Click(&req_full_craft),
+                wire,
+            )
+            .map_err(|e| show(&e))?;
+        assert!(matches!(t8, LegacyInventoryTransition::Applied { .. }));
+        assert_eq!(
+            survival3.actor().map_err(|e| show(&e))?.inventory.slots()[36].map(Stack::count),
+            Some(2)
+        );
+        let _ = (cobble_wire, log_wire, ChunkEditor::revision);
         Ok(())
     }
 }

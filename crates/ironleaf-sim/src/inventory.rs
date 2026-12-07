@@ -1336,3 +1336,92 @@ fn return_into(inventory: &mut Inventory, slot: usize, carried: &mut Stack) {
         Some(_) => {}
     }
 }
+
+#[cfg(test)]
+mod quick_move_tests {
+    use super::*;
+
+    fn stack(id: u32, count: u32) -> Result<Stack, String> {
+        Stack::new(ItemId(id), count).map_err(|e| format!("{e:?}"))
+    }
+
+    #[test]
+    fn quick_move_hotbar_main_partial_merge_crafting_grid_and_full_noop() -> Result<(), String> {
+        let layout = InventoryLayout::player_custody();
+        let mut inv = Inventory::new(41, 41, 64).map_err(|e| format!("{e:?}"))?;
+        let mut session = InventorySession::new();
+
+        // Partial merge from main (slot 9) into existing hotbar stack (slot 0), overflow stays in slot 9.
+        inv.set_slot(0, Some(stack(12, 50)?))
+            .map_err(|e| format!("{e:?}"))?;
+        inv.set_slot(9, Some(stack(12, 30)?))
+            .map_err(|e| format!("{e:?}"))?;
+        for hotbar in 1..9 {
+            inv.set_slot(hotbar, Some(stack(23, 64)?))
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        session
+            .prepare(
+                &mut inv,
+                layout,
+                0,
+                InventoryAction::QuickMove { slot: 9 },
+                41,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        assert_eq!(inv.slots()[0].map(Stack::count), Some(64));
+        assert_eq!(inv.slots()[9].map(Stack::count), Some(16));
+        assert_eq!(session.cursor(), None);
+
+        // Full hotbar no-op preserves slots and advances revision.
+        session
+            .prepare(
+                &mut inv,
+                layout,
+                1,
+                InventoryAction::QuickMove { slot: 9 },
+                41,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        assert_eq!(inv.slots()[0].map(Stack::count), Some(64));
+        assert_eq!(inv.slots()[9].map(Stack::count), Some(16));
+        assert_eq!(session.revision(), 2);
+
+        // Hotbar (slot 1) -> main storage (merges into matching slot 9 first, remainder into empty slot 10).
+        inv.set_slot(1, Some(stack(12, 60)?))
+            .map_err(|e| format!("{e:?}"))?;
+        session
+            .prepare(
+                &mut inv,
+                layout,
+                2,
+                InventoryAction::QuickMove { slot: 1 },
+                41,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        assert_eq!(inv.slots()[1], None);
+        assert_eq!(inv.slots()[9].map(Stack::count), Some(64));
+        assert_eq!(inv.slots()[10].map(Stack::count), Some(12));
+
+        // Crafting input (slot 36 = wire slot 1) -> merges into main first, then hotbar, then empty main.
+        inv.set_slot(36, Some(stack(12, 60)?))
+            .map_err(|e| format!("{e:?}"))?;
+        session
+            .prepare(
+                &mut inv,
+                layout,
+                3,
+                InventoryAction::QuickMove { slot: 36 },
+                41,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .commit();
+        assert_eq!(inv.slots()[36], None);
+        assert_eq!(inv.slots()[10].map(Stack::count), Some(64));
+        assert_eq!(inv.slots()[11].map(Stack::count), Some(8));
+        Ok(())
+    }
+}
