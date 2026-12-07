@@ -75,19 +75,41 @@ impl NormalOverworldSlidCaves {
 
     /// Evaluate the 5x5x49 corner grid using 2D `(x, z)` column hoisting so
     /// planar terrain and splines run 25 times per chunk instead of 1,225 times.
+    #[cfg(test)]
     pub(crate) fn sample_4x8_corners(
         &mut self,
         origin: [i32; 2],
         credits: &mut WorkCredits,
         maximum_node_visits: usize,
     ) -> Result<Vec<f32>, DensityError> {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(crate::normal_block_interpolation::NORMAL_CORNER_COUNT)
+            .map_err(|_| DensityError::AllocationCapacity)?;
+        values.resize(
+            crate::normal_block_interpolation::NORMAL_CORNER_COUNT,
+            0.0_f32,
+        );
+        let out: &mut [f32; crate::normal_block_interpolation::NORMAL_CORNER_COUNT] = values
+            .as_mut_slice()
+            .try_into()
+            .map_err(|_| DensityError::AllocationCapacity)?;
+        self.sample_4x8_corners_into(origin, credits, maximum_node_visits, out)?;
+        Ok(values)
+    }
+
+    /// Allocation-free variant of `sample_4x8_corners` writing directly into
+    /// caller-owned 5x5x49 corner scratch (`y + (x + z * 5) * 49`).
+    pub(crate) fn sample_4x8_corners_into(
+        &mut self,
+        origin: [i32; 2],
+        credits: &mut WorkCredits,
+        maximum_node_visits: usize,
+        out: &mut [f32; crate::normal_block_interpolation::NORMAL_CORNER_COUNT],
+    ) -> Result<(), DensityError> {
         {
             let _bound = self.bind(credits)?;
         }
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(5 * 5 * 49)
-            .map_err(|_| DensityError::AllocationCapacity)?;
         let y_gradient = |cy: i32, from_y: i32, to_y: i32, from_val: f32, to_val: f32| {
             let factor = (to_val - from_val) / to_y.wrapping_sub(from_y) as f32;
             let relative = cy
@@ -104,17 +126,17 @@ impl NormalOverworldSlidCaves {
                 first + alpha * (second - first)
             }
         };
-        for z in 0..5_i32 {
-            let cz = origin[1] + z * 4;
-            for x in 0..5_i32 {
-                let cx = origin[0] + x * 4;
+        for (z, z_slice) in out.chunks_exact_mut(5 * 49).enumerate() {
+            let cz = origin[1] + z as i32 * 4;
+            for (x, col_slice) in z_slice.chunks_exact_mut(49).enumerate() {
+                let cx = origin[0] + x as i32 * 4;
                 let mut col_inputs: Option<
                     [Option<f32>; crate::density_program::MAX_DENSITY_NODES],
                 > = None;
                 let mut two_col: Option<[Option<f32>; crate::density_program::MAX_DENSITY_NODES]> =
                     None;
-                for y in 0..49_i32 {
-                    let cy = -64 + y * 8;
+                for (y, slot) in col_slice.iter_mut().enumerate() {
+                    let cy = -64 + y as i32 * 8;
                     let mut remaining = maximum_node_visits;
                     if remaining < 2 {
                         return Err(DensityError::NodeVisitLimit);
@@ -163,11 +185,11 @@ impl NormalOverworldSlidCaves {
                     if !value.is_finite() {
                         return Err(DensityError::NonFinite { node: 4 });
                     }
-                    values.push(value);
+                    *slot = value;
                 }
             }
         }
-        Ok(values)
+        Ok(())
     }
 }
 

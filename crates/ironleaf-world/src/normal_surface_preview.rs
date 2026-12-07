@@ -8,7 +8,7 @@ use crate::{
     density_program::DensityError,
     normal_block_interpolation::{
         InterpolationError, InterpolationLimits, NORMAL_BLOCK_COUNT, NORMAL_CORNER_COUNT,
-        NormalInterpolatedBlockVolume, SuppliedNormal4x8Corners,
+        NormalInterpolatedBlockVolume, SuppliedNormal4x8Corners, interpolate_normal_chunk_into,
     },
     normal_native_sloped_cheese::{NativeSlopedError, NativeSlopedLimits},
     normal_planar_terrain::PlanarTerrainContext,
@@ -163,10 +163,36 @@ pub enum OverworldBiome {
 }
 
 #[derive(Debug)]
+struct DepthChunkScratch {
+    corners: Box<[f32; NORMAL_CORNER_COUNT]>,
+    density: Box<[f32; NORMAL_BLOCK_COUNT]>,
+}
+
+impl DepthChunkScratch {
+    fn new() -> Result<Self, NormalSurfacePreviewError> {
+        Ok(Self {
+            corners: alloc_zeroed_box()?,
+            density: alloc_zeroed_box()?,
+        })
+    }
+}
+
+fn alloc_zeroed_box<const N: usize>() -> Result<Box<[f32; N]>, NormalSurfacePreviewError> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(N)
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
+    vec.resize(N, 0.0_f32);
+    vec.into_boxed_slice()
+        .try_into()
+        .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)
+}
+
+#[derive(Debug)]
 pub struct OverworldDepthGenerator {
     seed: i64,
     caves: NormalOverworldSlidCaves,
     router: NormalOverworldRouterInputs,
+    scratch: DepthChunkScratch,
 }
 
 impl OverworldDepthGenerator {
@@ -180,10 +206,12 @@ impl OverworldDepthGenerator {
             .map_err(NormalSurfacePreviewError::Setup)?;
         let router =
             NormalOverworldRouterInputs::new(seed).map_err(NormalSurfacePreviewError::Climate)?;
+        let scratch = DepthChunkScratch::new()?;
         Ok(Self {
             seed,
             caves,
             router,
+            scratch,
         })
     }
 
@@ -235,7 +263,13 @@ impl OverworldDepthGenerator {
         materials: NormalDepthMaterials,
         biome: OverworldBiome,
     ) -> Result<ChunkSnapshot, NormalSurfacePreviewError> {
-        materialize_depth_with_caves(&mut self.caves, position, materials, biome)
+        materialize_depth_with_caves(
+            &mut self.caves,
+            &mut self.scratch,
+            position,
+            materials,
+            biome,
+        )
     }
 }
 
@@ -277,11 +311,49 @@ pub fn materialize_normal_depth_preview(
         },
     )
     .map_err(NormalSurfacePreviewError::Setup)?;
-    materialize_depth_with_caves(&mut owner, position, materials, OverworldBiome::Plains)
+    let mut scratch = DepthChunkScratch::new()?;
+    materialize_depth_with_caves(
+        &mut owner,
+        &mut scratch,
+        position,
+        materials,
+        OverworldBiome::Plains,
+    )
+}
+
+fn find_column_top(values: &[f32]) -> Option<usize> {
+    for (chunk_idx, chunk) in values.chunks_exact(8).enumerate().rev() {
+        let mut any_positive = false;
+        for &v in chunk {
+            any_positive |= v > 0.0;
+        }
+        if any_positive {
+            let rel = chunk.iter().rposition(|&v| v > 0.0)?;
+            return Some(chunk_idx * 8 + rel);
+        }
+    }
+    None
+}
+
+fn count_column_positives(prefix: &[f32]) -> usize {
+    let mut total = 0_usize;
+    let mut chunks = prefix.chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut c = 0_usize;
+        for &v in chunk {
+            c += usize::from(v > 0.0);
+        }
+        total += c;
+    }
+    for &v in chunks.remainder() {
+        total += usize::from(v > 0.0);
+    }
+    total
 }
 
 fn materialize_depth_with_caves(
     owner: &mut NormalOverworldSlidCaves,
+    scratch: &mut DepthChunkScratch,
     position: ChunkPos,
     materials: NormalDepthMaterials,
     biome: OverworldBiome,
@@ -313,30 +385,26 @@ fn materialize_depth_with_caves(
             named_hashes: 1024,
         },
     };
-    let values = owner
-        .sample_4x8_corners(
+    owner
+        .sample_4x8_corners_into(
             [origin[0] as i32, origin[1] as i32],
             &mut work,
             MAX_SLID_CAVES_NODE_VISITS,
+            &mut scratch.corners,
         )
         .map_err(NormalSurfacePreviewError::ScalarDensity)?;
-    let corners = SuppliedNormal4x8Corners::new(position, &values, CORNER_BYTES)
+    interpolate_normal_chunk_into(&scratch.corners, &mut scratch.density)
         .map_err(NormalSurfacePreviewError::Interpolation)?;
-    drop(values);
-    let density = interpolate_preview(&corners)?;
-    let density_values = density.values();
+    let density_values: &[f32] = &scratch.density[..];
     let mut top = [None; COLUMN_COUNT];
     let mut dirt_layers = [0_usize; COLUMN_COUNT];
     let mut count = 0_usize;
     for (column, values) in density_values.chunks_exact(COLUMN_HEIGHT).enumerate() {
-        let Some(column_top) = values.iter().rposition(|&value| value > 0.0) else {
+        let Some(column_top) = find_column_top(values) else {
             continue;
         };
         top[column] = Some(column_top);
-        count += values[..=column_top]
-            .iter()
-            .filter(|&&value| value > 0.0)
-            .count();
+        count += count_column_positives(&values[..=column_top]);
         if biome != OverworldBiome::RockyPeaks || MINIMUM_Y + (column_top as i32) < 76 {
             dirt_layers[column] = values[..column_top]
                 .iter()
@@ -354,22 +422,42 @@ fn materialize_depth_with_caves(
         .try_reserve_exact(count)
         .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
     for x in 0..16_usize {
-        for y in 0..COLUMN_HEIGHT {
+        let mut x_max_top: Option<usize> = None;
+        let mut z_meta = [(0_usize, false, 0_usize, 0_usize); 16];
+        let mut z_present = [false; 16];
+        for z in 0..16_usize {
+            let column = x + z * 16;
+            let Some(column_top) = top[column] else {
+                continue;
+            };
+            z_present[z] = true;
+            x_max_top = Some(match x_max_top {
+                Some(prev) => prev.max(column_top),
+                None => column_top,
+            });
+            let rocky_peak =
+                biome == OverworldBiome::RockyPeaks && MINIMUM_Y + column_top as i32 >= 76;
+            let dirt_floor = column_top - dirt_layers[column];
+            z_meta[z] = (column_top, rocky_peak, dirt_floor, column * COLUMN_HEIGHT);
+        }
+        let Some(max_y) = x_max_top else {
+            continue;
+        };
+        for y in 0..=max_y {
+            let block_y = MINIMUM_Y + y as i32;
             for z in 0..16_usize {
-                let column = x + z * 16;
-                let Some(column_top) = top[column] else {
+                if !z_present[z] {
                     continue;
-                };
-                if density_values[column * COLUMN_HEIGHT + y] > 0.0 {
-                    let rocky_peak =
-                        biome == OverworldBiome::RockyPeaks && MINIMUM_Y + column_top as i32 >= 76;
+                }
+                let (column_top, rocky_peak, dirt_floor, col_offset) = z_meta[z];
+                if y <= column_top && density_values[col_offset + y] > 0.0 {
                     let state = if y == 0 {
                         bedrock
                     } else if rocky_peak {
                         stone
                     } else if y == column_top {
                         grass
-                    } else if y >= column_top - dirt_layers[column] {
+                    } else if y >= dirt_floor {
                         dirt
                     } else {
                         stone
@@ -377,7 +465,7 @@ fn materialize_depth_with_caves(
                     entries.push((
                         LocalBlockPos {
                             x: x as u8,
-                            y: MINIMUM_Y + y as i32,
+                            y: block_y,
                             z: z as u8,
                         },
                         state,

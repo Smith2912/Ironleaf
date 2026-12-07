@@ -64,11 +64,10 @@ impl SuppliedNormal4x8Corners {
         if NORMAL_CORNER_COUNT * size_of::<f32>() > maximum_input_bytes {
             return Err(InterpolationError::StorageLimit);
         }
-        for (index, value) in values.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(InterpolationError::NonFiniteInput { index });
-            }
-        }
+        let arr: &[f32; NORMAL_CORNER_COUNT] = values
+            .try_into()
+            .map_err(|_| InterpolationError::CornerCount)?;
+        validate_corners_finite(arr)?;
         let mut owned = Vec::new();
         owned
             .try_reserve_exact(NORMAL_CORNER_COUNT)
@@ -162,76 +161,91 @@ impl SuppliedNormal4x8Corners {
             .try_reserve_exact(samples)
             .map_err(|_| InterpolationError::AllocationCapacity)?;
         values.resize(samples, 0.0_f32);
-        let first_x = self.origin[0].div_euclid(4);
-        let first_z = self.origin[1].div_euclid(4);
-        let mut work = InterpolationWork::default();
-        for cell_z in first_z..first_z + 4 {
-            for cell_x in first_x..first_x + 4 {
-                for cell_y in first_y..=last_y {
-                    let ix = (cell_x - first_x) as usize;
-                    let iz = (cell_z - first_z) as usize;
-                    let iy = (cell_y + 8) as usize;
-                    let base_y = cell_y * 8;
-                    let y_start = minimum_y.max(base_y);
-                    let y_end = maximum_y.min(base_y + 8);
-                    let y0 = (y_start - base_y) as f32;
-                    for z in 0..4 {
-                        let alpha_z = z as f32 * 0.25_f32;
-                        let a = lerp(
-                            alpha_z,
-                            self.corner(ix, iy, iz),
-                            self.corner(ix, iy, iz + 1),
-                        );
-                        let b = lerp(
-                            alpha_z,
-                            self.corner(ix + 1, iy, iz),
-                            self.corner(ix + 1, iy, iz + 1),
-                        );
-                        let c = lerp(
-                            alpha_z,
-                            self.corner(ix, iy + 1, iz),
-                            self.corner(ix, iy + 1, iz + 1),
-                        );
-                        let d = lerp(
-                            alpha_z,
-                            self.corner(ix + 1, iy + 1, iz),
-                            self.corner(ix + 1, iy + 1, iz + 1),
-                        );
-                        work.horizontal_lerps += 4;
-                        for x in 0..4 {
-                            let alpha_x = x as f32 * 0.25_f32;
-                            let lower = lerp(alpha_x, a, b);
-                            let upper = lerp(alpha_x, c, d);
-                            work.horizontal_lerps += 2;
-                            work.y_segments += 1;
-                            let step = (upper - lower) * 0.125_f32;
-                            let mut current = lower + step * y0;
-                            let block_x = (cell_x * 4 + x - self.origin[0]) as usize;
-                            let block_z = (cell_z * 4 + z - self.origin[1]) as usize;
-                            let col_base = (block_x + block_z * 16) * height;
-                            let y_off_start = (y_start - minimum_y) as usize;
-                            let y_off_end = (y_end - minimum_y) as usize;
-                            let out_slice =
-                                &mut values[col_base + y_off_start..col_base + y_off_end];
-                            for (dy, slot) in out_slice.iter_mut().enumerate() {
-                                if !current.is_finite() {
-                                    return Err(InterpolationError::NonFiniteOutput {
-                                        index: col_base + y_off_start + dy,
-                                    });
+        let work = if minimum_y == -64 && maximum_y == 320 {
+            let corners: &[f32; NORMAL_CORNER_COUNT] = self
+                .values
+                .as_slice()
+                .try_into()
+                .map_err(|_| InterpolationError::CornerCount)?;
+            let out: &mut [f32; NORMAL_BLOCK_COUNT] = values
+                .as_mut_slice()
+                .try_into()
+                .map_err(|_| InterpolationError::SampleLimit)?;
+            interpolate_full_chunk_slices(corners, out)?;
+            expected
+        } else {
+            let first_x = self.origin[0].div_euclid(4);
+            let first_z = self.origin[1].div_euclid(4);
+            let mut work = InterpolationWork::default();
+            for cell_z in first_z..first_z + 4 {
+                for cell_x in first_x..first_x + 4 {
+                    for cell_y in first_y..=last_y {
+                        let ix = (cell_x - first_x) as usize;
+                        let iz = (cell_z - first_z) as usize;
+                        let iy = (cell_y + 8) as usize;
+                        let base_y = cell_y * 8;
+                        let y_start = minimum_y.max(base_y);
+                        let y_end = maximum_y.min(base_y + 8);
+                        let y0 = (y_start - base_y) as f32;
+                        for z in 0..4 {
+                            let alpha_z = z as f32 * 0.25_f32;
+                            let a = lerp(
+                                alpha_z,
+                                self.corner(ix, iy, iz),
+                                self.corner(ix, iy, iz + 1),
+                            );
+                            let b = lerp(
+                                alpha_z,
+                                self.corner(ix + 1, iy, iz),
+                                self.corner(ix + 1, iy, iz + 1),
+                            );
+                            let c = lerp(
+                                alpha_z,
+                                self.corner(ix, iy + 1, iz),
+                                self.corner(ix, iy + 1, iz + 1),
+                            );
+                            let d = lerp(
+                                alpha_z,
+                                self.corner(ix + 1, iy + 1, iz),
+                                self.corner(ix + 1, iy + 1, iz + 1),
+                            );
+                            work.horizontal_lerps += 4;
+                            for x in 0..4 {
+                                let alpha_x = x as f32 * 0.25_f32;
+                                let lower = lerp(alpha_x, a, b);
+                                let upper = lerp(alpha_x, c, d);
+                                work.horizontal_lerps += 2;
+                                work.y_segments += 1;
+                                let step = (upper - lower) * 0.125_f32;
+                                let mut current = lower + step * y0;
+                                let block_x = (cell_x * 4 + x - self.origin[0]) as usize;
+                                let block_z = (cell_z * 4 + z - self.origin[1]) as usize;
+                                let col_base = (block_x + block_z * 16) * height;
+                                let y_off_start = (y_start - minimum_y) as usize;
+                                let y_off_end = (y_end - minimum_y) as usize;
+                                let out_slice =
+                                    &mut values[col_base + y_off_start..col_base + y_off_end];
+                                for (dy, slot) in out_slice.iter_mut().enumerate() {
+                                    if !current.is_finite() {
+                                        return Err(InterpolationError::NonFiniteOutput {
+                                            index: col_base + y_off_start + dy,
+                                        });
+                                    }
+                                    *slot = current;
+                                    // Source adds after each write, including the
+                                    // last unused value. Do not reject that unused
+                                    // overflow when every published value is finite.
+                                    current += step;
                                 }
-                                *slot = current;
-                                // Source adds after each write, including the
-                                // last unused value. Do not reject that unused
-                                // overflow when every published value is finite.
-                                current += step;
+                                work.output_samples += out_slice.len();
+                                work.y_additions += out_slice.len();
                             }
-                            work.output_samples += out_slice.len();
-                            work.y_additions += out_slice.len();
                         }
                     }
                 }
             }
-        }
+            work
+        };
         if work != expected {
             return Err(InterpolationError::WorkAccounting);
         }
@@ -243,6 +257,130 @@ impl SuppliedNormal4x8Corners {
             work,
         })
     }
+}
+
+pub(crate) fn validate_corners_finite(
+    corners: &[f32; NORMAL_CORNER_COUNT],
+) -> Result<(), InterpolationError> {
+    for (index, value) in corners.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(InterpolationError::NonFiniteInput { index });
+        }
+    }
+    Ok(())
+}
+
+/// Validates finiteness of `corners` and interpolates the full `[-64, 320)`
+/// `16x384x16` chunk into caller-owned scratch without heap allocations.
+pub(crate) fn interpolate_normal_chunk_into(
+    corners: &[f32; NORMAL_CORNER_COUNT],
+    out: &mut [f32; NORMAL_BLOCK_COUNT],
+) -> Result<(), InterpolationError> {
+    validate_corners_finite(corners)?;
+    interpolate_full_chunk_slices(corners, out)
+}
+
+fn interpolate_full_chunk_slices(
+    corners: &[f32; NORMAL_CORNER_COUNT],
+    out: &mut [f32; NORMAL_BLOCK_COUNT],
+) -> Result<(), InterpolationError> {
+    const CHUNK_HEIGHT: usize = 384;
+    for iz in 0..4_usize {
+        for ix in 0..4_usize {
+            let base_00 = (ix + iz * 5) * 49;
+            let base_01 = (ix + (iz + 1) * 5) * 49;
+            let base_10 = ((ix + 1) + iz * 5) * 49;
+            let base_11 = ((ix + 1) + (iz + 1) * 5) * 49;
+            let c00 = &corners[base_00..base_00 + 49];
+            let c01 = &corners[base_01..base_01 + 49];
+            let c10 = &corners[base_10..base_10 + 49];
+            let c11 = &corners[base_11..base_11 + 49];
+            for iy_chunk in 0..6_usize {
+                let iy_base = iy_chunk * 8;
+                let mut l00 = [0.0_f32; 8];
+                let mut l01 = [0.0_f32; 8];
+                let mut l10 = [0.0_f32; 8];
+                let mut l11 = [0.0_f32; 8];
+                let mut u00 = [0.0_f32; 8];
+                let mut u01 = [0.0_f32; 8];
+                let mut u10 = [0.0_f32; 8];
+                let mut u11 = [0.0_f32; 8];
+                l00.copy_from_slice(&c00[iy_base..iy_base + 8]);
+                l01.copy_from_slice(&c01[iy_base..iy_base + 8]);
+                l10.copy_from_slice(&c10[iy_base..iy_base + 8]);
+                l11.copy_from_slice(&c11[iy_base..iy_base + 8]);
+                u00.copy_from_slice(&c00[iy_base + 1..iy_base + 9]);
+                u01.copy_from_slice(&c01[iy_base + 1..iy_base + 9]);
+                u10.copy_from_slice(&c10[iy_base + 1..iy_base + 9]);
+                u11.copy_from_slice(&c11[iy_base + 1..iy_base + 9]);
+                let mut chunk_all_finite = true;
+                let y_off = iy_base * 8;
+                for z in 0..4_usize {
+                    let alpha_z = z as f32 * 0.25_f32;
+                    let mut a = [0.0_f32; 8];
+                    let mut b = [0.0_f32; 8];
+                    let mut c = [0.0_f32; 8];
+                    let mut d = [0.0_f32; 8];
+                    for k in 0..8 {
+                        a[k] = lerp(alpha_z, l00[k], l01[k]);
+                        b[k] = lerp(alpha_z, l10[k], l11[k]);
+                        c[k] = lerp(alpha_z, u00[k], u01[k]);
+                        d[k] = lerp(alpha_z, u10[k], u11[k]);
+                    }
+                    let block_z = iz * 4 + z;
+                    for x in 0..4_usize {
+                        let alpha_x = x as f32 * 0.25_f32;
+                        let mut current = [0.0_f32; 8];
+                        let mut step = [0.0_f32; 8];
+                        for k in 0..8 {
+                            let lower = lerp(alpha_x, a[k], b[k]);
+                            let upper = lerp(alpha_x, c[k], d[k]);
+                            let s = (upper - lower) * 0.125_f32;
+                            step[k] = s;
+                            current[k] = lower + s * 0.0_f32;
+                        }
+                        let mut block = [[0.0_f32; 8]; 8];
+                        for row in &mut block {
+                            for k in 0..8 {
+                                let v = current[k];
+                                row[k] = v;
+                                chunk_all_finite &= v.is_finite();
+                                current[k] = v + step[k];
+                            }
+                        }
+                        let block_x = ix * 4 + x;
+                        let col_base = (block_x + block_z * 16) * CHUNK_HEIGHT + y_off;
+                        let out_slice = &mut out[col_base..col_base + 64];
+                        for (k, cell_out) in out_slice.chunks_exact_mut(8).enumerate() {
+                            for dy in 0..8 {
+                                cell_out[dy] = block[dy][k];
+                            }
+                        }
+                    }
+                }
+                if !chunk_all_finite {
+                    for k in 0..8_usize {
+                        let y_cell_off = (iy_base + k) * 8;
+                        for z in 0..4_usize {
+                            let block_z = iz * 4 + z;
+                            for x in 0..4_usize {
+                                let block_x = ix * 4 + x;
+                                let base = (block_x + block_z * 16) * CHUNK_HEIGHT + y_cell_off;
+                                for dy in 0..8_usize {
+                                    if !out[base + dy].is_finite() {
+                                        return Err(InterpolationError::NonFiniteOutput {
+                                            index: base + dy,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
     first + alpha * (second - first)
