@@ -4,7 +4,7 @@
 //! durable completion of the newest pending generation on `flush()` or `Drop`.
 
 use super::region::{RegionStore, RegionStoreError};
-use crate::region_checkpoint::RegionCheckpointV1;
+use crate::region_checkpoint::{RegionCheckpointV1, RegionCheckpointV2};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -42,8 +42,23 @@ pub struct AsyncRegionStatus {
     pub has_error: bool,
 }
 
+#[allow(clippy::large_enum_variant)]
+enum PendingCheckpoint {
+    V1(RegionCheckpointV1),
+    V2(RegionCheckpointV2),
+}
+
+impl PendingCheckpoint {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::V1(cp) => cp.generation,
+            Self::V2(cp) => cp.generation,
+        }
+    }
+}
+
 struct SharedState {
-    pending: Option<RegionCheckpointV1>,
+    pending: Option<PendingCheckpoint>,
     last_enqueued_generation: u64,
     last_committed_generation: u64,
     in_flight_generation: Option<u64>,
@@ -121,6 +136,14 @@ impl AsyncRegionWriter {
         Ok((writer, loaded))
     }
 
+    /// Open `root` via [`RegionStore::load_v2_or_upgrade`], auto-detecting
+    /// `ILRG\x01` vs `ILRG\x02` and losslessly upgrading V1 into V2.
+    pub fn open_v2(root: &Path) -> Result<(Self, Option<RegionCheckpointV2>), AsyncRegionError> {
+        let (store, loaded) = RegionStore::load_v2_or_upgrade(root)?;
+        let writer = Self::from_store(store)?;
+        Ok((writer, loaded))
+    }
+
     /// Wrap an already-opened [`RegionStore`] in a background writer thread.
     pub fn from_store(store: RegionStore) -> Result<Self, AsyncRegionError> {
         let root = store.root().to_path_buf();
@@ -182,11 +205,21 @@ impl AsyncRegionWriter {
             .ok_or(AsyncRegionError::GenerationOverflow)
     }
 
-    /// Enqueue a checkpoint snapshot without blocking on disk I/O.
+    /// Enqueue a `ILRG v1` checkpoint snapshot without blocking on disk I/O.
     ///
     /// Enforces strictly monotonic generations and collapses any un-started older
     /// queued snapshot in the 1-slot pending buffer.
     pub fn enqueue(&self, checkpoint: RegionCheckpointV1) -> Result<(), AsyncRegionError> {
+        self.enqueue_pending(PendingCheckpoint::V1(checkpoint))
+    }
+
+    /// Enqueue an `ILRG v2` checkpoint snapshot without blocking on disk I/O.
+    pub fn enqueue_v2(&self, checkpoint: RegionCheckpointV2) -> Result<(), AsyncRegionError> {
+        self.enqueue_pending(PendingCheckpoint::V2(checkpoint))
+    }
+
+    fn enqueue_pending(&self, checkpoint: PendingCheckpoint) -> Result<(), AsyncRegionError> {
+        let generation = checkpoint.generation();
         let replaced = {
             let mut state = self
                 .shared
@@ -202,13 +235,13 @@ impl AsyncRegionWriter {
                 .last_enqueued_generation
                 .checked_add(1)
                 .ok_or(AsyncRegionError::GenerationOverflow)?;
-            if checkpoint.generation < minimum_expected {
+            if generation < minimum_expected {
                 return Err(AsyncRegionError::NonMonotonicGeneration {
                     minimum_expected,
-                    actual: checkpoint.generation,
+                    actual: generation,
                 });
             }
-            state.last_enqueued_generation = checkpoint.generation;
+            state.last_enqueued_generation = generation;
             let previous = state.pending.replace(checkpoint);
             if previous.is_some() {
                 state.collapsed_count = state.collapsed_count.saturating_add(1);
@@ -246,7 +279,7 @@ impl AsyncRegionWriter {
             last_enqueued_generation: state.last_enqueued_generation,
             last_committed_generation: state.last_committed_generation,
             in_flight_generation: state.in_flight_generation,
-            queued_generation: state.pending.as_ref().map(|cp| cp.generation),
+            queued_generation: state.pending.as_ref().map(PendingCheckpoint::generation),
             committed_count: state.committed_count,
             collapsed_count: state.collapsed_count,
             has_error: state.last_error.is_some(),
@@ -345,7 +378,7 @@ fn worker_loop(
                 return;
             }
             if let Some(cp) = state.pending.take() {
-                state.in_flight_generation = Some(cp.generation);
+                state.in_flight_generation = Some(cp.generation());
                 Some(cp)
             } else if state.closing {
                 state.in_flight_generation = None;
@@ -378,7 +411,10 @@ fn worker_loop(
             commit_gate.before_commit();
         }
 
-        let commit_result = store.commit_monotonic(&checkpoint);
+        let commit_result = match &checkpoint {
+            PendingCheckpoint::V1(cp1) => store.commit_monotonic(cp1),
+            PendingCheckpoint::V2(cp2) => store.commit_v2_monotonic(cp2),
+        };
 
         let Ok(mut state) = shared.lock() else {
             return;
@@ -785,6 +821,54 @@ mod tests {
             "async_region_latency: enqueue_us={enqueue_per_op_us:.2} (n={samples}, committed={}, collapsed={}), sync_commit_us={sync_per_op_us:.2} (n={sync_samples})",
             status.committed_count, status.collapsed_count
         );
+        Ok(())
+    }
+
+    #[test]
+    fn open_v2_auto_upgrades_v1_coalesces_v2_and_flushes_on_drop() -> Result<(), String> {
+        let dir = TempDir::new("open-v2")?;
+        let cp1 = sample_checkpoint(1);
+        {
+            let (mut store, _) = RegionStore::open_or_init(&dir.0).map_err(show)?;
+            store.commit(&cp1).map_err(show)?;
+        }
+
+        let mut cp3_expected = RegionCheckpointV2::from_v1(&cp1);
+        {
+            let (writer, loaded) = AsyncRegionWriter::open_v2(&dir.0).map_err(show)?;
+            let upgraded = loaded.ok_or("expected upgraded v1->v2 checkpoint")?;
+            assert_eq!(upgraded, RegionCheckpointV2::from_v1(&cp1));
+            assert_eq!(writer.next_generation().map_err(show)?, 2);
+
+            let gate = Arc::new(TestCommitGate::new_paused());
+            writer.set_test_commit_gate(Arc::clone(&gate))?;
+
+            let mut cp2 = upgraded.clone();
+            cp2.generation = 2;
+            cp2.world_time = 20;
+            writer.enqueue_v2(cp2).map_err(show)?;
+            gate.wait_until_entered(1)?;
+
+            cp3_expected.generation = 3;
+            cp3_expected.world_time = 100;
+            cp3_expected.day_time = 500;
+            cp3_expected.players[0].health = 12.0;
+            let mut cp_mid = cp3_expected.clone();
+            cp_mid.generation = 3;
+            cp3_expected.generation = 4;
+
+            writer.enqueue_v2(cp_mid).map_err(show)?;
+            writer.enqueue_v2(cp3_expected.clone()).map_err(show)?;
+            let mid = writer.status().map_err(show)?;
+            assert_eq!(mid.collapsed_count, 1);
+
+            gate.release()?;
+            // Drop without explicit flush() must persist gen 4.
+        }
+
+        let (reopened, loaded_v2) = RegionStore::load_v2_or_upgrade(&dir.0).map_err(show)?;
+        assert_eq!(reopened.current_generation(), 4);
+        assert_eq!(loaded_v2.as_ref(), Some(&cp3_expected));
         Ok(())
     }
 }

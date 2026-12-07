@@ -4,8 +4,9 @@
 
 pub use super::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter};
 use crate::region_checkpoint::{
-    MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointError, RegionCheckpointV1,
-    decode_region_checkpoint, encode_region_checkpoint,
+    MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointError, RegionCheckpointV1, RegionCheckpointV2,
+    decode_region_checkpoint, decode_region_checkpoint_v2_or_upgrade, encode_region_checkpoint,
+    encode_region_checkpoint_v2,
 };
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -200,9 +201,9 @@ pub struct RegionStore {
 }
 
 impl RegionStore {
-    pub fn open_or_init(
+    fn open_locked_and_read_bytes(
         root: &Path,
-    ) -> Result<(Self, Option<RegionCheckpointV1>), RegionStoreError> {
+    ) -> Result<(PathBuf, File, Option<Vec<u8>>), RegionStoreError> {
         validate_lexical_root(root)?;
 
         match fs::symlink_metadata(root) {
@@ -287,7 +288,15 @@ impl RegionStore {
         }
 
         let target_path = canonical_root.join(TARGET_FILENAME);
-        let Some(bytes) = read_bounded_region_file(&target_path)? else {
+        let bytes = read_bounded_region_file(&target_path)?;
+        Ok((canonical_root, lock_file, bytes))
+    }
+
+    pub fn open_or_init(
+        root: &Path,
+    ) -> Result<(Self, Option<RegionCheckpointV1>), RegionStoreError> {
+        let (canonical_root, lock_file, maybe_bytes) = Self::open_locked_and_read_bytes(root)?;
+        let Some(bytes) = maybe_bytes else {
             return Ok((
                 Self {
                     root: canonical_root,
@@ -299,6 +308,36 @@ impl RegionStore {
         };
 
         let checkpoint = decode_region_checkpoint(&bytes).map_err(RegionStoreError::Corrupt)?;
+        let current_generation = checkpoint.generation;
+        Ok((
+            Self {
+                root: canonical_root,
+                _lock: lock_file,
+                current_generation,
+            },
+            Some(checkpoint),
+        ))
+    }
+
+    /// Open `root` and decode `ILRG\x02` directly, or losslessly upgrade
+    /// an existing `ILRG\x01` file into [`RegionCheckpointV2`].
+    pub fn load_v2_or_upgrade(
+        root: &Path,
+    ) -> Result<(Self, Option<RegionCheckpointV2>), RegionStoreError> {
+        let (canonical_root, lock_file, maybe_bytes) = Self::open_locked_and_read_bytes(root)?;
+        let Some(bytes) = maybe_bytes else {
+            return Ok((
+                Self {
+                    root: canonical_root,
+                    _lock: lock_file,
+                    current_generation: 0,
+                },
+                None,
+            ));
+        };
+
+        let checkpoint =
+            decode_region_checkpoint_v2_or_upgrade(&bytes).map_err(RegionStoreError::Corrupt)?;
         let current_generation = checkpoint.generation;
         Ok((
             Self {
@@ -332,7 +371,8 @@ impl RegionStore {
                 actual: checkpoint.generation,
             });
         }
-        self.commit_validated(checkpoint)
+        let encoded = encode_region_checkpoint(checkpoint)?;
+        self.commit_encoded_bytes(checkpoint.generation, &encoded)
     }
 
     /// Commit a strictly newer checkpoint (`generation >= current_generation + 1`),
@@ -349,15 +389,42 @@ impl RegionStore {
                 actual: checkpoint.generation,
             });
         }
-        self.commit_validated(checkpoint)
+        let encoded = encode_region_checkpoint(checkpoint)?;
+        self.commit_encoded_bytes(checkpoint.generation, &encoded)
     }
 
-    fn commit_validated(
-        &mut self,
-        checkpoint: &RegionCheckpointV1,
-    ) -> Result<u64, RegionStoreError> {
-        let encoded = encode_region_checkpoint(checkpoint)?;
+    pub fn commit_v2(&mut self, checkpoint: &RegionCheckpointV2) -> Result<u64, RegionStoreError> {
+        let expected = self.next_generation()?;
+        if checkpoint.generation != expected {
+            return Err(RegionStoreError::GenerationConflict {
+                expected,
+                actual: checkpoint.generation,
+            });
+        }
+        let encoded = encode_region_checkpoint_v2(checkpoint)?;
+        self.commit_encoded_bytes(checkpoint.generation, &encoded)
+    }
 
+    pub fn commit_v2_monotonic(
+        &mut self,
+        checkpoint: &RegionCheckpointV2,
+    ) -> Result<u64, RegionStoreError> {
+        let minimum_expected = self.next_generation()?;
+        if checkpoint.generation < minimum_expected {
+            return Err(RegionStoreError::GenerationConflict {
+                expected: minimum_expected,
+                actual: checkpoint.generation,
+            });
+        }
+        let encoded = encode_region_checkpoint_v2(checkpoint)?;
+        self.commit_encoded_bytes(checkpoint.generation, &encoded)
+    }
+
+    fn commit_encoded_bytes(
+        &mut self,
+        generation: u64,
+        encoded: &[u8],
+    ) -> Result<u64, RegionStoreError> {
         let temp_path = self.root.join(TEMP_FILENAME);
         let target_path = self.root.join(TARGET_FILENAME);
         match fs::symlink_metadata(&temp_path) {
@@ -381,7 +448,7 @@ impl RegionStore {
                 }
             })?;
         let write_result = (|| {
-            file.write_all(&encoded)
+            file.write_all(encoded)
                 .map_err(|error| io_err(RegionIoStage::TempWrite, error))?;
             file.flush()
                 .map_err(|error| io_err(RegionIoStage::TempFlush, error))?;
@@ -397,8 +464,8 @@ impl RegionStore {
         // Commit point passed: never turn directory sync uncertainty into failure
         // (and Windows reports DirectoryUnconfirmed), matching HostStore::replace_record.
         let _durability = super::directory_durability(&self.root);
-        self.current_generation = checkpoint.generation;
-        Ok(checkpoint.generation)
+        self.current_generation = generation;
+        Ok(generation)
     }
 }
 
@@ -614,6 +681,38 @@ mod tests {
         ));
         let preserved = fs::read(&target_path).map_err(|e| e.to_string())?;
         assert_eq!(preserved, garbage);
+        Ok(())
+    }
+
+    #[test]
+    fn load_v2_or_upgrade_losslessly_upgrades_v1_and_commits_v2() -> Result<(), String> {
+        let dir = TempDir::new("v2-upgrade")?;
+        let cp1 = sample_checkpoint(1);
+        {
+            let (mut store, loaded) =
+                RegionStore::open_or_init(&dir.0).map_err(|e| format!("{e:?}"))?;
+            assert!(loaded.is_none());
+            store.commit(&cp1).map_err(|e| format!("{e:?}"))?;
+        }
+
+        let (mut store_v2, loaded_v2) =
+            RegionStore::load_v2_or_upgrade(&dir.0).map_err(|e| format!("{e:?}"))?;
+        let upgraded = loaded_v2.ok_or("expected upgraded v2 checkpoint")?;
+        assert_eq!(upgraded, RegionCheckpointV2::from_v1(&cp1));
+        assert_eq!(store_v2.current_generation(), 1);
+
+        let mut cp2 = upgraded;
+        cp2.generation = 2;
+        cp2.world_time = 240;
+        cp2.day_time = 1200;
+        cp2.players[0].health = 15.0;
+        store_v2.commit_v2(&cp2).map_err(|e| format!("{e:?}"))?;
+        drop(store_v2);
+
+        let (reopened, loaded_after) =
+            RegionStore::load_v2_or_upgrade(&dir.0).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(reopened.current_generation(), 2);
+        assert_eq!(loaded_after, Some(cp2));
         Ok(())
     }
 }

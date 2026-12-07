@@ -6,10 +6,17 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_wire::{WireError, primitive::Reader};
 
 pub const REGION_CHECKPOINT_MAGIC: &[u8; 5] = b"ILRG\x01";
+pub const REGION_CHECKPOINT_V2_MAGIC: &[u8; 5] = b"ILRG\x02";
 pub const MAX_REGION_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REGION_DELTAS: usize = 262_144;
 pub const MAX_REGION_GROUND_ITEMS: usize = 256;
+pub const MAX_REGION_V2_PLAYERS: usize = 256;
+pub const MAX_REGION_V2_CONTAINERS: usize = 4096;
+pub const MAX_CONTAINER_SLOTS: usize = 54;
 pub const REGION_INVENTORY_SLOTS: usize = 41;
+pub const DEFAULT_PLAYER_HEALTH: f32 = 20.0;
+pub const DEFAULT_PLAYER_FOOD: i32 = 20;
+pub const DEFAULT_PLAYER_SATURATION: f32 = 5.0;
 
 const HEADER_BYTES: usize = 21;
 const CRC32_POLY_REVERSED: u32 = 0xEDB8_8320;
@@ -89,6 +96,84 @@ pub struct RegionCheckpointV1 {
     pub block_deltas: Vec<(BlockPos, BlockState)>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPlayerRecord {
+    pub player_uuid: [u8; 16],
+    pub actor_position: BlockPos,
+    pub selected_slot: u8,
+    pub rotation: [f32; 2],
+    pub motion: Option<StoredRegionMotion>,
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+    pub inventory_max_count: u32,
+    pub slots: [Option<StoredStack>; REGION_INVENTORY_SLOTS],
+    pub cursor: Option<StoredStack>,
+    pub ledger: StoredRegionLedger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredContainerKind {
+    Chest = 1,
+    Furnace = 2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredContainerRecord {
+    pub position: BlockPos,
+    pub kind: StoredContainerKind,
+    pub burn_time: u16,
+    pub cook_time: u16,
+    pub slots: Vec<Option<StoredStack>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionCheckpointV2 {
+    pub generation: u64,
+    pub seed: i64,
+    pub center: ChunkPos,
+    pub world_revision: u64,
+    pub world_time: i64,
+    pub day_time: i64,
+    pub players: Vec<StoredPlayerRecord>,
+    pub containers: Vec<StoredContainerRecord>,
+    pub ground: StoredRegionGround,
+    pub block_deltas: Vec<(BlockPos, BlockState)>,
+}
+
+impl RegionCheckpointV2 {
+    /// Losslessly upgrade a V1 single-player region checkpoint into `ILRG v2`,
+    /// preserving exact `generation`, `seed`, `center`, `world_revision`,
+    /// player inventory/ledger, `ground`, and sorted `block_deltas`.
+    pub fn from_v1(v1: &RegionCheckpointV1) -> Self {
+        Self {
+            generation: v1.generation,
+            seed: v1.seed,
+            center: v1.center,
+            world_revision: v1.world_revision,
+            world_time: 0,
+            day_time: 0,
+            players: vec![StoredPlayerRecord {
+                player_uuid: v1.player_uuid,
+                actor_position: v1.actor_position,
+                selected_slot: v1.selected_slot,
+                rotation: v1.rotation,
+                motion: v1.motion,
+                health: DEFAULT_PLAYER_HEALTH,
+                food: DEFAULT_PLAYER_FOOD,
+                saturation: DEFAULT_PLAYER_SATURATION,
+                inventory_max_count: v1.inventory_max_count,
+                slots: v1.slots,
+                cursor: v1.cursor,
+                ledger: v1.ledger,
+            }],
+            containers: Vec::new(),
+            ground: v1.ground.clone(),
+            block_deltas: v1.block_deltas.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionCheckpointError {
     Truncated,
@@ -104,6 +189,15 @@ pub enum RegionCheckpointError {
     InvalidMotionFlags,
     InvalidInventoryMaxCount,
     InvalidStack,
+    InvalidPlayerHealth,
+    InvalidPlayerFood,
+    InvalidPlayerSaturation,
+    PlayerLimit,
+    DuplicatePlayer,
+    ContainerLimit,
+    DuplicateContainer,
+    ContainerSlotLimit,
+    InvalidContainerKind,
     GroundItemLimit,
     BlockDeltaLimit,
     UnsortedBlockDeltas,
@@ -163,42 +257,53 @@ fn block_pos_key(pos: BlockPos) -> (i32, i32, i32) {
     (pos.x, pos.y, pos.z)
 }
 
-fn validate_checkpoint(checkpoint: &RegionCheckpointV1) -> Result<(), RegionCheckpointError> {
-    if checkpoint.generation < 1 {
-        return Err(RegionCheckpointError::InvalidGeneration);
-    }
-    if checkpoint.selected_slot >= 9 {
+fn validate_player_fields(
+    selected_slot: u8,
+    rotation: [f32; 2],
+    motion: Option<StoredRegionMotion>,
+    inventory_max_count: u32,
+    slots: &[Option<StoredStack>; REGION_INVENTORY_SLOTS],
+    cursor: Option<StoredStack>,
+) -> Result<(), RegionCheckpointError> {
+    if selected_slot >= 9 {
         return Err(RegionCheckpointError::InvalidSelectedSlot);
     }
-    let [yaw, pitch] = checkpoint.rotation;
+    let [yaw, pitch] = rotation;
     if !yaw.is_finite() || !pitch.is_finite() || !(-90.0..=90.0).contains(&pitch) {
         return Err(RegionCheckpointError::InvalidRotation);
     }
-    if let Some(motion) = checkpoint.motion
+    if let Some(motion) = motion
         && (!motion.position.iter().all(|v| v.is_finite()) || !motion.vertical_velocity.is_finite())
     {
         return Err(RegionCheckpointError::InvalidMotion);
     }
-    if checkpoint.inventory_max_count == 0 {
+    if inventory_max_count == 0 {
         return Err(RegionCheckpointError::InvalidInventoryMaxCount);
     }
-    for stack in checkpoint.slots.iter().flatten() {
-        validate_stack(*stack, Some(checkpoint.inventory_max_count))?;
+    for stack in slots.iter().flatten() {
+        validate_stack(*stack, Some(inventory_max_count))?;
     }
-    if let Some(cursor) = checkpoint.cursor {
-        validate_stack(cursor, Some(checkpoint.inventory_max_count))?;
+    if let Some(cursor) = cursor {
+        validate_stack(cursor, Some(inventory_max_count))?;
     }
-    if checkpoint.ground.entries.len() > MAX_REGION_GROUND_ITEMS {
+    Ok(())
+}
+
+fn validate_ground_and_deltas(
+    ground: &StoredRegionGround,
+    block_deltas: &[(BlockPos, BlockState)],
+) -> Result<(), RegionCheckpointError> {
+    if ground.entries.len() > MAX_REGION_GROUND_ITEMS {
         return Err(RegionCheckpointError::GroundItemLimit);
     }
-    for entry in &checkpoint.ground.entries {
+    for entry in &ground.entries {
         validate_stack(entry.stack, None)?;
     }
-    if checkpoint.block_deltas.len() > MAX_REGION_DELTAS {
+    if block_deltas.len() > MAX_REGION_DELTAS {
         return Err(RegionCheckpointError::BlockDeltaLimit);
     }
     let mut previous: Option<(i32, i32, i32)> = None;
-    for &(pos, _) in &checkpoint.block_deltas {
+    for &(pos, _) in block_deltas {
         let key = block_pos_key(pos);
         if let Some(prev) = previous {
             if key == prev {
@@ -211,6 +316,77 @@ fn validate_checkpoint(checkpoint: &RegionCheckpointV1) -> Result<(), RegionChec
         previous = Some(key);
     }
     Ok(())
+}
+
+fn validate_checkpoint(checkpoint: &RegionCheckpointV1) -> Result<(), RegionCheckpointError> {
+    if checkpoint.generation < 1 {
+        return Err(RegionCheckpointError::InvalidGeneration);
+    }
+    validate_player_fields(
+        checkpoint.selected_slot,
+        checkpoint.rotation,
+        checkpoint.motion,
+        checkpoint.inventory_max_count,
+        &checkpoint.slots,
+        checkpoint.cursor,
+    )?;
+    validate_ground_and_deltas(&checkpoint.ground, &checkpoint.block_deltas)
+}
+
+fn validate_checkpoint_v2(checkpoint: &RegionCheckpointV2) -> Result<(), RegionCheckpointError> {
+    if checkpoint.generation < 1 {
+        return Err(RegionCheckpointError::InvalidGeneration);
+    }
+    if checkpoint.players.len() > MAX_REGION_V2_PLAYERS {
+        return Err(RegionCheckpointError::PlayerLimit);
+    }
+    for (idx, player) in checkpoint.players.iter().enumerate() {
+        if checkpoint.players[..idx]
+            .iter()
+            .any(|other| other.player_uuid == player.player_uuid)
+        {
+            return Err(RegionCheckpointError::DuplicatePlayer);
+        }
+        if !player.health.is_finite() || player.health < 0.0 {
+            return Err(RegionCheckpointError::InvalidPlayerHealth);
+        }
+        if player.food < 0 || player.food > 20 {
+            return Err(RegionCheckpointError::InvalidPlayerFood);
+        }
+        if !player.saturation.is_finite() || player.saturation < 0.0 {
+            return Err(RegionCheckpointError::InvalidPlayerSaturation);
+        }
+        validate_player_fields(
+            player.selected_slot,
+            player.rotation,
+            player.motion,
+            player.inventory_max_count,
+            &player.slots,
+            player.cursor,
+        )?;
+    }
+    if checkpoint.containers.len() > MAX_REGION_V2_CONTAINERS {
+        return Err(RegionCheckpointError::ContainerLimit);
+    }
+    for (idx, container) in checkpoint.containers.iter().enumerate() {
+        if checkpoint.containers[..idx]
+            .iter()
+            .any(|other| other.position == container.position)
+        {
+            return Err(RegionCheckpointError::DuplicateContainer);
+        }
+        if container.slots.len() > MAX_CONTAINER_SLOTS {
+            return Err(RegionCheckpointError::ContainerSlotLimit);
+        }
+        for stack in container.slots.iter().flatten() {
+            validate_stack(*stack, None)?;
+        }
+    }
+    validate_ground_and_deltas(&checkpoint.ground, &checkpoint.block_deltas)
+}
+
+fn push_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_be_bytes());
 }
 
 fn push_u32(out: &mut Vec<u8>, value: u32) {
@@ -289,6 +465,82 @@ fn push_motion(out: &mut Vec<u8>, motion: Option<StoredRegionMotion>) {
     }
 }
 
+fn push_ground(
+    out: &mut Vec<u8>,
+    ground: &StoredRegionGround,
+) -> Result<(), RegionCheckpointError> {
+    push_u64(out, ground.revision);
+    push_u64(out, ground.tick);
+    push_u64(out, ground.next_id);
+    let ground_len =
+        u32::try_from(ground.entries.len()).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    push_u32(out, ground_len);
+    for entry in &ground.entries {
+        push_u64(out, entry.id);
+        push_block_pos(out, entry.position);
+        push_stack(out, entry.stack);
+        push_u64(out, entry.available_at);
+    }
+    Ok(())
+}
+
+fn push_ledger(out: &mut Vec<u8>, ledger: StoredRegionLedger) {
+    push_u32(out, ledger.material_state);
+    push_u32(out, ledger.resource_item);
+    push_u32(out, ledger.resource_stack_limit);
+    push_u32(out, ledger.tool_item);
+    push_u32(out, ledger.tool_durability);
+    push_u64(out, ledger.revision);
+    push_u64(out, ledger.material_budget);
+    push_u64(out, ledger.destroyed_material);
+    push_u64(out, ledger.tool_budget);
+    push_u64(out, ledger.spent_wear);
+    push_u64(out, ledger.broken_tools);
+    push_u64(out, ledger.issued_wear);
+    push_u64(out, ledger.broken_wear);
+}
+
+fn push_block_deltas(
+    out: &mut Vec<u8>,
+    block_deltas: &[(BlockPos, BlockState)],
+) -> Result<(), RegionCheckpointError> {
+    let deltas_len =
+        u32::try_from(block_deltas.len()).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    push_u32(out, deltas_len);
+    for &(pos, state) in block_deltas {
+        push_block_pos(out, pos);
+        push_u32(out, state.0);
+    }
+    Ok(())
+}
+
+fn frame_checkpoint(
+    magic: &[u8; 5],
+    generation: u64,
+    payload: &[u8],
+) -> Result<Vec<u8>, RegionCheckpointError> {
+    if payload.len() > MAX_REGION_CHECKPOINT_BYTES {
+        return Err(RegionCheckpointError::ByteLimit);
+    }
+    let payload_len =
+        u32::try_from(payload.len()).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+
+    let total_len = HEADER_BYTES
+        .checked_add(payload.len())
+        .ok_or(RegionCheckpointError::SizeOverflow)?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(total_len)
+        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+    output.extend_from_slice(magic);
+    output.extend_from_slice(&generation.to_be_bytes());
+    output.extend_from_slice(&payload_len.to_be_bytes());
+    let crc = header_and_payload_crc32(&output[..17], payload);
+    output.extend_from_slice(&crc.to_be_bytes());
+    output.extend_from_slice(payload);
+    Ok(output)
+}
+
 pub fn encode_region_checkpoint(
     checkpoint: &RegionCheckpointV1,
 ) -> Result<Vec<u8>, RegionCheckpointError> {
@@ -310,64 +562,79 @@ pub fn encode_region_checkpoint(
         push_opt_stack(&mut payload, slot);
     }
     push_opt_stack(&mut payload, checkpoint.cursor);
-    push_u64(&mut payload, checkpoint.ground.revision);
-    push_u64(&mut payload, checkpoint.ground.tick);
-    push_u64(&mut payload, checkpoint.ground.next_id);
-    let ground_len = u32::try_from(checkpoint.ground.entries.len())
-        .map_err(|_| RegionCheckpointError::SizeOverflow)?;
-    push_u32(&mut payload, ground_len);
-    for entry in &checkpoint.ground.entries {
-        push_u64(&mut payload, entry.id);
-        push_block_pos(&mut payload, entry.position);
-        push_stack(&mut payload, entry.stack);
-        push_u64(&mut payload, entry.available_at);
-    }
-    let ledger = checkpoint.ledger;
-    push_u32(&mut payload, ledger.material_state);
-    push_u32(&mut payload, ledger.resource_item);
-    push_u32(&mut payload, ledger.resource_stack_limit);
-    push_u32(&mut payload, ledger.tool_item);
-    push_u32(&mut payload, ledger.tool_durability);
-    push_u64(&mut payload, ledger.revision);
-    push_u64(&mut payload, ledger.material_budget);
-    push_u64(&mut payload, ledger.destroyed_material);
-    push_u64(&mut payload, ledger.tool_budget);
-    push_u64(&mut payload, ledger.spent_wear);
-    push_u64(&mut payload, ledger.broken_tools);
-    push_u64(&mut payload, ledger.issued_wear);
-    push_u64(&mut payload, ledger.broken_wear);
-    let deltas_len = u32::try_from(checkpoint.block_deltas.len())
-        .map_err(|_| RegionCheckpointError::SizeOverflow)?;
-    push_u32(&mut payload, deltas_len);
-    for &(pos, state) in &checkpoint.block_deltas {
-        push_block_pos(&mut payload, pos);
-        push_u32(&mut payload, state.0);
+    push_ground(&mut payload, &checkpoint.ground)?;
+    push_ledger(&mut payload, checkpoint.ledger);
+    push_block_deltas(&mut payload, &checkpoint.block_deltas)?;
+
+    frame_checkpoint(REGION_CHECKPOINT_MAGIC, checkpoint.generation, &payload)
+}
+
+pub fn encode_region_checkpoint_v2(
+    checkpoint: &RegionCheckpointV2,
+) -> Result<Vec<u8>, RegionCheckpointError> {
+    validate_checkpoint_v2(checkpoint)?;
+
+    let mut payload = Vec::new();
+    push_i64(&mut payload, checkpoint.seed);
+    push_i32(&mut payload, checkpoint.center.x);
+    push_i32(&mut payload, checkpoint.center.z);
+    push_u64(&mut payload, checkpoint.world_revision);
+    push_i64(&mut payload, checkpoint.world_time);
+    push_i64(&mut payload, checkpoint.day_time);
+
+    let player_len =
+        u32::try_from(checkpoint.players.len()).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    push_u32(&mut payload, player_len);
+    for player in &checkpoint.players {
+        payload.extend_from_slice(&player.player_uuid);
+        push_block_pos(&mut payload, player.actor_position);
+        payload.push(player.selected_slot);
+        push_u32(&mut payload, player.rotation[0].to_bits());
+        push_u32(&mut payload, player.rotation[1].to_bits());
+        push_motion(&mut payload, player.motion);
+        push_u32(&mut payload, player.health.to_bits());
+        push_i32(&mut payload, player.food);
+        push_u32(&mut payload, player.saturation.to_bits());
+        push_u32(&mut payload, player.inventory_max_count);
+        for slot in player.slots {
+            push_opt_stack(&mut payload, slot);
+        }
+        push_opt_stack(&mut payload, player.cursor);
+        push_ledger(&mut payload, player.ledger);
     }
 
-    if payload.len() > MAX_REGION_CHECKPOINT_BYTES {
-        return Err(RegionCheckpointError::ByteLimit);
+    let container_len = u32::try_from(checkpoint.containers.len())
+        .map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    push_u32(&mut payload, container_len);
+    for container in &checkpoint.containers {
+        push_block_pos(&mut payload, container.position);
+        payload.push(match container.kind {
+            StoredContainerKind::Chest => 1,
+            StoredContainerKind::Furnace => 2,
+        });
+        push_u16(&mut payload, container.burn_time);
+        push_u16(&mut payload, container.cook_time);
+        let slot_len = u32::try_from(container.slots.len())
+            .map_err(|_| RegionCheckpointError::SizeOverflow)?;
+        push_u32(&mut payload, slot_len);
+        for &slot in &container.slots {
+            push_opt_stack(&mut payload, slot);
+        }
     }
-    let payload_len =
-        u32::try_from(payload.len()).map_err(|_| RegionCheckpointError::SizeOverflow)?;
 
-    let total_len = HEADER_BYTES
-        .checked_add(payload.len())
-        .ok_or(RegionCheckpointError::SizeOverflow)?;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(total_len)
-        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
-    output.extend_from_slice(REGION_CHECKPOINT_MAGIC);
-    output.extend_from_slice(&checkpoint.generation.to_be_bytes());
-    output.extend_from_slice(&payload_len.to_be_bytes());
-    let crc = header_and_payload_crc32(&output[..17], &payload);
-    output.extend_from_slice(&crc.to_be_bytes());
-    output.extend_from_slice(&payload);
-    Ok(output)
+    push_ground(&mut payload, &checkpoint.ground)?;
+    push_block_deltas(&mut payload, &checkpoint.block_deltas)?;
+
+    frame_checkpoint(REGION_CHECKPOINT_V2_MAGIC, checkpoint.generation, &payload)
 }
 
 fn read_u8(reader: &mut Reader<'_>) -> Result<u8, RegionCheckpointError> {
     Ok(reader.take(1, 1)?[0])
+}
+
+fn read_u16(reader: &mut Reader<'_>) -> Result<u16, RegionCheckpointError> {
+    let bytes = reader.take(2, 2)?;
+    Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
 fn read_u32(reader: &mut Reader<'_>) -> Result<u32, RegionCheckpointError> {
@@ -445,11 +712,14 @@ fn read_motion(
     }
 }
 
-pub fn decode_region_checkpoint(bytes: &[u8]) -> Result<RegionCheckpointV1, RegionCheckpointError> {
+fn verify_and_extract_payload<'a>(
+    bytes: &'a [u8],
+    expected_magic: &[u8; 5],
+) -> Result<(u64, &'a [u8]), RegionCheckpointError> {
     if bytes.len() < HEADER_BYTES {
         return Err(RegionCheckpointError::Truncated);
     }
-    if &bytes[..5] != REGION_CHECKPOINT_MAGIC {
+    if &bytes[..5] != expected_magic {
         return Err(RegionCheckpointError::InvalidMagic);
     }
     let generation = u64::from_be_bytes([
@@ -477,6 +747,88 @@ pub fn decode_region_checkpoint(bytes: &[u8]) -> Result<RegionCheckpointV1, Regi
             actual: actual_crc,
         });
     }
+    Ok((generation, payload))
+}
+
+fn read_ground(reader: &mut Reader<'_>) -> Result<StoredRegionGround, RegionCheckpointError> {
+    let ground_revision = read_u64(reader)?;
+    let ground_tick = read_u64(reader)?;
+    let ground_next_id = read_u64(reader)?;
+    let ground_count =
+        usize::try_from(read_u32(reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    if ground_count > MAX_REGION_GROUND_ITEMS {
+        return Err(RegionCheckpointError::GroundItemLimit);
+    }
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(ground_count)
+        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+    for _ in 0..ground_count {
+        let id = read_u64(reader)?;
+        let position = read_block_pos(reader)?;
+        let stack = read_stack(reader)?;
+        let available_at = read_u64(reader)?;
+        entries.push(StoredRegionGroundItem {
+            id,
+            position,
+            stack,
+            available_at,
+        });
+    }
+    Ok(StoredRegionGround {
+        revision: ground_revision,
+        tick: ground_tick,
+        next_id: ground_next_id,
+        entries,
+    })
+}
+
+fn read_ledger(reader: &mut Reader<'_>) -> Result<StoredRegionLedger, RegionCheckpointError> {
+    Ok(StoredRegionLedger {
+        material_state: read_u32(reader)?,
+        resource_item: read_u32(reader)?,
+        resource_stack_limit: read_u32(reader)?,
+        tool_item: read_u32(reader)?,
+        tool_durability: read_u32(reader)?,
+        revision: read_u64(reader)?,
+        material_budget: read_u64(reader)?,
+        destroyed_material: read_u64(reader)?,
+        tool_budget: read_u64(reader)?,
+        spent_wear: read_u64(reader)?,
+        broken_tools: read_u64(reader)?,
+        issued_wear: read_u64(reader)?,
+        broken_wear: read_u64(reader)?,
+    })
+}
+
+fn read_block_deltas(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<(BlockPos, BlockState)>, RegionCheckpointError> {
+    let delta_count =
+        usize::try_from(read_u32(reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    if delta_count > MAX_REGION_DELTAS {
+        return Err(RegionCheckpointError::BlockDeltaLimit);
+    }
+    let minimum_delta_bytes = delta_count
+        .checked_mul(16)
+        .ok_or(RegionCheckpointError::SizeOverflow)?;
+    if minimum_delta_bytes > reader.remaining().len() {
+        return Err(RegionCheckpointError::Truncated);
+    }
+    let mut block_deltas = Vec::new();
+    block_deltas
+        .try_reserve_exact(delta_count)
+        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+    for _ in 0..delta_count {
+        let pos = read_block_pos(reader)?;
+        let state = BlockState(read_u32(reader)?);
+        block_deltas.push((pos, state));
+    }
+    Ok(block_deltas)
+}
+
+pub fn decode_region_checkpoint(bytes: &[u8]) -> Result<RegionCheckpointV1, RegionCheckpointError> {
+    let (generation, payload) = verify_and_extract_payload(bytes, REGION_CHECKPOINT_MAGIC)?;
 
     let mut reader = Reader::new(payload);
     let seed = reader.i64_be()?;
@@ -498,66 +850,9 @@ pub fn decode_region_checkpoint(bytes: &[u8]) -> Result<RegionCheckpointV1, Regi
         *slot = read_opt_stack(&mut reader)?;
     }
     let cursor = read_opt_stack(&mut reader)?;
-    let ground_revision = read_u64(&mut reader)?;
-    let ground_tick = read_u64(&mut reader)?;
-    let ground_next_id = read_u64(&mut reader)?;
-    let ground_count =
-        usize::try_from(read_u32(&mut reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
-    if ground_count > MAX_REGION_GROUND_ITEMS {
-        return Err(RegionCheckpointError::GroundItemLimit);
-    }
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(ground_count)
-        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
-    for _ in 0..ground_count {
-        let id = read_u64(&mut reader)?;
-        let position = read_block_pos(&mut reader)?;
-        let stack = read_stack(&mut reader)?;
-        let available_at = read_u64(&mut reader)?;
-        entries.push(StoredRegionGroundItem {
-            id,
-            position,
-            stack,
-            available_at,
-        });
-    }
-    let ledger = StoredRegionLedger {
-        material_state: read_u32(&mut reader)?,
-        resource_item: read_u32(&mut reader)?,
-        resource_stack_limit: read_u32(&mut reader)?,
-        tool_item: read_u32(&mut reader)?,
-        tool_durability: read_u32(&mut reader)?,
-        revision: read_u64(&mut reader)?,
-        material_budget: read_u64(&mut reader)?,
-        destroyed_material: read_u64(&mut reader)?,
-        tool_budget: read_u64(&mut reader)?,
-        spent_wear: read_u64(&mut reader)?,
-        broken_tools: read_u64(&mut reader)?,
-        issued_wear: read_u64(&mut reader)?,
-        broken_wear: read_u64(&mut reader)?,
-    };
-    let delta_count =
-        usize::try_from(read_u32(&mut reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
-    if delta_count > MAX_REGION_DELTAS {
-        return Err(RegionCheckpointError::BlockDeltaLimit);
-    }
-    // Check lower bound (16 bytes per block delta) before reserving memory.
-    let minimum_delta_bytes = delta_count
-        .checked_mul(16)
-        .ok_or(RegionCheckpointError::SizeOverflow)?;
-    if minimum_delta_bytes > reader.remaining().len() {
-        return Err(RegionCheckpointError::Truncated);
-    }
-    let mut block_deltas = Vec::new();
-    block_deltas
-        .try_reserve_exact(delta_count)
-        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
-    for _ in 0..delta_count {
-        let pos = read_block_pos(&mut reader)?;
-        let state = BlockState(read_u32(&mut reader)?);
-        block_deltas.push((pos, state));
-    }
+    let ground = read_ground(&mut reader)?;
+    let ledger = read_ledger(&mut reader)?;
+    let block_deltas = read_block_deltas(&mut reader)?;
     if !reader.remaining().is_empty() {
         return Err(RegionCheckpointError::TrailingBytes);
     }
@@ -575,17 +870,149 @@ pub fn decode_region_checkpoint(bytes: &[u8]) -> Result<RegionCheckpointV1, Regi
         inventory_max_count,
         slots,
         cursor,
-        ground: StoredRegionGround {
-            revision: ground_revision,
-            tick: ground_tick,
-            next_id: ground_next_id,
-            entries,
-        },
+        ground,
         ledger,
         block_deltas,
     };
     validate_checkpoint(&checkpoint)?;
     Ok(checkpoint)
+}
+
+pub fn decode_region_checkpoint_v2(
+    bytes: &[u8],
+) -> Result<RegionCheckpointV2, RegionCheckpointError> {
+    let (generation, payload) = verify_and_extract_payload(bytes, REGION_CHECKPOINT_V2_MAGIC)?;
+
+    let mut reader = Reader::new(payload);
+    let seed = reader.i64_be()?;
+    let center = ChunkPos {
+        x: reader.i32_be()?,
+        z: reader.i32_be()?,
+    };
+    let world_revision = read_u64(&mut reader)?;
+    let world_time = reader.i64_be()?;
+    let day_time = reader.i64_be()?;
+
+    let player_count =
+        usize::try_from(read_u32(&mut reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    if player_count > MAX_REGION_V2_PLAYERS {
+        return Err(RegionCheckpointError::PlayerLimit);
+    }
+    let mut players = Vec::new();
+    players
+        .try_reserve_exact(player_count)
+        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+    for _ in 0..player_count {
+        let uuid_slice = reader.take(16, 16)?;
+        let mut player_uuid = [0u8; 16];
+        player_uuid.copy_from_slice(uuid_slice);
+        let actor_position = read_block_pos(&mut reader)?;
+        let selected_slot = read_u8(&mut reader)?;
+        let rotation = [read_f32(&mut reader)?, read_f32(&mut reader)?];
+        let motion = read_motion(&mut reader)?;
+        let health = read_f32(&mut reader)?;
+        let food = reader.i32_be()?;
+        let saturation = read_f32(&mut reader)?;
+        let inventory_max_count = read_u32(&mut reader)?;
+        let mut slots: [Option<StoredStack>; REGION_INVENTORY_SLOTS] =
+            [None; REGION_INVENTORY_SLOTS];
+        for slot in &mut slots {
+            *slot = read_opt_stack(&mut reader)?;
+        }
+        let cursor = read_opt_stack(&mut reader)?;
+        let ledger = read_ledger(&mut reader)?;
+        players.push(StoredPlayerRecord {
+            player_uuid,
+            actor_position,
+            selected_slot,
+            rotation,
+            motion,
+            health,
+            food,
+            saturation,
+            inventory_max_count,
+            slots,
+            cursor,
+            ledger,
+        });
+    }
+
+    let container_count =
+        usize::try_from(read_u32(&mut reader)?).map_err(|_| RegionCheckpointError::SizeOverflow)?;
+    if container_count > MAX_REGION_V2_CONTAINERS {
+        return Err(RegionCheckpointError::ContainerLimit);
+    }
+    let mut containers = Vec::new();
+    containers
+        .try_reserve_exact(container_count)
+        .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+    for _ in 0..container_count {
+        let position = read_block_pos(&mut reader)?;
+        let kind = match read_u8(&mut reader)? {
+            1 => StoredContainerKind::Chest,
+            2 => StoredContainerKind::Furnace,
+            _ => return Err(RegionCheckpointError::InvalidContainerKind),
+        };
+        let burn_time = read_u16(&mut reader)?;
+        let cook_time = read_u16(&mut reader)?;
+        let slot_count = usize::try_from(read_u32(&mut reader)?)
+            .map_err(|_| RegionCheckpointError::SizeOverflow)?;
+        if slot_count > MAX_CONTAINER_SLOTS {
+            return Err(RegionCheckpointError::ContainerSlotLimit);
+        }
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(slot_count)
+            .map_err(|_| RegionCheckpointError::AllocationCapacity)?;
+        for _ in 0..slot_count {
+            slots.push(read_opt_stack(&mut reader)?);
+        }
+        containers.push(StoredContainerRecord {
+            position,
+            kind,
+            burn_time,
+            cook_time,
+            slots,
+        });
+    }
+
+    let ground = read_ground(&mut reader)?;
+    let block_deltas = read_block_deltas(&mut reader)?;
+    if !reader.remaining().is_empty() {
+        return Err(RegionCheckpointError::TrailingBytes);
+    }
+
+    let checkpoint = RegionCheckpointV2 {
+        generation,
+        seed,
+        center,
+        world_revision,
+        world_time,
+        day_time,
+        players,
+        containers,
+        ground,
+        block_deltas,
+    };
+    validate_checkpoint_v2(&checkpoint)?;
+    Ok(checkpoint)
+}
+
+/// Decode `ILRG\x02` directly, or losslessly upgrade `ILRG\x01` into [`RegionCheckpointV2`].
+pub fn decode_region_checkpoint_v2_or_upgrade(
+    bytes: &[u8],
+) -> Result<RegionCheckpointV2, RegionCheckpointError> {
+    if bytes.len() < HEADER_BYTES {
+        return Err(RegionCheckpointError::Truncated);
+    }
+    if &bytes[..5] == REGION_CHECKPOINT_V2_MAGIC {
+        decode_region_checkpoint_v2(bytes)
+    } else if &bytes[..5] == REGION_CHECKPOINT_MAGIC {
+        let v1 = decode_region_checkpoint(bytes)?;
+        Ok(RegionCheckpointV2::from_v1(&v1))
+    } else {
+        Err(RegionCheckpointError::InvalidMagic)
+    }
 }
 
 #[cfg(test)]
@@ -785,6 +1212,127 @@ mod tests {
         assert_eq!(
             encode_region_checkpoint(&bad_stack),
             Err(RegionCheckpointError::InvalidStack)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn v2_encode_decode_roundtrip_and_v1_lossless_upgrade() -> Result<(), String> {
+        let v1 = sample_checkpoint();
+        let v1_bytes = encode_region_checkpoint(&v1).map_err(|e| format!("{e:?}"))?;
+        let upgraded =
+            decode_region_checkpoint_v2_or_upgrade(&v1_bytes).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(upgraded.generation, v1.generation);
+        assert_eq!(upgraded.seed, v1.seed);
+        assert_eq!(upgraded.center, v1.center);
+        assert_eq!(upgraded.world_revision, v1.world_revision);
+        assert_eq!(upgraded.world_time, 0);
+        assert_eq!(upgraded.day_time, 0);
+        assert_eq!(upgraded.ground, v1.ground);
+        assert_eq!(upgraded.block_deltas, v1.block_deltas);
+        assert_eq!(upgraded.players.len(), 1);
+        assert_eq!(upgraded.players[0].player_uuid, v1.player_uuid);
+        assert_eq!(upgraded.players[0].health, DEFAULT_PLAYER_HEALTH);
+        assert_eq!(upgraded.players[0].food, DEFAULT_PLAYER_FOOD);
+        assert_eq!(upgraded.players[0].saturation, DEFAULT_PLAYER_SATURATION);
+        assert_eq!(upgraded.players[0].slots, v1.slots);
+        assert_eq!(upgraded.players[0].ledger, v1.ledger);
+        assert!(upgraded.containers.is_empty());
+
+        let mut p2 = upgraded.players[0].clone();
+        p2.player_uuid = [0x99; 16];
+        p2.health = 13.5;
+        p2.food = 17;
+        p2.saturation = 2.5;
+        p2.actor_position = BlockPos {
+            x: 40,
+            y: 70,
+            z: -12,
+        };
+        let v2 = RegionCheckpointV2 {
+            generation: 7,
+            seed: 42,
+            center: ChunkPos { x: 0, z: 0 },
+            world_revision: 99,
+            world_time: 12_345,
+            day_time: 6_000,
+            players: vec![upgraded.players[0].clone(), p2],
+            containers: vec![
+                StoredContainerRecord {
+                    position: BlockPos { x: 2, y: 64, z: 3 },
+                    kind: StoredContainerKind::Chest,
+                    burn_time: 0,
+                    cook_time: 0,
+                    slots: vec![
+                        Some(StoredStack {
+                            item: 23,
+                            count: 16,
+                            wear: None,
+                        }),
+                        None,
+                    ],
+                },
+                StoredContainerRecord {
+                    position: BlockPos { x: 3, y: 64, z: 3 },
+                    kind: StoredContainerKind::Furnace,
+                    burn_time: 120,
+                    cook_time: 45,
+                    slots: vec![None; 3],
+                },
+            ],
+            ground: v1.ground.clone(),
+            block_deltas: v1.block_deltas.clone(),
+        };
+        let encoded_v2 = encode_region_checkpoint_v2(&v2).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(&encoded_v2[..5], REGION_CHECKPOINT_V2_MAGIC);
+        let decoded_v2 =
+            decode_region_checkpoint_v2_or_upgrade(&encoded_v2).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(decoded_v2, v2);
+        Ok(())
+    }
+
+    #[test]
+    fn v2_rejects_corrupt_crc_invalid_players_and_containers() -> Result<(), String> {
+        let mut base = RegionCheckpointV2::from_v1(&sample_checkpoint());
+        let mut encoded = encode_region_checkpoint_v2(&base).map_err(|e| format!("{e:?}"))?;
+        let last = encoded.len() - 1;
+        encoded[last] ^= 0x01;
+        assert!(matches!(
+            decode_region_checkpoint_v2(&encoded),
+            Err(RegionCheckpointError::CrcMismatch { .. })
+        ));
+
+        let mut dup_player = base.clone();
+        dup_player.players.push(base.players[0].clone());
+        assert_eq!(
+            encode_region_checkpoint_v2(&dup_player),
+            Err(RegionCheckpointError::DuplicatePlayer)
+        );
+
+        let mut bad_health = base.clone();
+        bad_health.players[0].health = -1.0;
+        assert_eq!(
+            encode_region_checkpoint_v2(&bad_health),
+            Err(RegionCheckpointError::InvalidPlayerHealth)
+        );
+
+        let mut bad_food = base.clone();
+        bad_food.players[0].food = 25;
+        assert_eq!(
+            encode_region_checkpoint_v2(&bad_food),
+            Err(RegionCheckpointError::InvalidPlayerFood)
+        );
+
+        base.containers.push(StoredContainerRecord {
+            position: BlockPos { x: 1, y: 64, z: 1 },
+            kind: StoredContainerKind::Chest,
+            burn_time: 0,
+            cook_time: 0,
+            slots: vec![None; MAX_CONTAINER_SLOTS + 1],
+        });
+        assert_eq!(
+            encode_region_checkpoint_v2(&base),
+            Err(RegionCheckpointError::ContainerSlotLimit)
         );
         Ok(())
     }
