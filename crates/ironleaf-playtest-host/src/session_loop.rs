@@ -3186,7 +3186,7 @@ where
         );
         let mut last_activity: Option<Instant> = None;
         for _ in 0..policy.polls() {
-            let mut progress = DiagnosticProgress::Pending;
+            let progress;
             let mut burst = 0_usize;
             loop {
                 if stop.is_some_and(Cancellation::is_cancelled) {

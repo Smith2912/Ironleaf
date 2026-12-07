@@ -2899,6 +2899,7 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             written,
             ack,
             ack_len,
+            compression_threshold: _,
         } = *transfer;
         let tail =
             ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
