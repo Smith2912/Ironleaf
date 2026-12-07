@@ -106,7 +106,14 @@ sys.exit(codes[index] if index < len(codes) else 78)
                                 'shift 3\nexec "$@"\n')
         self.timeout.chmod(0o700)
         self.prlimit = self.stage / 'prlimit'
-        self.prlimit.write_text('#!/bin/sh\n[ "$1" = --as=1073741824:1073741824 ] && '
+        self.prlimit.write_text('#!/bin/sh\n'
+                                'if [ "$1" = --as=1610612736:1610612736 ]; then\n'
+                                '  [ "$2" = --nofile=1024:1024 ] && [ "$3" = --core=0:0 ] || exit 92\n'
+                                '  printf "prlimit=multiplayer\\n" >> ' + shlex.quote(str(self.limits)) + '\n'
+                                '  shift 3\n'
+                                '  exec "$@"\n'
+                                'fi\n'
+                                '[ "$1" = --as=1073741824:1073741824 ] && '
                                 '[ "$3" = --nofile=128:128 ] && '
                                 '[ "$4" = --core=0:0 ] || exit 92\n'
                                 'case "$2" in --cpu=30:30|--cpu=180:180) ;; *) exit 92 ;; esac\n'
@@ -163,11 +170,17 @@ sys.exit(codes[index] if index < len(codes) else 78)
         expected_timeout = '2000s' if expected_policy == 'alpha30' else '215s'
         expected_cpu = '--cpu=180:180' if expected_policy == 'alpha30' else '--cpu=30:30'
         limits = (self.limits.read_text().splitlines() if self.limits.exists() else [])
-        for entry in limits:
-            if entry.startswith('timeout='):
-                self.assertEqual(entry, f'timeout={expected_timeout}')
-            elif entry.startswith('prlimit='):
-                self.assertEqual(entry, f'prlimit={expected_cpu}')
+        if world_mode == 'overworld-multiplayer':
+            for entry in limits:
+                self.assertEqual(entry, 'prlimit=multiplayer')
+            if events:
+                self.assertIn('prlimit=multiplayer', limits)
+        else:
+            for entry in limits:
+                if entry.startswith('timeout='):
+                    self.assertEqual(entry, f'timeout={expected_timeout}')
+                elif entry.startswith('prlimit='):
+                    self.assertEqual(entry, f'prlimit={expected_cpu}')
         for event in events:
             for key in ('IRONLEAF_TEST_SECRET', 'HTTPS_PROXY', 'OPENSSL_CONF'):
                 self.assertNotIn(key, event['environment'])

@@ -75,6 +75,10 @@ pub fn assemble_gameplay(
                 exchange()?,
                 bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Alpha30)?,
             )),
+            ironleaf_session_policy::SessionPolicy::Multiplayer => Ok((
+                exchange()?,
+                bootstrap_with_policy(ironleaf_session_policy::SessionPolicy::Multiplayer)?,
+            )),
         },
         GameplayMode::Motion { profile } => assemble_motion(policy, profile),
         GameplayMode::ResourceHand { profile, resources } => {
@@ -641,9 +645,18 @@ pub fn session_plan(
             ironleaf_session_policy::SessionPolicy::Alpha30 => {
                 SessionPlan::alpha30_region_loading(auth_deadline, whole_deadline, bytes, updates)
             }
+            ironleaf_session_policy::SessionPolicy::Multiplayer => {
+                SessionPlan::multiplayer_region_loading(
+                    auth_deadline,
+                    whole_deadline,
+                    bytes,
+                    updates,
+                )
+            }
             ironleaf_session_policy::SessionPolicy::Diagnostic => {
                 return Err(
-                    "ordered region loading requires the Railway60 or Alpha30 policy".into(),
+                    "ordered region loading requires the Railway60, Alpha30 or Multiplayer policy"
+                        .into(),
                 );
             }
         }
@@ -653,6 +666,7 @@ pub fn session_plan(
         bootstrap.policy(),
         ironleaf_session_policy::SessionPolicy::Railway60
             | ironleaf_session_policy::SessionPolicy::Alpha30
+            | ironleaf_session_policy::SessionPolicy::Multiplayer
     ) {
         // Both policies retain the same bounded bootstrap reservation.
         fixed_bootstrap_reservation(
@@ -665,6 +679,9 @@ pub fn session_plan(
             }
             ironleaf_session_policy::SessionPolicy::Alpha30 => {
                 SessionPlan::alpha30(auth_deadline, whole_deadline)
+            }
+            ironleaf_session_policy::SessionPolicy::Multiplayer => {
+                SessionPlan::multiplayer(auth_deadline, whole_deadline)
             }
             ironleaf_session_policy::SessionPolicy::Diagnostic => unreachable!(),
         }
@@ -890,7 +907,7 @@ fn controlled_reservation_bounds(
         .ok_or("controlled outgoing update bound overflow")?;
     let maximum_updates = match profile {
         SessionPolicy::Diagnostic => 47,
-        SessionPolicy::Railway60 | SessionPolicy::Alpha30 => 64,
+        SessionPolicy::Railway60 | SessionPolicy::Alpha30 | SessionPolicy::Multiplayer => 64,
     };
     if outgoing_updates > maximum_updates {
         return Err("controlled bootstrap exceeds fixed update reservation");
@@ -957,6 +974,9 @@ pub fn controlled_session_plan(
         declared.limits.maximum_bytes,
         configuration.output_plan(),
     )?;
+    if profile == ironleaf_session_policy::SessionPolicy::Multiplayer {
+        return SessionPlan::multiplayer(auth_deadline, whole_deadline).map_err(show);
+    }
     if profile == ironleaf_session_policy::SessionPolicy::Alpha30 {
         return SessionPlan::alpha30(auth_deadline, whole_deadline).map_err(show);
     }

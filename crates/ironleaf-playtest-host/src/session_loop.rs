@@ -2818,6 +2818,7 @@ mod admission_preparation_tests {
             ),
             SessionPolicy::Railway60 => SessionPlan::railway60(auth, whole),
             SessionPolicy::Alpha30 => SessionPlan::alpha30(auth, whole),
+            SessionPolicy::Multiplayer => SessionPlan::multiplayer(auth, whole),
         }
         .map_err(|error| format!("{error:?}"))
     }

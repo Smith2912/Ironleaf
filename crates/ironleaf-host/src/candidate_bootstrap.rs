@@ -426,6 +426,7 @@ impl<A: SessionAuthority> CandidateBootstrap<A> {
                     host.policy(),
                     ironleaf_session_policy::SessionPolicy::Railway60
                         | ironleaf_session_policy::SessionPolicy::Alpha30
+                        | ironleaf_session_policy::SessionPolicy::Multiplayer
                 )
             {
                 return Err(BootstrapError::Context);

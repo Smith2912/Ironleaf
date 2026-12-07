@@ -1,0 +1,2558 @@
+//! Persistent single-threaded `LocalSet` multi-TCP server for Java 26.3
+//! (`overworld-multiplayer`), unifying multi-login native crypto (`NativeLoginFactory`),
+//! `MultiplayerWorldCoordinator` sharded world state + 30s/disconnect `AsyncRegionWriter`
+//! checkpoints, cached `stage_single_editor_chunk_compressed_cached` chunk streaming,
+//! remote player visibility, PvP combat, fall damage, and chat/commands.
+#![forbid(unsafe_code)]
+
+use crate::{
+    multiplayer_host::{
+        MultiplayerTickReport, MultiplayerWorldCoordinator, PlayerBlockAction, PlayerTickIntent,
+    },
+    railway_config::RailwayConfig,
+    yard_policy::YardPolicy,
+};
+use ironleaf_integration::{
+    edit_owner::ChunkEditor,
+    loading_chunk::MAXIMUM_CHUNK_BYTES,
+    loading_level::{CandidateLevel, encode_candidate_level_with_mode},
+    loading_state::encode_candidate_state,
+    normal_region::{
+        AIR, CRAFTING_TABLE_ITEM, DIRT_ITEM, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
+        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, is_region_breakable,
+        is_region_replaceable, region_placeable_block, region_tool_spec,
+        stage_single_editor_chunk_compressed_cached,
+    },
+};
+use ironleaf_java::{
+    bootstrap_state::{BootstrapState, BootstrapStateLimits, encode_state},
+    configuration_exchange::{ConfigurationExchange, ExchangeLimits},
+    configuration_nested::NestedLimits,
+    core_profile::CandidateCoreProfile,
+    gameplay::{
+        self, ClientboundGameplay, GameplayLimits, Movement, PlayerAction, ServerboundGameplay,
+        UseItemOn,
+    },
+    gameplay_inventory::{
+        self, ContainerContent, HOTBAR_START, InventoryLimits, InventoryPayload, InventoryStack,
+        MENU_SLOTS,
+    },
+    join::{CommonSpawnInfo, JoinFields, JoinInput, JoinLimits, encode_join},
+    level_setup::LevelLimits,
+    multiplayer_packets::{
+        self, ClientCommandAction, ClientboundMultiplayer, EquipmentEntry, EquipmentSlot, Hand,
+        NbtTextComponent, PLAYER_ENTITY_TYPE_ID, PLAYER_INFO_ADD_PLAYER,
+        PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT, PLAYER_INFO_UPDATE_LATENCY,
+        PLAYER_INFO_UPDATE_LISTED, PlayerInfoEntry, ProfileProperty, RespawnInfo,
+        ServerboundMultiplayer, SwingAnimationKind, encode_clientbound, encode_delta_coordinate,
+    },
+    packed_position,
+    play::{ClientboundPlay, PlayLimits, PositionCorrection, encode_clientbound as encode_play_cb},
+};
+use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_nbt::NbtLimits;
+use ironleaf_session_policy::SessionPolicy;
+use ironleaf_sim::{BlockCommand, BlockOutcome};
+use ironleaf_wire::{
+    frame::{FrameLimits, encode_compressed},
+    primitive::{Reader, decode_varint},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::Duration,
+};
+
+pub(crate) const COMPRESSION_THRESHOLD: usize = 256;
+pub(crate) const WORLD_SEED: i64 = 0;
+pub(crate) const DEFAULT_MAX_PLAYERS: usize = 64;
+pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 600;
+pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
+pub(crate) const STREAMING_BATCH_CHUNKS: usize = 16;
+pub(crate) const MAX_OUTBOUND_QUEUE_FRAMES: usize = 1024;
+pub(crate) const MAX_EXTRA_CHUNK_EDITORS: usize = 256;
+pub(crate) const PVP_INVULN_TICKS: u64 = 10;
+pub(crate) const PVP_REACH_SQUARED: f64 = 4.5 * 4.5;
+pub(crate) const PVP_BASE_DAMAGE: f32 = 1.0;
+pub(crate) const PVP_TOOL_DAMAGE: f32 = 4.0;
+pub(crate) const MAX_FALL_DAMAGE: f32 = 40.0;
+pub(crate) const INITIAL_PLAYER_HEALTH: f32 = 20.0;
+
+pub(crate) fn wire_frame_limits() -> FrameLimits {
+    FrameLimits {
+        maximum_body_bytes: 2 * 1024 * 1024,
+        maximum_length_prefix_bytes: 5,
+    }
+}
+
+pub(crate) fn play_limits() -> PlayLimits {
+    PlayLimits {
+        nested: NestedLimits {
+            maximum_payload_bytes: 4096,
+            maximum_entries: 256,
+            maximum_text_bytes: 4096,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100_000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_sections_bytes: 4096,
+        maximum_light_array_bytes: 2048,
+    }
+}
+
+pub(crate) fn core_exchange_with_compression(
+    threshold: usize,
+) -> Result<ConfigurationExchange, String> {
+    let limits = ExchangeLimits {
+        frame: FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 3,
+        },
+        simple: ironleaf_java::configuration::ConfigurationLimits {
+            maximum_payload_bytes: 4096,
+            maximum_rest_bytes: 1024,
+            maximum_cookie_bytes: 512,
+            maximum_list_entries: 64,
+        },
+        nested: NestedLimits {
+            maximum_payload_bytes: 4096,
+            maximum_entries: 256,
+            maximum_text_bytes: 4096,
+            maximum_nbt_bytes: 512,
+            maximum_nbt_nodes: 64,
+            maximum_work_units: 100_000,
+            nbt: NbtLimits {
+                maximum_bytes: 512,
+                maximum_depth: 8,
+                maximum_tags: 64,
+                maximum_collection_length: 64,
+                maximum_string_bytes: 256,
+            },
+        },
+        maximum_plan_frames: 33,
+        maximum_queued_bytes: 65_536,
+        maximum_inbound_frames: 64,
+        maximum_validation_work: 1_048_576,
+    };
+    let exchange = ConfigurationExchange::new_core_profile(limits).map_err(|e| format!("{e:?}"))?;
+    exchange
+        .with_compression_threshold(threshold)
+        .map_err(|e| format!("{e:?}"))
+}
+
+fn encode_play_frame(id: i32, payload: &[u8]) -> Result<Vec<u8>, &'static str> {
+    encode_compressed(id, payload, COMPRESSION_THRESHOLD, wire_frame_limits())
+        .map_err(|_| "compressed play frame encoding failed")
+}
+
+fn encode_multiplayer_frame(pkt: &ClientboundMultiplayer) -> Result<Vec<u8>, &'static str> {
+    let payload =
+        encode_clientbound(pkt).map_err(|_| "multiplayer packet payload encoding failed")?;
+    encode_play_frame(pkt.id(), &payload)
+}
+
+fn encode_gameplay_frame(pkt: &ClientboundGameplay) -> Result<Vec<u8>, &'static str> {
+    let encoded = gameplay::encode_clientbound(
+        pkt,
+        GameplayLimits {
+            maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+        },
+    )
+    .map_err(|_| "gameplay packet payload encoding failed")?;
+    encode_play_frame(pkt.id(), encoded.as_bytes())
+}
+
+fn encode_system_chat_frame(text: impl Into<String>) -> Result<Vec<u8>, &'static str> {
+    let pkt = ClientboundMultiplayer::SystemChat {
+        content: NbtTextComponent::Plain(text.into()),
+        overlay: false,
+    };
+    encode_multiplayer_frame(&pkt)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlayerSessionState {
+    pub entity_id: i32,
+    pub uuid: [u8; 16],
+    pub name: String,
+    pub properties: Vec<ProfileProperty>,
+    pub position: [f64; 3],
+    pub last_broadcast_pos: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub grounded: bool,
+    pub selected_slot: u8,
+    pub health: f32,
+    pub dead: bool,
+    pub invuln_until_tick: u64,
+    pub highest_fall_y: Option<f64>,
+    pub last_keepalive_id: Option<i64>,
+    pub pending_teleport_id: Option<i32>,
+    pub center_chunk: ChunkPos,
+    pub sent_chunks: BTreeSet<ChunkPos>,
+    pub pending_chunks: VecDeque<ChunkPos>,
+    pub waiting_chunk_batch_ack: bool,
+    pub loaded_received: bool,
+    pub dirty_motion: bool,
+    pub outbound: VecDeque<Vec<u8>>,
+}
+
+impl PlayerSessionState {
+    fn push_frame(&mut self, frame: Vec<u8>) {
+        if self.outbound.len() < MAX_OUTBOUND_QUEUE_FRAMES {
+            self.outbound.push_back(frame);
+        }
+    }
+
+    fn current_chunk(&self) -> ChunkPos {
+        ChunkPos {
+            x: (self.position[0].floor() as i32).div_euclid(16),
+            z: (self.position[2].floor() as i32).div_euclid(16),
+        }
+    }
+
+    fn held_item_wire_id(&self) -> Option<i32> {
+        match self.selected_slot {
+            0 => region_tool_spec(STONE_PICKAXE_ITEM).map(|s| s.wire_id),
+            1 => region_placeable_block(DIRT_ITEM).and(
+                ironleaf_integration::normal_region::region_wire_item_id(DIRT_ITEM),
+            ),
+            2 => ironleaf_integration::normal_region::region_wire_item_id(OAK_PLANKS_ITEM),
+            3 => ironleaf_integration::normal_region::region_wire_item_id(OAK_LOG_ITEM),
+            4 => ironleaf_integration::normal_region::region_wire_item_id(CRAFTING_TABLE_ITEM),
+            _ => None,
+        }
+    }
+
+    fn held_placeable_block(&self) -> Option<(BlockState, i32)> {
+        match self.selected_slot {
+            1 => region_placeable_block(DIRT_ITEM),
+            2 => region_placeable_block(OAK_PLANKS_ITEM),
+            3 => region_placeable_block(OAK_LOG_ITEM),
+            4 => region_placeable_block(CRAFTING_TABLE_ITEM),
+            _ => None,
+        }
+    }
+
+    fn info_entry(&self) -> PlayerInfoEntry {
+        PlayerInfoEntry {
+            uuid: self.uuid,
+            name: self.name.clone(),
+            properties: self.properties.clone(),
+            game_mode: 0,
+            listed: true,
+            latency_ms: 0,
+            display_name: None,
+            list_order: 0,
+            show_hat: true,
+        }
+    }
+
+    fn add_entity_packet(&self) -> ClientboundMultiplayer {
+        ClientboundMultiplayer::AddEntity {
+            entity_id: self.entity_id,
+            uuid: self.uuid,
+            entity_type: PLAYER_ENTITY_TYPE_ID,
+            position: self.position,
+            velocity: [0.0, 0.0, 0.0],
+            pitch: self.pitch,
+            yaw: self.yaw,
+            head_yaw: self.yaw,
+            data: 0,
+        }
+    }
+
+    fn main_hand_equipment_packet(&self) -> ClientboundMultiplayer {
+        let item_id = self.held_item_wire_id();
+        ClientboundMultiplayer::SetEquipment {
+            entity_id: self.entity_id,
+            slots: vec![EquipmentEntry {
+                slot: EquipmentSlot::MainHand,
+                item_id,
+                count: i32::from(item_id.is_some()),
+            }],
+        }
+    }
+}
+
+pub(crate) struct MultiplayerWorld {
+    pub coordinator: MultiplayerWorldCoordinator,
+    pub profile: CandidateCoreProfile,
+    pub streamer: OverworldStreamer,
+    pub origin_editor: ChunkEditor,
+    pub extra_editors: BTreeMap<ChunkPos, ChunkEditor>,
+    pub spawn_pos: [f64; 3],
+    pub max_players: usize,
+    pub next_entity_id: i32,
+    pub world_tick: u64,
+    pub players: BTreeMap<i32, PlayerSessionState>,
+    pub uuid_to_entity: BTreeMap<[u8; 16], i32>,
+    pub pending_intents: Vec<PlayerTickIntent>,
+}
+
+impl MultiplayerWorld {
+    pub(crate) fn open(
+        config: &RailwayConfig,
+        yard_policy: YardPolicy,
+        max_players: usize,
+    ) -> Result<Self, String> {
+        let max_players = max_players.max(1);
+        let mut coordinator = MultiplayerWorldCoordinator::open_with_shard_radius(
+            config,
+            SessionPolicy::Multiplayer,
+            yard_policy,
+            STREAMING_OVERWORLD_RADIUS,
+            max_players,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        coordinator.set_auto_checkpoint_interval(Some(CHECKPOINT_INTERVAL_TICKS));
+
+        let profile = CandidateCoreProfile::new().map_err(|e| format!("{e:?}"))?;
+        let mut streamer = OverworldStreamer::new(WORLD_SEED).map_err(|e| format!("{e:?}"))?;
+        streamer.enable_background_prefetch();
+        let center = ChunkPos { x: 0, z: 0 };
+        let snapshots = streamer
+            .generate_window(center, STREAMING_OVERWORLD_RADIUS)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut origin_editor =
+            ChunkEditor::new_streaming_overworld(center, STREAMING_OVERWORLD_RADIUS, snapshots)
+                .map_err(|e| format!("{e:?}"))?;
+
+        if let Some(checkpoint) = coordinator.loaded_checkpoint() {
+            let mut in_origin = Vec::new();
+            for &(pos, state) in &checkpoint.block_deltas {
+                if origin_editor.contains_chunk(ironleaf_world::chunk_position(pos)) {
+                    in_origin.push((pos, state));
+                }
+            }
+            if !in_origin.is_empty() {
+                origin_editor
+                    .apply_streaming_deltas(&in_origin, checkpoint.generation)
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        streamer.prefetch_ring(center, STREAMING_OVERWORLD_RADIUS + 1);
+
+        let spawn_block =
+            find_surface_spawn(&origin_editor).unwrap_or(BlockPos { x: 8, y: 65, z: 8 });
+        let spawn_pos = [
+            f64::from(spawn_block.x) + 0.5,
+            f64::from(spawn_block.y),
+            f64::from(spawn_block.z) + 0.5,
+        ];
+
+        Ok(Self {
+            coordinator,
+            profile,
+            streamer,
+            origin_editor,
+            extra_editors: BTreeMap::new(),
+            spawn_pos,
+            max_players,
+            next_entity_id: 1,
+            world_tick: 0,
+            players: BTreeMap::new(),
+            uuid_to_entity: BTreeMap::new(),
+            pending_intents: Vec::new(),
+        })
+    }
+
+    pub(crate) fn active_player_count(&self) -> usize {
+        self.players.len()
+    }
+
+    fn allocate_entity_id(&mut self) -> Result<i32, &'static str> {
+        let id = self.next_entity_id;
+        self.next_entity_id = id
+            .checked_add(1)
+            .ok_or("player entity ID space exhausted")?;
+        Ok(id)
+    }
+
+    fn stage_chunk_frame(&mut self, pos: ChunkPos) -> Result<Vec<u8>, &'static str> {
+        if self.origin_editor.contains_chunk(pos) {
+            let arc = stage_single_editor_chunk_compressed_cached(
+                &self.origin_editor,
+                pos,
+                &self.profile,
+                MAXIMUM_CHUNK_BYTES,
+                COMPRESSION_THRESHOLD,
+                wire_frame_limits(),
+            )
+            .map_err(|_| "failed to stage resident overworld chunk")?;
+            return Ok(arc.as_ref().to_vec());
+        }
+        if let Some(editor) = self.extra_editors.get(&pos) {
+            let arc = stage_single_editor_chunk_compressed_cached(
+                editor,
+                pos,
+                &self.profile,
+                MAXIMUM_CHUNK_BYTES,
+                COMPRESSION_THRESHOLD,
+                wire_frame_limits(),
+            )
+            .map_err(|_| "failed to stage cached extra overworld chunk")?;
+            return Ok(arc.as_ref().to_vec());
+        }
+        let snapshots = self
+            .streamer
+            .take_or_generate_batch(&[pos])
+            .map_err(|_| "failed to generate outer chunk snapshot")?;
+        let mut editor = ChunkEditor::new_streaming_overworld(pos, 0, snapshots)
+            .map_err(|_| "failed to wrap outer chunk snapshot")?;
+        if let Some(checkpoint) = self.coordinator.loaded_checkpoint() {
+            let mut chunk_deltas = Vec::new();
+            for &(bpos, bstate) in &checkpoint.block_deltas {
+                if ironleaf_world::chunk_position(bpos) == pos {
+                    chunk_deltas.push((bpos, bstate));
+                }
+            }
+            if !chunk_deltas.is_empty() {
+                let _ = editor.apply_streaming_deltas(&chunk_deltas, checkpoint.generation);
+            }
+        }
+        let arc = stage_single_editor_chunk_compressed_cached(
+            &editor,
+            pos,
+            &self.profile,
+            MAXIMUM_CHUNK_BYTES,
+            COMPRESSION_THRESHOLD,
+            wire_frame_limits(),
+        )
+        .map_err(|_| "failed to stage outer overworld chunk")?;
+        if self.extra_editors.len() >= MAX_EXTRA_CHUNK_EDITORS
+            && let Some(&evict_key) = self
+                .extra_editors
+                .keys()
+                .find(|&&k| !self.players.values().any(|p| p.sent_chunks.contains(&k)))
+        {
+            self.extra_editors.remove(&evict_key);
+        }
+        self.extra_editors.insert(pos, editor);
+        Ok(arc.as_ref().to_vec())
+    }
+
+    pub(crate) fn admit_player(
+        &mut self,
+        uuid: [u8; 16],
+        name: String,
+        properties: Vec<ProfileProperty>,
+    ) -> Result<i32, &'static str> {
+        let entity_id = self.allocate_entity_id()?;
+        let (mut start_pos, ticks_stepped, rotation, admitted_slot) = {
+            let admitted = self.coordinator.admit_player(uuid).map_err(|e| match e {
+                crate::multiplayer_host::MultiplayerError::Admission(
+                    crate::multiplayer_host::MultiplayerAdmissionError::UuidNotAllowed,
+                ) => "player UUID not on multiplayer allowlist",
+                crate::multiplayer_host::MultiplayerError::Admission(
+                    crate::multiplayer_host::MultiplayerAdmissionError::AlreadyActive,
+                ) => "player UUID is already connected",
+                crate::multiplayer_host::MultiplayerError::Admission(
+                    crate::multiplayer_host::MultiplayerAdmissionError::WorldFull,
+                ) => "multiplayer world is full",
+                _ => "multiplayer coordinator admission failed",
+            })?;
+            (
+                admitted.position,
+                admitted.ticks_stepped,
+                admitted.rotation,
+                admitted.selected_slot,
+            )
+        };
+
+        if let Some(coord_state) = self.coordinator.loaded_checkpoint()
+            && coord_state.player_uuid != uuid
+            && ticks_stepped == 0
+        {
+            start_pos = self.spawn_pos;
+        }
+        if !start_pos.iter().all(|v| v.is_finite()) {
+            start_pos = self.spawn_pos;
+        }
+        if self.coordinator.loaded_checkpoint().is_none() {
+            start_pos = self.spawn_pos;
+        }
+        let yaw = rotation[0];
+        let pitch = rotation[1];
+        let selected_slot = admitted_slot.min(8);
+
+        let center_chunk = ChunkPos {
+            x: (start_pos[0].floor() as i32).div_euclid(16),
+            z: (start_pos[2].floor() as i32).div_euclid(16),
+        };
+        let teleport_id = 1;
+
+        let mut player = PlayerSessionState {
+            entity_id,
+            uuid,
+            name: name.clone(),
+            properties,
+            position: start_pos,
+            last_broadcast_pos: start_pos,
+            yaw,
+            pitch,
+            grounded: true,
+            selected_slot,
+            health: INITIAL_PLAYER_HEALTH,
+            dead: false,
+            invuln_until_tick: 0,
+            highest_fall_y: None,
+            last_keepalive_id: None,
+            pending_teleport_id: Some(teleport_id),
+            center_chunk,
+            sent_chunks: BTreeSet::new(),
+            pending_chunks: VecDeque::new(),
+            waiting_chunk_batch_ack: true,
+            loaded_received: false,
+            dirty_motion: false,
+            outbound: VecDeque::new(),
+        };
+
+        let initial_frames = self.build_initial_join_frames(&mut player, teleport_id)?;
+        for frame in initial_frames {
+            player.push_frame(frame);
+        }
+
+        // Collect all chunks in radius window outside the 3x3 inner batch, nearest first.
+        let mut outer = Vec::new();
+        for dx in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+            for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+                let pos = ChunkPos {
+                    x: center_chunk.x + dx,
+                    z: center_chunk.z + dz,
+                };
+                if !player.sent_chunks.contains(&pos) {
+                    outer.push(pos);
+                }
+            }
+        }
+        sort_chunks_by_distance(&mut outer, center_chunk);
+        player.pending_chunks.extend(outer);
+
+        // Inform the joining player of existing online players and vice versa.
+        let mut tab_entries = Vec::with_capacity(self.players.len() + 1);
+        tab_entries.push(player.info_entry());
+        let mut existing_spawn_frames = Vec::new();
+        for existing in self.players.values() {
+            tab_entries.push(existing.info_entry());
+            existing_spawn_frames.push(encode_multiplayer_frame(&existing.add_entity_packet())?);
+            existing_spawn_frames.push(encode_multiplayer_frame(
+                &ClientboundMultiplayer::EntityPositionSync {
+                    entity_id: existing.entity_id,
+                    position: existing.position,
+                    yaw: existing.yaw,
+                    pitch: existing.pitch,
+                    on_ground: existing.grounded,
+                },
+            )?);
+            existing_spawn_frames.push(encode_multiplayer_frame(
+                &existing.main_hand_equipment_packet(),
+            )?);
+        }
+        let all_info_frame = encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
+            actions: PLAYER_INFO_ADD_PLAYER
+                | PLAYER_INFO_UPDATE_GAME_MODE
+                | PLAYER_INFO_UPDATE_LISTED
+                | PLAYER_INFO_UPDATE_LATENCY
+                | PLAYER_INFO_UPDATE_HAT,
+            entries: tab_entries,
+        })?;
+        player.push_frame(all_info_frame);
+        for frame in existing_spawn_frames {
+            player.push_frame(frame);
+        }
+
+        let join_info_frame =
+            encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
+                actions: PLAYER_INFO_ADD_PLAYER
+                    | PLAYER_INFO_UPDATE_GAME_MODE
+                    | PLAYER_INFO_UPDATE_LISTED
+                    | PLAYER_INFO_UPDATE_LATENCY
+                    | PLAYER_INFO_UPDATE_HAT,
+                entries: vec![player.info_entry()],
+            })?;
+        let join_entity_frame = encode_multiplayer_frame(&player.add_entity_packet())?;
+        let join_sync_frame =
+            encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+                entity_id: player.entity_id,
+                position: player.position,
+                yaw: player.yaw,
+                pitch: player.pitch,
+                on_ground: player.grounded,
+            })?;
+        let join_equip_frame = encode_multiplayer_frame(&player.main_hand_equipment_packet())?;
+        let join_chat_frame = encode_system_chat_frame(format!("{name} joined the game"))?;
+
+        for other in self.players.values_mut() {
+            other.push_frame(join_info_frame.clone());
+            other.push_frame(join_entity_frame.clone());
+            other.push_frame(join_sync_frame.clone());
+            other.push_frame(join_equip_frame.clone());
+            other.push_frame(join_chat_frame.clone());
+        }
+        player.push_frame(join_chat_frame);
+
+        self.uuid_to_entity.insert(uuid, entity_id);
+        self.players.insert(entity_id, player);
+        Ok(entity_id)
+    }
+
+    fn build_initial_join_frames(
+        &mut self,
+        player: &mut PlayerSessionState,
+        teleport_id: i32,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
+        let dimension = self
+            .profile
+            .id("minecraft:dimension_type", "minecraft:overworld")
+            .map_err(|_| "overworld dimension type missing")?;
+        let max_players_i32 = i32::try_from(self.max_players).unwrap_or(64);
+        let join_payload = encode_join(
+            JoinInput {
+                dimensions: &["minecraft:overworld"],
+                fields: JoinFields {
+                    player_id: player.entity_id,
+                    hardcore: false,
+                    maximum_players: max_players_i32,
+                    chunk_radius: STREAMING_OVERWORLD_RADIUS,
+                    simulation_distance: 10,
+                    reduced_debug_info: false,
+                    show_death_screen: true,
+                    limited_crafting: false,
+                    spawn: CommonSpawnInfo {
+                        dimension_type: dimension.wire_id(),
+                        dimension_key: "minecraft:overworld",
+                        seed: WORLD_SEED,
+                        current_mode: 0,
+                        previous_mode: None,
+                        debug: false,
+                        flat: false,
+                        last_death: None,
+                        portal_cooldown: 0,
+                        sea_level: 63,
+                    },
+                    online_mode: false,
+                    secure_chat: false,
+                },
+            },
+            JoinLimits {
+                maximum_payload_bytes: ironleaf_java::join::MAXIMUM_PAYLOAD_BYTES,
+                maximum_dimensions: ironleaf_java::join::MAXIMUM_DIMENSIONS,
+                maximum_identifier_bytes: ironleaf_java::join::MAXIMUM_IDENTIFIER_BYTES,
+            },
+        )
+        .map_err(|_| "failed to encode multiplayer Join packet")?;
+
+        let spawn_block = BlockPos {
+            x: player.position[0].floor() as i32,
+            y: player.position[1].floor() as i32,
+            z: player.position[2].floor() as i32,
+        };
+        let packed_spawn = packed_position::pack(spawn_block.x, spawn_block.y, spawn_block.z)
+            .map_err(|_| "spawn coordinates outside packed bounds")?;
+        let CandidateLevel {
+            difficulty,
+            border,
+            clocks,
+            default_spawn,
+            tick_rate,
+            tick_steps,
+        } = encode_candidate_level_with_mode(
+            &self.profile,
+            player.center_chunk.x,
+            player.center_chunk.z,
+            packed_spawn,
+            LevelLimits {
+                maximum_payload_bytes: 256,
+            },
+            true,
+            true,
+        )
+        .map_err(|_| "failed to encode candidate level packets")?;
+
+        let state_limits = BootstrapStateLimits {
+            maximum_payload_bytes: 16,
+        };
+        let state =
+            encode_candidate_state(player.center_chunk.x, player.center_chunk.z, state_limits)
+                .map_err(|_| "failed to encode candidate state packets")?;
+
+        let selected_payload = gameplay_inventory::encode_inventory_payload(
+            &InventoryPayload::Selected(player.selected_slot),
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        )
+        .map_err(|_| "failed to encode SetHeldSlot")?;
+
+        let pos_payload = encode_play_cb(
+            &ClientboundPlay::Position(PositionCorrection {
+                teleport_id,
+                position_bits: [
+                    player.position[0].to_bits(),
+                    player.position[1].to_bits(),
+                    player.position[2].to_bits(),
+                ],
+                delta_bits: [0; 3],
+                rotation_bits: [player.yaw.to_bits(), player.pitch.to_bits()],
+                flags: 0,
+            }),
+            play_limits(),
+        )
+        .map_err(|_| "failed to encode initial PlayerPosition")?;
+
+        let mut slots: [Option<InventoryStack>; MENU_SLOTS] = [None; MENU_SLOTS];
+        slots[HOTBAR_START] = Some(InventoryStack {
+            count: 1,
+            item_id: region_tool_spec(STONE_PICKAXE_ITEM).map_or(1037, |s| s.wire_id),
+            damage: Some(0),
+        });
+        if let Some(dirt_id) = ironleaf_integration::normal_region::region_wire_item_id(DIRT_ITEM) {
+            slots[HOTBAR_START + 1] = Some(InventoryStack {
+                count: 64,
+                item_id: dirt_id,
+                damage: None,
+            });
+        }
+        if let Some(planks_id) =
+            ironleaf_integration::normal_region::region_wire_item_id(OAK_PLANKS_ITEM)
+        {
+            slots[HOTBAR_START + 2] = Some(InventoryStack {
+                count: 64,
+                item_id: planks_id,
+                damage: None,
+            });
+        }
+        let inv_payload = gameplay_inventory::encode_inventory_payload(
+            &InventoryPayload::Content(ContainerContent {
+                state_id: 1,
+                slots,
+                carried: None,
+            }),
+            InventoryLimits {
+                maximum_payload_bytes: 512,
+            },
+        )
+        .map_err(|_| "failed to encode starter inventory")?;
+
+        let mut frames = Vec::with_capacity(28);
+        frames.push(encode_play_frame(0x32, &join_payload)?);
+        frames.push(encode_play_frame(0x0a, difficulty.as_bytes())?);
+        frames.push(encode_play_frame(0x41, state.abilities.as_bytes())?);
+        frames.push(encode_play_frame(0x6b, &selected_payload)?);
+        frames.push(encode_play_frame(0x49, &pos_payload)?);
+        frames.push(encode_play_frame(0x2c, border.as_bytes())?);
+        frames.push(encode_play_frame(0x73, clocks.as_bytes())?);
+        frames.push(encode_play_frame(0x63, default_spawn.as_bytes())?);
+        frames.push(encode_play_frame(0x27, &[13, 0, 0, 0, 0])?);
+        frames.push(encode_play_frame(0x82, tick_rate.as_bytes())?);
+        frames.push(encode_play_frame(0x83, tick_steps.as_bytes())?);
+        frames.push(encode_play_frame(0x60, state.cache.as_bytes())?);
+        frames.push(encode_play_frame(0x12, &inv_payload)?);
+
+        // Inner 3x3 chunk batch wrapped in ChunkBatchStart (0x0c) / ChunkBatchFinish (0x0b).
+        frames.push(encode_play_frame(0x0c, &[])?);
+        let mut inner_chunks = Vec::with_capacity(9);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                inner_chunks.push(ChunkPos {
+                    x: player.center_chunk.x + dx,
+                    z: player.center_chunk.z + dz,
+                });
+            }
+        }
+        sort_chunks_by_distance(&mut inner_chunks, player.center_chunk);
+        for chunk_pos in &inner_chunks {
+            let chunk_frame = self.stage_chunk_frame(*chunk_pos)?;
+            player.sent_chunks.insert(*chunk_pos);
+            frames.push(chunk_frame);
+        }
+        frames.push(encode_play_frame(0x0b, &[inner_chunks.len() as u8])?);
+        frames.push(encode_play_frame(0x6a, state.health.as_bytes())?);
+        Ok(frames)
+    }
+
+    pub(crate) fn remove_player(&mut self, entity_id: i32) {
+        let Some(player) = self.players.remove(&entity_id) else {
+            return;
+        };
+        self.uuid_to_entity.remove(&player.uuid);
+        let _ = self.coordinator.retire_player(player.uuid);
+        if self.players.is_empty() {
+            let _ = self.coordinator.enqueue_checkpoint();
+            return;
+        }
+        if let (Ok(rm_entity), Ok(rm_info), Ok(leave_chat)) = (
+            encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![entity_id])),
+            encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoRemove(vec![player.uuid])),
+            encode_system_chat_frame(format!("{} left the game", player.name)),
+        ) {
+            for other in self.players.values_mut() {
+                other.push_frame(rm_entity.clone());
+                other.push_frame(rm_info.clone());
+                other.push_frame(leave_chat.clone());
+            }
+        }
+    }
+
+    pub(crate) fn handle_client_packet(&mut self, entity_id: i32, packet_id: i32, payload: &[u8]) {
+        match packet_id {
+            0x00 => {
+                // AcceptTeleportation: read canonical leading VarInt (accepts both MC 26.3
+                // teleport-id-only and fixed legacy TeleportAccept payloads).
+                let mut r = Reader::new(payload);
+                if let Ok(tid) = r.varint()
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                    && player.pending_teleport_id == Some(tid)
+                {
+                    player.pending_teleport_id = None;
+                }
+            }
+            0x0b => {
+                // ChunkBatchReceived(f32 rate)
+                if payload.len() == 4 {
+                    let rate = f32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    if rate.is_finite() && rate > 0.0 {
+                        if let Some(player) = self.players.get_mut(&entity_id) {
+                            player.waiting_chunk_batch_ack = false;
+                        }
+                        self.pump_chunk_batches(entity_id);
+                    }
+                }
+            }
+            0x2c => {
+                if payload.is_empty()
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                {
+                    player.loaded_received = true;
+                }
+            }
+            0x1c => {
+                // KeepAlive response
+                if payload.len() == 8
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                {
+                    let ka = i64::from_be_bytes([
+                        payload[0], payload[1], payload[2], payload[3], payload[4], payload[5],
+                        payload[6], payload[7],
+                    ]);
+                    if player.last_keepalive_id == Some(ka) {
+                        player.last_keepalive_id = None;
+                    }
+                }
+            }
+            0x1e..=0x21 => {
+                if let Ok(ServerboundGameplay::Move(mv)) = gameplay::decode_serverbound(
+                    packet_id,
+                    payload,
+                    GameplayLimits {
+                        maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                    },
+                ) {
+                    self.handle_movement(entity_id, mv);
+                }
+            }
+            0x36 => {
+                if let Ok(ServerboundGameplay::SelectedSlot(slot)) = gameplay::decode_serverbound(
+                    packet_id,
+                    payload,
+                    GameplayLimits {
+                        maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                    },
+                ) && (0..=8).contains(&slot)
+                {
+                    self.handle_selected_slot(entity_id, slot as u8);
+                }
+            }
+            0x29 => {
+                if let Ok(ServerboundGameplay::Action(action)) = gameplay::decode_serverbound(
+                    packet_id,
+                    payload,
+                    GameplayLimits {
+                        maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                    },
+                ) {
+                    self.handle_block_action(entity_id, action);
+                }
+            }
+            0x42 => {
+                if let Ok(ServerboundGameplay::UseItemOn(use_on)) = gameplay::decode_serverbound(
+                    packet_id,
+                    payload,
+                    GameplayLimits {
+                        maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                    },
+                ) {
+                    self.handle_use_item_on(entity_id, use_on);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_ATTACK_ID => {
+                if let Ok(ServerboundMultiplayer::Attack { entity_id: target }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_pvp_attack(entity_id, target);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_INTERACT_ID => {
+                if let Ok(ServerboundMultiplayer::Interact {
+                    entity_id: target, ..
+                }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_pvp_swing(entity_id);
+                    self.handle_pvp_attack(entity_id, target);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_SWING_ID => {
+                self.handle_pvp_swing(entity_id);
+            }
+            multiplayer_packets::SERVERBOUND_CHAT_ID => {
+                if let Ok(ServerboundMultiplayer::Chat { message, .. }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_chat(entity_id, &message);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID => {
+                if let Ok(ServerboundMultiplayer::ChatCommand { command }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_command(entity_id, &command);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID => {
+                if let Ok(ServerboundMultiplayer::ClientCommand(
+                    ClientCommandAction::PerformRespawn,
+                )) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_respawn(entity_id);
+                }
+            }
+            // Harmless advisory Play packets (sprint, crouch, ping, container close, tick end, etc.)
+            _ => {
+                let _ = (decode_varint, payload);
+            }
+        }
+    }
+
+    fn handle_movement(&mut self, entity_id: i32, mv: Movement) {
+        let mut fall_damage: Option<f32> = None;
+        let mut center_changed: Option<(ChunkPos, ChunkPos)> = None;
+        let uuid;
+        {
+            let Some(player) = self.players.get_mut(&entity_id) else {
+                return;
+            };
+            if player.dead {
+                return;
+            }
+            uuid = player.uuid;
+            let on_ground = (mv.flags & 0x01) != 0;
+            let prev_grounded = player.grounded;
+            if let Some(pos) = mv.position {
+                if !pos.iter().all(|v| v.is_finite()) {
+                    return;
+                }
+                if !on_ground {
+                    player.highest_fall_y = Some(match player.highest_fall_y {
+                        Some(prev) => prev.max(pos[1]),
+                        None => pos[1],
+                    });
+                } else if !prev_grounded && let Some(peak_y) = player.highest_fall_y.take() {
+                    let drop_blocks = peak_y - pos[1];
+                    if drop_blocks > 3.0 {
+                        let dmg = ((drop_blocks - 3.0).floor() as f32).min(MAX_FALL_DAMAGE);
+                        if dmg > 0.0 {
+                            fall_damage = Some(dmg);
+                        }
+                    }
+                } else if on_ground {
+                    player.highest_fall_y = None;
+                }
+                player.position = pos;
+                let new_chunk = player.current_chunk();
+                if new_chunk != player.center_chunk {
+                    center_changed = Some((player.center_chunk, new_chunk));
+                    player.center_chunk = new_chunk;
+                }
+            } else if !on_ground {
+                player.highest_fall_y = Some(match player.highest_fall_y {
+                    Some(prev) => prev.max(player.position[1]),
+                    None => player.position[1],
+                });
+            }
+            if let Some(rot) = mv.rotation
+                && rot.iter().all(|v| v.is_finite())
+                && (-90.0..=90.0).contains(&rot[1])
+            {
+                player.yaw = rot[0];
+                player.pitch = rot[1];
+            }
+            player.grounded = on_ground;
+            player.dirty_motion = true;
+            self.pending_intents.push(PlayerTickIntent {
+                player_uuid: uuid,
+                move_to: mv.position,
+                rotation: mv.rotation.map(|r| [r[0], r[1].clamp(-90.0, 90.0)]),
+                selected_slot: None,
+                action: None,
+            });
+        }
+
+        if let Some((old_center, new_center)) = center_changed {
+            self.update_player_chunk_window(entity_id, old_center, new_center);
+            self.pump_chunk_batches(entity_id);
+        }
+
+        if let Some(dmg) = fall_damage {
+            self.apply_damage(
+                entity_id,
+                None,
+                dmg,
+                [0.0, 0.0, 0.0],
+                "fell from a high place",
+            );
+        }
+    }
+
+    fn update_player_chunk_window(
+        &mut self,
+        entity_id: i32,
+        _old_center: ChunkPos,
+        new_center: ChunkPos,
+    ) {
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+        let in_window = |pos: ChunkPos| {
+            (pos.x - new_center.x).abs() <= STREAMING_OVERWORLD_RADIUS
+                && (pos.z - new_center.z).abs() <= STREAMING_OVERWORLD_RADIUS
+        };
+        if let Ok(cache_payload) = encode_state(
+            &BootstrapState::CacheCenter {
+                x: new_center.x,
+                z: new_center.z,
+            },
+            BootstrapStateLimits {
+                maximum_payload_bytes: 16,
+            },
+        ) && let Ok(frame) = encode_play_frame(0x60, cache_payload.as_bytes())
+        {
+            player.push_frame(frame);
+        }
+
+        let leaving: Vec<ChunkPos> = player
+            .sent_chunks
+            .iter()
+            .copied()
+            .filter(|pos| !in_window(*pos))
+            .collect();
+        for pos in leaving {
+            player.sent_chunks.remove(&pos);
+            if let Ok(forget_payload) = encode_state(
+                &BootstrapState::ForgetChunk { x: pos.x, z: pos.z },
+                BootstrapStateLimits {
+                    maximum_payload_bytes: 16,
+                },
+            ) && let Ok(frame) = encode_play_frame(0x26, forget_payload.as_bytes())
+            {
+                player.push_frame(frame);
+            }
+        }
+        player.pending_chunks.retain(|pos| in_window(*pos));
+
+        for dx in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+            for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+                let pos = ChunkPos {
+                    x: new_center.x + dx,
+                    z: new_center.z + dz,
+                };
+                if !player.sent_chunks.contains(&pos) && !player.pending_chunks.contains(&pos) {
+                    player.pending_chunks.push_back(pos);
+                }
+            }
+        }
+        sort_chunks_by_distance(player.pending_chunks.make_contiguous(), new_center);
+        self.streamer
+            .prefetch_ring(new_center, STREAMING_OVERWORLD_RADIUS + 1);
+    }
+
+    pub(crate) fn pump_chunk_batches(&mut self, entity_id: i32) {
+        let to_send: Vec<ChunkPos> = {
+            let Some(player) = self.players.get_mut(&entity_id) else {
+                return;
+            };
+            if player.waiting_chunk_batch_ack || player.pending_chunks.is_empty() {
+                return;
+            }
+            let count = player.pending_chunks.len().min(STREAMING_BATCH_CHUNKS);
+            let mut batch = Vec::with_capacity(count);
+            for _ in 0..count {
+                if let Some(pos) = player.pending_chunks.pop_front()
+                    && !player.sent_chunks.contains(&pos)
+                {
+                    batch.push(pos);
+                }
+            }
+            batch
+        };
+        if to_send.is_empty() {
+            return;
+        }
+        let mut chunk_frames = Vec::with_capacity(to_send.len());
+        let mut sent_positions = Vec::with_capacity(to_send.len());
+        for pos in to_send {
+            match self.stage_chunk_frame(pos) {
+                Ok(frame) => {
+                    chunk_frames.push(frame);
+                    sent_positions.push(pos);
+                }
+                Err(_) => {
+                    if let Some(player) = self.players.get_mut(&entity_id) {
+                        player.pending_chunks.push_front(pos);
+                    }
+                    break;
+                }
+            }
+        }
+        if chunk_frames.is_empty() {
+            return;
+        }
+        let count = chunk_frames.len() as u8;
+        let (Ok(start_frame), Ok(finish_frame)) = (
+            encode_play_frame(0x0c, &[]),
+            encode_play_frame(0x0b, &[count]),
+        ) else {
+            return;
+        };
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+        player.waiting_chunk_batch_ack = true;
+        for pos in sent_positions {
+            player.sent_chunks.insert(pos);
+        }
+        player.push_frame(start_frame);
+        for cf in chunk_frames {
+            player.push_frame(cf);
+        }
+        player.push_frame(finish_frame);
+    }
+
+    fn handle_selected_slot(&mut self, entity_id: i32, slot: u8) {
+        let equip_frame;
+        let uuid;
+        {
+            let Some(player) = self.players.get_mut(&entity_id) else {
+                return;
+            };
+            player.selected_slot = slot;
+            uuid = player.uuid;
+            equip_frame = encode_multiplayer_frame(&player.main_hand_equipment_packet());
+        }
+        self.pending_intents.push(PlayerTickIntent {
+            player_uuid: uuid,
+            move_to: None,
+            rotation: None,
+            selected_slot: Some(slot),
+            action: None,
+        });
+        if let Ok(frame) = equip_frame {
+            for (&other_id, other) in &mut self.players {
+                if other_id != entity_id {
+                    other.push_frame(frame.clone());
+                }
+            }
+        }
+    }
+
+    fn current_block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        let chunk = ironleaf_world::chunk_position(pos);
+        if self.origin_editor.contains_chunk(chunk) {
+            return self.origin_editor.block(pos).ok();
+        }
+        if let Some(editor) = self.extra_editors.get(&chunk) {
+            return editor.block(pos).ok();
+        }
+        self.coordinator.block_at(pos)
+    }
+
+    fn apply_editor_block(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        replacement: BlockState,
+    ) -> bool {
+        let chunk = ironleaf_world::chunk_position(pos);
+        let cmd = BlockCommand {
+            position: pos,
+            expected,
+            replacement,
+        };
+        if self.origin_editor.contains_chunk(chunk) {
+            return matches!(
+                self.origin_editor.apply(cmd),
+                Ok(ev) if matches!(ev.outcome, BlockOutcome::Applied { .. })
+            );
+        }
+        if let Some(editor) = self.extra_editors.get_mut(&chunk) {
+            return matches!(
+                editor.apply(cmd),
+                Ok(ev) if matches!(ev.outcome, BlockOutcome::Applied { .. })
+            );
+        }
+        true
+    }
+
+    fn handle_block_action(&mut self, entity_id: i32, action: PlayerAction) {
+        let packed = packed_position::unpack(action.packed_position);
+        let pos = BlockPos {
+            x: packed.x,
+            y: packed.y,
+            z: packed.z,
+        };
+        // Accept FinishDigging (action == 2) or instant-break grass/leaves on StartDigging (0).
+        if action.action != 0 && action.action != 2 {
+            if let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(ack) =
+                    encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(action.sequence))
+            {
+                player.push_frame(ack);
+            }
+            return;
+        }
+        let Some((uuid, ppos)) = self.players.get(&entity_id).map(|p| (p.uuid, p.position)) else {
+            return;
+        };
+        let dx = (f64::from(pos.x) + 0.5) - ppos[0];
+        let dy = (f64::from(pos.y) + 0.5) - (ppos[1] + 1.62);
+        let dz = (f64::from(pos.z) + 0.5) - ppos[2];
+        if dx * dx + dy * dy + dz * dz <= 36.0
+            && let Some(current) = self.current_block_at(pos)
+            && is_region_breakable(current)
+            && (action.action == 2 || current == ironleaf_integration::normal_region::SHORT_GRASS)
+            && self.apply_editor_block(pos, current, AIR)
+        {
+            self.pending_intents.push(PlayerTickIntent {
+                player_uuid: uuid,
+                move_to: None,
+                rotation: None,
+                selected_slot: None,
+                action: Some(PlayerBlockAction::Break {
+                    pos,
+                    expected: current,
+                }),
+            });
+            if let Ok(update_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                packed_position: action.packed_position,
+                state_id: 0,
+            }) {
+                for other in self.players.values_mut() {
+                    other.push_frame(update_frame.clone());
+                }
+            }
+        }
+        if let Some(player) = self.players.get_mut(&entity_id)
+            && let Ok(ack) =
+                encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(action.sequence))
+        {
+            player.push_frame(ack);
+        }
+    }
+
+    fn handle_use_item_on(&mut self, entity_id: i32, use_on: UseItemOn) {
+        let packed = packed_position::unpack(use_on.packed_position);
+        let clicked = BlockPos {
+            x: packed.x,
+            y: packed.y,
+            z: packed.z,
+        };
+        let (dx, dy, dz) = match use_on.face {
+            0 => (0, -1, 0),
+            1 => (0, 1, 0),
+            2 => (0, 0, -1),
+            3 => (0, 0, 1),
+            4 => (-1, 0, 0),
+            5 => (1, 0, 0),
+            _ => return,
+        };
+        let Some((uuid, ppos, placeable)) = self
+            .players
+            .get(&entity_id)
+            .map(|p| (p.uuid, p.position, p.held_placeable_block()))
+        else {
+            return;
+        };
+        if let Some((place_state, wire_state_id)) = placeable {
+            let clicked_state = self.current_block_at(clicked);
+            let target_pos = if clicked_state.is_some_and(is_region_replaceable) {
+                clicked
+            } else {
+                BlockPos {
+                    x: clicked.x.saturating_add(dx),
+                    y: clicked.y.saturating_add(dy),
+                    z: clicked.z.saturating_add(dz),
+                }
+            };
+            let dist_x = (f64::from(target_pos.x) + 0.5) - ppos[0];
+            let dist_y = (f64::from(target_pos.y) + 0.5) - (ppos[1] + 1.62);
+            let dist_z = (f64::from(target_pos.z) + 0.5) - ppos[2];
+            if dist_x * dist_x + dist_y * dist_y + dist_z * dist_z <= 36.0
+                && let Some(expected) = self.current_block_at(target_pos)
+                && (expected == AIR || is_region_replaceable(expected))
+                && let Ok(packed_target) =
+                    packed_position::pack(target_pos.x, target_pos.y, target_pos.z)
+                && self.apply_editor_block(target_pos, expected, place_state)
+            {
+                self.pending_intents.push(PlayerTickIntent {
+                    player_uuid: uuid,
+                    move_to: None,
+                    rotation: None,
+                    selected_slot: None,
+                    action: Some(PlayerBlockAction::Place {
+                        pos: target_pos,
+                        expected,
+                        state: place_state,
+                    }),
+                });
+                if let Ok(update_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                    packed_position: packed_target,
+                    state_id: wire_state_id,
+                }) {
+                    for other in self.players.values_mut() {
+                        other.push_frame(update_frame.clone());
+                    }
+                }
+            }
+        }
+        if let Some(player) = self.players.get_mut(&entity_id)
+            && let Ok(ack) =
+                encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(use_on.sequence))
+        {
+            player.push_frame(ack);
+        }
+    }
+
+    fn handle_pvp_swing(&mut self, entity_id: i32) {
+        let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SwingAnimation {
+            entity_id,
+            hand: Hand::Main,
+            animation: SwingAnimationKind::Whack,
+            duration: 6,
+        }) else {
+            return;
+        };
+        for (&other_id, other) in &mut self.players {
+            if other_id != entity_id {
+                other.push_frame(frame.clone());
+            }
+        }
+    }
+
+    fn handle_pvp_attack(&mut self, attacker_id: i32, target_id: i32) {
+        if attacker_id == target_id {
+            return;
+        }
+        let Some((attacker_pos, attacker_name, has_tool)) = self
+            .players
+            .get(&attacker_id)
+            .map(|a| (!a.dead, a.position, a.name.clone(), a.selected_slot == 0))
+            .and_then(|(alive, pos, name, tool)| alive.then_some((pos, name, tool)))
+        else {
+            return;
+        };
+        let Some((target_pos, target_invuln, target_dead)) = self
+            .players
+            .get(&target_id)
+            .map(|t| (t.position, t.invuln_until_tick, t.dead))
+        else {
+            return;
+        };
+        if target_dead || self.world_tick < target_invuln {
+            return;
+        }
+        let dx = target_pos[0] - attacker_pos[0];
+        let dy = target_pos[1] - attacker_pos[1];
+        let dz = target_pos[2] - attacker_pos[2];
+        if dx * dx + dy * dy + dz * dz > PVP_REACH_SQUARED {
+            return;
+        }
+        let horiz_len = (dx * dx + dz * dz).sqrt();
+        let (kx, kz) = if horiz_len > 1e-4 {
+            ((dx / horiz_len) * 0.4, (dz / horiz_len) * 0.4)
+        } else {
+            (0.0, 0.4)
+        };
+        let damage = if has_tool {
+            PVP_TOOL_DAMAGE
+        } else {
+            PVP_BASE_DAMAGE
+        };
+        let death_msg = format!("was slain by {attacker_name}");
+        self.apply_damage(
+            target_id,
+            Some((attacker_id, attacker_pos)),
+            damage,
+            [kx, 0.36, kz],
+            &death_msg,
+        );
+    }
+
+    fn apply_damage(
+        &mut self,
+        target_id: i32,
+        attacker: Option<(i32, [f64; 3])>,
+        damage: f32,
+        knockback: [f64; 3],
+        death_reason: &str,
+    ) {
+        let Some((new_health, died, victim_name, attacker_yaw)) = (|| {
+            let target = self.players.get_mut(&target_id)?;
+            if target.dead || self.world_tick < target.invuln_until_tick {
+                return None;
+            }
+            target.invuln_until_tick = self.world_tick + PVP_INVULN_TICKS;
+            target.health = (target.health - damage).max(0.0);
+            let died = target.health <= 0.0;
+            if died {
+                target.dead = true;
+            }
+            let yaw = if let Some((_, apos)) = attacker {
+                let dx = apos[0] - target.position[0];
+                let dz = apos[2] - target.position[2];
+                (dz.atan2(dx).to_degrees() as f32) - 90.0
+            } else {
+                0.0
+            };
+            Some((target.health, died, target.name.clone(), yaw))
+        })() else {
+            return;
+        };
+
+        if let Ok(health_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+            health: new_health,
+            food: if died { 0 } else { 20 },
+            saturation: if died { 0.0 } else { 5.0 },
+        }) && let Some(target) = self.players.get_mut(&target_id)
+        {
+            target.push_frame(health_frame);
+            if knockback.iter().any(|v| v.abs() > 1e-4)
+                && let Ok(kb_frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
+                        entity_id: target_id,
+                        velocity: knockback,
+                    })
+            {
+                target.push_frame(kb_frame);
+            }
+        }
+        if let (Ok(hurt_frame), Ok(dmg_frame)) = (
+            encode_multiplayer_frame(&ClientboundMultiplayer::HurtAnimation {
+                entity_id: target_id,
+                yaw: attacker_yaw,
+            }),
+            encode_multiplayer_frame(&ClientboundMultiplayer::DamageEvent {
+                entity_id: target_id,
+                source_type_id: if attacker.is_some() { 34 } else { 10 },
+                source_cause_id: attacker.map(|(aid, _)| aid),
+                source_direct_id: attacker.map(|(aid, _)| aid),
+                source_position: attacker.map(|(_, apos)| apos),
+            }),
+        ) {
+            for player in self.players.values_mut() {
+                player.push_frame(hurt_frame.clone());
+                player.push_frame(dmg_frame.clone());
+            }
+        }
+        if died
+            && let Ok(death_chat) =
+                encode_system_chat_frame(format!("{victim_name} {death_reason}"))
+        {
+            for player in self.players.values_mut() {
+                player.push_frame(death_chat.clone());
+            }
+        }
+    }
+
+    fn handle_respawn(&mut self, entity_id: i32) {
+        let Ok(dimension) = self
+            .profile
+            .id("minecraft:dimension_type", "minecraft:overworld")
+        else {
+            return;
+        };
+        let spawn_pos = self.spawn_pos;
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+        if !player.dead {
+            return;
+        }
+        player.dead = false;
+        player.health = INITIAL_PLAYER_HEALTH;
+        player.invuln_until_tick = 0;
+        player.highest_fall_y = None;
+        player.position = spawn_pos;
+        player.last_broadcast_pos = spawn_pos;
+        player.yaw = 0.0;
+        player.pitch = 0.0;
+        player.dirty_motion = true;
+        let teleport_id = player
+            .pending_teleport_id
+            .map_or(2, |t| t.saturating_add(1));
+        player.pending_teleport_id = Some(teleport_id);
+
+        let respawn = ClientboundMultiplayer::Respawn(RespawnInfo::overworld_from_spawn(
+            CommonSpawnInfo {
+                dimension_type: dimension.wire_id(),
+                dimension_key: "minecraft:overworld",
+                seed: WORLD_SEED,
+                current_mode: 0,
+                previous_mode: None,
+                debug: false,
+                flat: false,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            0,
+        ));
+        if let Ok(frame) = encode_multiplayer_frame(&respawn) {
+            player.push_frame(frame);
+        }
+        if let Ok(pos_payload) = encode_play_cb(
+            &ClientboundPlay::Position(PositionCorrection {
+                teleport_id,
+                position_bits: [
+                    spawn_pos[0].to_bits(),
+                    spawn_pos[1].to_bits(),
+                    spawn_pos[2].to_bits(),
+                ],
+                delta_bits: [0; 3],
+                rotation_bits: [0_f32.to_bits(), 0_f32.to_bits()],
+                flags: 0,
+            }),
+            play_limits(),
+        ) && let Ok(frame) = encode_play_frame(0x49, &pos_payload)
+        {
+            player.push_frame(frame);
+        }
+        if let Ok(health_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+            health: INITIAL_PLAYER_HEALTH,
+            food: 20,
+            saturation: 5.0,
+        }) {
+            player.push_frame(health_frame);
+        }
+        self.pending_intents.push(PlayerTickIntent {
+            player_uuid: player.uuid,
+            move_to: Some(spawn_pos),
+            rotation: Some([0.0, 0.0]),
+            selected_slot: None,
+            action: None,
+        });
+    }
+
+    fn handle_chat(&mut self, entity_id: i32, message: &str) {
+        let Some(sender_name) = self.players.get(&entity_id).map(|p| p.name.clone()) else {
+            return;
+        };
+        let sanitized: String = message
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        if sanitized.is_empty() {
+            return;
+        }
+        if let Ok(frame) = encode_system_chat_frame(format!("<{sender_name}> {sanitized}")) {
+            for player in self.players.values_mut() {
+                player.push_frame(frame.clone());
+            }
+        }
+    }
+
+    fn handle_command(&mut self, entity_id: i32, raw_command: &str) {
+        let trimmed = raw_command.trim().trim_start_matches('/');
+        let reply = match trimmed {
+            "list" => {
+                let mut names: Vec<&str> = self.players.values().map(|p| p.name.as_str()).collect();
+                names.sort_unstable();
+                format!(
+                    "Players online ({}/{}): {}",
+                    names.len(),
+                    self.max_players,
+                    if names.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        names.join(", ")
+                    }
+                )
+            }
+            "time" => {
+                let day = self.world_tick / 24_000;
+                let day_tick = self.world_tick % 24_000;
+                format!(
+                    "World time: day {day}, tick {day_tick}/24000 (total {})",
+                    self.world_tick
+                )
+            }
+            _ => "Supported commands: /list, /time".to_owned(),
+        };
+        if let Ok(frame) = encode_system_chat_frame(reply)
+            && let Some(player) = self.players.get_mut(&entity_id)
+        {
+            player.push_frame(frame);
+        }
+    }
+
+    pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
+        self.world_tick = self.world_tick.saturating_add(1);
+        let intents = std::mem::take(&mut self.pending_intents);
+        let report = self
+            .coordinator
+            .step_tick(&intents)
+            .map_err(|e| format!("{e:?}"))?;
+
+        // Broadcast dirty player movements/rotations to other connected players.
+        let mut updates: Vec<(i32, Vec<Vec<u8>>)> = Vec::new();
+        for player in self.players.values_mut() {
+            if !player.dirty_motion {
+                continue;
+            }
+            player.dirty_motion = false;
+            let dx = player.position[0] - player.last_broadcast_pos[0];
+            let dy = player.position[1] - player.last_broadcast_pos[1];
+            let dz = player.position[2] - player.last_broadcast_pos[2];
+            let mut frames = Vec::with_capacity(2);
+            let pushed = if let (Some(qx), Some(qy), Some(qz)) = (
+                encode_delta_coordinate(dx),
+                encode_delta_coordinate(dy),
+                encode_delta_coordinate(dz),
+            ) {
+                if let Ok(f) = encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
+                    entity_id: player.entity_id,
+                    delta: [qx, qy, qz],
+                    yaw: player.yaw,
+                    pitch: player.pitch,
+                    on_ground: player.grounded,
+                }) {
+                    frames.push(f);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !pushed
+                && let Ok(f) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+                        entity_id: player.entity_id,
+                        position: player.position,
+                        yaw: player.yaw,
+                        pitch: player.pitch,
+                        on_ground: player.grounded,
+                    })
+            {
+                frames.push(f);
+            }
+            if let Ok(head) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
+                entity_id: player.entity_id,
+                head_yaw: player.yaw,
+            }) {
+                frames.push(head);
+            }
+            player.last_broadcast_pos = player.position;
+            updates.push((player.entity_id, frames));
+        }
+        for (source_id, frames) in updates {
+            for (&other_id, other) in &mut self.players {
+                if other_id != source_id {
+                    for frame in &frames {
+                        other.push_frame(frame.clone());
+                    }
+                }
+            }
+        }
+
+        // Periodic keepalive & time sync every 200 ticks (10s).
+        if self.world_tick % KEEPALIVE_INTERVAL_TICKS == 0 {
+            let ka_id = self.world_tick as i64;
+            let ka_frame = encode_play_frame(0x2d, &ka_id.to_be_bytes());
+            let time_frame = encode_multiplayer_frame(&ClientboundMultiplayer::SetTime {
+                game_time: ka_id,
+                overworld_ticks: ka_id,
+                partial_tick: 0.0,
+                rate: 1.0,
+            });
+            for player in self.players.values_mut() {
+                if let Ok(ref ka) = ka_frame {
+                    player.last_keepalive_id = Some(ka_id);
+                    player.push_frame(ka.clone());
+                }
+                if let Ok(ref tf) = time_frame {
+                    player.push_frame(tf.clone());
+                }
+            }
+        }
+
+        Ok(report)
+    }
+}
+
+fn find_surface_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
+    for z in 1..15 {
+        for y in (-63..318).rev() {
+            if [15, 16].into_iter().all(|x| {
+                editor.block(BlockPos { x, y: y - 1, z }) == Ok(GRASS)
+                    && editor.block(BlockPos { x, y, z }) == Ok(AIR)
+                    && editor.block(BlockPos { x, y: y + 1, z }) == Ok(AIR)
+            }) {
+                return Some(BlockPos { x: 15, y, z });
+            }
+        }
+    }
+    None
+}
+
+fn sort_chunks_by_distance(chunks: &mut [ChunkPos], center: ChunkPos) {
+    chunks.sort_by_key(|pos| {
+        let dx = i64::from(pos.x) - i64::from(center.x);
+        let dz = i64::from(pos.z) - i64::from(center.z);
+        (dx * dx + dz * dz, pos.x, pos.z)
+    });
+}
+
+#[cfg(feature = "railway-playtest")]
+mod runtime_server {
+    use super::*;
+    use crate::{
+        railway_playtest::{RailwayError, RailwayOutcome},
+        railway_status::InitialKind,
+        session_lifecycle::SessionPersistence,
+    };
+    use ironleaf_attempt_budget_candidate::Cancellation;
+    use ironleaf_auth_admission_candidate::{
+        AdmissionError, BoundedSessionOwner, HelloStep, ListenerSessionOwner, PendingSocketLogin,
+    };
+    use ironleaf_cipher_cutover_candidate::SessionPlan;
+    use ironleaf_java::{
+        configuration_exchange::ExchangePhase,
+        login::{self, ClientboundLogin, LoginLimits, ServerboundLogin},
+    };
+    use ironleaf_native_offline_candidate::{KeyMode, NativeLoginFactory};
+    use ironleaf_wire::frame::{decode_compressed, encode_uncompressed};
+    use std::{
+        cell::RefCell,
+        io::ErrorKind,
+        net::{TcpListener, TcpStream},
+        rc::Rc,
+        time::Instant,
+    };
+
+    const SEGMENT: usize = 4096;
+    const MAX_INBOUND_ACCUM: usize = 256 * 1024;
+    const AUTH_WINDOW: Duration = Duration::from_secs(10);
+    const CONFIG_WINDOW: Duration = Duration::from_secs(30);
+    const ACCEPT_POLL_IDLE: Duration = Duration::from_millis(5);
+    const IO_POLL_BURST: Duration = Duration::from_millis(1);
+    const IO_POLL_IDLE: Duration = Duration::from_millis(5);
+
+    struct PlayerLeaseGuard {
+        entity_id: i32,
+        world: Rc<RefCell<MultiplayerWorld>>,
+        retired: bool,
+    }
+
+    impl PlayerLeaseGuard {
+        fn new(entity_id: i32, world: Rc<RefCell<MultiplayerWorld>>) -> Self {
+            Self {
+                entity_id,
+                world,
+                retired: false,
+            }
+        }
+
+        fn retire(&mut self) {
+            if !self.retired {
+                self.retired = true;
+                self.world.borrow_mut().remove_player(self.entity_id);
+            }
+        }
+    }
+
+    impl Drop for PlayerLeaseGuard {
+        fn drop(&mut self) {
+            self.retire();
+        }
+    }
+
+    fn login_frame_limits() -> FrameLimits {
+        FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        }
+    }
+
+    fn login_limits() -> LoginLimits {
+        LoginLimits {
+            maximum_payload_bytes: 4000,
+            maximum_array_bytes: 4000,
+            maximum_rest_bytes: 4000,
+        }
+    }
+
+    struct OutboundPump {
+        active_slice: Vec<u8>,
+        offset: usize,
+    }
+
+    impl OutboundPump {
+        fn new() -> Self {
+            Self {
+                active_slice: Vec::new(),
+                offset: 0,
+            }
+        }
+
+        fn enqueue_raw(&mut self, bytes: &[u8]) {
+            if self.offset >= self.active_slice.len() {
+                self.active_slice.clear();
+                self.offset = 0;
+            }
+            self.active_slice.extend_from_slice(bytes);
+        }
+
+        fn is_drained(&self) -> bool {
+            self.offset >= self.active_slice.len()
+        }
+
+        /// Drain ciphertext and stage new <=4096B plaintext slices when ready.
+        /// Returns `Ok(true)` if any socket write or stage progress happened.
+        fn poll_flush(
+            &mut self,
+            session: &mut BoundedSessionOwner<'_>,
+            mut next_queued: impl FnMut() -> Option<Vec<u8>>,
+        ) -> Result<bool, AdmissionError> {
+            let mut progressed = false;
+            loop {
+                if !session.cipher_output()?.is_empty() {
+                    match session.write_cipher(SEGMENT)? {
+                        Some(_) => {
+                            progressed = true;
+                            continue;
+                        }
+                        None => return Ok(progressed),
+                    }
+                }
+                if self.offset >= self.active_slice.len() {
+                    if let Some(frame) = next_queued() {
+                        self.active_slice = frame;
+                        self.offset = 0;
+                    } else {
+                        self.active_slice.clear();
+                        self.offset = 0;
+                        return Ok(progressed);
+                    }
+                }
+                let end = (self.offset + SEGMENT).min(self.active_slice.len());
+                session.stage_output(&self.active_slice[self.offset..end])?;
+                self.offset = end;
+                progressed = true;
+            }
+        }
+    }
+
+    fn read_more_plaintext(
+        session: &mut BoundedSessionOwner<'_>,
+        inbound: &mut Vec<u8>,
+    ) -> Result<bool, AdmissionError> {
+        let mut progressed = false;
+        let mut tmp = [0u8; SEGMENT];
+        while let Some(n) = session.read_plaintext(&mut tmp)? {
+            if inbound.len().saturating_add(n) > MAX_INBOUND_ACCUM {
+                return Err(AdmissionError::Input);
+            }
+            inbound.extend_from_slice(&tmp[..n]);
+            progressed = true;
+            if inbound.len() >= 128 * 1024 {
+                break;
+            }
+        }
+        Ok(progressed)
+    }
+
+    fn encode_login_disconnect_uncompressed(reason: &str) -> Result<Vec<u8>, AdmissionError> {
+        let packet = ClientboundLogin::Disconnect { reason };
+        let payload = login::encode_clientbound(&packet, login_limits())
+            .map_err(|_| AdmissionError::Input)?;
+        encode_uncompressed(packet.id(), &payload, login_frame_limits())
+            .map_err(|_| AdmissionError::Input)
+    }
+
+    fn encode_compression_and_finished(
+        session: &BoundedSessionOwner<'_>,
+        uuid: [u8; 16],
+    ) -> Result<Vec<u8>, AdmissionError> {
+        let threshold_i32 =
+            i32::try_from(COMPRESSION_THRESHOLD).map_err(|_| AdmissionError::Input)?;
+        let set_comp = ClientboundLogin::Compression {
+            threshold: threshold_i32,
+        };
+        let comp_payload = login::encode_clientbound(&set_comp, login_limits())
+            .map_err(|_| AdmissionError::Input)?;
+        let mut out = encode_uncompressed(set_comp.id(), &comp_payload, login_frame_limits())
+            .map_err(|_| AdmissionError::Input)?;
+
+        let name = session.name()?;
+        let raw_props = session.properties()?;
+        let mut borrowed = [login::Property {
+            name: "",
+            value: "",
+            signature: None,
+        }; 16];
+        if raw_props.len() > borrowed.len() {
+            return Err(AdmissionError::Input);
+        }
+        for (slot, prop) in borrowed.iter_mut().zip(raw_props) {
+            *slot = login::Property {
+                name: prop.name(),
+                value: prop.value(),
+                signature: prop.signature(),
+            };
+        }
+        let finished = ClientboundLogin::Finished {
+            profile_id: uuid,
+            name,
+            properties: login::Properties::from_slice(&borrowed[..raw_props.len()])
+                .map_err(|_| AdmissionError::Input)?,
+            session_id: session.session_nonce()?,
+        };
+        let finished_payload = login::encode_clientbound(&finished, login_limits())
+            .map_err(|_| AdmissionError::Input)?;
+        let finished_frame = encode_compressed(
+            finished.id(),
+            &finished_payload,
+            COMPRESSION_THRESHOLD,
+            login_frame_limits(),
+        )
+        .map_err(|_| AdmissionError::Input)?;
+        out.extend_from_slice(&finished_frame);
+        Ok(out)
+    }
+
+    async fn drive_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) {
+        if let Err(err) = handle_connection(stream, config, factory, world).await
+            && std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some()
+        {
+            eprintln!("multiplayer connection closed: {err}");
+        }
+    }
+
+    async fn handle_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) -> Result<(), &'static str> {
+        let _ = stream.set_nodelay(true);
+        let started = Instant::now();
+        let auth_deadline = started + AUTH_WINDOW;
+        let whole_deadline =
+            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
+
+        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
+            Ok(InitialKind::Status) => {
+                crate::railway_playtest::serve_status(
+                    stream,
+                    started + crate::railway_status::STATUS_LIMIT,
+                )
+                .await
+                .map_err(|_| "status request failed")?;
+                return Ok(());
+            }
+            Ok(InitialKind::Login) => {}
+            Err(_) => return Err("initial handshake classification failed"),
+        }
+
+        let login = factory
+            .mint_login(SessionPolicy::Multiplayer)
+            .map_err(|_| "native login key minting failed")?;
+        let plan = SessionPlan::multiplayer(auth_deadline, whole_deadline)
+            .map_err(|_| "multiplayer cipher plan rejected")?;
+        let listener_session = ListenerSessionOwner::new();
+        let stop = Cancellation::new();
+        let mut pending =
+            PendingSocketLogin::new_with_plan(stream, login, plan, stop, &listener_session)
+                .map_err(|_| "pending socket login refused")?;
+
+        loop {
+            if Instant::now() >= auth_deadline {
+                return Err("login hello deadline expired");
+            }
+            match pending.poll_hello() {
+                Ok(HelloStep::Parsed) => break,
+                Ok(HelloStep::Pending) => tokio::time::sleep(IO_POLL_BURST).await,
+                Err(_) => return Err("login hello malformed or closed"),
+            }
+        }
+
+        let mut owner = pending
+            .into_auth()
+            .map_err(|_| "login auth transition failed")?;
+        let mut session = owner
+            .obtain_bounded_session()
+            .await
+            .map_err(|_| "Mojang authentication or cipher cutover failed")?;
+
+        let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
+        let name = session
+            .name()
+            .map_err(|_| "missing verified username")?
+            .to_owned();
+        let mut owned_props = Vec::new();
+        if let Ok(props) = session.properties() {
+            for prop in props {
+                owned_props.push(ProfileProperty {
+                    name: prop.name().to_owned(),
+                    value: prop.value().to_owned(),
+                    signature: prop.signature().map(str::to_owned),
+                });
+            }
+        }
+
+        let mut pump = OutboundPump::new();
+        if !config.allows_uuid(&uuid) {
+            if let Ok(frame) = encode_login_disconnect_uncompressed(
+                "{\"text\":\"You are not on this server's allowlist.\"}",
+            ) {
+                pump.enqueue_raw(&frame);
+                let _ = pump.poll_flush(&mut session, || None);
+            }
+            return Err("authenticated UUID rejected by allowlist");
+        }
+
+        let entity_id = match world
+            .borrow_mut()
+            .admit_player(uuid, name.clone(), owned_props)
+        {
+            Ok(id) => id,
+            Err(reason) => {
+                if let Ok(frame) = encode_login_disconnect_uncompressed(&format!(
+                    "{{\"text\":\"Cannot join multiplayer world: {reason}\"}}"
+                )) {
+                    pump.enqueue_raw(&frame);
+                    let _ = pump.poll_flush(&mut session, || None);
+                }
+                return Err(reason);
+            }
+        };
+        let mut lease = PlayerLeaseGuard::new(entity_id, world.clone());
+
+        let transfer_frames = encode_compression_and_finished(&session, uuid)
+            .map_err(|_| "login transfer framing failed")?;
+        pump.enqueue_raw(&transfer_frames);
+
+        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
+        let mut inbound = Vec::new();
+        let ack_deadline = Instant::now() + CONFIG_WINDOW;
+        loop {
+            if Instant::now() >= ack_deadline {
+                return Err("login acknowledged timeout");
+            }
+            let wrote = pump
+                .poll_flush(&mut session, || None)
+                .map_err(|_| "login transfer write failed")?;
+            let read = read_more_plaintext(&mut session, &mut inbound)
+                .map_err(|_| "login acknowledged read failed")?;
+
+            if pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+                && !inbound.is_empty()
+            {
+                if let Some(frame) =
+                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
+                        .map_err(|_| "login acknowledged decode failed")?
+                {
+                    let consumed = frame.consumed;
+                    let packet =
+                        login::decode_serverbound(frame.id, &frame.payload, login_limits())
+                            .map_err(|_| "login acknowledged packet invalid")?;
+                    if !matches!(packet, ServerboundLogin::Acknowledged) {
+                        return Err("unexpected login packet while awaiting Acknowledged");
+                    }
+                    inbound.drain(..consumed);
+                    break;
+                }
+            }
+            if !wrote && !read {
+                tokio::time::sleep(IO_POLL_BURST).await;
+            }
+        }
+
+        // Configuration exchange (with compression enabled at threshold=256).
+        let mut configuration = core_exchange_with_compression(COMPRESSION_THRESHOLD)
+            .map_err(|_| "configuration initialization failed")?;
+        let config_deadline = Instant::now() + CONFIG_WINDOW;
+        loop {
+            if Instant::now() >= config_deadline {
+                return Err("configuration phase timeout");
+            }
+            let mut progressed = false;
+            while pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+                && let Some(bytes) = configuration.peek_output()
+            {
+                let count = bytes.len();
+                pump.enqueue_raw(bytes);
+                configuration
+                    .consume_written(count)
+                    .map_err(|_| "configuration queue state error")?;
+                progressed = true;
+            }
+            if pump
+                .poll_flush(&mut session, || None)
+                .map_err(|_| "configuration write failed")?
+            {
+                progressed = true;
+            }
+            if read_more_plaintext(&mut session, &mut inbound)
+                .map_err(|_| "configuration read failed")?
+            {
+                progressed = true;
+            }
+            while let Some(consumed) = configuration
+                .receive_consumed(&inbound)
+                .map_err(|_| "configuration client packet rejected")?
+            {
+                inbound.drain(..consumed);
+                progressed = true;
+                if configuration.phase() == ExchangePhase::CandidateComplete {
+                    break;
+                }
+            }
+            if configuration.phase() == ExchangePhase::CandidateComplete
+                && pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+            {
+                break;
+            }
+            if !progressed {
+                tokio::time::sleep(IO_POLL_BURST).await;
+            }
+        }
+
+        // Enter Stage 2 (Play) on NativeCutover before sending Join + chunks!
+        session
+            .enter_play()
+            .map_err(|_| "failed to enter Stage 2 Play cipher bounds")?;
+        println!("Original Ironleaf multiplayer client entered Play (entity={entity_id}).");
+
+        // Shared persistent Play loop until client disconnects or server deadline elapses.
+        let mut last_activity = Instant::now();
+        loop {
+            if Instant::now() >= whole_deadline {
+                lease.retire();
+                return Ok(());
+            }
+            let mut progressed = false;
+
+            if pump
+                .poll_flush(&mut session, || {
+                    let mut w = world.borrow_mut();
+                    let p = w.players.get_mut(&entity_id)?;
+                    p.outbound.pop_front()
+                })
+                .map_err(|_| "play write failed")?
+            {
+                progressed = true;
+            }
+
+            match read_more_plaintext(&mut session, &mut inbound) {
+                Ok(true) => progressed = true,
+                Ok(false) => {}
+                Err(AdmissionError::SocketEof) => {
+                    lease.retire();
+                    return Ok(());
+                }
+                Err(_) => return Err("play read failed"),
+            }
+
+            while !inbound.is_empty() {
+                match decode_compressed(&inbound, COMPRESSION_THRESHOLD, wire_frame_limits()) {
+                    Ok(Some(frame)) => {
+                        let consumed = frame.consumed;
+                        let packet_id = frame.id;
+                        let payload = frame.payload.into_owned();
+                        inbound.drain(..consumed);
+                        let _ = session.action();
+                        world
+                            .borrow_mut()
+                            .handle_client_packet(entity_id, packet_id, &payload);
+                        progressed = true;
+                    }
+                    Ok(None) => break,
+                    Err(_) => return Err("play compressed frame invalid"),
+                }
+            }
+
+            if progressed {
+                last_activity = Instant::now();
+            } else {
+                let pause = if last_activity.elapsed() < Duration::from_millis(50) {
+                    IO_POLL_BURST
+                } else {
+                    IO_POLL_IDLE
+                };
+                tokio::time::sleep(pause).await;
+            }
+        }
+    }
+
+    pub(crate) fn run(
+        config: RailwayConfig,
+        persistence: &SessionPersistence,
+    ) -> Result<RailwayOutcome, RailwayError> {
+        if persistence.epoch().is_some() {
+            return Err(RailwayError::Setup(
+                "Overworld multiplayer requires in-memory mode",
+            ));
+        }
+        persistence.require_writable_epoch().map_err(|_| {
+            RailwayError::Setup("persistent epoch exhausted; writable session refused")
+        })?;
+
+        let world_inner =
+            MultiplayerWorld::open(&config, config.yard_policy(), DEFAULT_MAX_PLAYERS).map_err(
+                |_| RailwayError::Setup("multiplayer world coordinator initialization failed"),
+            )?;
+        let world = Rc::new(RefCell::new(world_inner));
+        let config = Rc::new(config);
+
+        // Single persistent RSA-1024 + TLS + HTTP client context shared across all logins.
+        let factory = Rc::new(
+            NativeLoginFactory::new(KeyMode::LegacyLogin1024)
+                .map_err(|_| RailwayError::Setup("native login factory initialization refused"))?,
+        );
+
+        let listener = TcpListener::bind(config.bind())
+            .map_err(|_| RailwayError::Setup("TCP25565 bind failed"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| RailwayError::Setup("nonblocking listener failed"))?;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|_| RailwayError::Setup("tokio LocalSet runtime initialization failed"))?;
+
+        println!(
+            "Original Ironleaf multiplayer server listening on {:?}; persistent 20 TPS LocalSet mode.",
+            config.bind()
+        );
+
+        let local = tokio::task::LocalSet::new();
+        let tick_world = world.clone();
+        local.spawn_local(async move {
+            let mut interval = tokio::time::interval(TICK_INTERVAL);
+            loop {
+                interval.tick().await;
+                if let Err(err) = tick_world.borrow_mut().step_world_tick()
+                    && std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some()
+                {
+                    eprintln!("multiplayer world tick warning: {err}");
+                }
+            }
+        });
+
+        let accept_world = world.clone();
+        let run_result: Result<(), RailwayError> = runtime.block_on(local.run_until(async move {
+            loop {
+                let mut accepted_any = false;
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _peer)) => {
+                            accepted_any = true;
+                            let conn_cfg = config.clone();
+                            let conn_factory = factory.clone();
+                            let conn_world = accept_world.clone();
+                            tokio::task::spawn_local(drive_connection(
+                                stream,
+                                conn_cfg,
+                                conn_factory,
+                                conn_world,
+                            ));
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::WouldBlock | ErrorKind::Interrupted
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(_) => return Err(RailwayError::Setup("listener accept failed")),
+                    }
+                }
+                if !accepted_any {
+                    tokio::time::sleep(ACCEPT_POLL_IDLE).await;
+                }
+            }
+        }));
+
+        drop(local);
+        drop(runtime);
+        if let Ok(world_owned) = Rc::try_unwrap(world) {
+            let mut inner = world_owned.into_inner();
+            let _ = inner.coordinator.flush_persistence();
+            let _ = inner.coordinator.shutdown();
+        }
+        run_result?;
+        Ok(RailwayOutcome::NoCheckpoint)
+    }
+}
+
+#[cfg(feature = "railway-playtest")]
+pub(crate) fn run(
+    config: RailwayConfig,
+    persistence: &crate::session_lifecycle::SessionPersistence,
+) -> Result<crate::railway_playtest::RailwayOutcome, crate::railway_playtest::RailwayError> {
+    runtime_server::run(config, persistence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::railway_config::RailwayWorldMode;
+    use ironleaf_wire::frame::decode_compressed;
+
+    fn test_config() -> Result<RailwayConfig, String> {
+        RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202,03030303-0303-0303-0303-030303030303"),
+        )
+        .map(|cfg| cfg.with_world_mode(RailwayWorldMode::OverworldMultiplayer))
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    fn decode_all_outbound(queue: &mut VecDeque<Vec<u8>>) -> Result<Vec<(i32, Vec<u8>)>, String> {
+        let mut out = Vec::new();
+        while let Some(frame_bytes) = queue.pop_front() {
+            let parsed =
+                decode_compressed(&frame_bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
+                    .map_err(|e| format!("{e:?}"))?
+                    .ok_or("expected complete compressed outbound frame")?;
+            assert_eq!(parsed.consumed, frame_bytes.len());
+            out.push((parsed.id, parsed.payload.into_owned()));
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn admit_two_players_stages_join_chunks_and_remote_visibility() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open(&cfg, YardPolicy::Material64, DEFAULT_MAX_PLAYERS)?;
+        assert_eq!(TICK_INTERVAL, Duration::from_millis(50));
+        assert_eq!(CHECKPOINT_INTERVAL_TICKS, 600);
+        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        assert_eq!(
+            exchange.compression_threshold(),
+            Some(COMPRESSION_THRESHOLD)
+        );
+        let e1 = world
+            .admit_player([1; 16], "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        assert_eq!(world.active_player_count(), 1);
+        let p1_frames = {
+            let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
+            decode_all_outbound(&mut p1.outbound)?
+        };
+        assert!(p1_frames.iter().any(|(id, _)| *id == 0x32)); // Join
+        assert_eq!(p1_frames.iter().filter(|(id, _)| *id == 0x2e).count(), 9); // 3x3 initial chunks
+
+        // Acknowledge initial chunk batch -> streams 16 cached compressed chunks.
+        let mut ack_buf = [0u8; 4];
+        ack_buf.copy_from_slice(&20.0_f32.to_be_bytes());
+        world.handle_client_packet(e1, 0x0b, &ack_buf);
+        let p1_more = {
+            let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
+            decode_all_outbound(&mut p1.outbound)?
+        };
+        assert_eq!(p1_more.iter().filter(|(id, _)| *id == 0x2e).count(), 16);
+
+        // Admit second player Bob -> Alice receives PlayerInfoUpdate + AddEntity + Join chat.
+        let e2 = world
+            .admit_player([2; 16], "Bob".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let p1_notify = {
+            let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
+            decode_all_outbound(&mut p1.outbound)?
+        };
+        assert!(
+            p1_notify
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_PLAYER_INFO_UPDATE_ID)
+        );
+        assert!(
+            p1_notify
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_ADD_ENTITY_ID)
+        );
+        assert!(
+            p1_notify
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SYSTEM_CHAT_ID)
+        );
+
+        let p2_join = {
+            let p2 = world.players.get_mut(&e2).ok_or("missing Bob")?;
+            decode_all_outbound(&mut p2.outbound)?
+        };
+        assert!(
+            p2_join
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_ADD_ENTITY_ID)
+        );
+
+        world.step_world_tick()?;
+        world.remove_player(e2);
+        let p1_leave = {
+            let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
+            decode_all_outbound(&mut p1.outbound)?
+        };
+        assert!(
+            p1_leave
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_REMOVE_ENTITIES_ID)
+        );
+        assert!(
+            p1_leave
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_PLAYER_INFO_REMOVE_ID)
+        );
+
+        world.remove_player(e1);
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn pvp_combat_respawn_fall_damage_and_chat_commands() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open(&cfg, YardPolicy::Material64, 8)?;
+        let e1 = world
+            .admit_player([1; 16], "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let e2 = world
+            .admit_player([2; 16], "Bob".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        // Drain initial frames.
+        for eid in [e1, e2] {
+            if let Some(p) = world.players.get_mut(&eid) {
+                p.outbound.clear();
+            }
+        }
+
+        // Slash command `/list`.
+        let cmd_bytes =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ChatCommand {
+                command: "list".into(),
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID,
+            &cmd_bytes,
+        );
+        let list_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert_eq!(list_frames.len(), 1);
+        assert_eq!(
+            list_frames[0].0,
+            multiplayer_packets::CLIENTBOUND_SYSTEM_CHAT_ID
+        );
+
+        // PvP attack from Alice (holding stone pickaxe slot 0 = 4 damage) while standing next to Bob.
+        let atk_bytes = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::Attack {
+            entity_id: e2,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        for _hit in 0..5 {
+            world.world_tick += PVP_INVULN_TICKS;
+            world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_ATTACK_ID, &atk_bytes);
+        }
+        let bob = world.players.get(&e2).ok_or("missing Bob")?;
+        assert!(bob.dead);
+        assert_eq!(bob.health, 0.0);
+
+        // Bob respawns.
+        let respawn_bytes = multiplayer_packets::encode_serverbound(
+            &ServerboundMultiplayer::ClientCommand(ClientCommandAction::PerformRespawn),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e2,
+            multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID,
+            &respawn_bytes,
+        );
+        let bob_pos = {
+            let bob_after = world.players.get(&e2).ok_or("missing Bob after respawn")?;
+            assert!(!bob_after.dead);
+            assert_eq!(bob_after.health, INITIAL_PLAYER_HEALTH);
+            bob_after.position
+        };
+
+        // Fall damage when airborne -> grounded with 10-block drop -> 7.0 damage.
+        let base_y = bob_pos[1];
+        let jump_up = gameplay::encode_serverbound(
+            &ServerboundGameplay::Move(Movement {
+                position: Some([bob_pos[0], base_y + 10.0, bob_pos[2]]),
+                rotation: None,
+                flags: 0,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e2, 0x1e, jump_up.as_bytes());
+        let land_down = gameplay::encode_serverbound(
+            &ServerboundGameplay::Move(Movement {
+                position: Some([bob_pos[0], base_y, bob_pos[2]]),
+                rotation: None,
+                flags: 1,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e2, 0x1e, land_down.as_bytes());
+        let bob_hurt = world.players.get(&e2).ok_or("missing Bob after fall")?;
+        assert!((bob_hurt.health - 13.0).abs() < f32::EPSILON);
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+}

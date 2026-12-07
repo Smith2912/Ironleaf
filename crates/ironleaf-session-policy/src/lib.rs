@@ -7,6 +7,8 @@ pub enum SessionPolicy {
     Railway60,
     /// Held private alpha profile; selecting it grants no admission.
     Alpha30,
+    /// Multi-player persistent Overworld session profile (24h window).
+    Multiplayer,
 }
 impl SessionPolicy {
     pub const fn label(self) -> &'static str {
@@ -14,6 +16,7 @@ impl SessionPolicy {
             Self::Diagnostic => "diagnostic",
             Self::Railway60 => "railway60",
             Self::Alpha30 => "alpha30",
+            Self::Multiplayer => "multiplayer",
         }
     }
     pub const fn whole_seconds(self) -> u64 {
@@ -21,6 +24,7 @@ impl SessionPolicy {
             Self::Diagnostic => 30,
             Self::Railway60 => 78,
             Self::Alpha30 => 1830,
+            Self::Multiplayer => 86_400,
         }
     }
     pub const fn envelopes(self) -> usize {
@@ -28,6 +32,7 @@ impl SessionPolicy {
             Self::Diagnostic => 16,
             Self::Railway60 => 8192,
             Self::Alpha30 => 8192 * 30,
+            Self::Multiplayer => 11_796_480,
         }
     }
     pub const fn model_inputs(self) -> u32 {
@@ -35,6 +40,7 @@ impl SessionPolicy {
             Self::Diagnostic => 256,
             Self::Railway60 => 8192,
             Self::Alpha30 => 8192 * 30,
+            Self::Multiplayer => 11_796_480,
         }
     }
     pub const fn frames(self) -> usize {
@@ -42,6 +48,7 @@ impl SessionPolicy {
             Self::Diagnostic => 320,
             Self::Railway60 => 8192,
             Self::Alpha30 => 8192 * 30,
+            Self::Multiplayer => 11_796_480,
         }
     }
     pub const fn polls(self) -> usize {
@@ -49,6 +56,7 @@ impl SessionPolicy {
             Self::Diagnostic => 4096,
             Self::Railway60 => 16384,
             Self::Alpha30 => 16384 * 30,
+            Self::Multiplayer => 23_592_960,
         }
     }
     pub const fn io_bytes(self) -> usize {
@@ -56,6 +64,7 @@ impl SessionPolicy {
             Self::Diagnostic => 2 * 1024 * 1024,
             Self::Railway60 => 16 * 1024 * 1024,
             Self::Alpha30 => 16 * 1024 * 1024 * 30,
+            Self::Multiplayer => 2 * 1024 * 1024 * 1024,
         }
     }
     pub const fn cipher_updates(self) -> u32 {
@@ -63,6 +72,7 @@ impl SessionPolicy {
             Self::Diagnostic => 64,
             Self::Railway60 => 8192,
             Self::Alpha30 => 8192 * 30,
+            Self::Multiplayer => 8_388_608,
         }
     }
     pub const fn cipher_bytes(self) -> u32 {
@@ -70,11 +80,12 @@ impl SessionPolicy {
             Self::Diagnostic => 256 * 1024,
             Self::Railway60 => 8 * 1024 * 1024,
             Self::Alpha30 => 8 * 1024 * 1024 * 30,
+            Self::Multiplayer => 2_147_483_648,
         }
     }
     pub const fn terminal_seconds(self) -> u64 {
         match self {
-            Self::Alpha30 => 15,
+            Self::Alpha30 | Self::Multiplayer => 15,
             _ => 3,
         }
     }
@@ -83,6 +94,7 @@ impl SessionPolicy {
             Self::Diagnostic => None,
             Self::Railway60 => Some(60),
             Self::Alpha30 => Some(1800),
+            Self::Multiplayer => Some(86_370),
         }
     }
     pub const fn keepalives(self) -> u8 {
@@ -90,6 +102,7 @@ impl SessionPolicy {
             Self::Diagnostic => 3,
             Self::Railway60 => 8,
             Self::Alpha30 => 8 * 30,
+            Self::Multiplayer => u8::MAX,
         }
     }
 }
@@ -162,5 +175,18 @@ mod tests {
             assert!(rate.admit(10_000_000_000));
         }
         assert!(!rate.admit(10_000_000_000));
+    }
+    #[test]
+    fn multiplayer_policy_retains_extended_caps_without_overflow() {
+        let mp = SessionPolicy::Multiplayer;
+        assert_eq!(mp.label(), "multiplayer");
+        assert_eq!(mp.whole_seconds(), 86_400);
+        assert_eq!(mp.play_seconds(), Some(86_370));
+        assert_eq!(mp.terminal_seconds(), 15);
+        assert!(mp.envelopes() > SessionPolicy::Alpha30.envelopes());
+        assert!(mp.cipher_updates() > SessionPolicy::Alpha30.cipher_updates());
+        assert!(mp.cipher_bytes() > SessionPolicy::Alpha30.cipher_bytes());
+        assert!(mp.io_bytes() >= mp.cipher_bytes() as usize);
+        assert!(mp.polls() > SessionPolicy::Alpha30.polls());
     }
 }

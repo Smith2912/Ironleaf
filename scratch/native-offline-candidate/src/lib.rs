@@ -22,7 +22,8 @@ mod server_hash;
 pub use custody::{Error, KeyMode};
 #[cfg(feature = "native")]
 pub use custody::{
-    NativeDirectionUsage, NativeDuplex, NativeDuplexUsage, NativeLogin, NativeSessionNonce,
+    NativeDirectionUsage, NativeDuplex, NativeDuplexUsage, NativeLogin, NativeLoginFactory,
+    NativeSessionNonce,
 };
 #[cfg(feature = "native")]
 pub use server_hash::{ServerHash, ServerHashError};

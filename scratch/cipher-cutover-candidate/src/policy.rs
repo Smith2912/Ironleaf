@@ -173,6 +173,47 @@ impl SessionPlan {
         plan.reservations[1][1] = outgoing;
         Ok(plan)
     }
+
+    /// Explicit 24h multiplayer session reservation; auth/bootstrap/shutdown retain Railway60 bounds.
+    pub fn multiplayer(
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+    ) -> Result<Self, CutoverError> {
+        let now = Instant::now();
+        if auth_deadline <= now
+            || whole_deadline < auth_deadline
+            || auth_deadline.duration_since(now) > Duration::from_secs(10)
+            || whole_deadline.duration_since(now) > Duration::from_secs(86_400)
+        {
+            return Err(CutoverError::InvalidDeadline);
+        }
+        let u = |updates, bytes| Usage { updates, bytes };
+        let play = u(8_000_000, 2_000_000_000);
+        Ok(Self {
+            auth_deadline,
+            whole_deadline,
+            profile: SessionPolicy::Multiplayer,
+            reservations: [
+                [u(2, 8192), u(0, 0)],
+                [u(1536, 256 * 1024), u(64, 256 * 1024)],
+                [play, play],
+                [u(0, 0), u(1, 512)],
+            ],
+        })
+    }
+
+    /// One explicitly staged disposable region under Multiplayer.
+    pub fn multiplayer_region_loading(
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+        outgoing_bytes: usize,
+        outgoing_updates: usize,
+    ) -> Result<Self, CutoverError> {
+        let outgoing = Self::region_loading_usage(outgoing_bytes, outgoing_updates)?;
+        let mut plan = Self::multiplayer(auth_deadline, whole_deadline)?;
+        plan.reservations[1][1] = outgoing;
+        Ok(plan)
+    }
     pub fn profile(&self) -> SessionPolicy {
         self.profile
     }
@@ -260,7 +301,7 @@ impl Ledger {
         }
         if matches!(
             self.profile(),
-            SessionPolicy::Railway60 | SessionPolicy::Alpha30
+            SessionPolicy::Railway60 | SessionPolicy::Alpha30 | SessionPolicy::Multiplayer
         ) {
             let remaining = self.plan.reservations[2][1];
             let used = self.used[2][1];
@@ -725,6 +766,36 @@ mod tests {
             SessionPlan::alpha30_region_loading(auth, now + Duration::from_secs(1831), 1024, 1)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn multiplayer_and_railway60_region_loading_bounds() -> Result<(), CutoverError> {
+        let now = Instant::now();
+        let auth = now + Duration::from_secs(10);
+        let r60_whole = now + Duration::from_secs(78);
+        let r60 = SessionPlan::railway60_region_loading(auth, r60_whole, 256 * 1024, 128)?;
+        assert_eq!(r60.profile(), SessionPolicy::Railway60);
+
+        let mp_whole = now + Duration::from_secs(86_400);
+        let mp = SessionPlan::multiplayer(auth, mp_whole)?;
+        assert_eq!(mp.profile(), SessionPolicy::Multiplayer);
+        let mp_reg = SessionPlan::multiplayer_region_loading(auth, mp_whole, 512 * 1024, 192)?;
+        assert_eq!(mp_reg.profile(), SessionPolicy::Multiplayer);
+        assert_eq!(
+            mp_reg.reservations[2][1],
+            Usage {
+                updates: 8_000_000,
+                bytes: 2_000_000_000,
+            }
+        );
+        assert!(SessionPlan::multiplayer(auth, now + Duration::from_secs(86_401)).is_err());
+
+        let mut ledger = Ledger::new(mp);
+        let zero = [Usage::default(); 2];
+        ledger.enter_completed_bootstrap(zero)?;
+        ledger.enter_play(zero)?;
+        ledger.action()?;
         Ok(())
     }
 }

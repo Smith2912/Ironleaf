@@ -279,6 +279,50 @@ pub(crate) fn implicit_valid(
         && key_unchanged
 }
 
+/// Thread-confined RSA key factory minting per-connection `NativeLogin` owners
+/// sharing one generated RSA keypair on the same worker thread.
+#[cfg(feature = "native")]
+pub struct NativeLoginFactory {
+    backend: ffi::NativeFactory,
+    mode: KeyMode,
+    _thread: PhantomData<Rc<()>>,
+}
+#[cfg(feature = "native")]
+impl NativeLoginFactory {
+    pub fn new(mode: KeyMode) -> Result<Self, Error> {
+        Ok(Self {
+            backend: ffi::NativeFactory::new(mode)?,
+            mode,
+            _thread: PhantomData,
+        })
+    }
+    pub fn mode(&self) -> KeyMode {
+        self.mode
+    }
+    pub fn public_request_key(&self) -> &[u8] {
+        self.backend.public_request_key()
+    }
+    pub fn mint_login(&self, policy: SessionPolicy) -> Result<NativeLogin, Error> {
+        let (backend, token) = self.backend.mint()?;
+        Ok(NativeLogin {
+            inner: Login {
+                backend,
+                mode: self.mode,
+                token,
+                used: false,
+                policy,
+            },
+            _thread: PhantomData,
+        })
+    }
+}
+#[cfg(feature = "native")]
+impl fmt::Debug for NativeLoginFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NativeLoginFactory { content: [redacted] }")
+    }
+}
+
 /// Thread-confined paired-login owner. Construction invokes native operations
 /// only under the explicit feature and qualified controlled-worker handoff.
 #[cfg(feature = "native")]

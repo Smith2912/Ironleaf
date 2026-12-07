@@ -33,7 +33,10 @@ pub enum RailwayOutcome {
     },
 }
 
-async fn initial_kind(stream: &TcpStream, deadline: Instant) -> Result<InitialKind, RailwayError> {
+pub(crate) async fn initial_kind(
+    stream: &TcpStream,
+    deadline: Instant,
+) -> Result<InitialKind, RailwayError> {
     stream
         .set_nonblocking(true)
         .map_err(|_| RailwayError::Connection("initial socket setup failed"))?;
@@ -70,7 +73,10 @@ async fn initial_kind(stream: &TcpStream, deadline: Instant) -> Result<InitialKi
     ))
 }
 
-async fn serve_status(mut stream: TcpStream, deadline: Instant) -> Result<(), RailwayError> {
+pub(crate) async fn serve_status(
+    mut stream: TcpStream,
+    deadline: Instant,
+) -> Result<(), RailwayError> {
     let mut exchange = StatusExchange::new().map_err(RailwayError::Connection)?;
     for _ in 0..railway_status::MAX_POLLS {
         if Instant::now() >= deadline {
@@ -190,6 +196,9 @@ pub fn run(
         return Err(RailwayError::Setup(
             "Overworld multiplayer requires in-memory mode",
         ));
+    }
+    if config.overworld_multiplayer() {
+        return crate::multiplayer_server::run(config, persistence);
     }
     if config.normal_surface_preview() && persistence.epoch().is_some() {
         return Err(RailwayError::Setup(

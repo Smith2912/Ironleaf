@@ -68,7 +68,8 @@ impl KeepAlive {
         let correlation =
             CorrelationOwner::new(&mut delivery).map_err(ControlError::Correlation)?;
         let timeout_ns = match policy {
-            ironleaf_session_policy::SessionPolicy::Alpha30 => ALPHA30_TIMEOUT_NS,
+            ironleaf_session_policy::SessionPolicy::Alpha30
+            | ironleaf_session_policy::SessionPolicy::Multiplayer => ALPHA30_TIMEOUT_NS,
             ironleaf_session_policy::SessionPolicy::Railway60
             | ironleaf_session_policy::SessionPolicy::Diagnostic => TIMEOUT_NS,
         };

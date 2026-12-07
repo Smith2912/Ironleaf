@@ -127,12 +127,20 @@ stop() {
 }
 trap stop TERM INT
 while :; do
-    # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
-    (exec_clean \
-        /usr/bin/timeout --signal=TERM --kill-after=2s "$worker_timeout" \
-        /usr/bin/prlimit --as=1073741824:1073741824 --cpu="$worker_cpu" \
-        --nofile=128:128 --core=0:0 \
-        /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
+    if [ "$world_mode" = overworld-multiplayer ]; then
+        # Persistent multiplayer server runs without timeout/--cpu limits under expanded AS/FD caps.
+        (exec_clean \
+            /usr/bin/prlimit --as=1610612736:1610612736 \
+            --nofile=1024:1024 --core=0:0 \
+            /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
+    else
+        # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
+        (exec_clean \
+            /usr/bin/timeout --signal=TERM --kill-after=2s "$worker_timeout" \
+            /usr/bin/prlimit --as=1073741824:1073741824 --cpu="$worker_cpu" \
+            --nofile=128:128 --core=0:0 \
+            /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
+    fi
     worker=$!
     if wait "$worker"; then status=0; else status=$?; fi
     worker=''

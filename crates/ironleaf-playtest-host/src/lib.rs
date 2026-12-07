@@ -41,6 +41,8 @@ mod shared_alpha_worker;
 mod shared_frontend;
 
 pub mod multiplayer_host;
+#[cfg(any(feature = "railway-playtest", test))]
+pub(crate) mod multiplayer_server;
 pub mod railway_config;
 #[cfg(feature = "railway-playtest")]
 pub mod railway_playtest;

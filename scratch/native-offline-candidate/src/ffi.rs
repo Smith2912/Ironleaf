@@ -558,28 +558,49 @@ fn attest_implicit(op: &Operation) -> Result<(), Error> {
 pub(crate) struct Native {
     secret_op: Operation,
     token_op: Operation,
-    key: Key,
+    key: Rc<Key>,
     next_secret: bool,
     modulus: usize,
-    request_der: PublicKeyDer,
+    request_der: Rc<PublicKeyDer>,
 }
-impl Native {
-    pub(crate) fn new(mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
+pub(crate) struct NativeFactory {
+    key: Rc<Key>,
+    modulus: usize,
+    request_der: Rc<PublicKeyDer>,
+}
+impl NativeFactory {
+    pub(crate) fn new(mode: KeyMode) -> Result<Self, Error> {
         let context = Context::new()?;
         Self::from_context(context, mode)
     }
-    fn from_context(context: Rc<Context>, mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
+    fn from_context(context: Rc<Context>, mode: KeyMode) -> Result<Self, Error> {
         let _errors = ErrorFrame::new();
-        let key = Key::new(context.clone(), mode)?;
-        let request_der = key.public_der(mode)?;
-        let secret_op = key.decryptor()?;
-        let token_op = key.decryptor()?;
+        let key = Rc::new(Key::new(context, mode)?);
+        let request_der = Rc::new(key.public_der(mode)?);
+        let modulus = match mode {
+            KeyMode::LegacyLogin1024 => 128,
+            KeyMode::OfflineFixture2048 => 256,
+        };
+        Ok(Self {
+            key,
+            modulus,
+            request_der,
+        })
+    }
+    pub(crate) fn public_request_key(&self) -> &[u8] {
+        self.request_der.as_bytes()
+    }
+    pub(crate) fn mint(&self) -> Result<(Native, [u8; 4]), Error> {
+        let _errors = ErrorFrame::new();
+        self.key.context.check_random()?;
+        let secret_op = self.key.decryptor()?;
+        let token_op = self.key.decryptor()?;
         let mut token = [0; 4];
-        // SAFETY: exact owned public child generates fixed4-byte challenge; no
+        // SAFETY: exact owned public child generates fixed 4-byte challenge; no
         // RAND_bytes_ex/default-context/provider-random dispatch is used here.
         if unsafe {
             EVP_RAND_generate(
-                context.public,
+                self.key.context.public,
                 token.as_mut_ptr(),
                 4,
                 256,
@@ -591,21 +612,26 @@ impl Native {
         {
             return Err(Error::Unavailable);
         }
-        let modulus = match mode {
-            KeyMode::LegacyLogin1024 => 128,
-            KeyMode::OfflineFixture2048 => 256,
-        };
         Ok((
-            Self {
+            Native {
                 secret_op,
                 token_op,
-                key,
+                key: self.key.clone(),
                 next_secret: true,
-                modulus,
-                request_der,
+                modulus: self.modulus,
+                request_der: self.request_der.clone(),
             },
             token,
         ))
+    }
+}
+impl Native {
+    pub(crate) fn new(mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
+        let context = Context::new()?;
+        Self::from_context(context, mode)
+    }
+    fn from_context(context: Rc<Context>, mode: KeyMode) -> Result<(Self, [u8; 4]), Error> {
+        NativeFactory::from_context(context, mode)?.mint()
     }
     pub(crate) fn public_request_key(&self) -> &[u8] {
         self.request_der.as_bytes()
@@ -954,6 +980,27 @@ mod tests {
                 &[0; 256][..n],
                 &[1; 256][..n]
             ));
+            let factory = NativeFactory::from_context(context.clone(), mode)?;
+            let (first_login, first_token) = factory.mint()?;
+            let (second_login, second_token) = factory.mint()?;
+            let s1 = encrypt_fixture(&first_login, &[31; 16])?;
+            let t1 = encrypt_fixture(&first_login, &first_token)?;
+            let s2 = encrypt_fixture(&second_login, &[47; 16])?;
+            let t2 = encrypt_fixture(&second_login, &second_token)?;
+            crate::custody::native_roundtrip_fixture(
+                first_login,
+                mode,
+                first_token,
+                &s1[..n],
+                &t1[..n],
+            )?;
+            crate::custody::native_roundtrip_fixture(
+                second_login,
+                mode,
+                second_token,
+                &s2[..n],
+                &t2[..n],
+            )?;
         }
         Ok(())
     }
