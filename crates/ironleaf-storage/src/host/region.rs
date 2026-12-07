@@ -2,6 +2,7 @@
 //! Enforces strict root validation, non-blocking exclusive writer locking,
 //! orphaned temp cleanup, fail-closed corruption handling, and atomic rename.
 
+pub use super::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter};
 use crate::region_checkpoint::{
     MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointError, RegionCheckpointV1,
     decode_region_checkpoint, encode_region_checkpoint,
@@ -331,6 +332,30 @@ impl RegionStore {
                 actual: checkpoint.generation,
             });
         }
+        self.commit_validated(checkpoint)
+    }
+
+    /// Commit a strictly newer checkpoint (`generation >= current_generation + 1`),
+    /// allowing coalesced asynchronous snapshots to skip intermediate generations
+    /// while preserving strict monotonicity.
+    pub fn commit_monotonic(
+        &mut self,
+        checkpoint: &RegionCheckpointV1,
+    ) -> Result<u64, RegionStoreError> {
+        let minimum_expected = self.next_generation()?;
+        if checkpoint.generation < minimum_expected {
+            return Err(RegionStoreError::GenerationConflict {
+                expected: minimum_expected,
+                actual: checkpoint.generation,
+            });
+        }
+        self.commit_validated(checkpoint)
+    }
+
+    fn commit_validated(
+        &mut self,
+        checkpoint: &RegionCheckpointV1,
+    ) -> Result<u64, RegionStoreError> {
         let encoded = encode_region_checkpoint(checkpoint)?;
 
         let temp_path = self.root.join(TEMP_FILENAME);

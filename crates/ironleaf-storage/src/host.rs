@@ -1,5 +1,6 @@
 //! Bounded persistence under an existing trusted directory; cooperating writers only.
 
+pub mod async_region;
 mod checkpoint_io;
 pub mod observation;
 pub mod playable;
