@@ -14,7 +14,7 @@ use ironleaf_java::{
 use ironleaf_session_policy::{FrameRate, SessionPolicy};
 use ironleaf_wire::{
     WireError,
-    frame::{FrameLimits, decode_uncompressed},
+    frame::{FrameLimits, decode_compressed, decode_uncompressed, encode_compressed},
     primitive::encode_varint,
 };
 use std::sync::Arc;
@@ -535,6 +535,12 @@ struct ConnectionCore<T: CandidateTransport> {
     shutdown: Vec<u8>,
     shutdown_offset: usize,
     shutdown_done: bool,
+    compression_threshold: Option<usize>,
+    control_output: [u8; 32],
+    control_len: u8,
+    control_offset: u8,
+    control_raw_len: u8,
+    control_raw_acked: u8,
 }
 /// Owned inputs; the exact fence and transport remain together on all refusals.
 struct CoreOnlyBuildState<T: BoundedTransport> {
@@ -802,6 +808,7 @@ fn prepare_configuration_core<T: BoundedTransport>(
         None => (None, None, ConfigurationPlanMode::GuardedPending),
     };
     let bytes = input.len();
+    let compression_threshold = configuration.compression_threshold();
     Ok(ConnectionCore {
         policy,
         rate: None,
@@ -845,6 +852,12 @@ fn prepare_configuration_core<T: BoundedTransport>(
         shutdown: Vec::new(),
         shutdown_offset: 0,
         shutdown_done: false,
+        compression_threshold,
+        control_output: [0; 32],
+        control_len: 0,
+        control_offset: 0,
+        control_raw_len: 0,
+        control_raw_acked: 0,
     })
 }
 
@@ -1182,24 +1195,34 @@ impl<T: CandidateTransport> ConnectionCore<T> {
     /// Classify a configuration frame in its current phase. A transition with
     /// retained trailing input is refused while the original bootstrap is pending.
     fn dispatch_configuration(&mut self, bootstrap_pending: bool) -> Result<bool, DiagnosticError> {
-        if let Ok(Some(frame)) = decode_uncompressed(
-            &self.input,
-            FrameLimits {
-                maximum_body_bytes: 4096,
-                maximum_length_prefix_bytes: 5,
-            },
-        ) {
-            self.last_frame = Some(InboundFrameMetadata {
-                configuration: true,
-                id: frame.id,
-                payload_bytes: frame.payload.len(),
-            });
+        let peek_limits = FrameLimits {
+            maximum_body_bytes: 4096,
+            maximum_length_prefix_bytes: 5,
+        };
+        match self.compression_threshold {
+            None => {
+                if let Ok(Some(frame)) = decode_uncompressed(&self.input, peek_limits) {
+                    self.last_frame = Some(InboundFrameMetadata {
+                        configuration: true,
+                        id: frame.id,
+                        payload_bytes: frame.payload.len(),
+                    });
+                }
+            }
+            Some(threshold) => {
+                if let Ok(Some(frame)) = decode_compressed(&self.input, threshold, peek_limits) {
+                    self.last_frame = Some(InboundFrameMetadata {
+                        configuration: true,
+                        id: frame.id,
+                        payload_bytes: frame.payload.len(),
+                    });
+                }
+            }
         }
         let consumed = self
             .configuration
-            .receive(&self.input)
-            .map_err(DiagnosticError::Configuration)?
-            .map(|step| step.consumed);
+            .receive_consumed(&self.input)
+            .map_err(DiagnosticError::Configuration)?;
         if let Some(n) = consumed {
             if self.input.len() > n
                 && self.configuration.phase() == ExchangePhase::CandidateComplete
@@ -1305,7 +1328,51 @@ impl<T: CandidateTransport> ConnectionCore<T> {
         } else {
             writing_control = true;
             write_source = WriteSource::Control;
-            self.control.output()
+            if let Some(threshold) = self.compression_threshold {
+                if self.control_len == 0 {
+                    if let Some(raw) = self.control.output() {
+                        let parsed = decode_uncompressed(
+                            raw,
+                            FrameLimits {
+                                maximum_body_bytes: 64,
+                                maximum_length_prefix_bytes: 3,
+                            },
+                        )
+                        .map_err(DiagnosticError::Frame)?
+                        .ok_or(DiagnosticError::InvalidInitialState)?;
+                        let compressed = encode_compressed(
+                            parsed.id,
+                            parsed.payload,
+                            threshold,
+                            FrameLimits {
+                                maximum_body_bytes: 64,
+                                maximum_length_prefix_bytes: 5,
+                            },
+                        )
+                        .map_err(DiagnosticError::Frame)?;
+                        if compressed.len() > self.control_output.len()
+                            || raw.len() > usize::from(u8::MAX)
+                        {
+                            return Err(DiagnosticError::Budget);
+                        }
+                        self.control_output[..compressed.len()].copy_from_slice(&compressed);
+                        self.control_len = compressed.len() as u8;
+                        self.control_offset = 0;
+                        self.control_raw_len = raw.len() as u8;
+                        self.control_raw_acked = 0;
+                    }
+                }
+                if self.control_offset < self.control_len {
+                    Some(
+                        &self.control_output
+                            [usize::from(self.control_offset)..usize::from(self.control_len)],
+                    )
+                } else {
+                    None
+                }
+            } else {
+                self.control.output()
+            }
         };
         if let Some(source) = source {
             self.quiesce_drained = false;
@@ -1364,9 +1431,35 @@ impl<T: CandidateTransport> ConnectionCore<T> {
                             .map_err(DiagnosticError::Configuration)?;
                     } else if writing_control {
                         let now = self.control_now();
-                        self.control
-                            .written(n, now)
-                            .map_err(DiagnosticError::Control)?;
+                        if self.compression_threshold.is_some() {
+                            self.control_offset += n as u8;
+                            let target_ack = if self.control_offset == self.control_len {
+                                self.control_raw_len
+                            } else {
+                                let scaled = (usize::from(self.control_offset)
+                                    * usize::from(self.control_raw_len))
+                                    / usize::from(self.control_len);
+                                (scaled.min(usize::from(self.control_raw_len.saturating_sub(1))))
+                                    as u8
+                            };
+                            let delta = target_ack.saturating_sub(self.control_raw_acked);
+                            if delta > 0 {
+                                self.control
+                                    .written(usize::from(delta), now)
+                                    .map_err(DiagnosticError::Control)?;
+                                self.control_raw_acked = target_ack;
+                            }
+                            if self.control_offset == self.control_len {
+                                self.control_len = 0;
+                                self.control_offset = 0;
+                                self.control_raw_len = 0;
+                                self.control_raw_acked = 0;
+                            }
+                        } else {
+                            self.control
+                                .written(n, now)
+                                .map_err(DiagnosticError::Control)?;
+                        }
                     } else {
                         self.offset += n;
                         if self.offset == self.output.len() {
@@ -1709,7 +1802,11 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             .configuration
             .peek_output()
             .map_or(0, <[u8]>::len);
-        let control = self.inner.core.control.output().map_or(0, <[u8]>::len);
+        let control = if self.inner.core.control_len > self.inner.core.control_offset {
+            usize::from(self.inner.core.control_len - self.inner.core.control_offset)
+        } else {
+            self.inner.core.control.output().map_or(0, <[u8]>::len)
+        };
         BoundedObservation {
             configuration_phase: self.inner.core.configuration.phase(),
             play_started: self.inner.core.play_started,
@@ -1796,16 +1893,25 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
                 if frame.is_empty() || frame.len() > 512 {
                     return Err(DiagnosticError::ShutdownFrame);
                 }
-                let parsed = decode_uncompressed(
-                    frame,
-                    FrameLimits {
-                        maximum_body_bytes: 511,
-                        maximum_length_prefix_bytes: 5,
-                    },
-                )
-                .map_err(DiagnosticError::Frame)?
-                .ok_or(DiagnosticError::ShutdownFrame)?;
-                if parsed.consumed != frame.len() {
+                let shutdown_limits = FrameLimits {
+                    maximum_body_bytes: 511,
+                    maximum_length_prefix_bytes: 5,
+                };
+                let consumed = match self.inner.core.compression_threshold {
+                    None => {
+                        decode_uncompressed(frame, shutdown_limits)
+                            .map_err(DiagnosticError::Frame)?
+                            .ok_or(DiagnosticError::ShutdownFrame)?
+                            .consumed
+                    }
+                    Some(threshold) => {
+                        decode_compressed(frame, threshold, shutdown_limits)
+                            .map_err(DiagnosticError::Frame)?
+                            .ok_or(DiagnosticError::ShutdownFrame)?
+                            .consumed
+                    }
+                };
+                if consumed != frame.len() {
                     return Err(DiagnosticError::ShutdownFrame);
                 }
                 self.inner
@@ -2100,6 +2206,7 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
             ConfigurationPlanMode::LegacyUnqualified
         };
         let bytes = input.len();
+        let compression_threshold = configuration.compression_threshold();
         let inner = DiagnosticConnection {
             bootstrap,
             staged_packet: None,
@@ -2146,6 +2253,12 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
                 shutdown: Vec::new(),
                 shutdown_offset: 0,
                 shutdown_done: false,
+                compression_threshold,
+                control_output: [0; 32],
+                control_len: 0,
+                control_offset: 0,
+                control_raw_len: 0,
+                control_raw_acked: 0,
             },
         };
         Ok(Self { inner })
@@ -2224,6 +2337,9 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     pub fn configuration_plan_mode(&self) -> ConfigurationPlanMode {
         self.inner.core.configuration_plan_mode
+    }
+    pub fn compression_threshold(&self) -> Option<usize> {
+        self.inner.core.compression_threshold
     }
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
@@ -2434,6 +2550,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
         } else {
             ConfigurationPlanMode::LegacyUnqualified
         };
+        let compression_threshold = configuration.compression_threshold();
         Ok(Self {
             bootstrap,
             staged_packet: None,
@@ -2478,6 +2595,12 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                 shutdown: Vec::new(),
                 shutdown_offset: 0,
                 shutdown_done: false,
+                compression_threshold,
+                control_output: [0; 32],
+                control_len: 0,
+                control_offset: 0,
+                control_raw_len: 0,
+                control_raw_acked: 0,
             },
         })
     }
@@ -2506,6 +2629,10 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             self.core.input.clear();
             self.core.output.clear();
             self.core.offset = 0;
+            self.core.control_len = 0;
+            self.core.control_offset = 0;
+            self.core.control_raw_len = 0;
+            self.core.control_raw_acked = 0;
             self.staged_packet = None;
         }
         // A fenced driver freezes control/input/output instead of aborting it.
@@ -2542,22 +2669,47 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             self.staged_packet = self.bootstrap.pop_output();
         }
         if let Some(packet) = self.staged_packet.as_ref() {
-            let (id, id_len) = encode_varint(packet.id());
-            let body = packet
-                .as_bytes()
-                .len()
-                .checked_add(id_len)
-                .ok_or(DiagnosticError::Budget)?;
-            let signed = i32::try_from(body).map_err(|_| DiagnosticError::Budget)?;
-            let (prefix, prefix_len) = encode_varint(signed);
-            if body + prefix_len > maximum {
-                self.core.budget = Some(DiagnosticBudget::OutputBuffer);
-                return Err(DiagnosticError::Budget);
+            if let Some(threshold) = self.core.compression_threshold {
+                let framed = encode_compressed(
+                    packet.id(),
+                    packet.as_bytes(),
+                    threshold,
+                    FrameLimits {
+                        maximum_body_bytes: maximum,
+                        maximum_length_prefix_bytes: 5,
+                    },
+                )
+                .map_err(|error| match error {
+                    WireError::LimitExceeded => {
+                        self.core.budget = Some(DiagnosticBudget::OutputBuffer);
+                        DiagnosticError::Budget
+                    }
+                    other => DiagnosticError::Frame(other),
+                })?;
+                if framed.len() > maximum {
+                    self.core.budget = Some(DiagnosticBudget::OutputBuffer);
+                    return Err(DiagnosticError::Budget);
+                }
+                self.core.output.extend_from_slice(&framed);
+                self.staged_packet = None;
+            } else {
+                let (id, id_len) = encode_varint(packet.id());
+                let body = packet
+                    .as_bytes()
+                    .len()
+                    .checked_add(id_len)
+                    .ok_or(DiagnosticError::Budget)?;
+                let signed = i32::try_from(body).map_err(|_| DiagnosticError::Budget)?;
+                let (prefix, prefix_len) = encode_varint(signed);
+                if body + prefix_len > maximum {
+                    self.core.budget = Some(DiagnosticBudget::OutputBuffer);
+                    return Err(DiagnosticError::Budget);
+                }
+                self.core.output.extend_from_slice(&prefix[..prefix_len]);
+                self.core.output.extend_from_slice(&id[..id_len]);
+                self.core.output.extend_from_slice(packet.as_bytes());
+                self.staged_packet = None;
             }
-            self.core.output.extend_from_slice(&prefix[..prefix_len]);
-            self.core.output.extend_from_slice(&id[..id_len]);
-            self.core.output.extend_from_slice(packet.as_bytes());
-            self.staged_packet = None;
         }
         Ok(())
     }
@@ -2656,16 +2808,47 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             {
                 self.enter_play()?;
             }
-            let Some(packet) = decode_uncompressed(
-                &self.core.input,
-                FrameLimits {
-                    maximum_body_bytes: 4096,
-                    maximum_length_prefix_bytes: 5,
+            let inbound_limits = FrameLimits {
+                maximum_body_bytes: 4096,
+                maximum_length_prefix_bytes: 5,
+            };
+            let mut owned_payload: Option<Vec<u8>> = None;
+            let (packet_id, packet_consumed, borrowed_payload) =
+                match self.core.compression_threshold {
+                    None => {
+                        let Some(parsed) = decode_uncompressed(&self.core.input, inbound_limits)
+                            .map_err(DiagnosticError::Frame)?
+                        else {
+                            return Ok(false);
+                        };
+                        (parsed.id, parsed.consumed, Some(parsed.payload))
+                    }
+                    Some(threshold) => {
+                        let Some(parsed) =
+                            decode_compressed(&self.core.input, threshold, inbound_limits)
+                                .map_err(DiagnosticError::Frame)?
+                        else {
+                            return Ok(false);
+                        };
+                        match parsed.payload {
+                            std::borrow::Cow::Borrowed(slice) => {
+                                (parsed.id, parsed.consumed, Some(slice))
+                            }
+                            std::borrow::Cow::Owned(vec) => {
+                                owned_payload = Some(vec);
+                                (parsed.id, parsed.consumed, None)
+                            }
+                        }
+                    }
+                };
+            let packet = ironleaf_wire::frame::Packet {
+                id: packet_id,
+                payload: match (borrowed_payload, owned_payload.as_deref()) {
+                    (Some(slice), _) => slice,
+                    (None, Some(slice)) => slice,
+                    (None, None) => &[],
                 },
-            )
-            .map_err(DiagnosticError::Frame)?
-            else {
-                return Ok(false);
+                consumed: packet_consumed,
             };
             self.core.last_frame = Some(InboundFrameMetadata {
                 configuration: false,
@@ -3228,6 +3411,316 @@ mod carrier_tests {
             }
             assert_eq!(drops.get(), 1);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compressed_session_tests {
+    use super::*;
+    use crate::{candidate_bootstrap::*, gameplay_slice::*, slice::SliceHost};
+    use ironleaf_integration::{
+        flat_initialization::FlatContext,
+        section_projection::{MapLimits, ProjectionCredits, StateMapping, StateRegistryMap},
+        survival_slice::initialize_survival_slice,
+    };
+    use ironleaf_java::{
+        configuration::ConfigurationLimits,
+        configuration_exchange::{ConfigurationExchange, ExchangeLimits},
+        configuration_frame::CandidateConfigurationPayload,
+        configuration_nested::{self, NestedLimits},
+        gameplay::GameplayLimits,
+        gameplay_inventory::InventoryLimits,
+    };
+    use ironleaf_model::{BlockState, ChunkPos};
+    use ironleaf_nbt::NbtLimits;
+    use ironleaf_sim::inventory::ItemId;
+    use ironleaf_wire::frame::{FrameLimits, decode_compressed, encode_compressed};
+    use ironleaf_world::flat::{FlatCredits, FlatLimits, FlatSpec};
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+    fn show(e: impl core::fmt::Debug) -> String {
+        format!("{e:?}")
+    }
+
+    struct Script {
+        input: VecDeque<Vec<u8>>,
+        writes: Rc<RefCell<Vec<u8>>>,
+        shutdown_writes: Rc<RefCell<Vec<u8>>>,
+        write_cap: usize,
+    }
+
+    impl CandidateTransport for Script {
+        fn read(&mut self, dst: &mut [u8]) -> Result<ReadResult, TransportFault> {
+            let Some(mut front) = self.input.pop_front() else {
+                return Ok(ReadResult::Pending);
+            };
+            let n = dst.len().min(front.len());
+            dst[..n].copy_from_slice(&front[..n]);
+            front.drain(..n);
+            if !front.is_empty() {
+                self.input.push_front(front);
+            }
+            Ok(ReadResult::Bytes(n))
+        }
+        fn write(&mut self, src: &[u8]) -> Result<WriteResult, TransportFault> {
+            let n = src.len().min(self.write_cap);
+            self.writes.borrow_mut().extend_from_slice(&src[..n]);
+            Ok(WriteResult::Bytes(n))
+        }
+    }
+
+    impl BoundedTransport for Script {
+        fn stage_shutdown(&mut self, _: &[u8]) -> Result<(), TransportFault> {
+            Ok(())
+        }
+        fn write_shutdown(&mut self, src: &[u8]) -> Result<WriteResult, TransportFault> {
+            self.shutdown_writes.borrow_mut().extend_from_slice(src);
+            Ok(WriteResult::Bytes(src.len()))
+        }
+        fn begin_play(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
+        fn before_action(&mut self) -> Result<(), TransportFault> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn compressed_configuration_play_keepalive_and_shutdown_roundtrip() -> Result<(), String> {
+        let context = FlatContext {
+            dimension_id: 0,
+            biome_id: 0,
+            minimum_y: -64,
+            maximum_y: 319,
+        };
+        let map = StateRegistryMap::new(
+            &[
+                StateMapping {
+                    state: BlockState(2),
+                    external_id: 0,
+                },
+                StateMapping {
+                    state: BlockState(9),
+                    external_id: 1,
+                },
+            ],
+            MapLimits { maximum_entries: 2 },
+        )
+        .map_err(show)?;
+        let pair = initialize_survival_slice(
+            FlatSpec {
+                position: ChunkPos { x: 0, z: 0 },
+                base_y: 0,
+                height: 1,
+                default_state: BlockState(2),
+                fill_state: BlockState(9),
+            },
+            context,
+            &map,
+            ItemId(23),
+            FlatLimits {
+                maximum_cells: 256,
+                maximum_entries: 264,
+            },
+            &mut FlatCredits {
+                cells: 256,
+                entries: 256,
+            },
+        )
+        .map_err(show)?;
+        let host = SliceHost::new(pair, context, BlockState(9), ItemId(23))
+            .map_err(show)?
+            .with_policy(SessionPolicy::Railway60)
+            .map_err(show)?;
+        let mapping = GameplayMapping {
+            default_state: BlockState(2),
+            fill_state: BlockState(9),
+            default_id: 0,
+            fill_id: 1,
+            item: ItemId(23),
+            item_id: 1,
+        };
+        let bootstrap = CandidateBootstrap::new(
+            host,
+            mapping,
+            BootstrapSpec {
+                player_id: 1,
+                seed: 0,
+                sea_level: 63,
+            },
+            BootstrapLimits {
+                maximum_bytes: MAXIMUM_BOOTSTRAP_BYTES,
+                chunk: crate::candidate_chunk::CandidateChunkLimits {
+                    maximum_output_bytes: 131_072,
+                    maximum_cells: 98_304,
+                    maximum_comparisons: 196_608,
+                },
+                gameplay: GameplaySliceLimits {
+                    gameplay: GameplayLimits {
+                        maximum_payload_bytes: 64,
+                    },
+                    inventory: InventoryLimits {
+                        maximum_payload_bytes: 512,
+                    },
+                },
+            },
+            &mut ProjectionCredits {
+                cells: 98_304,
+                comparisons: 196_608,
+            },
+        )
+        .map_err(show)?;
+
+        let ex_limits = ExchangeLimits {
+            frame: FrameLimits {
+                maximum_body_bytes: 2048,
+                maximum_length_prefix_bytes: 3,
+            },
+            simple: ConfigurationLimits {
+                maximum_payload_bytes: 1024,
+                maximum_rest_bytes: 1024,
+                maximum_cookie_bytes: 512,
+                maximum_list_entries: 64,
+            },
+            nested: NestedLimits {
+                maximum_payload_bytes: 1024,
+                maximum_entries: 64,
+                maximum_text_bytes: 512,
+                maximum_nbt_bytes: 512,
+                maximum_nbt_nodes: 64,
+                maximum_work_units: 100_000,
+                nbt: NbtLimits {
+                    maximum_bytes: 512,
+                    maximum_depth: 8,
+                    maximum_tags: 64,
+                    maximum_collection_length: 64,
+                    maximum_string_bytes: 256,
+                },
+            },
+            maximum_plan_frames: 32,
+            maximum_queued_bytes: 4096,
+            maximum_inbound_frames: 64,
+            maximum_validation_work: 1_048_576,
+        };
+        let packet = configuration_nested::decode_clientbound(
+            7,
+            &[1, b'r', 1, 1, b'a', 1, 10, 0],
+            ex_limits.nested,
+        )
+        .map_err(show)?;
+        let configuration =
+            ConfigurationExchange::new(&[CandidateConfigurationPayload::Nested(packet)], ex_limits)
+                .map_err(show)?
+                .with_compression_threshold(256)
+                .map_err(show)?;
+
+        let frame_limits = FrameLimits {
+            maximum_body_bytes: 262_144,
+            maximum_length_prefix_bytes: 5,
+        };
+        let mut play_in =
+            encode_compressed(0x0b, &1_f32.to_be_bytes(), 256, frame_limits).map_err(show)?;
+        play_in.extend(encode_compressed(0x2c, &[], 256, frame_limits).map_err(show)?);
+        let tp_ack = ironleaf_java::teleport::encode_accept(
+            ironleaf_java::teleport::TeleportAccept {
+                id: 1,
+                position: [8.0, 1.0, 8.0],
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            ironleaf_java::teleport::TeleportLimits {
+                maximum_payload_bytes: 80,
+            },
+        )
+        .map_err(show)?;
+        play_in.extend(encode_compressed(0, tp_ack.as_bytes(), 256, frame_limits).map_err(show)?);
+
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let shutdown_writes = Rc::new(RefCell::new(Vec::new()));
+        let transport = Script {
+            input: vec![
+                encode_compressed(7, &[0], 256, frame_limits).map_err(show)?,
+                encode_compressed(3, &[], 256, frame_limits).map_err(show)?,
+                play_in,
+            ]
+            .into(),
+            writes: writes.clone(),
+            shutdown_writes: shutdown_writes.clone(),
+            write_cap: 7, // force partial writes including compressed KeepAlive
+        };
+        let deadline = Instant::now() + Duration::from_secs(78);
+        let mut conn =
+            BoundedConnection::new_bounded(transport, configuration, bootstrap, deadline)
+                .map_err(show)?;
+        assert_eq!(conn.compression_threshold(), Some(256));
+        conn.inner.core.clock_override = Some(0);
+
+        for _ in 0..4000 {
+            conn.poll().map_err(show)?;
+            if conn.observation().play_started {
+                break;
+            }
+        }
+        assert!(conn.observation().play_started);
+
+        // Trigger a KeepAlive and drain it in partial 7-byte writes, then reply compressed.
+        conn.inner.core.clock_override = Some(crate::keepalive::FIRST_NS + 1);
+        for _ in 0..64 {
+            conn.poll().map_err(show)?;
+            if conn.observation().keepalives_issued == 1
+                && conn.observation().pending_output_bytes == 0
+            {
+                break;
+            }
+        }
+        assert_eq!(conn.observation().keepalives_issued, 1);
+        assert_eq!(conn.observation().pending_output_bytes, 0);
+
+        let ka_reply =
+            encode_compressed(0x1c, &1_i64.to_be_bytes(), 256, frame_limits).map_err(show)?;
+        conn.inner
+            .core
+            .transport
+            .as_mut()
+            .ok_or("missing transport")?
+            .input
+            .push_back(ka_reply);
+        for _ in 0..16 {
+            conn.poll().map_err(show)?;
+            if conn.observation().keepalives_accepted == 1 {
+                break;
+            }
+        }
+        assert_eq!(conn.observation().keepalives_accepted, 1);
+
+        // Verify ALL server-sent frames on the wire decode cleanly under compressed framing!
+        let wire_bytes = writes.borrow();
+        let mut offset = 0_usize;
+        let mut ids = Vec::new();
+        while offset < wire_bytes.len() {
+            let pkt = decode_compressed(&wire_bytes[offset..], 256, frame_limits)
+                .map_err(show)?
+                .ok_or("truncated compressed outbound frame")?;
+            ids.push(pkt.id);
+            offset += pkt.consumed;
+        }
+        assert_eq!(offset, wire_bytes.len());
+        assert!(ids.contains(&0x2e)); // chunk packet decoded via compressed framing!
+        assert!(ids.contains(&0x2d)); // KeepAlive packet decoded via compressed framing!
+
+        // Quiesce and send compressed shutdown frame.
+        loop {
+            if matches!(
+                conn.poll_quiesce().map_err(show)?,
+                DiagnosticProgress::Quiesced
+            ) {
+                break;
+            }
+        }
+        let shutdown = encode_compressed(0x20, b"\x04done", 256, frame_limits).map_err(show)?;
+        assert!(conn.poll_shutdown_frame(&shutdown).map_err(show)?);
+        assert_eq!(&*shutdown_writes.borrow(), &shutdown);
         Ok(())
     }
 }

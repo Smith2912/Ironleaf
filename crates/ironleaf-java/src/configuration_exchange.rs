@@ -15,7 +15,9 @@ use crate::{
 };
 use ironleaf_wire::{
     WireError,
-    frame::{FrameLimits, decode_uncompressed, encode_uncompressed},
+    frame::{
+        FrameLimits, decode_compressed, decode_uncompressed, encode_compressed, encode_uncompressed,
+    },
     primitive::encode_varint,
 };
 
@@ -93,6 +95,7 @@ pub struct ConfigurationExchange {
     accepted: usize,
     limits: ExchangeLimits,
     core_finish_start: Option<usize>,
+    compression_threshold: Option<usize>,
 }
 fn same(a: &str, b: &str, work: &mut usize) -> Result<bool, ExchangeError> {
     let cost = a
@@ -258,6 +261,7 @@ impl ConfigurationExchange {
             accepted: 0,
             limits,
             core_finish_start: Some(finish_start),
+            compression_threshold: None,
         })
     }
     /// Fixed core plan with the mandatory brand/features preamble. No input here
@@ -314,6 +318,9 @@ impl ConfigurationExchange {
         &self,
         plan: &crate::configuration_digest::DigestPlanV1,
     ) -> Result<bool, ExchangeError> {
+        if self.compression_threshold.is_some() {
+            return Err(ExchangeError::InvalidPlan);
+        }
         if !self.is_initial_output_boundary() || self.core_finish_start.is_none() {
             return Err(ExchangeError::UnexpectedPacket);
         }
@@ -326,6 +333,9 @@ impl ConfigurationExchange {
         &self,
         plan: &crate::configuration_digest::DigestPlanV1,
     ) -> Result<bool, ExchangeError> {
+        if self.compression_threshold.is_some() {
+            return Err(ExchangeError::InvalidPlan);
+        }
         if self.phase != ExchangePhase::SendingDataAndFinish {
             return Err(ExchangeError::UnexpectedPacket);
         }
@@ -339,7 +349,11 @@ impl ConfigurationExchange {
         .ok_or(ExchangeError::InvalidPlan)
     }
     pub fn output_plan(&self) -> ExchangeOutputPlan {
-        let finish_bytes = 2; // fixed original uncompressed [1,3]
+        let finish_bytes = match (self.core_finish_start, self.compression_threshold) {
+            (Some(start), _) => self.data.len() - start,
+            (None, Some(_)) => 3,
+            (None, None) => 2,
+        };
         ExchangeOutputPlan {
             offer_bytes: self.offer.len(),
             data_bytes: self.data.len() - finish_bytes,
@@ -592,7 +606,62 @@ impl ConfigurationExchange {
             accepted: 0,
             limits,
             core_finish_start: None,
+            compression_threshold: None,
         })
+    }
+
+    pub fn compression_threshold(&self) -> Option<usize> {
+        self.compression_threshold
+    }
+
+    /// Re-frames the initial offer, data, and finish transcripts with Minecraft
+    /// Java compressed framing (`threshold`). Must be called at the initial boundary.
+    pub fn with_compression_threshold(mut self, threshold: usize) -> Result<Self, ExchangeError> {
+        if threshold > i32::MAX as usize {
+            return Err(ExchangeError::InvalidLimits);
+        }
+        if !self.is_initial_output_boundary() {
+            return Err(ExchangeError::UnexpectedPacket);
+        }
+        if self.compression_threshold.is_some() {
+            return Err(ExchangeError::InvalidPlan);
+        }
+        let new_offer = reframe_uncompressed_stream(&self.offer, threshold, self.limits.frame)?;
+        let (new_data, new_finish_start) = if let Some(finish_start) = self.core_finish_start {
+            let mut prefix = reframe_uncompressed_stream(
+                &self.data[..finish_start],
+                threshold,
+                self.limits.frame,
+            )?;
+            let new_start = prefix.len();
+            let finish = reframe_uncompressed_stream(
+                &self.data[finish_start..],
+                threshold,
+                self.limits.frame,
+            )?;
+            prefix
+                .try_reserve(finish.len())
+                .map_err(|_| ExchangeError::AllocationCapacity)?;
+            prefix.extend_from_slice(&finish);
+            (prefix, Some(new_start))
+        } else {
+            (
+                reframe_uncompressed_stream(&self.data, threshold, self.limits.frame)?,
+                None,
+            )
+        };
+        let total = new_offer
+            .len()
+            .checked_add(new_data.len())
+            .ok_or(ExchangeError::QueueLimit)?;
+        if total > self.limits.maximum_queued_bytes {
+            return Err(ExchangeError::QueueLimit);
+        }
+        self.offer = new_offer;
+        self.data = new_data;
+        self.core_finish_start = new_finish_start;
+        self.compression_threshold = Some(threshold);
+        Ok(self)
     }
     /// Compare this owner's complete planned data and finish bytes against a
     /// caller-supplied plan after known-pack negotiation has succeeded. The
@@ -661,29 +730,59 @@ impl ConfigurationExchange {
         }
         Ok(())
     }
-    /// Inspect one uncompressed frame. Errors/incomplete input preserve phase and
-    /// accepted-frame count. Codec-valid optional settings and opaque custom
-    /// payloads are accepted in every active phase, including partial output;
-    /// they preserve output offsets and count against the same lifetime cap.
-    /// KnownPacks/Finish ACK still require their respective output drain.
+    /// Inspect one frame (uncompressed or compressed according to configuration).
+    /// Errors/incomplete input preserve phase and accepted-frame count.
     pub fn receive<'a>(
         &mut self,
         input: &'a [u8],
     ) -> Result<Option<ExchangeStep<'a>>, ExchangeError> {
+        self.receive_inner(input)
+    }
+
+    /// Validates and advances phase for one inbound frame without borrowing payload
+    /// slices across decompression allocations.
+    pub fn receive_consumed(&mut self, input: &[u8]) -> Result<Option<usize>, ExchangeError> {
         if self.phase == ExchangePhase::CandidateComplete {
             return Err(ExchangeError::Complete);
         }
         if self.accepted >= self.limits.maximum_inbound_frames {
             return Err(ExchangeError::InboundLimit);
         }
-        let Some(frame) =
-            decode_uncompressed(input, self.limits.frame).map_err(ExchangeError::Wire)?
-        else {
-            return Ok(None);
+        let (id, payload, consumed) = match self.compression_threshold {
+            None => {
+                let Some(frame) =
+                    decode_uncompressed(input, self.limits.frame).map_err(ExchangeError::Wire)?
+                else {
+                    return Ok(None);
+                };
+                (
+                    frame.id,
+                    std::borrow::Cow::Borrowed(frame.payload),
+                    frame.consumed,
+                )
+            }
+            Some(threshold) => {
+                let Some(frame) = decode_compressed(input, threshold, self.limits.frame)
+                    .map_err(ExchangeError::Wire)?
+                else {
+                    return Ok(None);
+                };
+                (frame.id, frame.payload, frame.consumed)
+            }
         };
-        let packet = configuration::decode_serverbound(frame.id, frame.payload, self.limits.simple)
+        let packet = configuration::decode_serverbound(id, &payload, self.limits.simple)
             .map_err(ExchangeError::Simple)?;
-        let (event, phase) = match (self.phase, packet) {
+        let phase = self.transition_phase(&packet)?;
+        self.phase = phase;
+        self.accepted += 1;
+        Ok(Some(consumed))
+    }
+
+    fn transition_phase(
+        &self,
+        packet: &ServerboundConfiguration<'_>,
+    ) -> Result<ExchangePhase, ExchangeError> {
+        match (self.phase, packet) {
             (ExchangePhase::AwaitKnownPacks, ServerboundConfiguration::KnownPacks(packs)) => {
                 if self.core_finish_start.is_some() {
                     let mut entries = packs.iter();
@@ -698,48 +797,203 @@ impl ConfigurationExchange {
                 } else if !packs.is_empty() {
                     return Err(ExchangeError::SelectedPacks);
                 }
+                Ok(ExchangePhase::SendingDataAndFinish)
+            }
+            (ExchangePhase::AwaitFinishAck, ServerboundConfiguration::FinishAcknowledged) => {
+                Ok(ExchangePhase::CandidateComplete)
+            }
+            (
+                phase @ (ExchangePhase::SendingOffer
+                | ExchangePhase::AwaitKnownPacks
+                | ExchangePhase::SendingDataAndFinish
+                | ExchangePhase::AwaitFinishAck),
+                ServerboundConfiguration::ClientInformation(_)
+                | ServerboundConfiguration::CustomPayload { .. },
+            ) => Ok(phase),
+            _ => Err(ExchangeError::UnexpectedPacket),
+        }
+    }
+
+    fn receive_inner<'a>(
+        &mut self,
+        input: &'a [u8],
+    ) -> Result<Option<ExchangeStep<'a>>, ExchangeError> {
+        if self.phase == ExchangePhase::CandidateComplete {
+            return Err(ExchangeError::Complete);
+        }
+        if self.accepted >= self.limits.maximum_inbound_frames {
+            return Err(ExchangeError::InboundLimit);
+        }
+        let (id, payload, consumed) = match self.compression_threshold {
+            None => {
+                let Some(frame) =
+                    decode_uncompressed(input, self.limits.frame).map_err(ExchangeError::Wire)?
+                else {
+                    return Ok(None);
+                };
                 (
-                    ExchangeEvent::KnownPacksAccepted,
-                    ExchangePhase::SendingDataAndFinish,
+                    frame.id,
+                    std::borrow::Cow::Borrowed(frame.payload),
+                    frame.consumed,
                 )
             }
-            (ExchangePhase::AwaitFinishAck, ServerboundConfiguration::FinishAcknowledged) => (
-                ExchangeEvent::FinishAcknowledged,
-                ExchangePhase::CandidateComplete,
-            ),
-            (
-                phase @ (ExchangePhase::SendingOffer
-                | ExchangePhase::AwaitKnownPacks
-                | ExchangePhase::SendingDataAndFinish
-                | ExchangePhase::AwaitFinishAck),
-                ServerboundConfiguration::ClientInformation(info),
-            ) => (ExchangeEvent::ClientInformation(info), phase),
-            (
-                phase @ (ExchangePhase::SendingOffer
-                | ExchangePhase::AwaitKnownPacks
-                | ExchangePhase::SendingDataAndFinish
-                | ExchangePhase::AwaitFinishAck),
-                ServerboundConfiguration::CustomPayload {
-                    identifier,
-                    payload,
-                },
-            ) => (
-                ExchangeEvent::CustomPayload {
-                    identifier,
-                    payload,
-                },
-                phase,
-            ),
-            _ => return Err(ExchangeError::UnexpectedPacket),
+            Some(threshold) => {
+                let Some(frame) = decode_compressed(input, threshold, self.limits.frame)
+                    .map_err(ExchangeError::Wire)?
+                else {
+                    return Ok(None);
+                };
+                (frame.id, frame.payload, frame.consumed)
+            }
         };
-        self.phase = phase;
-        self.accepted += 1;
-        Ok(Some(ExchangeStep {
-            consumed: frame.consumed,
-            event,
-        }))
+        match payload {
+            std::borrow::Cow::Borrowed(slice) => {
+                let packet = configuration::decode_serverbound(id, slice, self.limits.simple)
+                    .map_err(ExchangeError::Simple)?;
+                let phase = self.transition_phase(&packet)?;
+                let event = match packet {
+                    ServerboundConfiguration::KnownPacks(_) => ExchangeEvent::KnownPacksAccepted,
+                    ServerboundConfiguration::FinishAcknowledged => {
+                        ExchangeEvent::FinishAcknowledged
+                    }
+                    ServerboundConfiguration::ClientInformation(info) => {
+                        ExchangeEvent::ClientInformation(info)
+                    }
+                    ServerboundConfiguration::CustomPayload {
+                        identifier,
+                        payload,
+                    } => ExchangeEvent::CustomPayload {
+                        identifier,
+                        payload,
+                    },
+                    _ => return Err(ExchangeError::UnexpectedPacket),
+                };
+                self.phase = phase;
+                self.accepted += 1;
+                Ok(Some(ExchangeStep { consumed, event }))
+            }
+            std::borrow::Cow::Owned(owned) => {
+                let packet = configuration::decode_serverbound(id, &owned, self.limits.simple)
+                    .map_err(ExchangeError::Simple)?;
+                let phase = self.transition_phase(&packet)?;
+                let event = match packet {
+                    ServerboundConfiguration::KnownPacks(_) => ExchangeEvent::KnownPacksAccepted,
+                    ServerboundConfiguration::FinishAcknowledged => {
+                        ExchangeEvent::FinishAcknowledged
+                    }
+                    _ => return Err(ExchangeError::Wire(WireError::LimitExceeded)),
+                };
+                self.phase = phase;
+                self.accepted += 1;
+                Ok(Some(ExchangeStep { consumed, event }))
+            }
+        }
     }
+}
+
+fn reframe_uncompressed_stream(
+    stream: &[u8],
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Vec<u8>, ExchangeError> {
+    let mut reframed = Vec::new();
+    let mut offset = 0_usize;
+    while offset < stream.len() {
+        let packet = decode_uncompressed(&stream[offset..], limits)
+            .map_err(ExchangeError::Wire)?
+            .ok_or(ExchangeError::InvalidPlan)?;
+        let compressed = encode_compressed(packet.id, packet.payload, threshold, limits)
+            .map_err(ExchangeError::Wire)?;
+        reframed
+            .try_reserve(compressed.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        reframed.extend_from_slice(&compressed);
+        offset += packet.consumed;
+    }
+    Ok(reframed)
 }
 
 const _: () = assert!(core::mem::size_of::<ConfigurationExchange>() <= 512);
 const _: () = assert!(core::mem::size_of::<ExchangeStep<'static>>() <= 256);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironleaf_nbt::NbtLimits;
+
+    fn test_limits() -> ExchangeLimits {
+        ExchangeLimits {
+            frame: FrameLimits {
+                maximum_body_bytes: 8192,
+                maximum_length_prefix_bytes: 3,
+            },
+            simple: ConfigurationLimits {
+                maximum_payload_bytes: 4096,
+                maximum_rest_bytes: 1024,
+                maximum_cookie_bytes: 512,
+                maximum_list_entries: 64,
+            },
+            nested: NestedLimits {
+                maximum_payload_bytes: 4096,
+                maximum_entries: 256,
+                maximum_text_bytes: 4096,
+                maximum_nbt_bytes: 512,
+                maximum_nbt_nodes: 64,
+                maximum_work_units: 100_000,
+                nbt: NbtLimits {
+                    maximum_bytes: 512,
+                    maximum_depth: 8,
+                    maximum_tags: 64,
+                    maximum_collection_length: 64,
+                    maximum_string_bytes: 256,
+                },
+            },
+            maximum_plan_frames: 33,
+            maximum_queued_bytes: 65_536,
+            maximum_inbound_frames: 64,
+            maximum_validation_work: 1_048_576,
+        }
+    }
+
+    #[test]
+    fn compressed_core_profile_reframes_offer_data_finish_and_decodes_inbound()
+    -> Result<(), ExchangeError> {
+        let uncompressed = ConfigurationExchange::new_core_profile(test_limits())?;
+        let uncompressed_plan = uncompressed.output_plan();
+        let mut exchange = uncompressed.with_compression_threshold(256)?;
+        assert_eq!(exchange.compression_threshold(), Some(256));
+        let compressed_plan = exchange.output_plan();
+        assert_eq!(compressed_plan.finish_bytes, 3);
+        assert!(compressed_plan.data_bytes < uncompressed_plan.data_bytes);
+
+        let offer = exchange.peek_output().ok_or(ExchangeError::NoOutput)?;
+        let offer_pkt = decode_compressed(offer, 256, test_limits().frame)
+            .map_err(ExchangeError::Wire)?
+            .ok_or(ExchangeError::InvalidPlan)?;
+        assert_eq!(offer_pkt.id, 0x0f);
+        assert_eq!(offer_pkt.consumed, offer.len());
+
+        let offer_len = offer.len();
+        exchange.consume_written(offer_len)?;
+        assert_eq!(exchange.phase(), ExchangePhase::AwaitKnownPacks);
+
+        let reply = encode_compressed(7, CORE_PACK, 256, test_limits().frame)
+            .map_err(ExchangeError::Wire)?;
+        assert_eq!(exchange.receive_consumed(&reply)?, Some(reply.len()));
+        assert_eq!(exchange.phase(), ExchangePhase::SendingDataAndFinish);
+
+        let data_len = exchange.peek_output().ok_or(ExchangeError::NoOutput)?.len();
+        exchange.consume_written(data_len)?;
+        let finish = exchange.peek_output().ok_or(ExchangeError::NoOutput)?;
+        assert_eq!(finish, [2, 0, 3]);
+        let finish_len = finish.len();
+        exchange.consume_written(finish_len)?;
+        assert_eq!(exchange.phase(), ExchangePhase::AwaitFinishAck);
+
+        let ack =
+            encode_compressed(3, &[], 256, test_limits().frame).map_err(ExchangeError::Wire)?;
+        assert_eq!(exchange.receive_consumed(&ack)?, Some(ack.len()));
+        assert_eq!(exchange.phase(), ExchangePhase::CandidateComplete);
+        Ok(())
+    }
+}

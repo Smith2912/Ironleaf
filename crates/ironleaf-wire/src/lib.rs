@@ -2,6 +2,7 @@
 pub mod frame;
 pub mod primitive;
 pub mod profile;
+pub mod zlib;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireError {
@@ -15,4 +16,5 @@ pub enum WireError {
     InvalidPacketId,
     TruncatedPacketId,
     AllocationFailed,
+    InvalidCompressedData,
 }

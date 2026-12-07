@@ -4,6 +4,11 @@ use ironleaf_host::diagnostic_connection::{
 };
 use ironleaf_java::configuration_exchange::ExchangePhase;
 
+#[cfg(feature = "native-http")]
+pub(crate) fn verbose_diagnostics_enabled() -> bool {
+    std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some_and(|value| value == "1")
+}
+
 fn phase(phase: ExchangePhase) -> &'static str {
     match phase {
         ExchangePhase::SendingOffer => "sending-offer",

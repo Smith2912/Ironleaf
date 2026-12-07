@@ -12,7 +12,9 @@ use ironleaf_java::{
     driver::{CandidateTransport, ReadResult, TransportFault, WriteResult},
     login::{self, ClientboundLogin, LoginLimits, Properties, Property, ServerboundLogin},
 };
-use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
+use ironleaf_wire::frame::{
+    FrameLimits, decode_compressed, decode_uncompressed, encode_compressed, encode_uncompressed,
+};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -210,7 +212,7 @@ impl AuthenticatedConnectionSeal {
         self.check_identity(session.uuid()?)
     }
 }
-// Explicit first-slice NoCompression framing; no SetCompression transition.
+// Explicit first-slice NoCompression framing; compressed sessions opt in via threshold.
 fn canonical_ack(bytes: &[u8]) -> bool {
     bytes == [1, 3]
 }
@@ -226,6 +228,27 @@ fn acknowledged_prefix(bytes: &[u8]) -> Result<Option<usize>, AdmissionError> {
             ServerboundLogin::Acknowledged
         )
     {
+        return Err(AdmissionError::Mismatch);
+    }
+    Ok(Some(packet.consumed))
+}
+fn acknowledged_prefix_with_compression(
+    bytes: &[u8],
+    compression_threshold: Option<usize>,
+) -> Result<Option<usize>, AdmissionError> {
+    let Some(threshold) = compression_threshold else {
+        return acknowledged_prefix(bytes);
+    };
+    let Some(packet) =
+        decode_compressed(bytes, threshold, framing()).map_err(|_| AdmissionError::Input)?
+    else {
+        return Ok(None);
+    };
+    if !matches!(
+        login::decode_serverbound(packet.id, &packet.payload, login_limits())
+            .map_err(|_| AdmissionError::Input)?,
+        ServerboundLogin::Acknowledged
+    ) {
         return Err(AdmissionError::Mismatch);
     }
     Ok(Some(packet.consumed))
@@ -1941,6 +1964,7 @@ pub(crate) struct AckTransfer {
     written: usize,
     ack: [u8; SEGMENT],
     ack_len: usize,
+    compression_threshold: Option<usize>,
 }
 impl AckTransfer {
     fn vacant() -> Box<Self> {
@@ -1949,6 +1973,7 @@ impl AckTransfer {
             written: 0,
             ack: [0; SEGMENT],
             ack_len: 0,
+            compression_threshold: None,
         })
     }
     fn step(
@@ -1978,7 +2003,10 @@ impl AckTransfer {
                 ReadResult::Bytes(_) | ReadResult::Eof => return Err(AdmissionError::Socket),
                 ReadResult::Pending => {}
             }
-            if let Some(consumed) = acknowledged_prefix(&self.ack[..self.ack_len])? {
+            if let Some(consumed) = acknowledged_prefix_with_compression(
+                &self.ack[..self.ack_len],
+                self.compression_threshold,
+            )? {
                 return Ok(Some(consumed));
             }
             if self.ack_len == self.ack.len() {
@@ -2074,8 +2102,13 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
             transport
                 .usage_witness
                 .initialize(transport.session.cipher_usage()?)?;
-            state.ack_owner.transfer.frame =
-                encode_verified_login_finished(&transport.session, state.uuid)?;
+            state.ack_owner.transfer.compression_threshold =
+                state.configuration.compression_threshold();
+            state.ack_owner.transfer.frame = encode_verified_login_transfer_frames(
+                &transport.session,
+                state.uuid,
+                state.configuration.compression_threshold(),
+            )?;
             Ok(())
         })(),
         _ => Err(AdmissionError::Refused),
@@ -2187,6 +2220,7 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         written,
         ack,
         ack_len,
+        compression_threshold: _,
     } = *transfer;
     let tail = ironleaf_host::diagnostic_connection::RetainedLoginTail::new(ack, consumed, ack_len);
     let host = state
@@ -2274,10 +2308,10 @@ pub(crate) fn qualified_controlled_configuration_plan()
 
 // Derive the actual LoginFinished frame from the already service-verified
 // session. This produces neither a seal nor a configuration/Play grant.
-fn encode_verified_login_finished(
+fn encode_verified_login_finished_payload(
     evidence: &BoundedSessionOwner<'_>,
     uuid: [u8; 16],
-) -> Result<Vec<u8>, AdmissionError> {
+) -> Result<(i32, Vec<u8>), AdmissionError> {
     let name = evidence.name()?;
     let properties = evidence.properties()?;
     let mut borrowed = [Property {
@@ -2304,7 +2338,42 @@ fn encode_verified_login_finished(
     };
     let payload =
         login::encode_clientbound(&packet, login_limits()).map_err(|_| AdmissionError::Input)?;
-    encode_uncompressed(packet.id(), &payload, framing()).map_err(|_| AdmissionError::Input)
+    Ok((packet.id(), payload))
+}
+
+fn encode_verified_login_finished(
+    evidence: &BoundedSessionOwner<'_>,
+    uuid: [u8; 16],
+) -> Result<Vec<u8>, AdmissionError> {
+    let (id, payload) = encode_verified_login_finished_payload(evidence, uuid)?;
+    encode_uncompressed(id, &payload, framing()).map_err(|_| AdmissionError::Input)
+}
+
+fn encode_verified_login_transfer_frames(
+    evidence: &BoundedSessionOwner<'_>,
+    uuid: [u8; 16],
+    compression_threshold: Option<usize>,
+) -> Result<Vec<u8>, AdmissionError> {
+    let Some(threshold) = compression_threshold else {
+        return encode_verified_login_finished(evidence, uuid);
+    };
+    let signed_threshold = i32::try_from(threshold).map_err(|_| AdmissionError::Input)?;
+    let set_compression = ClientboundLogin::Compression {
+        threshold: signed_threshold,
+    };
+    let comp_payload = login::encode_clientbound(&set_compression, login_limits())
+        .map_err(|_| AdmissionError::Input)?;
+    let mut frames = encode_uncompressed(set_compression.id(), &comp_payload, framing())
+        .map_err(|_| AdmissionError::Input)?;
+
+    let (finished_id, finished_payload) = encode_verified_login_finished_payload(evidence, uuid)?;
+    let finished_frame = encode_compressed(finished_id, &finished_payload, threshold, framing())
+        .map_err(|_| AdmissionError::Input)?;
+    frames
+        .try_reserve(finished_frame.len())
+        .map_err(|_| AdmissionError::Input)?;
+    frames.extend_from_slice(&finished_frame);
+    Ok(frames)
 }
 
 /// Same original authenticated LoginFinished/actual ACK/cipher handoff for both
@@ -2340,7 +2409,11 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         if bootstrap.staged_bytes() > maximum_bootstrap_bytes {
             return Err(AdmissionError::Input);
         }
-        let frame = encode_verified_login_finished(&evidence, uuid)?;
+        let frame = encode_verified_login_transfer_frames(
+            &evidence,
+            uuid,
+            configuration.compression_threshold(),
+        )?;
         if evidence.profile()? != bootstrap.policy() {
             return Err(AdmissionError::Mismatch);
         }
@@ -2380,6 +2453,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
     let mut capsule = NativeTransferCapsule {
         ack_owner: {
             ack.frame = frame;
+            ack.compression_threshold = configuration.compression_threshold();
             NativeAckOwner {
                 transport,
                 transfer: ack,
@@ -2421,6 +2495,7 @@ async fn finish_bounded<'a, A: ironleaf_host::session_authority::SessionAuthorit
         written,
         ack,
         ack_len,
+        compression_threshold: _,
     } = *transfer;
     let consumed = match acknowledgment {
         Ok(consumed) => consumed,
@@ -2721,8 +2796,13 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                 transport
                     .usage_witness
                     .initialize(transport.session.cipher_usage()?)?;
-                state.ack_owner.transfer.frame =
-                    encode_verified_login_finished(&transport.session, state.uuid)?;
+                state.ack_owner.transfer.compression_threshold =
+                    state.configuration.compression_threshold();
+                state.ack_owner.transfer.frame = encode_verified_login_transfer_frames(
+                    &transport.session,
+                    state.uuid,
+                    state.configuration.compression_threshold(),
+                )?;
                 Ok(())
             })(),
             _ => Err(AdmissionError::Refused),
@@ -3816,6 +3896,59 @@ mod tests {
         assert_eq!(acknowledged_prefix(&[1, 3])?, Some(2));
         assert_eq!(acknowledged_prefix(&[1, 3, 2, 0, 0])?, Some(2));
         assert!(acknowledged_prefix(&[2, 3, 0]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_acknowledged_prefix_and_transfer_accept_compressed_ack_and_tail()
+    -> Result<(), AdmissionError> {
+        assert_eq!(acknowledged_prefix_with_compression(&[], Some(256))?, None);
+        assert_eq!(
+            acknowledged_prefix_with_compression(&[2, 0], Some(256))?,
+            None
+        );
+        assert_eq!(
+            acknowledged_prefix_with_compression(&[2, 0, 3], Some(256))?,
+            Some(3)
+        );
+        assert_eq!(
+            acknowledged_prefix_with_compression(&[2, 0, 3, 2, 0, 0], Some(256))?,
+            Some(3)
+        );
+        assert!(acknowledged_prefix_with_compression(&[1, 3], Some(256)).is_err());
+
+        // Compressed ACK with threshold = 0 (DataLength = 1, zlib payload for [3]).
+        let compressed_ack =
+            encode_compressed(3, &[], 0, framing()).map_err(|_| AdmissionError::Input)?;
+        assert_eq!(
+            acknowledged_prefix_with_compression(&compressed_ack, Some(0))?,
+            Some(compressed_ack.len())
+        );
+
+        struct Script {
+            next: usize,
+        }
+        impl CandidateTransport for Script {
+            fn read(&mut self, output: &mut [u8]) -> Result<ReadResult, TransportFault> {
+                let bytes: &[u8] = match self.next {
+                    0 => &[2, 0],
+                    1 => &[3, 9, 0],
+                    _ => return Ok(ReadResult::Pending),
+                };
+                output[..bytes.len()].copy_from_slice(bytes);
+                self.next += 1;
+                Ok(ReadResult::Bytes(bytes.len()))
+            }
+            fn write(&mut self, _: &[u8]) -> Result<WriteResult, TransportFault> {
+                Ok(WriteResult::Pending)
+            }
+        }
+        let mut transfer = AckTransfer::vacant();
+        transfer.compression_threshold = Some(256);
+        let mut transport = Script { next: 0 };
+        assert_eq!(transfer.step(&mut transport)?, None);
+        assert_eq!(transfer.step(&mut transport)?, Some(3));
+        assert_eq!(&transfer.ack[3..transfer.ack_len], &[9, 0]);
         Ok(())
     }
 }

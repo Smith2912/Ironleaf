@@ -25,6 +25,9 @@ use std::{
 };
 const MAXIMUM_POLLS: usize = 4096;
 const PAUSE: Duration = Duration::from_millis(5);
+const ACTIVE_PAUSE: Duration = Duration::from_millis(1);
+const ACTIVE_BURST_WINDOW: Duration = Duration::from_millis(50);
+const MAX_BURST_POLLS: usize = 64;
 
 /// Original pre-authentication clock and cancellation lineage. This is not
 /// authentication evidence. Only this module can construct it at SessionInput.
@@ -845,16 +848,31 @@ pub(crate) async fn run_declared_controlled<'a, 'r>(
 }
 
 pub(crate) fn fixed_shutdown_frame() -> Result<Vec<u8>, LaunchError> {
+    fixed_shutdown_frame_with_compression(None)
+}
+
+pub(crate) fn fixed_shutdown_frame_with_compression(
+    compression_threshold: Option<usize>,
+) -> Result<Vec<u8>, LaunchError> {
     let body = ironleaf_java::play_disconnect::encode_literal("Private playtest finished")
         .map_err(|_| LaunchError::Runtime("fixed disconnect literal rejected"))?;
-    ironleaf_wire::frame::encode_uncompressed(
-        ironleaf_java::play_disconnect::PACKET_ID,
-        &body,
-        ironleaf_wire::frame::FrameLimits {
-            maximum_body_bytes: 511,
-            maximum_length_prefix_bytes: 5,
-        },
-    )
+    let limits = ironleaf_wire::frame::FrameLimits {
+        maximum_body_bytes: 511,
+        maximum_length_prefix_bytes: 5,
+    };
+    match compression_threshold {
+        None => ironleaf_wire::frame::encode_uncompressed(
+            ironleaf_java::play_disconnect::PACKET_ID,
+            &body,
+            limits,
+        ),
+        Some(threshold) => ironleaf_wire::frame::encode_compressed(
+            ironleaf_java::play_disconnect::PACKET_ID,
+            &body,
+            threshold,
+            limits,
+        ),
+    }
     .map_err(|_| LaunchError::Runtime("fixed disconnect framing rejected"))
 }
 fn fresh(deadline: Instant) -> Result<(), LaunchError> {
@@ -3003,7 +3021,8 @@ pub(crate) async fn run(
         policy.cipher_bytes()
     );
     check_stop(stop)?;
-    let shutdown_frame = fixed_shutdown_frame()?;
+    let shutdown_frame =
+        fixed_shutdown_frame_with_compression(configuration.compression_threshold())?;
     // Preallocate the terminal error owner before authentication or output.
     let mut result_slot = Box::new(None);
     // Reserve the terminal owner before authentication or any output.
@@ -3150,6 +3169,7 @@ where
 {
     let policy = connection.bootstrap().policy();
     let play_deadline = whole_deadline - Duration::from_secs(policy.terminal_seconds());
+    let verbose_diagnostics = crate::session_diagnostics::verbose_diagnostics_enabled();
     let result = async {
         let deadline_ns = u64::try_from(whole_deadline.duration_since(started).as_nanos())
             .map_err(|_| LaunchError::Runtime("scheduler deadline overflow"))?;
@@ -3164,58 +3184,69 @@ where
                 connection.diagnostics()
             )
         );
+        let mut last_activity: Option<Instant> = None;
         for _ in 0..policy.polls() {
-            if stop.is_some_and(Cancellation::is_cancelled) {
-                eprintln!(
-                    "{}",
-                    crate::session_diagnostics::line(
-                        "development-stop",
-                        None,
-                        connection.observation(),
-                        connection.diagnostics()
-                    )
-                );
-                return Ok(());
-            }
-            if Instant::now() >= play_deadline.min(connection.work_deadline()) {
-                eprintln!(
-                    "{}",
-                    crate::session_diagnostics::line(
-                        "play-deadline",
-                        None,
-                        connection.observation(),
-                        connection.diagnostics()
-                    )
-                );
-                return Ok(());
-            }
-            fresh(whole_deadline)?;
-            let before = (connection.observation(), connection.diagnostics());
-            let progress = connection.poll().map_err(|error| {
-                eprintln!(
-                    "{}",
-                    crate::session_diagnostics::line(
-                        "poll-refused",
-                        Some(&error),
-                        connection.observation(),
-                        connection.diagnostics()
-                    )
-                );
-                report_transport_failure();
-                LaunchError::Runtime("bounded connection refused; see session diagnostic")
-            })?;
-            let after = (connection.observation(), connection.diagnostics());
-            if crate::session_diagnostics::changed(before, after) {
-                eprintln!(
-                    "{}",
-                    crate::session_diagnostics::line("progress", None, after.0, after.1)
-                );
-            }
-            match progress {
-                DiagnosticProgress::Closed | DiagnosticProgress::Quiesced => return Ok(()),
-                DiagnosticProgress::Pending
-                | DiagnosticProgress::Input
-                | DiagnosticProgress::Output => {}
+            let mut progress = DiagnosticProgress::Pending;
+            let mut burst = 0_usize;
+            loop {
+                if stop.is_some_and(Cancellation::is_cancelled) {
+                    eprintln!(
+                        "{}",
+                        crate::session_diagnostics::line(
+                            "development-stop",
+                            None,
+                            connection.observation(),
+                            connection.diagnostics()
+                        )
+                    );
+                    return Ok(());
+                }
+                if Instant::now() >= play_deadline.min(connection.work_deadline()) {
+                    eprintln!(
+                        "{}",
+                        crate::session_diagnostics::line(
+                            "play-deadline",
+                            None,
+                            connection.observation(),
+                            connection.diagnostics()
+                        )
+                    );
+                    return Ok(());
+                }
+                fresh(whole_deadline)?;
+                let before = (connection.observation(), connection.diagnostics());
+                let step = connection.poll().map_err(|error| {
+                    eprintln!(
+                        "{}",
+                        crate::session_diagnostics::line(
+                            "poll-refused",
+                            Some(&error),
+                            connection.observation(),
+                            connection.diagnostics()
+                        )
+                    );
+                    report_transport_failure();
+                    LaunchError::Runtime("bounded connection refused; see session diagnostic")
+                })?;
+                let after = (connection.observation(), connection.diagnostics());
+                if verbose_diagnostics && crate::session_diagnostics::changed(before, after) {
+                    eprintln!(
+                        "{}",
+                        crate::session_diagnostics::line("progress", None, after.0, after.1)
+                    );
+                }
+                progress = step;
+                match step {
+                    DiagnosticProgress::Closed | DiagnosticProgress::Quiesced => return Ok(()),
+                    DiagnosticProgress::Pending => break,
+                    DiagnosticProgress::Input | DiagnosticProgress::Output => {
+                        last_activity = Some(Instant::now());
+                        burst += 1;
+                        if burst >= MAX_BURST_POLLS {
+                            break;
+                        }
+                    }
+                }
             }
             let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
                 .map_err(|_| LaunchError::Runtime("scheduler timestamp overflow"))?;
@@ -3240,6 +3271,7 @@ where
                 match connection.tick() {
                     Ok(_) => {
                         ticked = true;
+                        last_activity = Some(Instant::now());
                     }
                     Err(DiagnosticError::Bootstrap(BootstrapError::OutputPending)) => {}
                     Err(error) => {
@@ -3264,10 +3296,16 @@ where
                 }
             };
             if progress == DiagnosticProgress::Pending && !ticked {
+                let idle_cap = if last_activity.is_some_and(|at| at.elapsed() < ACTIVE_BURST_WINDOW)
+                {
+                    ACTIVE_PAUSE
+                } else {
+                    PAUSE
+                };
                 let pause = Duration::from_nanos(wake_at_ns)
                     .saturating_sub(started.elapsed())
                     .min(whole_deadline.saturating_duration_since(Instant::now()))
-                    .min(PAUSE);
+                    .min(idle_cap);
                 tokio::time::sleep(pause).await;
             } else {
                 tokio::task::yield_now().await;
@@ -3355,9 +3393,10 @@ where
                     break;
                 }
                 Ok(DiagnosticProgress::Closed) => break,
+                Ok(DiagnosticProgress::Output) => {}
                 Ok(_) => {
                     tokio::time::sleep(
-                        PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
+                        ACTIVE_PAUSE.min(drain_deadline.saturating_duration_since(Instant::now())),
                     )
                     .await
                 }
@@ -3520,6 +3559,26 @@ mod tests {
             assert!(native_cancel.is_cancelled());
             assert_eq!(drops.get(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_shutdown_frame_respects_optional_compression_threshold() -> Result<(), String> {
+        let uncompressed = fixed_shutdown_frame().map_err(|e| format!("{e:?}"))?;
+        let compressed =
+            fixed_shutdown_frame_with_compression(Some(256)).map_err(|e| format!("{e:?}"))?;
+        let limits = ironleaf_wire::frame::FrameLimits {
+            maximum_body_bytes: 511,
+            maximum_length_prefix_bytes: 5,
+        };
+        let u_pkt = ironleaf_wire::frame::decode_uncompressed(&uncompressed, limits)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing uncompressed shutdown")?;
+        let c_pkt = ironleaf_wire::frame::decode_compressed(&compressed, 256, limits)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing compressed shutdown")?;
+        assert_eq!(u_pkt.id, c_pkt.id);
+        assert_eq!(u_pkt.payload, c_pkt.payload.as_ref());
         Ok(())
     }
 }

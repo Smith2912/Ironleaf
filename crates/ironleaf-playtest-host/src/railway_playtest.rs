@@ -169,6 +169,9 @@ pub fn run(
         assembly::assemble_gameplay(policy, config.gameplay())
             .map_err(|_| RailwayError::Setup("configured in-memory assembly failed"))?
     };
+    let configuration = configuration
+        .with_compression_threshold(256)
+        .map_err(|_| RailwayError::Setup("compression configuration failed"))?;
     let store =
         crate::session_custody::optional_from_configuration(persistence).map_err(|error| {
             RailwayError::Session(crate::launch::LaunchError::SessionStore(Box::new(error)))
