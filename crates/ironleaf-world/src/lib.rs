@@ -783,6 +783,58 @@ impl ChunkStore {
         self.chunks.get(&position).map(|chunk| chunk.entry_count)
     }
 
+    /// Exact resident heap byte footprint of all loaded chunks, paletted sections,
+    /// sparse out-of-range entries, and `Arc`/map container overhead.
+    pub fn resident_memory_bytes(&self) -> usize {
+        const BTREE_ENTRY_OVERHEAD: usize = 8;
+        const ARC_HEADER_BYTES: usize = 2 * core::mem::size_of::<usize>();
+
+        let mut total = ARC_HEADER_BYTES
+            + core::mem::size_of::<PalettedSection>()
+            + ARC_HEADER_BYTES
+            + core::mem::size_of::<ChunkData>();
+
+        if self.chunks.is_empty() {
+            return total;
+        }
+        total += self.chunks.len()
+            * (core::mem::size_of::<ChunkPos>()
+                + core::mem::size_of::<Arc<ChunkData>>()
+                + BTREE_ENTRY_OVERHEAD);
+
+        for chunk_arc in self.chunks.values() {
+            if Arc::ptr_eq(chunk_arc, &self.empty_chunk) {
+                continue;
+            }
+            total += ARC_HEADER_BYTES + core::mem::size_of::<ChunkData>();
+            for sec_arc in &chunk_arc.sections {
+                if Arc::ptr_eq(sec_arc, &self.empty_section) {
+                    continue;
+                }
+                total += ARC_HEADER_BYTES + core::mem::size_of::<PalettedSection>();
+                match sec_arc.as_ref() {
+                    PalettedSection::SingleValue(_) => {}
+                    PalettedSection::Indirect { palette, data, .. } => {
+                        total += palette.capacity() * core::mem::size_of::<BlockState>();
+                        total += data.len() * core::mem::size_of::<u64>();
+                    }
+                    PalettedSection::Direct { .. } => {
+                        total += SECTION_CELLS * core::mem::size_of::<BlockState>();
+                    }
+                }
+            }
+            if let Some(extra) = &chunk_arc.extra {
+                total += ARC_HEADER_BYTES
+                    + core::mem::size_of::<BTreeMap<LocalBlockPos, BlockState>>()
+                    + extra.len()
+                        * (core::mem::size_of::<LocalBlockPos>()
+                            + core::mem::size_of::<BlockState>()
+                            + BTREE_ENTRY_OVERHEAD);
+            }
+        }
+        total
+    }
+
     /// Count matching explicit entries without copying or enumerating implicit
     /// default cells. The complete loaded-entry shape is bounded before scanning.
     pub fn count_state_entries(
@@ -1129,6 +1181,7 @@ mod restore_chunk_tests {
             }
         }
         assert_eq!(store.entry_count(pos), Some(300));
+        assert!(store.resident_memory_bytes() >= 16_384);
         assert!(matches!(
             store.chunk_section(pos, 0),
             Some(ChunkSectionView::Direct {

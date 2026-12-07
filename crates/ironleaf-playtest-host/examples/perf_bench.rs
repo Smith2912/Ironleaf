@@ -40,7 +40,7 @@ use ironleaf_integration::{
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
         AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, stage_editor_chunks_parallel,
-        stage_single_editor_chunk,
+        stage_single_editor_chunk, stage_single_editor_chunk_cached,
     },
     resource_custody::ResourceSessionSnapshot,
     section_projection::ProjectionCredits,
@@ -530,7 +530,9 @@ struct BenchMetrics {
     shift17_compressed_bytes: usize,
     chunk_compress_us: f64,
     compression_ratio: f64,
+    chunk_encode_cold_us: f64,
     chunk_encode_us: f64,
+    chunk_encode_cached_us: f64,
     chunk_encode_batch_us: f64,
     shift17_drain_ms: f64,
     shift17_emitted_chunks: usize,
@@ -590,20 +592,13 @@ fn run_bench() -> Result<BenchMetrics, String> {
     let kv_pair_bytes = size_of::<LocalBlockPos>() + size_of::<BlockState>();
     let kv_raw_bytes_per_chunk = mean_entries_per_chunk * (kv_pair_bytes as f64);
     let kv_raw_kb_per_chunk = kv_raw_bytes_per_chunk / 1024.0;
-    // Rust BTreeMap<LocalBlockPos, BlockState>: B=6 (11 slots/node), ~75% avg fill (~8.25 entries/leaf).
-    // LeafNode<LocalBlockPos, BlockState> ~160B + ~8B allocator header = 168B/leaf (~20.36B/entry),
-    // plus ~3% internal node overhead => ~21.0B/entry + 40B Arc/outer BTreeMap entry per chunk.
-    let btree_bytes_per_entry = 21.0_f64;
-    let per_chunk_container_overhead = 40.0_f64;
-    let estimated_bytes_per_chunk =
-        mean_entries_per_chunk * btree_bytes_per_entry + per_chunk_container_overhead;
-    let chunk_ram_kb = estimated_bytes_per_chunk / 1024.0;
-    let total_289_ram_mb =
-        (estimated_bytes_per_chunk * (chunk_count_289 as f64)) / (1024.0 * 1024.0);
 
     let editor =
         ChunkEditor::new_streaming_overworld(center, STREAMING_OVERWORLD_RADIUS, latest_snapshots)
             .map_err(show)?;
+    let total_289_ram_bytes = editor.resident_memory_bytes();
+    let chunk_ram_kb = (total_289_ram_bytes as f64) / (chunk_count_289 as f64) / 1024.0;
+    let total_289_ram_mb = (total_289_ram_bytes as f64) / (1024.0 * 1024.0);
 
     // 3. Random resident `editor.block(pos)` over 100k queries
     let mut queries = Vec::with_capacity(BLOCK_READ_QUERIES);
@@ -655,6 +650,16 @@ fn run_bench() -> Result<BenchMetrics, String> {
             z: dz,
         });
     }
+    // Cold paletted projection (uncached) before warmup
+    let cold_start = Instant::now();
+    for &pos in &shift17_positions {
+        let staged =
+            stage_single_editor_chunk(&editor, pos, &profile, MAXIMUM_CHUNK_BYTES).map_err(show)?;
+        black_box(staged.payload.len());
+    }
+    let chunk_encode_cold_us =
+        (cold_start.elapsed().as_secs_f64() * 1_000_000.0) / (shift17_positions.len() as f64);
+
     // Warmup single & batch encoders
     let _ = black_box(
         stage_single_editor_chunk(&editor, center, &profile, MAXIMUM_CHUNK_BYTES).map_err(show)?,
@@ -681,6 +686,19 @@ fn run_bench() -> Result<BenchMetrics, String> {
         single_encode_total += start.elapsed();
     }
     let chunk_encode_us = (single_encode_total.as_secs_f64() * 1_000_000.0)
+        / ((ENCODE_ITERS * shift17_positions.len()) as f64);
+
+    let mut cached_encode_total = Duration::ZERO;
+    for _ in 0..ENCODE_ITERS {
+        let start = Instant::now();
+        for &pos in &shift17_positions {
+            let arc = stage_single_editor_chunk_cached(&editor, pos, &profile, MAXIMUM_CHUNK_BYTES)
+                .map_err(show)?;
+            black_box(arc.len());
+        }
+        cached_encode_total += start.elapsed();
+    }
+    let chunk_encode_cached_us = (cached_encode_total.as_secs_f64() * 1_000_000.0)
         / ((ENCODE_ITERS * shift17_positions.len()) as f64);
 
     let mut batch_encode_total = Duration::ZERO;
@@ -852,7 +870,9 @@ fn run_bench() -> Result<BenchMetrics, String> {
         shift17_compressed_bytes,
         chunk_compress_us,
         compression_ratio,
+        chunk_encode_cold_us,
         chunk_encode_us,
+        chunk_encode_cached_us,
         chunk_encode_batch_us,
         shift17_drain_ms,
         shift17_emitted_chunks,
@@ -872,7 +892,7 @@ fn print_report(m: &BenchMetrics) {
         size_of::<ChunkEditor>()
     );
     println!(
-        "289-chunk resident stats: total_entries={}, mean_entries/chunk={:.1}, raw_kv={:.2} KiB/chunk, BTree+Arc est={:.2} KiB/chunk ({:.2} MiB total)",
+        "289-chunk resident stats: total_entries={}, mean_entries/chunk={:.1}, raw_kv={:.2} KiB/chunk, paletted_resident={:.2} KiB/chunk ({:.2} MiB total)",
         m.total_entries_289,
         m.mean_entries_per_chunk,
         m.kv_raw_kb_per_chunk,
@@ -898,8 +918,8 @@ fn print_report(m: &BenchMetrics) {
         m.gen_chunk_parallel_ms, m.gen_window_289_ms
     );
     println!(
-        "| `chunk_ram_kb` | {:.2} KiB | {:.1} entries/chunk * 21B BTree+node + 40B Arc/map ({:.2} MiB / 289 chunks) |",
-        m.chunk_ram_kb, m.mean_entries_per_chunk, m.total_289_ram_mb
+        "| `chunk_ram_kb` | {:.2} KiB | Real paletted `resident_memory_bytes()` ({:.2} MiB / 289 chunks) |",
+        m.chunk_ram_kb, m.total_289_ram_mb
     );
     println!(
         "| `block_read_ns` | {:.2} ns | Random resident `editor.block(pos)` over {}x{} queries |",
@@ -917,8 +937,11 @@ fn print_report(m: &BenchMetrics) {
         m.chunk_compress_us
     );
     println!(
-        "| `chunk_encode_us` | {:.1} us | `stage_single_editor_chunk` ({:.1} us/chunk parallel batch) |",
-        m.chunk_encode_us, m.chunk_encode_batch_us
+        "| `chunk_encode_us` | {:.1} us | `stage_single_editor_chunk` (cold={:.1} us, cached_arc={:.2} us, batch={:.1} us/chunk) |",
+        m.chunk_encode_us,
+        m.chunk_encode_cold_us,
+        m.chunk_encode_cached_us,
+        m.chunk_encode_batch_us
     );
     println!(
         "| `shift17_drain_ms` | {:.2} ms | End-to-end 17-chunk border-shift generate+stream+drain |",
@@ -930,7 +953,7 @@ fn print_report(m: &BenchMetrics) {
     );
     println!();
     println!(
-        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4}}}",
+        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_cold_us\":{:.2},\"chunk_encode_us\":{:.2},\"chunk_encode_cached_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4}}}",
         m.gen_chunk_single_ms,
         m.gen_chunk_parallel_ms,
         m.gen_window_289_ms,
@@ -946,7 +969,9 @@ fn print_report(m: &BenchMetrics) {
         m.chunk_compress_us,
         m.compression_ratio,
         m.loading_halo_wire_bytes,
+        m.chunk_encode_cold_us,
         m.chunk_encode_us,
+        m.chunk_encode_cached_us,
         m.chunk_encode_batch_us,
         m.shift17_drain_ms,
         m.tick_mspt_us,

@@ -16,7 +16,7 @@ use crate::{
     lifecycle::{UnloadPolicy, UnloadReport},
     loading_chunk::{
         CHUNK_CELLS, CandidateChunkError, MAXIMUM_CHUNK_BYTES, MappedChunkLimits,
-        render_mapped_snapshot_chunk,
+        render_mapped_editor_chunk, render_mapped_snapshot_chunk,
     },
     mining_rates::OrdinaryHardness,
     section_projection::{
@@ -1153,6 +1153,29 @@ pub fn stage_initial_streaming_chunk_batch(
     stage_disposable_editor_chunk_batch(editor, profile, maximum_bytes)
 }
 
+/// Stage a single resident chunk from an active region or streaming editor,
+/// returning the shared cached `Arc<[u8]>` wire payload keyed by `(position, editor.revision())`.
+pub fn stage_single_editor_chunk_cached(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+) -> Result<Arc<[u8]>, NormalRegionError> {
+    if !editor.is_disposable_region() || !editor.contains_chunk(position) {
+        return Err(NormalRegionError::UnavailableResident(position));
+    }
+    let renderer = cached_region_renderer()?;
+    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
+    renderer.render_editor(
+        editor,
+        position,
+        &plains,
+        profile,
+        editor.entry_ceiling(),
+        maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
+    )
+}
+
 /// Stage a single resident chunk from an active region or streaming editor.
 pub fn stage_single_editor_chunk(
     editor: &ChunkEditor,
@@ -1160,23 +1183,12 @@ pub fn stage_single_editor_chunk(
     profile: &CandidateCoreProfile,
     maximum_bytes: usize,
 ) -> Result<StagedRegionChunk, NormalRegionError> {
-    if !editor.is_disposable_region() || !editor.contains_chunk(position) {
-        return Err(NormalRegionError::UnavailableResident(position));
-    }
-    let renderer = cached_region_renderer()?;
-    let snapshot = editor
-        .capture_resident_projection_source(position, editor.entry_ceiling())
-        .map_err(NormalRegionError::Capture)?;
-    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
-    renderer.render(
+    let payload = stage_single_editor_chunk_cached(editor, position, profile, maximum_bytes)?;
+    Ok(StagedRegionChunk {
         position,
-        editor.revision(),
-        &snapshot,
-        &plains,
-        profile,
-        editor.entry_ceiling(),
-        maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
-    )
+        revision: editor.revision(),
+        payload: payload.to_vec(),
+    })
 }
 
 /// Stage multiple resident chunks in parallel while preserving exact `positions` order.
@@ -1189,25 +1201,79 @@ pub fn stage_editor_chunks_parallel(
     if !editor.is_disposable_region() {
         return Err(NormalRegionError::UnavailableResident(editor.position()));
     }
+    for &position in positions {
+        if !editor.contains_chunk(position) {
+            return Err(NormalRegionError::UnavailableResident(position));
+        }
+    }
     let renderer = cached_region_renderer()?;
     let maximum_entries = editor.entry_ceiling();
     let revision = editor.revision();
     let output_limit = maximum_chunk_bytes.min(MAXIMUM_CHUNK_BYTES);
     let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
-    let mut captured = Vec::new();
-    captured
+    let mut result = Vec::new();
+    result
         .try_reserve_exact(positions.len())
         .map_err(|_| NormalRegionError::AllocationCapacity)?;
-    for &position in positions {
-        if !editor.contains_chunk(position) {
-            return Err(NormalRegionError::UnavailableResident(position));
+    if positions.len() < 2 {
+        for &position in positions {
+            let payload = renderer.render_editor(
+                editor,
+                position,
+                &plains,
+                profile,
+                maximum_entries,
+                output_limit,
+            )?;
+            result.push(StagedRegionChunk {
+                position,
+                revision,
+                payload: payload.to_vec(),
+            });
         }
-        let snapshot = editor
-            .capture_resident_projection_source(position, maximum_entries)
-            .map_err(NormalRegionError::Capture)?;
-        captured.push((position, revision, snapshot, &plains[..]));
+        return Ok(result);
     }
-    encode_captured_chunks_parallel(renderer, &captured, profile, maximum_entries, output_limit)
+    let slots: Vec<Mutex<Option<Result<StagedRegionChunk, NormalRegionError>>>> =
+        (0..positions.len()).map(|_| Mutex::new(None)).collect();
+    let next_idx = AtomicUsize::new(0);
+    let worker_count = parallel_workers(positions.len(), 8);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= positions.len() {
+                        break;
+                    }
+                    let position = positions[idx];
+                    let res = renderer
+                        .render_editor(
+                            editor,
+                            position,
+                            &plains,
+                            profile,
+                            maximum_entries,
+                            output_limit,
+                        )
+                        .map(|payload| StagedRegionChunk {
+                            position,
+                            revision,
+                            payload: payload.to_vec(),
+                        });
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+        }
+    });
+    for slot in &slots {
+        let chunk = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or(NormalRegionError::AllocationCapacity)??;
+        result.push(chunk);
+    }
+    Ok(result)
 }
 
 /// Stage from the same editor that will own private player actions.
@@ -1219,20 +1285,21 @@ pub fn stage_disposable_editor_chunk_batch(
     if !editor.is_disposable_region() {
         return Err(NormalRegionError::UnavailableResident(editor.position()));
     }
-    let plains = ["minecraft:plains"; REGION_CHUNK_BIOMES];
-    stage_region_chunk_batch(
-        editor.position(),
+    if maximum_bytes > REGION_CHUNKS * MAXIMUM_CHUNK_BYTES {
+        return Err(NormalRegionError::OutputBudget);
+    }
+    let batch_positions = positions(editor.position())?;
+    let result = stage_editor_chunks_parallel(
+        editor,
+        &batch_positions,
         profile,
-        editor.entry_ceiling(),
-        maximum_bytes,
-        |_| Some(&plains),
-        |position| {
-            let snapshot = editor
-                .capture_resident_projection_source(position, editor.entry_ceiling())
-                .map_err(NormalRegionError::Capture)?;
-            Ok((snapshot, editor.revision()))
-        },
-    )
+        maximum_bytes.min(MAXIMUM_CHUNK_BYTES),
+    )?;
+    let total_bytes: usize = result.iter().map(|chunk| chunk.payload.len()).sum();
+    if total_bytes > maximum_bytes {
+        return Err(NormalRegionError::OutputBudget);
+    }
+    Ok(result)
 }
 
 struct RegionChunkRenderer {
@@ -1328,6 +1395,51 @@ impl RegionChunkRenderer {
             revision,
             payload,
         })
+    }
+
+    fn render_editor(
+        &self,
+        editor: &ChunkEditor,
+        position: ChunkPos,
+        names: &[&str],
+        profile: &CandidateCoreProfile,
+        maximum_entries: usize,
+        maximum_output_bytes: usize,
+    ) -> Result<Arc<[u8]>, NormalRegionError> {
+        let biome_sections = if !names.is_empty() && names.iter().all(|&name| name == names[0]) {
+            let wire_id = profile
+                .id("minecraft:worldgen/biome", names[0])
+                .map_err(NormalRegionError::Profile)?
+                .wire_id();
+            [[wire_id; 64]; 24]
+        } else {
+            let mut sections = [[0; 64]; 24];
+            for (id, name) in sections.iter_mut().flatten().zip(names) {
+                *id = profile
+                    .id("minecraft:worldgen/biome", name)
+                    .map_err(NormalRegionError::Profile)?
+                    .wire_id();
+            }
+            sections
+        };
+        render_mapped_editor_chunk(
+            editor,
+            position,
+            &self.map,
+            &self.catalogue,
+            &biome_sections,
+            MappedChunkLimits {
+                maximum_entries,
+                maximum_output_bytes,
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(OAK_LEAVES_WIRE_ID),
+            },
+            &mut ProjectionCredits {
+                cells: CHUNK_CELLS,
+                comparisons: CHUNK_CELLS * self.map.len(),
+            },
+        )
+        .map_err(NormalRegionError::Chunk)
     }
 }
 

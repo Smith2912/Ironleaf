@@ -323,7 +323,6 @@ pub(crate) fn render_mapped_snapshot_chunk(
 
 /// Project a resident `ChunkEditor` chunk directly from its paletted sections into
 /// a cached `Arc<[u8]>` wire payload keyed by `(position, editor.revision())`.
-#[allow(dead_code)]
 pub(crate) fn render_mapped_editor_chunk(
     editor: &ChunkEditor,
     position: ChunkPos,

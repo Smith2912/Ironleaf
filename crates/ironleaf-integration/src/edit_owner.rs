@@ -371,6 +371,40 @@ impl ChunkEditor {
         self.world.entry_count(chunk)
     }
 
+    /// Exact resident heap byte footprint of the world store, persisted deltas,
+    /// and cached wire payloads.
+    pub fn resident_memory_bytes(&self) -> usize {
+        const BTREE_ENTRY_OVERHEAD: usize = 8;
+        const ARC_HEADER_BYTES: usize = 2 * core::mem::size_of::<usize>();
+
+        let mut total = self.world.resident_memory_bytes();
+        if !self.persisted_deltas.is_empty() {
+            total += ARC_HEADER_BYTES
+                + core::mem::size_of::<BTreeMap<ChunkPos, Arc<BTreeMap<BlockPos, BlockState>>>>();
+            for chunk_deltas in self.persisted_deltas.values() {
+                total += core::mem::size_of::<ChunkPos>()
+                    + core::mem::size_of::<Arc<BTreeMap<BlockPos, BlockState>>>()
+                    + BTREE_ENTRY_OVERHEAD
+                    + ARC_HEADER_BYTES
+                    + core::mem::size_of::<BTreeMap<BlockPos, BlockState>>()
+                    + chunk_deltas.len()
+                        * (core::mem::size_of::<BlockPos>()
+                            + core::mem::size_of::<BlockState>()
+                            + BTREE_ENTRY_OVERHEAD);
+            }
+        }
+        if let Ok(guard) = self.wire_payload_cache.read() {
+            for entry in guard.values() {
+                total += core::mem::size_of::<ChunkPos>()
+                    + core::mem::size_of::<CachedWirePayload>()
+                    + BTREE_ENTRY_OVERHEAD
+                    + ARC_HEADER_BYTES
+                    + entry.payload.len();
+            }
+        }
+        total
+    }
+
     /// Returns a cached wire payload for `(chunk, self.revision)` if present.
     pub fn cached_wire_payload(&self, chunk: ChunkPos) -> Option<Arc<[u8]>> {
         if !self.contains_chunk(chunk) {
