@@ -6,6 +6,7 @@
 pub mod admitted_snapshot_export;
 pub mod amplitude_plan;
 pub mod blended_noise;
+pub mod chunk_light;
 pub mod chunk_output;
 pub mod chunk_output_envelope;
 pub mod compensated_sum;

@@ -21,13 +21,29 @@ use ironleaf_java::{
     },
 };
 use ironleaf_model::{BlockState, ChunkPos};
-use ironleaf_wire::primitive::encode_varint;
-use ironleaf_world::{CHUNK_SECTION_COUNT, ChunkSectionView, SnapshotCaptureError};
+use ironleaf_wire::{
+    WireError,
+    frame::{FrameLimits, encode_compressed},
+    primitive::encode_varint,
+};
+use ironleaf_world::{
+    CHUNK_SECTION_COUNT, ChunkSectionView, SnapshotCaptureError,
+    chunk_light::{BlockLightProps, ChunkLightData},
+};
 
 pub const MAXIMUM_CHUNK_BYTES: usize = 131_072;
 pub const CHUNK_CELLS: usize = 98_304;
 pub const CHUNK_COMPARISONS: usize = 196_608;
-pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * 14;
+pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * 64;
+const MAX_SECTION_WIRE_PALETTE: usize = if MAXIMUM_FINITE_STATES > 64 {
+    MAXIMUM_FINITE_STATES
+} else {
+    64
+};
+const MAX_FINITE_SECTION_BYTES_CAPACITY: usize =
+    4 + (2 + MAX_SECTION_WIRE_PALETTE * 5 + 410 * 8) + (2 + 8 * 5 + 4 * 8);
+const REAL_LIGHT_CONTEXT_TAG: u128 = 0x5245_414c_4c49_4748_545f_5631_0000_0001;
+const CHUNK_WITH_LIGHT_PACKET_ID: i32 = 0x2e;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
 const MAXIMUM_SECTION_BYTES: usize = 2058;
 #[cfg(feature = "shared-snapshot-renderer")]
@@ -74,6 +90,7 @@ pub enum CandidateChunkError {
     Projection(ProjectionError),
     Section(SectionError),
     Semantic(SemanticError),
+    Wire(WireError),
 }
 fn varint_length(mut value: usize) -> usize {
     let mut bytes = 1;
@@ -260,7 +277,7 @@ pub(crate) fn render_mapped_snapshot_chunk(
 
     let mut sections = Vec::new();
     sections
-        .try_reserve_exact(24 * MAXIMUM_FINITE_SECTION_BYTES)
+        .try_reserve_exact(24 * MAX_FINITE_SECTION_BYTES_CAPACITY)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
     let mut blocks = [default_id; 4096];
     let mut cached_empty_section: Option<(i32, Vec<u8>)> = None;
@@ -332,6 +349,233 @@ pub(crate) fn render_mapped_editor_chunk(
     limits: MappedChunkLimits,
     credits: &mut ProjectionCredits,
 ) -> Result<Arc<[u8]>, CandidateChunkError> {
+    render_mapped_editor_chunk_with_light_mode(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        limits,
+        None,
+        credits,
+    )
+}
+
+/// Project a resident `ChunkEditor` chunk directly from its paletted sections using
+/// real BFS sky + block lighting cached on `editor` by `(position, editor.revision())`.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn render_mapped_editor_chunk_with_light(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: MappedChunkLimits,
+    props_fn: impl Fn(BlockState) -> BlockLightProps,
+    credits: &mut ProjectionCredits,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    let mut staged_credits = *credits;
+    let context_key = preflight_editor_render(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        &limits,
+        &mut staged_credits,
+    )? ^ REAL_LIGHT_CONTEXT_TAG;
+    if let Some(cached) = editor.cached_wire_payload_for_context(position, context_key) {
+        if cached.len() > limits.maximum_output_bytes {
+            return Err(CandidateChunkError::OutputLimit);
+        }
+        *credits = staged_credits;
+        return Ok(cached);
+    }
+    let light_data =
+        editor
+            .chunk_light_or_compute(position, props_fn)
+            .ok_or(CandidateChunkError::Source(
+                SnapshotCaptureError::Unavailable,
+            ))?;
+    let light_bytes = encode_chunk_light_bytes(&light_data)?;
+    let arc_payload = render_editor_sections_and_assemble(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        &limits,
+        &light_bytes,
+    )?;
+    editor.cache_wire_payload_for_context(position, context_key, Arc::clone(&arc_payload));
+    *credits = staged_credits;
+    Ok(arc_payload)
+}
+
+/// Project a resident `ChunkEditor` chunk using a caller-supplied `ChunkLightData`.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn render_mapped_editor_chunk_with_supplied_light(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: MappedChunkLimits,
+    light: &ChunkLightData,
+    credits: &mut ProjectionCredits,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    render_mapped_editor_chunk_with_light_mode(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        limits,
+        Some(light),
+        credits,
+    )
+}
+
+/// Project, real-light, and zlib-compress a resident `ChunkEditor` chunk into a
+/// cached `0x2e` wire frame keyed by `(position, editor.revision(), threshold)`.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn stage_single_editor_chunk_compressed_with_light(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: MappedChunkLimits,
+    threshold: usize,
+    frame_limits: FrameLimits,
+    props_fn: impl Fn(BlockState) -> BlockLightProps,
+    credits: &mut ProjectionCredits,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    let mut staged_credits = *credits;
+    let context_key = preflight_editor_render(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        &limits,
+        &mut staged_credits,
+    )? ^ REAL_LIGHT_CONTEXT_TAG;
+    if let Some(cached) = editor.cached_compressed_frame_for_context(
+        position,
+        threshold,
+        context_key,
+        limits.maximum_output_bytes,
+        frame_limits,
+    ) {
+        *credits = staged_credits;
+        return Ok(cached);
+    }
+    let mut raw_credits = *credits;
+    let raw_payload = render_mapped_editor_chunk_with_light(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        limits,
+        props_fn,
+        &mut raw_credits,
+    )?;
+    let framed = encode_compressed(
+        CHUNK_WITH_LIGHT_PACKET_ID,
+        &raw_payload,
+        threshold,
+        frame_limits,
+    )
+    .map_err(CandidateChunkError::Wire)?;
+    let arc_frame: Arc<[u8]> = Arc::from(framed);
+    editor.cache_compressed_frame_for_context(
+        position,
+        threshold,
+        context_key,
+        raw_payload.len(),
+        frame_limits,
+        Arc::clone(&arc_frame),
+    );
+    *credits = raw_credits;
+    Ok(arc_frame)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_mapped_editor_chunk_with_light_mode(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: MappedChunkLimits,
+    supplied_light: Option<&ChunkLightData>,
+    credits: &mut ProjectionCredits,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    let mut staged_credits = *credits;
+    let base_context = preflight_editor_render(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        &limits,
+        &mut staged_credits,
+    )?;
+    let context_key = match supplied_light {
+        None => base_context,
+        Some(light) => {
+            let mut key = base_context ^ REAL_LIGHT_CONTEXT_TAG;
+            for mask in light.masks() {
+                key =
+                    key.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b) ^ u128::from(mask);
+            }
+            key
+        }
+    };
+    if supplied_light.is_none()
+        && let Some(cached) = editor.cached_wire_payload_for_context(position, context_key)
+    {
+        if cached.len() > limits.maximum_output_bytes {
+            return Err(CandidateChunkError::OutputLimit);
+        }
+        *credits = staged_credits;
+        return Ok(cached);
+    }
+    let owned_light;
+    let light_bytes: &[u8] = match supplied_light {
+        None => cached_uniform_light()?,
+        Some(light) => {
+            owned_light = encode_chunk_light_bytes(light)?;
+            &owned_light
+        }
+    };
+    let arc_payload = render_editor_sections_and_assemble(
+        editor,
+        position,
+        map,
+        catalogue,
+        biome_sections,
+        &limits,
+        light_bytes,
+    )?;
+    if supplied_light.is_none() {
+        editor.cache_wire_payload_for_context(position, context_key, Arc::clone(&arc_payload));
+    }
+    *credits = staged_credits;
+    Ok(arc_payload)
+}
+
+fn preflight_editor_render(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: &MappedChunkLimits,
+    staged_credits: &mut ProjectionCredits,
+) -> Result<u128, CandidateChunkError> {
     for axis in [position.x, position.z] {
         axis.checked_mul(16)
             .and_then(|base| base.checked_add(15))
@@ -354,7 +598,6 @@ pub(crate) fn render_mapped_editor_chunk(
             .ok_or(CandidateChunkError::Projection(
                 ProjectionError::SizeOverflow,
             ))?;
-    let mut staged_credits = *credits;
     if staged_credits.cells < CHUNK_CELLS || staged_credits.comparisons < total_comparisons {
         return Err(CandidateChunkError::Projection(ProjectionError::WorkLimit));
     }
@@ -367,33 +610,34 @@ pub(crate) fn render_mapped_editor_chunk(
         .value();
     staged_credits.cells -= CHUNK_CELLS;
     staged_credits.comparisons -= total_comparisons;
-
-    let context_key = editor_render_context_key(
+    Ok(editor_render_context_key(
         map.len(),
         default_id,
         catalogue,
         biome_sections,
         limits.ground_cover_id,
         limits.leaves_id,
-    );
-    if let Some(cached) = editor.cached_wire_payload_for_context(position, context_key) {
-        if cached.len() > limits.maximum_output_bytes {
-            return Err(CandidateChunkError::OutputLimit);
-        }
-        *credits = staged_credits;
-        return Ok(cached);
-    }
+    ))
+}
 
+fn render_editor_sections_and_assemble(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    map: &StateRegistryMap,
+    catalogue: &FiniteBlockCatalogue,
+    biome_sections: &[[i32; 64]; 24],
+    limits: &MappedChunkLimits,
+    light: &[u8],
+) -> Result<Arc<[u8]>, CandidateChunkError> {
     let section_views = editor
         .chunk_sections(position)
         .ok_or(CandidateChunkError::Source(
             SnapshotCaptureError::Unavailable,
         ))?;
-    let light = cached_uniform_light()?;
     let mut heights = [[0_u16; 256]; 3];
     let mut sections = Vec::new();
     sections
-        .try_reserve_exact(CHUNK_SECTION_COUNT * MAXIMUM_FINITE_SECTION_BYTES)
+        .try_reserve_exact(CHUNK_SECTION_COUNT * MAX_FINITE_SECTION_BYTES_CAPACITY)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
     let mut cached_empty_section: Option<(i32, Vec<u8>)> = None;
     let mut cached_biomes: Option<([i32; 64], Vec<u8>)> = None;
@@ -405,7 +649,7 @@ pub(crate) fn render_mapped_editor_chunk(
             biomes,
             map,
             catalogue,
-            &limits,
+            limits,
             &mut heights,
             &mut sections,
             &mut cached_empty_section,
@@ -420,10 +664,25 @@ pub(crate) fn render_mapped_editor_chunk(
         &heights,
         light,
     )?;
-    let arc_payload: Arc<[u8]> = Arc::from(payload);
-    editor.cache_wire_payload_for_context(position, context_key, Arc::clone(&arc_payload));
-    *credits = staged_credits;
-    Ok(arc_payload)
+    Ok(Arc::from(payload))
+}
+
+pub(crate) fn encode_chunk_light_bytes(
+    light: &ChunkLightData,
+) -> Result<Vec<u8>, CandidateChunkError> {
+    let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
+    encode_light(
+        LightInput {
+            masks: light.masks(),
+            sky: light.sky_arrays(),
+            block: light.block_arrays(),
+        },
+        geometry,
+        SemanticLimits {
+            maximum_bytes: MAXIMUM_CHUNK_BYTES,
+        },
+    )
+    .map_err(CandidateChunkError::Semantic)
 }
 
 fn editor_render_context_key(
@@ -596,13 +855,13 @@ fn encode_section_view_direct(
             let bits = usize::from(bits_per_entry);
             let lanes = 64 / bits;
             let mask = (1_u64 << bits) - 1;
-            let mut wire_palette = [0_i32; MAXIMUM_FINITE_STATES];
+            let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
             let mut wire_len = 0_usize;
             let mut remap = [u8::MAX; 256];
             let mut pal_nonair = [false; 256];
             let mut pal_motion = [false; 256];
             let mut pal_no_leaves = [false; 256];
-            let mut out_words = [0_u64; 256];
+            let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
             let mut cell_idx = 0_usize;
 
@@ -666,23 +925,23 @@ fn encode_section_view_direct(
                             }
                         }
                     }
-                    out_words[cell_idx >> 4] |= u64::from(out_idx) << ((cell_idx & 15) * 4);
+                    indices[cell_idx] = out_idx;
                     cell_idx += 1;
                 }
             }
             emit_wire_section(
                 nonair,
                 &wire_palette[..wire_len],
-                &out_words,
+                &indices,
                 biomes,
                 sections,
                 cached_biomes,
             )
         }
         ChunkSectionView::Direct { data, .. } => {
-            let mut wire_palette = [0_i32; MAXIMUM_FINITE_STATES];
+            let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
             let mut wire_len = 0_usize;
-            let mut out_words = [0_u64; 256];
+            let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
             let mut last: Option<(BlockState, u8, bool, bool, bool)> = None;
 
@@ -736,12 +995,12 @@ fn encode_section_view_direct(
                         }
                     }
                 }
-                out_words[cell_idx >> 4] |= u64::from(out_idx) << ((cell_idx & 15) * 4);
+                indices[cell_idx] = out_idx;
             }
             emit_wire_section(
                 nonair,
                 &wire_palette[..wire_len],
-                &out_words,
+                &indices,
                 biomes,
                 sections,
                 cached_biomes,
@@ -758,9 +1017,9 @@ fn encode_wire_blocks_direct(
     cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
 ) -> Result<(), CandidateChunkError> {
     let air_id = catalogue.air();
-    let mut wire_palette = [0_i32; MAXIMUM_FINITE_STATES];
+    let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
     let mut wire_len = 0_usize;
-    let mut out_words = [0_u64; 256];
+    let mut indices = [0_u8; 4096];
     let mut nonair = 0_u16;
     let mut last: Option<(i32, u8)> = None;
 
@@ -794,22 +1053,37 @@ fn encode_wire_blocks_direct(
         if wire_id != air_id {
             nonair += 1;
         }
-        out_words[cell_idx >> 4] |= u64::from(out_idx) << ((cell_idx & 15) * 4);
+        indices[cell_idx] = out_idx;
     }
     emit_wire_section(
         nonair,
         &wire_palette[..wire_len],
-        &out_words,
+        &indices,
         biomes,
         sections,
         cached_biomes,
     )
 }
 
+#[inline]
+fn bits_for_wire_palette(len: usize) -> u8 {
+    if len <= 16 {
+        4
+    } else if len <= 32 {
+        5
+    } else if len <= 64 {
+        6
+    } else if len <= 128 {
+        7
+    } else {
+        8
+    }
+}
+
 fn emit_wire_section(
     nonair: u16,
     wire_palette: &[i32],
-    out_words: &[u64; 256],
+    indices: &[u8; 4096],
     biomes: &[i32; 64],
     sections: &mut Vec<u8>,
     cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
@@ -821,17 +1095,24 @@ fn emit_wire_section(
         sections.push(0);
         append_varint(sections, wire_palette[0]);
     } else {
-        sections.push(4);
+        let bits = bits_for_wire_palette(wire_palette.len());
+        sections.push(bits);
         append_varint(sections, wire_palette.len() as i32);
         for &id in wire_palette {
             append_varint(sections, id);
         }
-        for &w in out_words {
-            sections.extend_from_slice(&w.to_be_bytes());
+        let bits_usize = usize::from(bits);
+        let lanes = 64 / bits_usize;
+        for chunk in indices.chunks(lanes) {
+            let mut word = 0_u64;
+            for (lane, &index) in chunk.iter().enumerate() {
+                word |= u64::from(index) << (lane * bits_usize);
+            }
+            sections.extend_from_slice(&word.to_be_bytes());
         }
     }
     encode_biomes_into(biomes, sections, cached_biomes)?;
-    if sections.len() - start > MAXIMUM_FINITE_SECTION_BYTES {
+    if sections.len() - start > MAX_FINITE_SECTION_BYTES_CAPACITY {
         return Err(CandidateChunkError::OutputLimit);
     }
     Ok(())
@@ -1373,6 +1654,246 @@ mod paletted_wire_tests {
         )
         .map_err(show)?;
         assert_ne!(p0.as_ref(), p1.as_ref());
+        Ok(())
+    }
+
+    #[test]
+    fn real_bfs_light_encode_decode_roundtrip_and_compressed_editor_cache() -> Result<(), String> {
+        use ironleaf_java::chunk_semantics::decode_light;
+        use ironleaf_wire::frame::decode_compressed;
+        use ironleaf_wire::primitive::decode_varint;
+        use ironleaf_world::chunk_light::ALL_LIGHT_LAYERS_MASK;
+
+        let (map, catalogue) = test_map_and_catalogue()?;
+        let pos = ChunkPos { x: 0, z: 0 };
+        let mut entries = Vec::new();
+        // Stone terrain up to y = 60, buried cave at y = 10..=15 with a torch (OAK_PLANKS as emitter).
+        for x in 0..16_u8 {
+            for z in 0..16_u8 {
+                for y in -64..=60 {
+                    if (10..=15).contains(&y) && (4..=11).contains(&x) && (4..=11).contains(&z) {
+                        continue;
+                    }
+                    entries.push((LocalBlockPos { x, y, z }, STONE));
+                }
+            }
+        }
+        entries.push((LocalBlockPos { x: 8, y: 11, z: 8 }, OAK_PLANKS));
+        entries.push((LocalBlockPos { x: 2, y: 70, z: 2 }, OAK_LEAVES));
+        entries.sort_by_key(|(p, _)| *p);
+
+        let snap = ChunkSnapshot {
+            position: pos,
+            default_state: AIR,
+            entries,
+        };
+        let mut editor = ChunkEditor::new_streaming_overworld(pos, 0, vec![snap]).map_err(show)?;
+        let props_fn = |state: BlockState| -> BlockLightProps {
+            if state == AIR {
+                BlockLightProps::TRANSPARENT
+            } else if state == OAK_LEAVES {
+                BlockLightProps {
+                    opacity: 1,
+                    emission: 0,
+                }
+            } else if state == OAK_PLANKS {
+                BlockLightProps {
+                    opacity: 0,
+                    emission: 14,
+                }
+            } else {
+                BlockLightProps::OPAQUE
+            }
+        };
+
+        let biomes = [[0_i32; 64]; 24];
+        let mut credits = ProjectionCredits {
+            cells: CHUNK_CELLS * 8,
+            comparisons: CHUNK_CELLS * 64 * 8,
+        };
+        let limits = MappedChunkLimits {
+            maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+            maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+            ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+            leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+        };
+        let frame_limits = FrameLimits {
+            maximum_body_bytes: MAXIMUM_CHUNK_BYTES * 2,
+            maximum_length_prefix_bytes: 5,
+        };
+
+        let raw_real = render_mapped_editor_chunk_with_light(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            limits,
+            props_fn,
+            &mut credits,
+        )
+        .map_err(show)?;
+
+        // Light cache must now hold (pos, rev=0) and uniform render must NOT collide with real-light cache.
+        let cached_light = editor
+            .cached_chunk_light(pos)
+            .ok_or_else(|| "expected cached light".to_owned())?;
+        assert_eq!(cached_light.sky_light(0, 80, 0), 15);
+        assert_eq!(cached_light.sky_light(8, 12, 8), 0);
+        assert_eq!(cached_light.sky_light(2, 70, 2), 14);
+        assert_eq!(cached_light.block_light(8, 11, 8), 14);
+        assert_eq!(cached_light.block_light(9, 11, 8), 13);
+
+        let raw_uniform = render_mapped_editor_chunk(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            MappedChunkLimits {
+                maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+                maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+            },
+            &mut credits,
+        )
+        .map_err(show)?;
+        assert_ne!(raw_real.as_ref(), raw_uniform.as_ref());
+
+        // Compressed helper caches and roundtrips exact real-light payload.
+        let comp_first = stage_single_editor_chunk_compressed_with_light(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            MappedChunkLimits {
+                maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+                maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+            },
+            256,
+            frame_limits,
+            props_fn,
+            &mut credits,
+        )
+        .map_err(show)?;
+        let comp_hit = stage_single_editor_chunk_compressed_with_light(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            MappedChunkLimits {
+                maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+                maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+                ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+                leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+            },
+            256,
+            frame_limits,
+            props_fn,
+            &mut credits,
+        )
+        .map_err(show)?;
+        assert!(Arc::ptr_eq(&comp_first, &comp_hit));
+
+        let decoded_frame = decode_compressed(&comp_first, 256, frame_limits)
+            .map_err(show)?
+            .ok_or_else(|| "expected frame".to_owned())?;
+        assert_eq!(decoded_frame.id, CHUNK_WITH_LIGHT_PACKET_ID);
+        assert_eq!(decoded_frame.payload.as_ref(), raw_real.as_ref());
+
+        // Decode the light tail inside raw_real and verify masks & arrays roundtrip cleanly.
+        let payload = raw_real.as_ref();
+        let geometry = ChunkGeometry::new(-64, 384).map_err(show)?;
+        let light_encoded = encode_chunk_light_bytes(&cached_light).map_err(show)?;
+        let light_offset = payload
+            .len()
+            .checked_sub(light_encoded.len())
+            .ok_or_else(|| "light tail length".to_owned())?;
+        assert_eq!(&payload[light_offset..], light_encoded.as_slice());
+        let decoded_light = decode_light(
+            &payload[light_offset..],
+            geometry,
+            SemanticLimits {
+                maximum_bytes: MAXIMUM_CHUNK_BYTES,
+            },
+        )
+        .map_err(show)?;
+        assert_eq!(decoded_light.masks(), cached_light.masks());
+        assert_eq!(decoded_light.sky_count(), cached_light.sky_arrays().len());
+        assert_eq!(
+            decoded_light.block_count(),
+            cached_light.block_arrays().len()
+        );
+        // Verify heightmap/sections prefix parses up to block_entity_count(0) + light_offset.
+        let (_hm_count, hm_len) = decode_varint(&payload[8..]).map_err(show)?;
+        assert!(hm_len >= 1);
+
+        // Removing the emitter via editor.apply invalidates light_cache and clears block light.
+        editor
+            .apply(BlockCommand {
+                position: BlockPos { x: 8, y: 11, z: 8 },
+                expected: OAK_PLANKS,
+                replacement: AIR,
+            })
+            .map_err(show)?;
+        assert!(editor.cached_chunk_light(pos).is_none());
+        let relit = editor
+            .chunk_light_or_compute(pos, props_fn)
+            .ok_or_else(|| "expected relit".to_owned())?;
+        assert_eq!(relit.block_y_mask(), 0);
+        assert_eq!(relit.empty_block_y_mask(), ALL_LIGHT_LAYERS_MASK);
+        Ok(())
+    }
+
+    #[test]
+    fn wire_section_packer_supports_5bit_and_6bit_palettes() -> Result<(), String> {
+        use ironleaf_java::section_wire::decode_block_palette;
+
+        for (palette_len, expected_bits, expected_words) in
+            [(20_usize, 5_u8, 342_usize), (40, 6, 410)]
+        {
+            let wire_palette: Vec<i32> = (0..palette_len as i32).collect();
+            let mut indices = [0_u8; 4096];
+            let mut expected_ids = [0_i32; 4096];
+            for (cell, slot) in indices.iter_mut().enumerate() {
+                let pi = cell % palette_len;
+                *slot = pi as u8;
+                expected_ids[cell] = wire_palette[pi];
+            }
+            let biomes = [0_i32; 64];
+            let mut out = Vec::new();
+            let mut cached_biomes = None;
+            emit_wire_section(
+                4096,
+                &wire_palette,
+                &indices,
+                &biomes,
+                &mut out,
+                &mut cached_biomes,
+            )
+            .map_err(show)?;
+
+            // Layout: 4B counts, then block palette (`bits` + palette + packed u64s), then 2B biome (0, 0).
+            assert_eq!(out[4], expected_bits);
+            let block_payload = &out[4..out.len() - 2];
+            let decoded = decode_block_palette(
+                block_payload,
+                SectionLimits {
+                    maximum_bytes: 8192,
+                    maximum_cells: 4096,
+                    maximum_comparisons: 4096 * 256,
+                },
+            )
+            .map_err(show)?;
+            assert_eq!(decoded, expected_ids);
+            // Verify exact word count (1B bits + 1B len + palette_len*1B ids + expected_words*8B).
+            assert_eq!(block_payload.len(), 2 + palette_len + expected_words * 8);
+        }
         Ok(())
     }
 }

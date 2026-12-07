@@ -9,7 +9,9 @@ use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulat
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::{
     CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
-    SnapshotError, chunk_position,
+    SnapshotError,
+    chunk_light::{BlockLightProps, ChunkLightData},
+    chunk_position,
 };
 
 pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
@@ -106,6 +108,12 @@ struct CachedCompressedFrame {
     frame: Arc<[u8]>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedChunkLight {
+    revision: u64,
+    light: Arc<ChunkLightData>,
+}
+
 /// Owns one checkpointable chunk or one disposable 3x3 region. All mutable
 /// resident state shares this owner's edit revision and simulation clock.
 #[derive(Debug)]
@@ -124,6 +132,7 @@ pub struct ChunkEditor {
     region_breakable_count: u64,
     wire_payload_cache: RwLock<BTreeMap<ChunkPos, CachedWirePayload>>,
     compressed_frame_cache: RwLock<BTreeMap<(ChunkPos, usize), CachedCompressedFrame>>,
+    light_cache: RwLock<BTreeMap<ChunkPos, CachedChunkLight>>,
 }
 
 impl ChunkEditor {
@@ -209,6 +218,7 @@ impl ChunkEditor {
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
+            light_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -255,6 +265,7 @@ impl ChunkEditor {
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
+            light_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -294,6 +305,7 @@ impl ChunkEditor {
             region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
+            light_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -424,6 +436,16 @@ impl ChunkEditor {
                     + BTREE_ENTRY_OVERHEAD
                     + ARC_HEADER_BYTES
                     + entry.frame.len();
+            }
+        }
+        if let Ok(guard) = self.light_cache.read() {
+            for entry in guard.values() {
+                total += core::mem::size_of::<ChunkPos>()
+                    + core::mem::size_of::<CachedChunkLight>()
+                    + BTREE_ENTRY_OVERHEAD
+                    + ARC_HEADER_BYTES
+                    + core::mem::size_of::<ChunkLightData>()
+                    + entry.light.resident_memory_bytes();
             }
         }
         total
@@ -591,11 +613,58 @@ impl ChunkEditor {
         }
     }
 
+    /// Returns a cached `Arc<ChunkLightData>` for `(chunk, self.revision)` if present.
+    pub fn cached_chunk_light(&self, chunk: ChunkPos) -> Option<Arc<ChunkLightData>> {
+        if !self.contains_chunk(chunk) {
+            return None;
+        }
+        let guard = self.light_cache.read().ok()?;
+        let entry = guard.get(&chunk)?;
+        (entry.revision == self.revision).then(|| Arc::clone(&entry.light))
+    }
+
+    /// Stores an `Arc<ChunkLightData>` for `(chunk, self.revision)` in the resident cache.
+    pub fn cache_chunk_light(&self, chunk: ChunkPos, light: Arc<ChunkLightData>) {
+        if !self.contains_chunk(chunk) {
+            return;
+        }
+        if let Ok(mut guard) = self.light_cache.write() {
+            guard.insert(
+                chunk,
+                CachedChunkLight {
+                    revision: self.revision,
+                    light,
+                },
+            );
+        }
+    }
+
+    /// Returns cached `(chunk, self.revision)` lighting or computes and caches it via `props_fn`.
+    pub fn chunk_light_or_compute(
+        &self,
+        chunk: ChunkPos,
+        props_fn: impl Fn(BlockState) -> BlockLightProps,
+    ) -> Option<Arc<ChunkLightData>> {
+        if let Some(cached) = self.cached_chunk_light(chunk) {
+            return Some(cached);
+        }
+        let computed = Arc::new(ChunkLightData::compute_from_chunk(
+            &self.world,
+            chunk,
+            props_fn,
+        )?);
+        self.cache_chunk_light(chunk, Arc::clone(&computed));
+        Some(computed)
+    }
+
     fn clear_wire_caches(&self) {
         if let Ok(mut guard) = self.wire_payload_cache.write() {
             guard.clear();
         }
         if let Ok(mut guard) = self.compressed_frame_cache.write() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.light_cache.write() {
             guard.clear();
         }
     }
@@ -785,6 +854,7 @@ impl ChunkEditor {
             region_breakable_count: self.region_breakable_count,
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
+            light_cache: RwLock::new(BTreeMap::new()),
         };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
@@ -1248,6 +1318,11 @@ impl ChunkEditor {
         }
         if let Ok(mut guard) = self.compressed_frame_cache.write() {
             guard.retain(|(chunk, _), _| !seen_leaving.contains(chunk));
+        }
+        if let Ok(mut guard) = self.light_cache.write() {
+            for &chunk in leaving {
+                guard.remove(&chunk);
+            }
         }
         Ok((removed_materials, added_materials))
     }
