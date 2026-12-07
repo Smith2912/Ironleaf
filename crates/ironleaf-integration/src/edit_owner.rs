@@ -1,13 +1,14 @@
 //! Original resident edit ownership and one-chunk checkpoint contracts.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
 use ironleaf_world::{
-    ChunkSnapshot, ChunkStore, SnapshotCaptureError, SnapshotError, chunk_position,
+    CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
+    SnapshotError, chunk_position,
 };
 
 pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
@@ -87,6 +88,13 @@ impl PreparedCheckpoint {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedWirePayload {
+    revision: u64,
+    context_key: Option<u128>,
+    payload: Arc<[u8]>,
+}
+
 /// Owns one checkpointable chunk or one disposable 3x3 region. All mutable
 /// resident state shares this owner's edit revision and simulation clock.
 #[derive(Debug)]
@@ -103,6 +111,7 @@ pub struct ChunkEditor {
     persisted_deltas: Arc<BTreeMap<ChunkPos, Arc<BTreeMap<BlockPos, BlockState>>>>,
     persisted_delta_count: usize,
     region_breakable_count: u64,
+    wire_payload_cache: RwLock<BTreeMap<ChunkPos, CachedWirePayload>>,
 }
 
 impl ChunkEditor {
@@ -186,6 +195,7 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            wire_payload_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -230,6 +240,7 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            wire_payload_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -267,6 +278,7 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            wire_payload_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -330,6 +342,95 @@ impl ChunkEditor {
     }
     pub fn block(&self, position: BlockPos) -> Result<BlockState, WorldError> {
         self.world.block(position)
+    }
+
+    /// Zero-allocation borrow of one 16x16x16 section (`0..24`, covering `y = -64..320`).
+    pub fn chunk_section(
+        &self,
+        chunk: ChunkPos,
+        section_index: usize,
+    ) -> Option<ChunkSectionView<'_>> {
+        self.world.chunk_section(chunk, section_index)
+    }
+
+    /// Zero-allocation borrow of all 24 standard sections (`y = -64..320`).
+    pub fn chunk_sections(
+        &self,
+        chunk: ChunkPos,
+    ) -> Option<[ChunkSectionView<'_>; CHUNK_SECTION_COUNT]> {
+        self.world.chunk_sections(chunk)
+    }
+
+    /// Returns whether the resident chunk contains non-default entries outside `-64..320`.
+    pub fn chunk_has_extra_entries(&self, chunk: ChunkPos) -> Option<bool> {
+        self.world.chunk_has_extra_entries(chunk)
+    }
+
+    /// Returns the resident chunk's non-default entry count in O(1).
+    pub fn chunk_entry_count(&self, chunk: ChunkPos) -> Option<usize> {
+        self.world.entry_count(chunk)
+    }
+
+    /// Returns a cached wire payload for `(chunk, self.revision)` if present.
+    pub fn cached_wire_payload(&self, chunk: ChunkPos) -> Option<Arc<[u8]>> {
+        if !self.contains_chunk(chunk) {
+            return None;
+        }
+        let guard = self.wire_payload_cache.read().ok()?;
+        let entry = guard.get(&chunk)?;
+        (entry.revision == self.revision).then(|| Arc::clone(&entry.payload))
+    }
+
+    /// Stores a wire payload for `(chunk, self.revision)` in the resident cache.
+    pub fn cache_wire_payload(&self, chunk: ChunkPos, payload: Arc<[u8]>) {
+        if !self.contains_chunk(chunk) {
+            return;
+        }
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            guard.insert(
+                chunk,
+                CachedWirePayload {
+                    revision: self.revision,
+                    context_key: None,
+                    payload,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn cached_wire_payload_for_context(
+        &self,
+        chunk: ChunkPos,
+        context_key: u128,
+    ) -> Option<Arc<[u8]>> {
+        if !self.contains_chunk(chunk) {
+            return None;
+        }
+        let guard = self.wire_payload_cache.read().ok()?;
+        let entry = guard.get(&chunk)?;
+        (entry.revision == self.revision && entry.context_key == Some(context_key))
+            .then(|| Arc::clone(&entry.payload))
+    }
+
+    pub(crate) fn cache_wire_payload_for_context(
+        &self,
+        chunk: ChunkPos,
+        context_key: u128,
+        payload: Arc<[u8]>,
+    ) {
+        if !self.contains_chunk(chunk) {
+            return;
+        }
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            guard.insert(
+                chunk,
+                CachedWirePayload {
+                    revision: self.revision,
+                    context_key: Some(context_key),
+                    payload,
+                },
+            );
+        }
     }
 
     /// Return the exact count of breakable region blocks across all resident chunks
@@ -515,6 +616,7 @@ impl ChunkEditor {
             persisted_deltas: Arc::clone(&self.persisted_deltas),
             persisted_delta_count: self.persisted_delta_count,
             region_breakable_count: self.region_breakable_count,
+            wire_payload_cache: RwLock::new(BTreeMap::new()),
         };
         let event = candidate.apply(command).map_err(StagedEditError::Edit)?;
         if !matches!(event.outcome, BlockOutcome::Applied { previous, current } if previous == actual && current == command.replacement && previous != current)
@@ -565,6 +667,9 @@ impl ChunkEditor {
             }
             self.revision = next_revision;
             self.dirty = true;
+            if let Ok(mut guard) = self.wire_payload_cache.write() {
+                guard.clear();
+            }
         }
         Ok(event)
     }
@@ -826,6 +931,9 @@ impl ChunkEditor {
         self.region_breakable_count = candidate_breakable_count;
         self.persisted_generation = Some(generation);
         self.dirty = false;
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            guard.clear();
+        }
         Ok(())
     }
 
@@ -873,6 +981,9 @@ impl ChunkEditor {
         self.persisted_delta_count = deltas.len();
         self.persisted_generation = Some(generation);
         self.dirty = false;
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            guard.clear();
+        }
         Ok(())
     }
 
@@ -968,6 +1079,11 @@ impl ChunkEditor {
         self.world = candidate_world;
         self.position = new_center;
         self.region_breakable_count = next_breakable_count;
+        if let Ok(mut guard) = self.wire_payload_cache.write() {
+            for &chunk in leaving {
+                guard.remove(&chunk);
+            }
+        }
         Ok((removed_materials, added_materials))
     }
 }
