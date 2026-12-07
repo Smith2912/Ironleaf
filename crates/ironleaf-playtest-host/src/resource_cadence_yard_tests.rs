@@ -3686,7 +3686,10 @@ fn walk_to_chunk_x(
     }
 
     let target_x = f64::from(target_chunk_x * 16 + 8);
-    for _ in 0..900 {
+    for step_idx in 0..900 {
+        if step_idx > 0 && step_idx % 8 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(65));
+        }
         let [mut px, mut py, mut pz] = conn.bootstrap().gameplay().host().position();
         if conn.bootstrap().gameplay().player_chunk().x == target_chunk_x
             && (px - target_x).abs() <= 1.0

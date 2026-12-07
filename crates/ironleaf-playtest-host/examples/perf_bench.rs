@@ -67,7 +67,9 @@ use ironleaf_sim::{
     ground_items::GroundItems,
     inventory::{Inventory, ItemId, Stack},
 };
-use ironleaf_wire::frame::{FrameLimits, decode_uncompressed, encode_uncompressed};
+use ironleaf_wire::frame::{
+    FrameLimits, decode_uncompressed, encode_compressed, encode_uncompressed,
+};
 use ironleaf_world::LocalBlockPos;
 
 const SEED: i64 = 0;
@@ -524,6 +526,10 @@ struct BenchMetrics {
     loading_halo_wire_bytes: usize,
     chunk_wire_bytes: f64,
     shift17_wire_bytes: usize,
+    chunk_wire_compressed_bytes: f64,
+    shift17_compressed_bytes: usize,
+    chunk_compress_us: f64,
+    compression_ratio: f64,
     chunk_encode_us: f64,
     chunk_encode_batch_us: f64,
     shift17_drain_ms: f64,
@@ -679,6 +685,7 @@ fn run_bench() -> Result<BenchMetrics, String> {
 
     let mut batch_encode_total = Duration::ZERO;
     let mut shift17_wire_bytes = 0_usize;
+    let mut first_batch_payloads: Vec<Vec<u8>> = Vec::new();
     for iter in 0..ENCODE_ITERS {
         let start = Instant::now();
         let staged_batch = stage_editor_chunks_parallel(
@@ -691,12 +698,45 @@ fn run_bench() -> Result<BenchMetrics, String> {
         batch_encode_total += start.elapsed();
         if iter == 0 {
             shift17_wire_bytes = staged_batch.iter().map(|chunk| chunk.payload.len()).sum();
+            first_batch_payloads = staged_batch
+                .iter()
+                .map(|chunk| chunk.payload.clone())
+                .collect();
         }
         black_box(staged_batch.len());
     }
     let chunk_encode_batch_us = (batch_encode_total.as_secs_f64() * 1_000_000.0)
         / ((ENCODE_ITERS * shift17_positions.len()) as f64);
     let chunk_wire_bytes = (sample_wire_bytes_sum as f64) / (sample_wire_count.max(1) as f64);
+
+    let compress_limits = FrameLimits {
+        maximum_body_bytes: MAXIMUM_CHUNK_BYTES * 2,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut compress_total = Duration::ZERO;
+    let mut shift17_compressed_bytes = 0_usize;
+    for iter in 0..ENCODE_ITERS {
+        let start = Instant::now();
+        let mut iter_bytes = 0_usize;
+        for payload in &first_batch_payloads {
+            let framed = encode_compressed(0x2e, payload, 256, compress_limits).map_err(show)?;
+            iter_bytes += framed.len();
+            black_box(framed.len());
+        }
+        compress_total += start.elapsed();
+        if iter == 0 {
+            shift17_compressed_bytes = iter_bytes;
+        }
+    }
+    let chunk_compress_us = (compress_total.as_secs_f64() * 1_000_000.0)
+        / ((ENCODE_ITERS * first_batch_payloads.len().max(1)) as f64);
+    let chunk_wire_compressed_bytes =
+        (shift17_compressed_bytes as f64) / (first_batch_payloads.len().max(1) as f64);
+    let compression_ratio = if shift17_compressed_bytes > 0 {
+        (shift17_wire_bytes as f64) / (shift17_compressed_bytes as f64)
+    } else {
+        1.0
+    };
 
     // 6 & 7. End-to-end 17-chunk border-shift drain latency + active gameplay tick MSPT
     let (exchange, bootstrap) =
@@ -808,6 +848,10 @@ fn run_bench() -> Result<BenchMetrics, String> {
         loading_halo_wire_bytes,
         chunk_wire_bytes,
         shift17_wire_bytes,
+        chunk_wire_compressed_bytes,
+        shift17_compressed_bytes,
+        chunk_compress_us,
+        compression_ratio,
         chunk_encode_us,
         chunk_encode_batch_us,
         shift17_drain_ms,
@@ -862,8 +906,15 @@ fn print_report(m: &BenchMetrics) {
         m.block_read_ns, BLOCK_READ_ROUNDS, BLOCK_READ_QUERIES
     );
     println!(
-        "| `chunk_wire_bytes` | {:.0} B | Mean terrain chunk payload ({} B for 17-chunk shift; halo={} B) |",
+        "| `chunk_wire_bytes` (raw) | {:.0} B | Mean raw terrain chunk payload ({} B for 17-chunk shift; halo={} B) |",
         m.chunk_wire_bytes, m.shift17_wire_bytes, m.loading_halo_wire_bytes
+    );
+    println!(
+        "| `chunk_wire_bytes` (zlib) | {:.0} B | Mean framed zlib-256 chunk ({} B for 17-chunk shift; {:.1}x smaller, +{:.1} us/chunk) |",
+        m.chunk_wire_compressed_bytes,
+        m.shift17_compressed_bytes,
+        m.compression_ratio,
+        m.chunk_compress_us
     );
     println!(
         "| `chunk_encode_us` | {:.1} us | `stage_single_editor_chunk` ({:.1} us/chunk parallel batch) |",
@@ -879,7 +930,7 @@ fn print_report(m: &BenchMetrics) {
     );
     println!();
     println!(
-        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"loading_halo_wire_bytes\":{},\"chunk_encode_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4}}}",
+        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4}}}",
         m.gen_chunk_single_ms,
         m.gen_chunk_parallel_ms,
         m.gen_window_289_ms,
@@ -890,6 +941,10 @@ fn print_report(m: &BenchMetrics) {
         m.block_read_ns,
         m.chunk_wire_bytes,
         m.shift17_wire_bytes,
+        m.chunk_wire_compressed_bytes,
+        m.shift17_compressed_bytes,
+        m.chunk_compress_us,
+        m.compression_ratio,
         m.loading_halo_wire_bytes,
         m.chunk_encode_us,
         m.chunk_encode_batch_us,
