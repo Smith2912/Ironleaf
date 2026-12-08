@@ -1345,6 +1345,8 @@ fn build_shard_editor(
     let center = shard_id.center_chunk();
     let mut streamer =
         OverworldStreamer::new(SEED).map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
+    streamer
+        .enable_environment_pack(ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS);
     let snapshots = streamer
         .generate_window(center, shard_radius)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;

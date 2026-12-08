@@ -20,8 +20,9 @@ use ironleaf_integration::{
     loading_state::encode_candidate_state,
     normal_region::{
         AIR, CRAFTING_TABLE_ITEM, DIRT_ITEM, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
-        OverworldStreamer, STONE_PICKAXE_ITEM, is_region_breakable, is_region_replaceable,
-        region_placeable_block, region_tool_spec, stage_single_editor_chunk_compressed_cached,
+        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, is_region_breakable,
+        is_region_replaceable, region_block_light_props, region_placeable_block, region_tool_spec,
+        stage_single_editor_chunk_compressed_with_real_light,
     },
 };
 use ironleaf_java::{
@@ -325,6 +326,7 @@ impl MultiplayerWorld {
 
         let profile = CandidateCoreProfile::new().map_err(|e| format!("{e:?}"))?;
         let mut streamer = OverworldStreamer::new(WORLD_SEED).map_err(|e| format!("{e:?}"))?;
+        streamer.enable_environment_pack(STREAMING_OVERWORLD_RADIUS);
         streamer.enable_background_prefetch();
         let center = ChunkPos { x: 0, z: 0 };
         let snapshots = streamer
@@ -380,7 +382,7 @@ impl MultiplayerWorld {
 
     fn stage_chunk_frame(&mut self, pos: ChunkPos) -> Result<Vec<u8>, &'static str> {
         if self.origin_editor.contains_chunk(pos) {
-            let arc = stage_single_editor_chunk_compressed_cached(
+            let arc = stage_single_editor_chunk_compressed_with_real_light(
                 &self.origin_editor,
                 pos,
                 &self.profile,
@@ -392,7 +394,7 @@ impl MultiplayerWorld {
             return Ok(arc.as_ref().to_vec());
         }
         if let Some(editor) = self.extra_editors.get(&pos) {
-            let arc = stage_single_editor_chunk_compressed_cached(
+            let arc = stage_single_editor_chunk_compressed_with_real_light(
                 editor,
                 pos,
                 &self.profile,
@@ -420,7 +422,7 @@ impl MultiplayerWorld {
                 let _ = editor.apply_streaming_deltas(&chunk_deltas, checkpoint.generation);
             }
         }
-        let arc = stage_single_editor_chunk_compressed_cached(
+        let arc = stage_single_editor_chunk_compressed_with_real_light(
             &editor,
             pos,
             &self.profile,
@@ -1218,6 +1220,49 @@ impl MultiplayerWorld {
         true
     }
 
+    fn build_chunk_light_update_frame(&self, chunk: ChunkPos) -> Option<Vec<u8>> {
+        let editor = if self.origin_editor.contains_chunk(chunk) {
+            &self.origin_editor
+        } else {
+            self.extra_editors.get(&chunk)?
+        };
+        let light = editor.chunk_light_or_compute(chunk, region_block_light_props)?;
+        let pkt = ClientboundMultiplayer::LightUpdate {
+            chunk_x: chunk.x,
+            chunk_z: chunk.z,
+            sky_y_mask: light.sky_y_mask(),
+            block_y_mask: light.block_y_mask(),
+            empty_sky_y_mask: light.empty_sky_y_mask(),
+            empty_block_y_mask: light.empty_block_y_mask(),
+            sky_updates: light.sky_arrays().iter().map(|a| a.to_vec()).collect(),
+            block_updates: light.block_arrays().iter().map(|a| a.to_vec()).collect(),
+        };
+        encode_multiplayer_frame(&pkt).ok()
+    }
+
+    fn broadcast_block_and_light_update(
+        &mut self,
+        packed_position: i64,
+        state_id: i32,
+        chunk: ChunkPos,
+    ) {
+        if let Ok(update_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+            packed_position,
+            state_id,
+        }) {
+            for other in self.players.values_mut() {
+                other.push_frame(update_frame.clone());
+            }
+        }
+        if let Some(light_frame) = self.build_chunk_light_update_frame(chunk) {
+            for other in self.players.values_mut() {
+                if other.sent_chunks.contains(&chunk) {
+                    other.push_frame(light_frame.clone());
+                }
+            }
+        }
+    }
+
     fn handle_block_action(&mut self, entity_id: i32, action: PlayerAction) {
         let packed = packed_position::unpack(action.packed_position);
         let pos = BlockPos {
@@ -1263,14 +1308,11 @@ impl MultiplayerWorld {
                     expected: current,
                 }),
             });
-            if let Ok(update_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
-                packed_position: action.packed_position,
-                state_id: 0,
-            }) {
-                for other in self.players.values_mut() {
-                    other.push_frame(update_frame.clone());
-                }
-            }
+            self.broadcast_block_and_light_update(
+                action.packed_position,
+                0,
+                ironleaf_world::chunk_position(pos),
+            );
         }
         if let Some(player) = self.players.get_mut(&entity_id)
             && let Ok(ack) =
@@ -1336,14 +1378,11 @@ impl MultiplayerWorld {
                         state: place_state,
                     }),
                 });
-                if let Ok(update_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
-                    packed_position: packed_target,
-                    state_id: wire_state_id,
-                }) {
-                    for other in self.players.values_mut() {
-                        other.push_frame(update_frame.clone());
-                    }
-                }
+                self.broadcast_block_and_light_update(
+                    packed_target,
+                    wire_state_id,
+                    ironleaf_world::chunk_position(target_pos),
+                );
             }
         }
         if let Some(player) = self.players.get_mut(&entity_id)
@@ -2846,6 +2885,73 @@ mod tests {
                 .iter()
                 .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_TIME_ID)
         );
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn block_edit_broadcasts_light_update_to_observers_with_chunk() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        let e1 = world
+            .admit_player([1; 16], "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let e2 = world
+            .admit_player([2; 16], "Bob".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let alice_pos = world.players.get(&e1).ok_or("missing Alice")?.position;
+        let target = BlockPos {
+            x: alice_pos[0].floor() as i32,
+            y: (alice_pos[1].floor() as i32) - 1,
+            z: alice_pos[2].floor() as i32,
+        };
+        let target_chunk = ironleaf_world::chunk_position(target);
+        assert!(
+            world
+                .players
+                .get(&e2)
+                .is_some_and(|p| p.sent_chunks.contains(&target_chunk))
+        );
+        for eid in [e1, e2] {
+            if let Some(p) = world.players.get_mut(&eid) {
+                p.outbound.clear();
+            }
+        }
+
+        let packed =
+            packed_position::pack(target.x, target.y, target.z).map_err(|e| format!("{e:?}"))?;
+        let dig = gameplay::encode_serverbound(
+            &ServerboundGameplay::Action(PlayerAction {
+                action: 2,
+                packed_position: packed,
+                face: 1,
+                sequence: 7,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x29, dig.as_bytes());
+
+        let bob_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
+        let light_payload = bob_frames
+            .iter()
+            .find(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID)
+            .map(|(_, payload)| payload)
+            .ok_or("missing LightUpdate after block edit")?;
+        let decoded = multiplayer_packets::decode_clientbound(
+            multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID,
+            light_payload,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            decoded,
+            ClientboundMultiplayer::LightUpdate { chunk_x, chunk_z, .. }
+            if chunk_x == target_chunk.x && chunk_z == target_chunk.z
+        ));
+
         let _ = world.coordinator.shutdown();
         Ok(())
     }

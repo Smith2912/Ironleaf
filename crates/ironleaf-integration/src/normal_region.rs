@@ -17,6 +17,7 @@ use crate::{
     loading_chunk::{
         CHUNK_CELLS, CandidateChunkError, MAXIMUM_CHUNK_BYTES, MappedChunkLimits,
         render_mapped_editor_chunk, render_mapped_snapshot_chunk,
+        stage_single_editor_chunk_compressed_with_light,
     },
     mining_rates::OrdinaryHardness,
     section_projection::{
@@ -43,6 +44,7 @@ use ironleaf_wire::{
 };
 use ironleaf_world::{
     ChunkSnapshot, SnapshotCaptureError,
+    chunk_light::BlockLightProps,
     normal_surface_preview::{
         NormalDepthMaterials, NormalSurfacePreviewError, OverworldBiome, OverworldDepthGenerator,
         materialize_normal_depth_preview, materialize_normal_surface_preview,
@@ -1404,6 +1406,65 @@ fn plains_compressed_context_key(
         .map_err(NormalRegionError::Profile)?
         .wire_id();
     Ok(u128::from(wire_id as u32))
+}
+
+/// Light propagation properties for every original region block state.
+pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
+    if matches!(state, AIR | SHORT_GRASS | DANDELION | POPPY) {
+        BlockLightProps::TRANSPARENT
+    } else if matches!(state, OAK_LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES | WATER) {
+        BlockLightProps {
+            opacity: 1,
+            emission: 0,
+        }
+    } else {
+        BlockLightProps::OPAQUE
+    }
+}
+
+/// Stage a single resident chunk from an active region or streaming editor as a
+/// pre-compressed `0x2e` wire frame (`[PacketLength][DataLength][body]`), caching
+/// the resulting `Arc<[u8]>` by `(position, editor.revision(), threshold)` with real
+/// BFS sky/block lighting computed via `editor.chunk_light_or_compute`.
+pub fn stage_single_editor_chunk_compressed_with_real_light(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Arc<[u8]>, NormalRegionError> {
+    if !editor.is_disposable_region() || !editor.contains_chunk(position) {
+        return Err(NormalRegionError::UnavailableResident(position));
+    }
+    let output_limit = maximum_bytes.min(MAXIMUM_CHUNK_BYTES);
+    let wire_id = profile
+        .id("minecraft:worldgen/biome", "minecraft:plains")
+        .map_err(NormalRegionError::Profile)?
+        .wire_id();
+    let biome_sections = [[wire_id; 64]; 24];
+    let renderer = cached_region_renderer()?;
+    stage_single_editor_chunk_compressed_with_light(
+        editor,
+        position,
+        &renderer.map,
+        &renderer.catalogue,
+        &biome_sections,
+        MappedChunkLimits {
+            maximum_entries: editor.entry_ceiling(),
+            maximum_output_bytes: output_limit,
+            ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
+            leaves_id: Some(OAK_LEAVES_WIRE_ID),
+        },
+        threshold,
+        limits,
+        region_block_light_props,
+        &mut ProjectionCredits {
+            cells: CHUNK_CELLS,
+            comparisons: CHUNK_CELLS * renderer.map.len(),
+        },
+    )
+    .map_err(NormalRegionError::Chunk)
 }
 
 /// Stage a single resident chunk from an active region or streaming editor as a

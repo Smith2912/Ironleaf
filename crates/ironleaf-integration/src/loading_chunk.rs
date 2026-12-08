@@ -703,6 +703,7 @@ fn editor_render_context_key(
     mix(&mut hash, &(map_len as u64).to_le_bytes());
     mix(&mut hash, &default_id.to_le_bytes());
     mix(&mut hash, &catalogue.air().to_le_bytes());
+    mix(&mut hash, &catalogue.fluid_id().unwrap_or(-1).to_le_bytes());
     for &id in catalogue.ids() {
         mix(&mut hash, &id.to_le_bytes());
     }
@@ -799,8 +800,13 @@ fn encode_single_wire_section(
     }
     let start = sections.len();
     let nonair: i16 = if is_air { 0 } else { 4096 };
+    let fluid_count: i16 = if catalogue.fluid_id() == Some(wire_id) {
+        4096
+    } else {
+        0
+    };
     sections.extend_from_slice(&nonair.to_be_bytes());
-    sections.extend_from_slice(&0_i16.to_be_bytes());
+    sections.extend_from_slice(&fluid_count.to_be_bytes());
     sections.push(0);
     append_varint(sections, wire_id);
     encode_biomes_into(biomes, sections, cached_biomes)?;
@@ -852,6 +858,7 @@ fn encode_section_view_direct(
             data,
             ..
         } => {
+            let fluid_id = catalogue.fluid_id();
             let bits = usize::from(bits_per_entry);
             let lanes = 64 / bits;
             let mask = (1_u64 << bits) - 1;
@@ -859,10 +866,12 @@ fn encode_section_view_direct(
             let mut wire_len = 0_usize;
             let mut remap = [u8::MAX; 256];
             let mut pal_nonair = [false; 256];
+            let mut pal_fluid = [false; 256];
             let mut pal_motion = [false; 256];
             let mut pal_no_leaves = [false; 256];
             let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
+            let mut fluid_count = 0_u16;
             let mut cell_idx = 0_usize;
 
             for &word in data {
@@ -909,9 +918,13 @@ fn encode_section_view_direct(
                         remap[pal_idx] = out_idx;
                         let is_nonair = wire_id != air_id;
                         pal_nonair[pal_idx] = is_nonair;
+                        pal_fluid[pal_idx] = fluid_id == Some(wire_id);
                         pal_motion[pal_idx] = is_nonair && limits.ground_cover_id != Some(wire_id);
                         pal_no_leaves[pal_idx] =
                             pal_motion[pal_idx] && limits.leaves_id != Some(wire_id);
+                    }
+                    if pal_fluid[pal_idx] {
+                        fluid_count += 1;
                     }
                     if pal_nonair[pal_idx] {
                         nonair += 1;
@@ -931,6 +944,7 @@ fn encode_section_view_direct(
             }
             emit_wire_section(
                 nonair,
+                fluid_count,
                 &wire_palette[..wire_len],
                 &indices,
                 biomes,
@@ -939,15 +953,17 @@ fn encode_section_view_direct(
             )
         }
         ChunkSectionView::Direct { data, .. } => {
+            let fluid_id = catalogue.fluid_id();
             let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
             let mut wire_len = 0_usize;
             let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
-            let mut last: Option<(BlockState, u8, bool, bool, bool)> = None;
+            let mut fluid_count = 0_u16;
+            let mut last: Option<(BlockState, u8, bool, bool, bool, bool)> = None;
 
             for (cell_idx, &state) in data.iter().enumerate() {
-                let (out_idx, is_nonair, is_motion, is_no_leaves) = match last {
-                    Some((s, oi, na, mo, nl)) if s == state => (oi, na, mo, nl),
+                let (out_idx, is_nonair, is_fluid, is_motion, is_no_leaves) = match last {
+                    Some((s, oi, na, fl, mo, nl)) if s == state => (oi, na, fl, mo, nl),
                     _ => {
                         let wire_id = map
                             .get(state)
@@ -977,12 +993,16 @@ fn encode_section_view_direct(
                         };
                         let oi = wi as u8;
                         let na = wire_id != air_id;
+                        let fl = fluid_id == Some(wire_id);
                         let mo = na && limits.ground_cover_id != Some(wire_id);
                         let nl = mo && limits.leaves_id != Some(wire_id);
-                        last = Some((state, oi, na, mo, nl));
-                        (oi, na, mo, nl)
+                        last = Some((state, oi, na, fl, mo, nl));
+                        (oi, na, fl, mo, nl)
                     }
                 };
+                if is_fluid {
+                    fluid_count += 1;
+                }
                 if is_nonair {
                     nonair += 1;
                     let height = (section * 16 + (cell_idx >> 8) + 1) as u16;
@@ -999,6 +1019,7 @@ fn encode_section_view_direct(
             }
             emit_wire_section(
                 nonair,
+                fluid_count,
                 &wire_palette[..wire_len],
                 &indices,
                 biomes,
@@ -1017,10 +1038,12 @@ fn encode_wire_blocks_direct(
     cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
 ) -> Result<(), CandidateChunkError> {
     let air_id = catalogue.air();
+    let fluid_id = catalogue.fluid_id();
     let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
     let mut wire_len = 0_usize;
     let mut indices = [0_u8; 4096];
     let mut nonair = 0_u16;
+    let mut fluid_count = 0_u16;
     let mut last: Option<(i32, u8)> = None;
 
     for (cell_idx, &wire_id) in blocks.iter().enumerate() {
@@ -1053,10 +1076,14 @@ fn encode_wire_blocks_direct(
         if wire_id != air_id {
             nonair += 1;
         }
+        if fluid_id == Some(wire_id) {
+            fluid_count += 1;
+        }
         indices[cell_idx] = out_idx;
     }
     emit_wire_section(
         nonair,
+        fluid_count,
         &wire_palette[..wire_len],
         &indices,
         biomes,
@@ -1082,6 +1109,7 @@ fn bits_for_wire_palette(len: usize) -> u8 {
 
 fn emit_wire_section(
     nonair: u16,
+    fluid_count: u16,
     wire_palette: &[i32],
     indices: &[u8; 4096],
     biomes: &[i32; 64],
@@ -1090,7 +1118,7 @@ fn emit_wire_section(
 ) -> Result<(), CandidateChunkError> {
     let start = sections.len();
     sections.extend_from_slice(&(nonair as i16).to_be_bytes());
-    sections.extend_from_slice(&0_i16.to_be_bytes());
+    sections.extend_from_slice(&(fluid_count as i16).to_be_bytes());
     if wire_palette.len() == 1 {
         sections.push(0);
         append_varint(sections, wire_palette[0]);
@@ -1870,6 +1898,7 @@ mod paletted_wire_tests {
             let mut cached_biomes = None;
             emit_wire_section(
                 4096,
+                0,
                 &wire_palette,
                 &indices,
                 &biomes,
@@ -1894,6 +1923,137 @@ mod paletted_wire_tests {
             // Verify exact word count (1B bits + 1B len + palette_len*1B ids + expected_words*8B).
             assert_eq!(block_payload.len(), 2 + palette_len + expected_words * 8);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn water_chunk_encodes_nonzero_fluid_count_on_wire() -> Result<(), String> {
+        use crate::normal_region::{WATER, WATER_WIRE_ID};
+        use ironleaf_wire::primitive::decode_varint;
+
+        let states = [
+            StateMapping {
+                state: AIR,
+                external_id: 0,
+            },
+            StateMapping {
+                state: STONE,
+                external_id: 1,
+            },
+            StateMapping {
+                state: WATER,
+                external_id: WATER_WIRE_ID,
+            },
+        ];
+        let map = StateRegistryMap::new(
+            &states,
+            MapLimits {
+                maximum_entries: states.len(),
+            },
+        )
+        .map_err(show)?;
+        let catalogue = FiniteBlockCatalogue::new(0, &[0, 1, WATER_WIRE_ID])
+            .map_err(show)?
+            .with_fluid_id(WATER_WIRE_ID)
+            .map_err(show)?;
+
+        // Section 7 (y = 48..=63): 16x16x2 = 512 water blocks + stone floor -> Indirect fluidCount=512.
+        // Section 6 (y = 32..=47): full uniform water -> SingleValue fluidCount=4096.
+        let mut entries = Vec::new();
+        for z in 0..16_u8 {
+            for x in 0..16_u8 {
+                for y in 32..=47 {
+                    entries.push((LocalBlockPos { x, y, z }, WATER));
+                }
+                entries.push((LocalBlockPos { x, y: 48, z }, STONE));
+                entries.push((LocalBlockPos { x, y: 49, z }, WATER));
+                entries.push((LocalBlockPos { x, y: 50, z }, WATER));
+            }
+        }
+        entries.sort_by_key(|(p, _)| *p);
+        let pos = ChunkPos { x: 0, z: 0 };
+        let editor = ChunkEditor::new_streaming_overworld(
+            pos,
+            0,
+            vec![ChunkSnapshot {
+                position: pos,
+                default_state: AIR,
+                entries,
+            }],
+        )
+        .map_err(show)?;
+        let biomes = [[0_i32; 64]; 24];
+        let mut credits = ProjectionCredits {
+            cells: CHUNK_CELLS,
+            comparisons: CHUNK_CELLS * map.len(),
+        };
+        let payload = render_mapped_editor_chunk(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            MappedChunkLimits {
+                maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+                maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+                ground_cover_id: None,
+                leaves_id: None,
+            },
+            &mut credits,
+        )
+        .map_err(show)?;
+
+        // Locate sections array right after chunk coords (8B) + heightmaps.
+        let bytes = payload.as_ref();
+        let (hm_count, hm_varint_len) = decode_varint(&bytes[8..]).map_err(show)?;
+        let mut cursor = 8 + hm_varint_len;
+        for _ in 0..hm_count {
+            let (_, kind_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+            cursor += kind_len;
+            let (longs, len_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+            cursor += len_len + (longs as usize) * 8;
+        }
+        let (sec_byte_len, sec_len_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+        cursor += sec_len_len;
+        let sec_slice = &bytes[cursor..cursor + sec_byte_len as usize];
+
+        let mut sec_off = 0_usize;
+        let mut found_fluid_counts = Vec::new();
+        for section_idx in 0..CHUNK_SECTION_COUNT {
+            let non_empty = i16::from_be_bytes([sec_slice[sec_off], sec_slice[sec_off + 1]]);
+            let fluid_count = i16::from_be_bytes([sec_slice[sec_off + 2], sec_slice[sec_off + 3]]);
+            if section_idx == 6 || section_idx == 7 {
+                found_fluid_counts.push((section_idx, non_empty, fluid_count));
+            }
+            sec_off += 4;
+            // Skip block paletted container + biome paletted container.
+            for _container in 0..2 {
+                let bits = sec_slice[sec_off];
+                sec_off += 1;
+                if bits == 0 {
+                    let (_, id_len) = decode_varint(&sec_slice[sec_off..]).map_err(show)?;
+                    sec_off += id_len;
+                } else {
+                    let (pal_len, pal_var_len) =
+                        decode_varint(&sec_slice[sec_off..]).map_err(show)?;
+                    sec_off += pal_var_len;
+                    for _ in 0..pal_len {
+                        let (_, id_len) = decode_varint(&sec_slice[sec_off..]).map_err(show)?;
+                        sec_off += id_len;
+                    }
+                    let cells = if _container == 0 {
+                        4096_usize
+                    } else {
+                        64_usize
+                    };
+                    let lanes = 64 / usize::from(bits);
+                    let words = cells.div_ceil(lanes);
+                    sec_off += words * 8;
+                }
+            }
+        }
+        assert_eq!(sec_off, sec_slice.len());
+        assert_eq!(found_fluid_counts, vec![(6, 4096, 4096), (7, 768, 512)]);
         Ok(())
     }
 }
