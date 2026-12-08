@@ -48,6 +48,12 @@ pub struct FurnaceCatalog {
     pub copper_ingot: ItemId,
     pub cobblestone: ItemId,
     pub stone: ItemId,
+    pub raw_porkchop: ItemId,
+    pub cooked_porkchop: ItemId,
+    pub raw_beef: ItemId,
+    pub cooked_beef: ItemId,
+    pub raw_mutton: ItemId,
+    pub cooked_mutton: ItemId,
 }
 
 impl FurnaceCatalog {
@@ -60,6 +66,9 @@ impl FurnaceCatalog {
                 Some(self.charcoal)
             }
             v if v == self.cobblestone.0 => Some(self.stone),
+            v if v == self.raw_porkchop.0 => Some(self.cooked_porkchop),
+            v if v == self.raw_beef.0 => Some(self.cooked_beef),
+            v if v == self.raw_mutton.0 => Some(self.cooked_mutton),
             _ => None,
         }
     }
@@ -301,20 +310,15 @@ impl SurvivalVitals {
         }
     }
 
-    /// Eats a food item restoring `nutrition` food and `nutrition * saturation_modifier * 2.0`
-    /// saturation clamped to current food. Returns `false` if already full and not always edible.
-    pub fn eat_food(
-        &mut self,
-        nutrition: u8,
-        saturation_modifier: f32,
-        always_edible: bool,
-    ) -> bool {
-        if !always_edible && self.food >= MAX_FOOD {
+    /// Eats a food item restoring `nutrition` food and `saturation` (clamped to current food).
+    /// Returns `false` if already full (`food >= 20`).
+    pub fn eat_food(&mut self, nutrition: u8, saturation: f32) -> bool {
+        if self.food >= MAX_FOOD {
             return false;
         }
         let next_food = self.food.saturating_add(nutrition).min(MAX_FOOD);
-        let added_sat = if saturation_modifier.is_finite() && saturation_modifier > 0.0 {
-            f32::from(nutrition) * saturation_modifier * 2.0
+        let added_sat = if saturation.is_finite() && saturation > 0.0 {
+            saturation
         } else {
             0.0
         };
@@ -325,7 +329,7 @@ impl SurvivalVitals {
 
     /// Eats an MC `Foods.APPLE` (`+4` food, `+2.4` saturation).
     pub fn eat_apple(&mut self) -> bool {
-        self.eat_food(4, 0.3, false)
+        self.eat_food(4, 2.4)
     }
 
     /// Advances food exhaustion, natural regeneration, starvation (Normal), and drowning by 1 tick.
@@ -474,6 +478,12 @@ mod tests {
             copper_ingot: ItemId(11),
             cobblestone: ItemId(12),
             stone: ItemId(13),
+            raw_porkchop: ItemId(14),
+            cooked_porkchop: ItemId(15),
+            raw_beef: ItemId(16),
+            cooked_beef: ItemId(17),
+            raw_mutton: ItemId(18),
+            cooked_mutton: ItemId(19),
         }
     }
 
@@ -514,6 +524,9 @@ mod tests {
             (cat.birch_log, cat.charcoal),
             (cat.spruce_log, cat.charcoal),
             (cat.cobblestone, cat.stone),
+            (cat.raw_porkchop, cat.cooked_porkchop),
+            (cat.raw_beef, cat.cooked_beef),
+            (cat.raw_mutton, cat.cooked_mutton),
         ] {
             let mut furnace = FurnaceState::new();
             furnace.input = Some(stack(input, 2)?);
@@ -569,6 +582,19 @@ mod tests {
         assert!(vitals.eat_apple());
         assert_eq!(vitals.food, 14);
         assert!((vitals.saturation - 3.4).abs() < 1e-5);
+
+        // Eating cooked beef (+8 food, +12.8 saturation) caps food at 20 and saturation at 20.0.
+        assert!(vitals.eat_food(8, 12.8));
+        assert_eq!(vitals.food, 20);
+        assert!((vitals.saturation - 16.2).abs() < 1e-4);
+        assert!(!vitals.eat_food(3, 1.8));
+
+        // Partial hunger caps saturation at resulting food level.
+        vitals.food = 2;
+        vitals.saturation = 0.0;
+        assert!(vitals.eat_food(4, 5.0));
+        assert_eq!(vitals.food, 6);
+        assert!((vitals.saturation - 5.0).abs() < 1e-5);
 
         // Saturated fast regen: food == 20, saturation > 0 -> heals every 10 ticks.
         vitals.food = 20;

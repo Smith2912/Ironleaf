@@ -43,8 +43,9 @@ use ironleaf_integration::{
     },
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, stage_editor_chunks_parallel,
-        stage_single_editor_chunk, stage_single_editor_chunk_cached,
+        AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, region_block_light_props,
+        stage_editor_chunks_parallel, stage_single_editor_chunk, stage_single_editor_chunk_cached,
+        stage_single_editor_chunk_compressed_with_real_light,
     },
     resource_custody::ResourceSessionSnapshot,
     section_projection::ProjectionCredits,
@@ -72,6 +73,7 @@ use ironleaf_sim::{
     ground_locomotion::MAXIMUM_FULL_BLOCK_QUERIES,
     inventory::{Inventory, ItemId, Stack},
     player_motion::{MotionProfile, PlayerMotionState},
+    survival_mechanics::SurvivalVitals,
 };
 use ironleaf_wire::frame::{
     FrameLimits, decode_uncompressed, encode_compressed, encode_uncompressed,
@@ -89,12 +91,15 @@ const IDLE_STEP_TICKS: usize = 500;
 const SOAK_WARMUP_TICKS: usize = 6;
 const SOAK_TICKS: usize = 50;
 const MULTIPLAYER_TIERS: [usize; 3] = [10, 50, 100];
+const SOAK_MOBS_COUNT: usize = 64;
 
 const GATE_MAX_CHUNK_RAM_KB: f64 = 16.0;
 const GATE_MAX_COMPRESSED_WIRE_BYTES: f64 = 2500.0;
 const GATE_MAX_GEN_PARALLEL_MS: f64 = 0.65;
 const GATE_MAX_BLOCK_READ_NS: f64 = 80.0;
 const GATE_MAX_100P_TICK_MS: f64 = 5.0;
+const GATE_MAX_100P_MOBS_TICK_MS: f64 = 2.0;
+const GATE_MAX_100P_MOBS_RAM_MB: f64 = 256.0;
 
 fn show(error: impl core::fmt::Debug) -> String {
     format!("{error:?}")
@@ -709,6 +714,290 @@ fn run_multiplayer_soak(
     })
 }
 
+struct MobLightSoakStats {
+    players: usize,
+    mobs: usize,
+    lit_chunks: usize,
+    light_compute_ms: f64,
+    total_ram_mb: f64,
+    tick_ms: f64,
+}
+
+#[derive(Clone, Copy)]
+struct SimMobEntity {
+    pos: [f64; 3],
+    vel: [f64; 3],
+    yaw: f32,
+    grounded: bool,
+    hostile: bool,
+    rng: u64,
+    wander_ticks: u16,
+    dir_x: f64,
+    dir_z: f64,
+}
+
+impl SimMobEntity {
+    fn new(idx: usize, spawn: BlockPos) -> Self {
+        let mut rng = splitmix64(0x9e37_79b9_u64 ^ (idx as u64 + 1));
+        rng = splitmix64(rng);
+        let hostile = idx % 4 == 3;
+        Self {
+            pos: [
+                f64::from(spawn.x) + 0.5,
+                f64::from(spawn.y),
+                f64::from(spawn.z) + 0.5,
+            ],
+            vel: [0.0; 3],
+            yaw: 0.0,
+            grounded: true,
+            hostile,
+            rng,
+            wander_ticks: ((rng % 40) + 10) as u16,
+            dir_x: if (rng & 1) == 0 { 0.08 } else { -0.08 },
+            dir_z: if (rng & 2) == 0 { 0.05 } else { -0.05 },
+        }
+    }
+
+    fn step(&mut self, editor: &ChunkEditor, target_pos: Option<[f64; 3]>) {
+        if self.hostile
+            && let Some(target) = target_pos
+        {
+            let dx = target[0] - self.pos[0];
+            let dz = target[2] - self.pos[2];
+            let dist_sq = dx * dx + dz * dz;
+            if (0.25..=256.0).contains(&dist_sq) {
+                let dist = dist_sq.sqrt();
+                let speed = 0.115;
+                self.dir_x = (dx / dist) * speed;
+                self.dir_z = (dz / dist) * speed;
+                self.yaw = (dx.atan2(dz).to_degrees()) as f32;
+            }
+        } else {
+            if self.wander_ticks == 0 {
+                self.rng = splitmix64(self.rng);
+                let angle = ((self.rng % 360) as f64).to_radians();
+                self.dir_x = angle.cos() * 0.07;
+                self.dir_z = angle.sin() * 0.07;
+                self.yaw = angle.to_degrees() as f32;
+                self.wander_ticks = 40 + (self.rng % 60) as u16;
+            } else {
+                self.wander_ticks -= 1;
+            }
+        }
+
+        let next_x = self.pos[0] + self.dir_x;
+        let next_z = self.pos[2] + self.dir_z;
+        let foot_y = self.pos[1].floor() as i32;
+        let dest_foot = BlockPos {
+            x: next_x.floor() as i32,
+            y: foot_y,
+            z: next_z.floor() as i32,
+        };
+        if editor.block(dest_foot).ok().is_some_and(|s| s == AIR) {
+            self.pos[0] = next_x;
+            self.pos[2] = next_z;
+        } else {
+            let step_head = BlockPos {
+                x: dest_foot.x,
+                y: foot_y + 1,
+                z: dest_foot.z,
+            };
+            if self.grounded && editor.block(step_head).ok().is_some_and(|s| s == AIR) {
+                self.pos[0] = next_x;
+                self.pos[1] = f64::from(foot_y + 1);
+                self.pos[2] = next_z;
+            } else {
+                self.dir_x = -self.dir_x;
+                self.dir_z = -self.dir_z;
+            }
+        }
+
+        if !self.grounded {
+            self.vel[1] = (self.vel[1] - 0.08) * 0.98;
+        }
+        let below = BlockPos {
+            x: self.pos[0].floor() as i32,
+            y: (self.pos[1] + self.vel[1] - 0.01).floor() as i32,
+            z: self.pos[2].floor() as i32,
+        };
+        if editor.block(below).ok().is_some_and(|s| s != AIR) {
+            self.vel[1] = 0.0;
+            self.grounded = true;
+        } else {
+            self.pos[1] += self.vel[1];
+            self.grounded = false;
+        }
+    }
+}
+
+fn run_100p_mobs_light_soak(
+    editor: &ChunkEditor,
+    profile: &CandidateCoreProfile,
+    motion_profile: MotionProfile,
+    compressed_cache: &BTreeMap<ChunkPos, Arc<[u8]>>,
+    compressed_cache_bytes: usize,
+    spawns: &[BlockPos],
+    compress_limits: FrameLimits,
+) -> Result<MobLightSoakStats, String> {
+    if spawns.is_empty() || compressed_cache.is_empty() {
+        return Err("missing spawns or compressed cache for 100p+mobs soak".into());
+    }
+    let player_count = 100_usize;
+    let light_start = Instant::now();
+    let mut lit_chunks = 0_usize;
+    for dz in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+        for dx in -STREAMING_OVERWORLD_RADIUS..=STREAMING_OVERWORLD_RADIUS {
+            let chunk = ChunkPos { x: dx, z: dz };
+            let light = editor
+                .chunk_light_or_compute(chunk, region_block_light_props)
+                .ok_or_else(|| format!("missing light for resident chunk {chunk:?}"))?;
+            black_box(light.sky_y_mask());
+            if dx == STREAMING_OVERWORLD_RADIUS {
+                let framed = stage_single_editor_chunk_compressed_with_real_light(
+                    editor,
+                    chunk,
+                    profile,
+                    MAXIMUM_CHUNK_BYTES,
+                    256,
+                    compress_limits,
+                )
+                .map_err(show)?;
+                black_box(framed.len());
+            }
+            lit_chunks += 1;
+        }
+    }
+    let light_compute_ms = light_start.elapsed().as_secs_f64() * 1_000.0;
+
+    let mut sessions = Vec::with_capacity(player_count);
+    let mut vitals = Vec::with_capacity(player_count);
+    for idx in 0..player_count {
+        let spawn = spawns[idx % spawns.len()];
+        let pos = [
+            f64::from(spawn.x) + 0.5,
+            f64::from(spawn.y),
+            f64::from(spawn.z) + 0.5,
+        ];
+        let motion = PlayerMotionState::new(motion_profile, pos, 0, |cell| {
+            editor.block(cell).ok().map(|s| s != AIR)
+        })
+        .map_err(show)?;
+        let inventory =
+            Inventory::new(PLAYER_CUSTODY_SLOTS, PLAYER_CUSTODY_SLOTS, 64).map_err(show)?;
+        let chunk = ChunkPos {
+            x: spawn.x.div_euclid(16),
+            z: spawn.z.div_euclid(16),
+        };
+        let mut pending_chunks = VecDeque::with_capacity(25);
+        pending_chunks.push_back(chunk);
+        sessions.push(MockPlayerSession {
+            motion,
+            _inventory: inventory,
+            chunk,
+            outbound_ring: Vec::with_capacity(4096),
+            pending_chunks,
+            seq: 1,
+        });
+        vitals.push(SurvivalVitals::new());
+    }
+
+    let mut mobs: Vec<SimMobEntity> = (0..SOAK_MOBS_COUNT)
+        .map(|idx| SimMobEntity::new(idx, spawns[(idx * 3) % spawns.len()]))
+        .collect();
+
+    let chunk_keys: Vec<ChunkPos> = compressed_cache.keys().copied().collect();
+    let gp_limits = GameplayLimits {
+        maximum_payload_bytes: 64,
+    };
+    let mut run_ticks = |ticks: usize, start_tick: usize| -> Result<usize, String> {
+        let mut fanout = 0_usize;
+        for step_idx in 0..ticks {
+            let t = start_tick + step_idx;
+            let dx = if t % 2 == 0 { 0.15 } else { -0.15 };
+            for (p_idx, (session, vital)) in sessions.iter_mut().zip(vitals.iter_mut()).enumerate()
+            {
+                let next_tick = session.motion.tick() + 1;
+                session
+                    .motion
+                    .prepare_step(next_tick, [dx, 0.0], MAXIMUM_FULL_BLOCK_QUERIES, |cell| {
+                        editor.block(cell).ok().map(|s| s != AIR)
+                    })
+                    .map_err(show)?
+                    .commit();
+                let outcome = vital.tick(false);
+                black_box(outcome.vitals_changed);
+
+                let [px, _, pz] = session.motion.snapshot().position;
+                session.chunk = ChunkPos {
+                    x: (px.floor() as i32).div_euclid(16),
+                    z: (pz.floor() as i32).div_euclid(16),
+                };
+
+                session.outbound_ring.clear();
+                let ack = gameplay::encode_clientbound(
+                    &ClientboundGameplay::Acknowledgement(session.seq),
+                    gp_limits,
+                )
+                .map_err(show)?;
+                session.seq = session.seq.wrapping_add(1);
+                session.outbound_ring.extend_from_slice(ack.as_bytes());
+                fanout += ack.as_bytes().len() + 2;
+
+                if (t + p_idx) % 4 == 0 {
+                    let target_chunk = chunk_keys
+                        [(t + p_idx + session.chunk.x.unsigned_abs() as usize) % chunk_keys.len()];
+                    let lit_arc = stage_single_editor_chunk_compressed_with_real_light(
+                        editor,
+                        target_chunk,
+                        profile,
+                        MAXIMUM_CHUNK_BYTES,
+                        256,
+                        compress_limits,
+                    )
+                    .map_err(show)?;
+                    fanout += lit_arc.len();
+                    black_box(lit_arc.len());
+                }
+            }
+
+            let lead_player = sessions.first().map(|s| s.motion.snapshot().position);
+            for mob in &mut mobs {
+                mob.step(editor, lead_player);
+                black_box((mob.pos, mob.yaw));
+            }
+        }
+        Ok(fanout)
+    };
+
+    let _ = run_ticks(SOAK_WARMUP_TICKS, 0)?;
+    let tick_start = Instant::now();
+    let fanout = run_ticks(SOAK_TICKS, SOAK_WARMUP_TICKS)?;
+    black_box(fanout);
+    let tick_ms = (tick_start.elapsed().as_secs_f64() * 1_000.0) / (SOAK_TICKS as f64);
+
+    let session_bytes: usize = sessions
+        .iter()
+        .map(|s| size_of::<MockPlayerSession>() + s.estimated_heap_bytes())
+        .sum::<usize>()
+        + vitals.capacity() * size_of::<SurvivalVitals>();
+    let mob_bytes = mobs.capacity() * size_of::<SimMobEntity>();
+    let total_ram_bytes = editor
+        .resident_memory_bytes()
+        .saturating_add(compressed_cache_bytes)
+        .saturating_add(session_bytes)
+        .saturating_add(mob_bytes);
+    let total_ram_mb = (total_ram_bytes as f64) / (1024.0 * 1024.0);
+
+    Ok(MobLightSoakStats {
+        players: player_count,
+        mobs: SOAK_MOBS_COUNT,
+        lit_chunks,
+        light_compute_ms,
+        total_ram_mb,
+        tick_ms,
+    })
+}
+
 struct BenchMetrics {
     gen_chunk_single_ms: f64,
     gen_window_289_ms: f64,
@@ -737,6 +1026,7 @@ struct BenchMetrics {
     tick_mspt_us: f64,
     idle_step_us: f64,
     multiplayer_tiers: Vec<MultiPlayerTierStats>,
+    mob_light_soak: MobLightSoakStats,
 }
 
 fn run_bench() -> Result<BenchMetrics, String> {
@@ -983,6 +1273,15 @@ fn run_bench() -> Result<BenchMetrics, String> {
             player_count,
         )?);
     }
+    let mob_light_soak = run_100p_mobs_light_soak(
+        &editor,
+        &profile,
+        motion_profile,
+        &compressed_cache,
+        compressed_cache_bytes,
+        &spawns,
+        compress_limits,
+    )?;
 
     // 6 & 7. End-to-end 17-chunk border-shift drain latency + active gameplay tick MSPT
     let (exchange, bootstrap) =
@@ -1108,6 +1407,7 @@ fn run_bench() -> Result<BenchMetrics, String> {
         tick_mspt_us,
         idle_step_us,
         multiplayer_tiers,
+        mob_light_soak,
     })
 }
 
@@ -1161,6 +1461,20 @@ fn evaluate_perf_gates(m: &BenchMetrics) -> Result<(bool, Vec<GateCheck>), Strin
             threshold: GATE_MAX_100P_TICK_MS,
             unit: "ms",
             passed: tick_100p_ms <= GATE_MAX_100P_TICK_MS,
+        },
+        GateCheck {
+            name: "soak_100p_mobs_tick_ms",
+            actual: m.mob_light_soak.tick_ms,
+            threshold: GATE_MAX_100P_MOBS_TICK_MS,
+            unit: "ms",
+            passed: m.mob_light_soak.tick_ms <= GATE_MAX_100P_MOBS_TICK_MS,
+        },
+        GateCheck {
+            name: "soak_100p_mobs_ram_mb",
+            actual: m.mob_light_soak.total_ram_mb,
+            threshold: GATE_MAX_100P_MOBS_RAM_MB,
+            unit: "MiB",
+            passed: m.mob_light_soak.total_ram_mb <= GATE_MAX_100P_MOBS_RAM_MB,
         },
     ];
     let all_passed = gates.iter().all(|g| g.passed);
@@ -1260,6 +1574,18 @@ fn print_report(m: &BenchMetrics, check_perf: bool, gates: &[GateCheck], gates_p
             tier.cached_chunk_hits
         );
     }
+    println!();
+    println!("### Wave 4 Gate 6 (`soak_100p_mobs` + Real BFS Light across {side}x{side})");
+    println!();
+    println!(
+        "{} players + {} mobs + {} lit chunks (BFS compute {:.2} ms): `soak_100p_mobs_tick_ms` = {:.4} ms/tick, `soak_100p_mobs_ram_mb` = {:.2} MiB",
+        m.mob_light_soak.players,
+        m.mob_light_soak.mobs,
+        m.mob_light_soak.lit_chunks,
+        m.mob_light_soak.light_compute_ms,
+        m.mob_light_soak.tick_ms,
+        m.mob_light_soak.total_ram_mb
+    );
     if check_perf {
         println!();
         println!("### `--check-perf` Regression Gates");
@@ -1291,7 +1617,7 @@ fn print_report(m: &BenchMetrics, check_perf: bool, gates: &[GateCheck], gates_p
     let (p100_ram, p100_tick, p100_bw) = tier_by(100);
     println!();
     println!(
-        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_cold_us\":{:.2},\"chunk_encode_us\":{:.2},\"chunk_encode_cached_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4},\"soak_10p_ram_mb\":{:.4},\"soak_10p_tick_ms\":{:.4},\"soak_10p_kb_per_tick\":{:.2},\"soak_50p_ram_mb\":{:.4},\"soak_50p_tick_ms\":{:.4},\"soak_50p_kb_per_tick\":{:.2},\"soak_100p_ram_mb\":{:.4},\"100p_tick_ms\":{:.4},\"soak_100p_kb_per_tick\":{:.2},\"check_perf_passed\":{}}}",
+        "IRONLEAF_BENCH_JSON={{\"gen_chunk_single_ms\":{:.4},\"gen_chunk_parallel_ms\":{:.4},\"gen_window_289_ms\":{:.4},\"chunk_ram_kb\":{:.4},\"total_289_ram_mb\":{:.4},\"mean_entries_per_chunk\":{:.2},\"total_entries_289\":{},\"block_read_ns\":{:.4},\"chunk_wire_bytes\":{:.2},\"shift17_wire_bytes\":{},\"chunk_wire_compressed_bytes\":{:.2},\"shift17_compressed_bytes\":{},\"chunk_compress_us\":{:.2},\"compression_ratio\":{:.2},\"loading_halo_wire_bytes\":{},\"chunk_encode_cold_us\":{:.2},\"chunk_encode_us\":{:.2},\"chunk_encode_cached_us\":{:.2},\"chunk_encode_batch_us\":{:.2},\"shift17_drain_ms\":{:.4},\"tick_mspt_us\":{:.4},\"idle_step_us\":{:.4},\"soak_10p_ram_mb\":{:.4},\"soak_10p_tick_ms\":{:.4},\"soak_10p_kb_per_tick\":{:.2},\"soak_50p_ram_mb\":{:.4},\"soak_50p_tick_ms\":{:.4},\"soak_50p_kb_per_tick\":{:.2},\"soak_100p_ram_mb\":{:.4},\"100p_tick_ms\":{:.4},\"soak_100p_kb_per_tick\":{:.2},\"soak_100p_mobs_tick_ms\":{:.4},\"soak_100p_mobs_ram_mb\":{:.4},\"check_perf_passed\":{}}}",
         m.gen_chunk_single_ms,
         m.gen_chunk_parallel_ms,
         m.gen_window_289_ms,
@@ -1323,6 +1649,8 @@ fn print_report(m: &BenchMetrics, check_perf: bool, gates: &[GateCheck], gates_p
         p100_ram,
         p100_tick,
         p100_bw,
+        m.mob_light_soak.tick_ms,
+        m.mob_light_soak.total_ram_mb,
         gates_passed
     );
 }

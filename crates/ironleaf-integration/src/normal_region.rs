@@ -205,6 +205,13 @@ pub const BIRCH_LOG_ITEM: ItemId = ItemId(54);
 pub const SPRUCE_LOG_ITEM: ItemId = ItemId(55);
 pub const COBBLED_DEEPSLATE_ITEM: ItemId = ItemId(56);
 pub const STONE_ITEM: ItemId = ItemId(57);
+pub const RAW_PORKCHOP_ITEM: ItemId = ItemId(58);
+pub const COOKED_PORKCHOP_ITEM: ItemId = ItemId(59);
+pub const RAW_BEEF_ITEM: ItemId = ItemId(60);
+pub const COOKED_BEEF_ITEM: ItemId = ItemId(61);
+pub const RAW_MUTTON_ITEM: ItemId = ItemId(62);
+pub const COOKED_MUTTON_ITEM: ItemId = ItemId(63);
+pub const ROTTEN_FLESH_ITEM: ItemId = ItemId(64);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -330,6 +337,13 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == SPRUCE_LOG_ITEM.0
             || v == COBBLED_DEEPSLATE_ITEM.0
             || v == STONE_ITEM.0
+            || v == RAW_PORKCHOP_ITEM.0
+            || v == COOKED_PORKCHOP_ITEM.0
+            || v == RAW_BEEF_ITEM.0
+            || v == COOKED_BEEF_ITEM.0
+            || v == RAW_MUTTON_ITEM.0
+            || v == COOKED_MUTTON_ITEM.0
+            || v == ROTTEN_FLESH_ITEM.0
     )
 }
 
@@ -358,6 +372,13 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == RAW_COPPER_ITEM.0 => Some(1019),
         v if v == COPPER_INGOT_ITEM.0 => Some(1020),
         v if v == STICK_ITEM.0 => Some(1060),
+        v if v == RAW_PORKCHOP_ITEM.0 => Some(1097),
+        v if v == COOKED_PORKCHOP_ITEM.0 => Some(1098),
+        v if v == RAW_BEEF_ITEM.0 => Some(1260),
+        v if v == COOKED_BEEF_ITEM.0 => Some(1261),
+        v if v == ROTTEN_FLESH_ITEM.0 => Some(1264),
+        v if v == RAW_MUTTON_ITEM.0 => Some(1415),
+        v if v == COOKED_MUTTON_ITEM.0 => Some(1416),
         _ => None,
     }
 }
@@ -635,6 +656,65 @@ pub const fn region_furnace_catalog() -> FurnaceCatalog {
         copper_ingot: COPPER_INGOT_ITEM,
         cobblestone: COBBLESTONE_ITEM,
         stone: STONE_ITEM,
+        raw_porkchop: RAW_PORKCHOP_ITEM,
+        cooked_porkchop: COOKED_PORKCHOP_ITEM,
+        raw_beef: RAW_BEEF_ITEM,
+        cooked_beef: COOKED_BEEF_ITEM,
+        raw_mutton: RAW_MUTTON_ITEM,
+        cooked_mutton: COOKED_MUTTON_ITEM,
+    }
+}
+
+/// Exact MC 26.3 (`70d65961` / `Foods.java` + `FoodConstants.saturationByModifier`)
+/// `(nutrition, saturation)` values for edible region items.
+pub const fn region_food_nutrition(item: ItemId) -> Option<(u8, f32)> {
+    match item.0 {
+        v if v == APPLE_ITEM.0 => Some((4, 2.4)),
+        v if v == RAW_PORKCHOP_ITEM.0 => Some((3, 1.8)),
+        v if v == COOKED_PORKCHOP_ITEM.0 => Some((8, 12.8)),
+        v if v == RAW_BEEF_ITEM.0 => Some((3, 1.8)),
+        v if v == COOKED_BEEF_ITEM.0 => Some((8, 12.8)),
+        v if v == RAW_MUTTON_ITEM.0 => Some((2, 1.2)),
+        v if v == COOKED_MUTTON_ITEM.0 => Some((6, 9.6)),
+        v if v == ROTTEN_FLESH_ITEM.0 => Some((4, 0.8)),
+        _ => None,
+    }
+}
+
+/// Passive and hostile overworld mob species for deterministic drop lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionMobSpecies {
+    Pig,
+    Cow,
+    Sheep,
+    Zombie,
+}
+
+/// Primary food/drop item yielded by a mob species.
+pub const fn raw_mob_drop_item(species: RegionMobSpecies, cooked_by_fire: bool) -> ItemId {
+    match species {
+        RegionMobSpecies::Pig => {
+            if cooked_by_fire {
+                COOKED_PORKCHOP_ITEM
+            } else {
+                RAW_PORKCHOP_ITEM
+            }
+        }
+        RegionMobSpecies::Cow => {
+            if cooked_by_fire {
+                COOKED_BEEF_ITEM
+            } else {
+                RAW_BEEF_ITEM
+            }
+        }
+        RegionMobSpecies::Sheep => {
+            if cooked_by_fire {
+                COOKED_MUTTON_ITEM
+            } else {
+                RAW_MUTTON_ITEM
+            }
+        }
+        RegionMobSpecies::Zombie => ROTTEN_FLESH_ITEM,
     }
 }
 
@@ -2879,5 +2959,64 @@ mod environment_pack_tests {
             .map_err(NormalRegionError::Catalogue)?;
         assert_eq!(&decoded.blocks[..32], &blocks[..32]);
         Ok(())
+    }
+
+    #[test]
+    fn mob_foods_wire_ids_furnace_cooking_and_nutrition_match_mc_26_3() {
+        for (item, wire_id, nutrition, saturation) in [
+            (APPLE_ITEM, 1007, 4, 2.4),
+            (RAW_PORKCHOP_ITEM, 1097, 3, 1.8),
+            (COOKED_PORKCHOP_ITEM, 1098, 8, 12.8),
+            (RAW_BEEF_ITEM, 1260, 3, 1.8),
+            (COOKED_BEEF_ITEM, 1261, 8, 12.8),
+            (ROTTEN_FLESH_ITEM, 1264, 4, 0.8),
+            (RAW_MUTTON_ITEM, 1415, 2, 1.2),
+            (COOKED_MUTTON_ITEM, 1416, 6, 9.6),
+        ] {
+            assert!(is_region_resource_item(item));
+            assert_eq!(region_wire_item_id(item), Some(wire_id));
+            let Some((food, sat)) = region_food_nutrition(item) else {
+                unreachable!()
+            };
+            assert_eq!(food, nutrition);
+            assert!((sat - saturation).abs() < 1e-5);
+        }
+
+        let cat = region_furnace_catalog();
+        assert_eq!(
+            cat.smelt_result(RAW_PORKCHOP_ITEM),
+            Some(COOKED_PORKCHOP_ITEM)
+        );
+        assert_eq!(cat.smelt_result(RAW_BEEF_ITEM), Some(COOKED_BEEF_ITEM));
+        assert_eq!(cat.smelt_result(RAW_MUTTON_ITEM), Some(COOKED_MUTTON_ITEM));
+
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Pig, false),
+            RAW_PORKCHOP_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Pig, true),
+            COOKED_PORKCHOP_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Cow, false),
+            RAW_BEEF_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Cow, true),
+            COOKED_BEEF_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Sheep, false),
+            RAW_MUTTON_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Sheep, true),
+            COOKED_MUTTON_ITEM
+        );
+        assert_eq!(
+            raw_mob_drop_item(RegionMobSpecies::Zombie, true),
+            ROTTEN_FLESH_ITEM
+        );
     }
 }
