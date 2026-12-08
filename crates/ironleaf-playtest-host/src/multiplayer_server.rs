@@ -519,6 +519,16 @@ impl MultiplayerWorld {
         player.held_placeable_block()
     }
 
+    pub(crate) fn can_admit_player(&self, uuid: &[u8; 16]) -> Result<(), &'static str> {
+        if self.uuid_to_entity.contains_key(uuid) {
+            return Err("player UUID is already connected");
+        }
+        if self.players.len() >= self.max_players {
+            return Err("multiplayer world is full");
+        }
+        Ok(())
+    }
+
     pub(crate) fn admit_player(
         &mut self,
         uuid: [u8; 16],
@@ -774,7 +784,7 @@ impl MultiplayerWorld {
                         portal_cooldown: 0,
                         sea_level: 63,
                     },
-                    online_mode: false,
+                    online_mode: true,
                     secure_chat: false,
                 },
             },
@@ -2908,6 +2918,8 @@ fn sort_chunks_by_distance(chunks: &mut [ChunkPos], center: ChunkPos) {
 mod runtime_server {
     use super::*;
     use crate::{
+        handshake_pump::{HandshakePump, Progress as HandshakeProgress},
+        launch::LaunchError,
         railway_playtest::{RailwayError, RailwayOutcome},
         railway_status::InitialKind,
         session_lifecycle::SessionPersistence,
@@ -3071,6 +3083,23 @@ mod runtime_server {
             .map_err(|_| AdmissionError::Input)
     }
 
+    async fn flush_disconnect(
+        pump: &mut OutboundPump,
+        session: &mut BoundedSessionOwner<'_>,
+        frame: &[u8],
+    ) {
+        pump.enqueue_raw(frame);
+        for _ in 0..10 {
+            let _ = pump.poll_flush(session, || None);
+            let drained =
+                pump.is_drained() && session.cipher_output().is_ok_and(|out| out.is_empty());
+            if drained {
+                break;
+            }
+            tokio::time::sleep(IO_POLL_IDLE).await;
+        }
+    }
+
     fn encode_compression_and_finished(
         session: &BoundedSessionOwner<'_>,
         uuid: [u8; 16],
@@ -3128,10 +3157,8 @@ mod runtime_server {
         factory: Rc<NativeLoginFactory>,
         world: Rc<RefCell<MultiplayerWorld>>,
     ) {
-        if let Err(err) = handle_connection(stream, config, factory, world).await
-            && std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some()
-        {
-            eprintln!("multiplayer connection closed: {err}");
+        if let Err(err) = handle_connection(stream, config, factory, world).await {
+            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
         }
     }
 
@@ -3157,7 +3184,9 @@ mod runtime_server {
                 .map_err(|_| "status request failed")?;
                 return Ok(());
             }
-            Ok(InitialKind::Login) => {}
+            Ok(InitialKind::Login) => {
+                println!("Original Ironleaf multiplayer connection classified: login.");
+            }
             Err(_) => return Err("initial handshake classification failed"),
         }
 
@@ -3186,10 +3215,42 @@ mod runtime_server {
         let mut owner = pending
             .into_auth()
             .map_err(|_| "login auth transition failed")?;
-        let mut session = owner
-            .obtain_bounded_session()
-            .await
-            .map_err(|_| "Mojang authentication or cipher cutover failed")?;
+        let mut handshake_pump = HandshakePump::new(auth_deadline);
+        loop {
+            let step = handshake_pump.poll(Instant::now(), false, || {
+                let io_step = owner
+                    .poll_io()
+                    .map_err(|_| LaunchError::Runtime("retained handshake rejected"))?;
+                Ok(if io_step.closed {
+                    HandshakeProgress::Closed
+                } else if io_step.cipher_ready {
+                    HandshakeProgress::Ready
+                } else {
+                    HandshakeProgress::Pending
+                })
+            });
+            match step {
+                Ok(HandshakeProgress::Ready) => break,
+                Ok(HandshakeProgress::Pending) => {
+                    tokio::time::sleep(
+                        IO_POLL_IDLE.min(auth_deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                }
+                Ok(HandshakeProgress::Closed) => {
+                    owner.transport_fault();
+                    return Err("encryption handshake closed before cipher readiness");
+                }
+                Err(_) => {
+                    owner.transport_fault();
+                    return Err("encryption handshake failed or expired");
+                }
+            }
+        }
+        let mut session = owner.obtain_bounded_session().await.map_err(|err| {
+            eprintln!("Original Ironleaf multiplayer Mojang auth failed: {err:?}");
+            "Mojang authentication or cipher cutover failed"
+        })?;
 
         let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
         let name = session
@@ -3212,28 +3273,20 @@ mod runtime_server {
             if let Ok(frame) = encode_login_disconnect_uncompressed(
                 "{\"text\":\"You are not on this server's allowlist.\"}",
             ) {
-                pump.enqueue_raw(&frame);
-                let _ = pump.poll_flush(&mut session, || None);
+                flush_disconnect(&mut pump, &mut session, &frame).await;
             }
             return Err("authenticated UUID rejected by allowlist");
         }
 
-        let entity_id = match world
-            .borrow_mut()
-            .admit_player(uuid, name.clone(), owned_props)
-        {
-            Ok(id) => id,
-            Err(reason) => {
-                if let Ok(frame) = encode_login_disconnect_uncompressed(&format!(
-                    "{{\"text\":\"Cannot join multiplayer world: {reason}\"}}"
-                )) {
-                    pump.enqueue_raw(&frame);
-                    let _ = pump.poll_flush(&mut session, || None);
-                }
-                return Err(reason);
+        let can_admit = world.borrow().can_admit_player(&uuid);
+        if let Err(reason) = can_admit {
+            if let Ok(frame) = encode_login_disconnect_uncompressed(&format!(
+                "{{\"text\":\"Cannot join multiplayer world: {reason}\"}}"
+            )) {
+                flush_disconnect(&mut pump, &mut session, &frame).await;
             }
-        };
-        let mut lease = PlayerLeaseGuard::new(entity_id, world.clone());
+            return Err(reason);
+        }
 
         let transfer_frames = encode_compression_and_finished(&session, uuid)
             .map_err(|_| "login transfer framing failed")?;
@@ -3334,10 +3387,14 @@ mod runtime_server {
             }
         }
 
-        // Enter Stage 2 (Play) on NativeCutover before sending Join + chunks!
+        // Enter Stage 2 (Play) on NativeCutover before admitting and sending Join + chunks!
         session
             .enter_play()
             .map_err(|_| "failed to enter Stage 2 Play cipher bounds")?;
+        let entity_id = world
+            .borrow_mut()
+            .admit_player(uuid, name.clone(), owned_props)?;
+        let mut lease = PlayerLeaseGuard::new(entity_id, world.clone());
         println!("Original Ironleaf multiplayer client entered Play (entity={entity_id}).");
 
         // Shared persistent Play loop until client disconnects or server deadline elapses.
@@ -3345,6 +3402,7 @@ mod runtime_server {
         loop {
             if Instant::now() >= whole_deadline {
                 lease.retire();
+                println!("Original Ironleaf multiplayer client disconnected (entity={entity_id}).");
                 return Ok(());
             }
             let mut progressed = false;
@@ -3365,6 +3423,9 @@ mod runtime_server {
                 Ok(false) => {}
                 Err(AdmissionError::SocketEof) => {
                     lease.retire();
+                    println!(
+                        "Original Ironleaf multiplayer client disconnected (entity={entity_id})."
+                    );
                     return Ok(());
                 }
                 Err(_) => return Err("play read failed"),
@@ -3434,7 +3495,7 @@ mod runtime_server {
             .map_err(|_| RailwayError::Setup("nonblocking listener failed"))?;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
+            .enable_all()
             .build()
             .map_err(|_| RailwayError::Setup("tokio LocalSet runtime initialization failed"))?;
 
@@ -3557,9 +3618,11 @@ mod tests {
             exchange.compression_threshold(),
             Some(COMPRESSION_THRESHOLD)
         );
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         assert_eq!(world.active_player_count(), 1);
         let p1_frames = {
             let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
@@ -3638,9 +3701,11 @@ mod tests {
     fn pvp_combat_respawn_fall_damage_and_chat_commands() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         let e2 = world
             .admit_player([2; 16], "Bob".into(), Vec::new())
             .map_err(str::to_owned)?;
@@ -3817,9 +3882,11 @@ mod tests {
     fn daylight_sync_broadcasts_every_20_ticks_and_reflects_freeze_rate() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         if let Some(p) = world.players.get_mut(&e1) {
             p.outbound.clear();
         }
@@ -3918,9 +3985,11 @@ mod tests {
     fn block_edit_broadcasts_light_update_to_observers_with_chunk() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         let e2 = world
             .admit_player([2; 16], "Bob".into(), Vec::new())
             .map_err(str::to_owned)?;
@@ -3986,9 +4055,11 @@ mod tests {
         use ironleaf_storage::actors::{StoredStack, StoredToolWear};
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         if let Some(p) = world.players.get_mut(&e1) {
             p.outbound.clear();
         }
@@ -4669,9 +4740,11 @@ mod tests {
 
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(world.can_admit_player(&[1; 16]).is_ok());
         let e1 = world
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
+        assert!(world.can_admit_player(&[1; 16]).is_err());
         world.step_world_tick()?;
         if let Some(p1) = world.coordinator.player_mut(&[1; 16]) {
             p1.slots[0] = Some(StoredStack {
