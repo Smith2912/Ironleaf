@@ -2,7 +2,7 @@
 use ironleaf_playtest_host::{
     railway_config::{
         ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV,
-        WORLD_MODE_ENV, session_policy_from_option,
+        WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed, session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{
@@ -129,6 +129,10 @@ fn main() -> ExitCode {
         eprintln!("Explicit region save directory configuration refused");
         return ExitCode::from(78);
     };
+    let Ok(world_seed) = parse_world_seed(std::env::var_os(WORLD_SEED_ENV).as_deref()) else {
+        eprintln!("Explicit world seed configuration refused");
+        return ExitCode::from(78);
+    };
     if world_mode.is_preview() && persistence.epoch().is_some() {
         eprintln!("Normal region/surface preview or overworld streaming requires in-memory mode");
         return ExitCode::from(78);
@@ -152,6 +156,7 @@ fn main() -> ExitCode {
         .with_gameplay(yard_policy.gameplay(profile))
         .with_yard_policy(yard_policy)
         .with_world_mode(world_mode)
+        .with_world_seed(world_seed)
         .with_session_policy(session_policy)
         .map(|config| config.with_region_save_dir(region_save_dir))
     else {

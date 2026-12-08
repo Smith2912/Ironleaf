@@ -28,6 +28,7 @@ pub mod normal_noise;
 pub mod normal_planar_terrain;
 pub mod normal_spline_volume;
 pub mod normal_surface_preview;
+pub mod overworld_biomes;
 pub mod overworld_cave_entrances;
 pub mod overworld_caves;
 pub mod overworld_climate;

@@ -59,6 +59,77 @@ pub const MULTIPLAYER_EXTRA_DAMAGE_TYPES: [&str; 25] = [
 pub const PLAYER_ATTACK_DAMAGE_TYPE_ID: i32 = 26;
 pub const MOB_ATTACK_DAMAGE_TYPE_ID: i32 = 27;
 
+/// All 55 non-plains MC 26.3 Overworld biomes (`Biomes.java` at `70d65961`)
+/// appended after `minecraft:plains` (`0`) during multiplayer configuration.
+pub const MULTIPLAYER_EXTRA_BIOMES: [&str; 55] = [
+    "minecraft:sunflower_plains",
+    "minecraft:snowy_plains",
+    "minecraft:ice_spikes",
+    "minecraft:desert",
+    "minecraft:swamp",
+    "minecraft:mangrove_swamp",
+    "minecraft:forest",
+    "minecraft:flower_forest",
+    "minecraft:birch_forest",
+    "minecraft:dappled_forest",
+    "minecraft:dark_forest",
+    "minecraft:pale_garden",
+    "minecraft:old_growth_birch_forest",
+    "minecraft:old_growth_pine_taiga",
+    "minecraft:old_growth_spruce_taiga",
+    "minecraft:taiga",
+    "minecraft:snowy_taiga",
+    "minecraft:savanna",
+    "minecraft:savanna_plateau",
+    "minecraft:windswept_hills",
+    "minecraft:windswept_gravelly_hills",
+    "minecraft:windswept_forest",
+    "minecraft:windswept_savanna",
+    "minecraft:jungle",
+    "minecraft:sparse_jungle",
+    "minecraft:bamboo_jungle",
+    "minecraft:badlands",
+    "minecraft:eroded_badlands",
+    "minecraft:wooded_badlands",
+    "minecraft:meadow",
+    "minecraft:cherry_grove",
+    "minecraft:grove",
+    "minecraft:snowy_slopes",
+    "minecraft:frozen_peaks",
+    "minecraft:jagged_peaks",
+    "minecraft:stony_peaks",
+    "minecraft:river",
+    "minecraft:frozen_river",
+    "minecraft:beach",
+    "minecraft:snowy_beach",
+    "minecraft:stony_shore",
+    "minecraft:warm_ocean",
+    "minecraft:lukewarm_ocean",
+    "minecraft:deep_lukewarm_ocean",
+    "minecraft:ocean",
+    "minecraft:deep_ocean",
+    "minecraft:cold_ocean",
+    "minecraft:deep_cold_ocean",
+    "minecraft:frozen_ocean",
+    "minecraft:deep_frozen_ocean",
+    "minecraft:mushroom_fields",
+    "minecraft:dripstone_caves",
+    "minecraft:lush_caves",
+    "minecraft:deep_dark",
+    "minecraft:sulfur_caves",
+];
+
+/// Wire ID for any of the 56 Overworld biomes registered by `with_multiplayer_runtime_additions`.
+pub fn multiplayer_biome_wire_id(entry: &str) -> Option<i32> {
+    if entry == "minecraft:plains" {
+        return Some(0);
+    }
+    MULTIPLAYER_EXTRA_BIOMES
+        .iter()
+        .position(|&candidate| candidate == entry)
+        .map(|idx| 1 + idx as i32)
+}
+
 /// Lookup wire ID for an extra multiplayer `minecraft:damage_type` entry (`26..=50`).
 pub fn multiplayer_extra_damage_type_id(entry: &str) -> Option<i32> {
     MULTIPLAYER_EXTRA_DAMAGE_TYPES
@@ -670,6 +741,7 @@ impl ConfigurationExchange {
         let mut rebuilt = Vec::new();
         let mut offset = 0_usize;
         let mut saw_damage_type = false;
+        let mut saw_biome = false;
         let mut saw_update_tags = false;
 
         while offset < finish_start {
@@ -686,11 +758,22 @@ impl ConfigurationExchange {
                             maximum_utf16_units: 128,
                         })
                         .map_err(ExchangeError::Wire)?;
-                    if reg_name == "minecraft:damage_type" {
+                    let extra_entries: Option<&[&str]> = match reg_name {
+                        "minecraft:damage_type" => {
+                            saw_damage_type = true;
+                            Some(&MULTIPLAYER_EXTRA_DAMAGE_TYPES)
+                        }
+                        "minecraft:worldgen/biome" => {
+                            saw_biome = true;
+                            Some(&MULTIPLAYER_EXTRA_BIOMES)
+                        }
+                        _ => None,
+                    };
+                    if let Some(extras) = extra_entries {
                         let existing_count = r.varint().map_err(ExchangeError::Wire)?;
                         let existing_entries = r.remaining();
-                        let extra_count = i32::try_from(MULTIPLAYER_EXTRA_DAMAGE_TYPES.len())
-                            .map_err(|_| ExchangeError::QueueLimit)?;
+                        let extra_count =
+                            i32::try_from(extras.len()).map_err(|_| ExchangeError::QueueLimit)?;
                         let new_count = existing_count
                             .checked_add(extra_count)
                             .ok_or(ExchangeError::QueueLimit)?;
@@ -702,7 +785,7 @@ impl ConfigurationExchange {
                         new_payload.extend_from_slice(reg_name.as_bytes());
                         new_payload.extend_from_slice(&cnt_bytes[..cnt_n]);
                         new_payload.extend_from_slice(existing_entries);
-                        for entry in MULTIPLAYER_EXTRA_DAMAGE_TYPES {
+                        for entry in extras {
                             let (elen, elen_n) = encode_varint(entry.len() as i32);
                             new_payload.extend_from_slice(&elen[..elen_n]);
                             new_payload.extend_from_slice(entry.as_bytes());
@@ -714,7 +797,6 @@ impl ConfigurationExchange {
                             .try_reserve(frame.len())
                             .map_err(|_| ExchangeError::AllocationCapacity)?;
                         rebuilt.extend_from_slice(&frame);
-                        saw_damage_type = true;
                     } else {
                         let slice = &self.data[offset..offset + packet.consumed];
                         rebuilt
@@ -780,7 +862,7 @@ impl ConfigurationExchange {
             offset += packet.consumed;
         }
 
-        if !saw_damage_type || !saw_update_tags {
+        if !saw_damage_type || !saw_biome || !saw_update_tags {
             return Err(ExchangeError::InvalidPlan);
         }
 
@@ -1204,6 +1286,7 @@ mod tests {
         let data = exchange.peek_output().ok_or(ExchangeError::NoOutput)?;
         let mut offset = 0_usize;
         let mut damage_entries: Vec<String> = Vec::new();
+        let mut biome_entries: Vec<String> = Vec::new();
         let mut fluid_tags: Vec<(String, Vec<i32>)> = Vec::new();
 
         while offset < data.len() {
@@ -1220,7 +1303,12 @@ mod tests {
                             maximum_utf16_units: 128,
                         })
                         .map_err(ExchangeError::Wire)?;
-                    if reg == "minecraft:damage_type" {
+                    let target = match reg {
+                        "minecraft:damage_type" => Some(&mut damage_entries),
+                        "minecraft:worldgen/biome" => Some(&mut biome_entries),
+                        _ => None,
+                    };
+                    if let Some(entries) = target {
                         let count = r.varint().map_err(ExchangeError::Wire)?;
                         for _ in 0..count {
                             let name = r
@@ -1231,7 +1319,7 @@ mod tests {
                                 .map_err(ExchangeError::Wire)?;
                             let has_nbt = r.take(1, 1).map_err(ExchangeError::Wire)?[0];
                             assert_eq!(has_nbt, 0);
-                            damage_entries.push(name.to_owned());
+                            entries.push(name.to_owned());
                         }
                         assert!(r.remaining().is_empty());
                     }
@@ -1302,6 +1390,30 @@ mod tests {
         assert_eq!(
             damage_entries.last().map(String::as_str),
             Some("minecraft:mace_smash")
+        );
+
+        assert_eq!(biome_entries.len(), 56);
+        assert_eq!(
+            biome_entries.first().map(String::as_str),
+            Some("minecraft:plains")
+        );
+        assert_eq!(
+            biome_entries.get(4).map(String::as_str),
+            Some("minecraft:desert")
+        );
+        assert_eq!(
+            biome_entries.get(54).map(String::as_str),
+            Some("minecraft:deep_dark")
+        );
+        assert_eq!(
+            biome_entries.get(55).map(String::as_str),
+            Some("minecraft:sulfur_caves")
+        );
+        assert_eq!(multiplayer_biome_wire_id("minecraft:plains"), Some(0));
+        assert_eq!(multiplayer_biome_wire_id("minecraft:desert"), Some(4));
+        assert_eq!(
+            multiplayer_biome_wire_id("minecraft:sulfur_caves"),
+            Some(55)
         );
 
         assert_eq!(

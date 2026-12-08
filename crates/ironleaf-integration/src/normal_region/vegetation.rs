@@ -3,13 +3,16 @@ use std::collections::BTreeMap;
 
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_world::{
-    ChunkSnapshot, chunk_position, local_position, normal_surface_preview::OverworldBiome,
-    positional_random::PositionalXoroshiro, xoroshiro::Xoroshiro128PlusPlus,
+    ChunkSnapshot, chunk_position, local_position,
+    normal_surface_preview::OverworldBiome,
+    overworld_biomes::{ChunkBiomeGrid, FullOverworldBiome},
+    positional_random::PositionalXoroshiro,
+    xoroshiro::Xoroshiro128PlusPlus,
 };
 
 use super::{
-    AIR, BIRCH_LEAVES, BIRCH_LOG, DANDELION, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG, POPPY,
-    SHORT_GRASS, SPRUCE_LEAVES, SPRUCE_LOG,
+    AIR, BIRCH_LEAVES, BIRCH_LOG, DANDELION, DIRT, GRASS, NormalRegionError, OAK_LEAVES, OAK_LOG,
+    PODZOL, POPPY, SHORT_GRASS, SPRUCE_LEAVES, SPRUCE_LOG,
 };
 
 const MAXIMUM_TREES: usize = 8;
@@ -110,6 +113,245 @@ pub(super) fn decorate_environment_streaming_chunk(
     snapshot: &mut ChunkSnapshot,
 ) -> Result<(), NormalRegionError> {
     decorate_streaming_chunk_with_mode(seed, biome, true, snapshot)
+}
+
+pub(super) fn decorate_full_overworld_w1_chunk(
+    seed: i64,
+    biomes: &ChunkBiomeGrid,
+    snapshot: &mut ChunkSnapshot,
+) -> Result<(), NormalRegionError> {
+    let mut column_top: [Option<(i32, BlockState)>; 256] = [None; 256];
+    for &(cell, state) in &snapshot.entries {
+        if state == AIR {
+            continue;
+        }
+        let idx = usize::from(cell.z) * 16 + usize::from(cell.x);
+        if column_top[idx].is_none_or(|(prev_y, _)| cell.y > prev_y) {
+            column_top[idx] = Some((cell.y, state));
+        }
+    }
+
+    let mut random = Xoroshiro128PlusPlus::from_seed(seed);
+    let tree_rng = PositionalXoroshiro::fork_from(&mut random);
+    let cover_rng = PositionalXoroshiro::fork_from(&mut random);
+
+    let mut tree_candidates = Vec::new();
+    let mut ground_candidates = Vec::new();
+    tree_candidates
+        .try_reserve_exact(256)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+    ground_candidates
+        .try_reserve_exact(256)
+        .map_err(|_| NormalRegionError::AllocationCapacity)?;
+
+    for z in 0..16_u8 {
+        for x in 0..16_u8 {
+            let idx = usize::from(z) * 16 + usize::from(x);
+            let Some((top_y, top_state)) = column_top[idx] else {
+                continue;
+            };
+            if !(62..280).contains(&top_y) {
+                continue;
+            }
+            if top_state != GRASS && top_state != PODZOL && top_state != DIRT {
+                continue;
+            }
+            let biome = biomes.surface_at(x, z);
+            if !w1_allows_vegetation(biome) {
+                continue;
+            }
+            let cell = ironleaf_world::LocalBlockPos { x, y: top_y + 1, z };
+            let base = BlockPos {
+                x: snapshot.position.x * 16 + i32::from(x),
+                y: top_y + 1,
+                z: snapshot.position.z * 16 + i32::from(z),
+            };
+            let rank = tree_rng.at(base.x, base.y, base.z).next_u64();
+            if top_state == GRASS || top_state == PODZOL {
+                ground_candidates.push((biome, cell, base));
+            }
+            if (2..=13).contains(&x) && (2..=13).contains(&z) {
+                tree_candidates.push((rank, biome, base));
+            }
+        }
+    }
+
+    tree_candidates.sort_unstable_by_key(|&(rank, _, base)| (rank, base.x, base.y, base.z));
+    let mut edits = BTreeMap::new();
+    let mut trunks = Vec::<BlockPos>::new();
+    let chunk_max_trees = w1_chunk_max_trees(biomes.surface_at(8, 8));
+    let min_spacing = w1_chunk_tree_spacing(biomes.surface_at(8, 8));
+
+    for (rank, biome, base) in tree_candidates {
+        if trunks.len() >= chunk_max_trees {
+            break;
+        }
+        let max_for_col = w1_chunk_max_trees(biome);
+        if max_for_col == 0 {
+            continue;
+        }
+        if trunks
+            .iter()
+            .any(|trunk| trunk.x.abs_diff(base.x).max(trunk.z.abs_diff(base.z)) < min_spacing)
+        {
+            continue;
+        }
+        let kind = w1_tree_kind(biome, rank);
+        if stage_biome_tree(
+            core::slice::from_ref(snapshot),
+            &mut edits,
+            base,
+            rank,
+            kind,
+        ) {
+            trunks.push(base);
+        }
+    }
+
+    for (biome, _cell, base) in ground_candidates {
+        if terrain(core::slice::from_ref(snapshot), base) != Some(AIR) || edits.contains_key(&base)
+        {
+            continue;
+        }
+        let (grass_div, dandelion_mod, poppy_mod) = w1_ground_cover_odds(biome);
+        let roll = cover_rng.at(base.x, base.y, base.z).next_u64();
+        if grass_div > 0 && roll % grass_div == 0 {
+            edits.insert(base, SHORT_GRASS);
+        } else if dandelion_mod > 0 && roll % dandelion_mod == 1 {
+            edits.insert(base, DANDELION);
+        } else if poppy_mod > 0 && roll % poppy_mod == 2 {
+            edits.insert(base, POPPY);
+        }
+    }
+
+    apply_chunk_edits(snapshot, &edits)
+}
+
+fn w1_allows_vegetation(biome: FullOverworldBiome) -> bool {
+    !matches!(
+        biome,
+        FullOverworldBiome::Desert
+            | FullOverworldBiome::Badlands
+            | FullOverworldBiome::ErodedBadlands
+            | FullOverworldBiome::Beach
+            | FullOverworldBiome::SnowyBeach
+            | FullOverworldBiome::StonyShore
+            | FullOverworldBiome::River
+            | FullOverworldBiome::FrozenRiver
+            | FullOverworldBiome::WarmOcean
+            | FullOverworldBiome::LukewarmOcean
+            | FullOverworldBiome::DeepLukewarmOcean
+            | FullOverworldBiome::Ocean
+            | FullOverworldBiome::DeepOcean
+            | FullOverworldBiome::ColdOcean
+            | FullOverworldBiome::DeepColdOcean
+            | FullOverworldBiome::FrozenOcean
+            | FullOverworldBiome::DeepFrozenOcean
+            | FullOverworldBiome::IceSpikes
+            | FullOverworldBiome::JaggedPeaks
+            | FullOverworldBiome::StonyPeaks
+            | FullOverworldBiome::FrozenPeaks
+            | FullOverworldBiome::SnowySlopes
+            | FullOverworldBiome::MushroomFields
+    )
+}
+
+fn w1_chunk_max_trees(biome: FullOverworldBiome) -> usize {
+    match biome {
+        FullOverworldBiome::Forest
+        | FullOverworldBiome::BirchForest
+        | FullOverworldBiome::DarkForest
+        | FullOverworldBiome::PaleGarden
+        | FullOverworldBiome::OldGrowthBirchForest
+        | FullOverworldBiome::Jungle
+        | FullOverworldBiome::BambooJungle => 6,
+        FullOverworldBiome::FlowerForest
+        | FullOverworldBiome::DappledForest
+        | FullOverworldBiome::Taiga
+        | FullOverworldBiome::SnowyTaiga
+        | FullOverworldBiome::OldGrowthPineTaiga
+        | FullOverworldBiome::OldGrowthSpruceTaiga
+        | FullOverworldBiome::Grove => 5,
+        FullOverworldBiome::SparseJungle
+        | FullOverworldBiome::WindsweptForest
+        | FullOverworldBiome::Swamp
+        | FullOverworldBiome::MangroveSwamp => 3,
+        FullOverworldBiome::Plains
+        | FullOverworldBiome::SunflowerPlains
+        | FullOverworldBiome::Meadow
+        | FullOverworldBiome::CherryGrove
+        | FullOverworldBiome::Savanna
+        | FullOverworldBiome::SavannaPlateau
+        | FullOverworldBiome::WindsweptSavanna
+        | FullOverworldBiome::WindsweptHills
+        | FullOverworldBiome::WindsweptGravellyHills
+        | FullOverworldBiome::WoodedBadlands
+        | FullOverworldBiome::SnowyPlains => 1,
+        _ => 0,
+    }
+}
+
+fn w1_chunk_tree_spacing(biome: FullOverworldBiome) -> u32 {
+    match w1_chunk_max_trees(biome) {
+        5.. => 4,
+        2..=4 => 5,
+        _ => 6,
+    }
+}
+
+fn w1_tree_kind(biome: FullOverworldBiome, rank: u64) -> TreeKind {
+    match biome {
+        FullOverworldBiome::BirchForest | FullOverworldBiome::OldGrowthBirchForest => {
+            TreeKind::Birch
+        }
+        FullOverworldBiome::Taiga
+        | FullOverworldBiome::SnowyTaiga
+        | FullOverworldBiome::OldGrowthPineTaiga
+        | FullOverworldBiome::OldGrowthSpruceTaiga
+        | FullOverworldBiome::Grove
+        | FullOverworldBiome::SnowyPlains
+        | FullOverworldBiome::WindsweptHills
+        | FullOverworldBiome::WindsweptGravellyHills => TreeKind::Spruce,
+        FullOverworldBiome::Forest
+        | FullOverworldBiome::FlowerForest
+        | FullOverworldBiome::DappledForest
+        | FullOverworldBiome::WindsweptForest => match rank % 20 {
+            0..=9 => TreeKind::Oak,
+            10..=17 => TreeKind::Birch,
+            _ => TreeKind::Spruce,
+        },
+        FullOverworldBiome::Meadow | FullOverworldBiome::CherryGrove => {
+            if rank % 5 < 3 {
+                TreeKind::Birch
+            } else {
+                TreeKind::Oak
+            }
+        }
+        _ => TreeKind::Oak,
+    }
+}
+
+fn w1_ground_cover_odds(biome: FullOverworldBiome) -> (u64, u64, u64) {
+    match biome {
+        FullOverworldBiome::SnowyPlains
+        | FullOverworldBiome::SnowyTaiga
+        | FullOverworldBiome::Grove => (0, 0, 0),
+        FullOverworldBiome::FlowerForest => (6, 4, 5),
+        FullOverworldBiome::SunflowerPlains => (5, 4, 24),
+        FullOverworldBiome::Meadow | FullOverworldBiome::CherryGrove => (5, 8, 10),
+        FullOverworldBiome::Plains
+        | FullOverworldBiome::Savanna
+        | FullOverworldBiome::SavannaPlateau => (6, 28, 36),
+        FullOverworldBiome::Forest
+        | FullOverworldBiome::BirchForest
+        | FullOverworldBiome::DappledForest
+        | FullOverworldBiome::OldGrowthBirchForest => (8, 22, 24),
+        FullOverworldBiome::Taiga
+        | FullOverworldBiome::OldGrowthPineTaiga
+        | FullOverworldBiome::OldGrowthSpruceTaiga => (8, 32, 36),
+        _ if w1_allows_vegetation(biome) => (10, 32, 40),
+        _ => (0, 0, 0),
+    }
 }
 
 fn decorate_streaming_chunk_with_mode(

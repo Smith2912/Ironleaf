@@ -50,9 +50,10 @@ use ironleaf_world::{
         NormalDepthMaterials, NormalSurfacePreviewError, OverworldBiome, OverworldDepthGenerator,
         materialize_normal_depth_preview, materialize_normal_surface_preview,
     },
+    overworld_biomes::{ChunkBiomeGrid, OverworldBiomeSampler},
     overworld_environment::{
-        EnvironmentMaterials, OverworldEnvironmentError, apply_environment_to_chunk,
-        chunk_in_spawn_radius,
+        EnvironmentMaterials, FullOverworldMaterials, OverworldEnvironmentError,
+        apply_environment_to_chunk, apply_full_overworld_w1_to_chunk, chunk_in_spawn_radius,
     },
 };
 
@@ -92,11 +93,47 @@ pub const WALL_TORCH_EAST: BlockState = BlockState(36);
 pub const FURNACE: BlockState = BlockState(37);
 pub const FURNACE_LIT: BlockState = BlockState(38);
 pub const CHEST: BlockState = BlockState(39);
+pub const LAVA: BlockState = BlockState(40);
+pub const RED_SAND: BlockState = BlockState(41);
+pub const SANDSTONE: BlockState = BlockState(42);
+pub const CLAY: BlockState = BlockState(43);
+pub const MUD: BlockState = BlockState(44);
+pub const ROOTED_DIRT: BlockState = BlockState(45);
+pub const COARSE_DIRT: BlockState = BlockState(46);
+pub const PODZOL: BlockState = BlockState(47);
+pub const GRANITE: BlockState = BlockState(48);
+pub const DIORITE: BlockState = BlockState(49);
+pub const ANDESITE: BlockState = BlockState(50);
+pub const CALCITE: BlockState = BlockState(51);
+pub const OBSIDIAN: BlockState = BlockState(52);
+pub const SNOW_LAYER: BlockState = BlockState(53);
+pub const SNOW_BLOCK: BlockState = BlockState(54);
+pub const POWDER_SNOW: BlockState = BlockState(55);
+pub const ICE: BlockState = BlockState(56);
+pub const SCULK: BlockState = BlockState(57);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
 pub const WATER_WIRE_ID: i32 = 89;
+pub const LAVA_WIRE_ID: i32 = 105;
+pub const GRANITE_WIRE_ID: i32 = 2;
+pub const DIORITE_WIRE_ID: i32 = 4;
+pub const ANDESITE_WIRE_ID: i32 = 6;
+pub const COARSE_DIRT_WIRE_ID: i32 = 11;
+pub const PODZOL_WIRE_ID: i32 = 13;
 pub const SAND_WIRE_ID: i32 = 121;
+pub const RED_SAND_WIRE_ID: i32 = 126;
 pub const GRAVEL_WIRE_ID: i32 = 127;
+pub const SANDSTONE_WIRE_ID: i32 = 677;
+pub const OBSIDIAN_WIRE_ID: i32 = 4925;
+pub const SNOW_LAYER_WIRE_ID: i32 = 8589;
+pub const ICE_WIRE_ID: i32 = 8597;
+pub const SNOW_BLOCK_WIRE_ID: i32 = 8598;
+pub const CLAY_WIRE_ID: i32 = 8616;
+pub const CALCITE_WIRE_ID: i32 = 30518;
+pub const POWDER_SNOW_WIRE_ID: i32 = 30520;
+pub const SCULK_WIRE_ID: i32 = 31001;
+pub const ROOTED_DIRT_WIRE_ID: i32 = 33772;
+pub const MUD_WIRE_ID: i32 = 33773;
 pub const DEEPSLATE_WIRE_ID: i32 = 33775;
 pub const COAL_ORE_WIRE_ID: i32 = 136;
 pub const IRON_ORE_WIRE_ID: i32 = 134;
@@ -118,7 +155,7 @@ pub const CHEST_WIRE_ID: i32 = 5544;
 // Furnace(facing=north, lit=true|false): base=6883 (lit=true), +1=6884 (lit=false).
 pub const FURNACE_LIT_WIRE_ID: i32 = 6883;
 pub const FURNACE_WIRE_ID: i32 = 6884;
-pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 29] = [
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 46] = [
     SURFACE,
     STONE,
     GRASS,
@@ -148,6 +185,23 @@ pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 29] = [
     FURNACE,
     FURNACE_LIT,
     CHEST,
+    RED_SAND,
+    SANDSTONE,
+    CLAY,
+    MUD,
+    ROOTED_DIRT,
+    COARSE_DIRT,
+    PODZOL,
+    GRANITE,
+    DIORITE,
+    ANDESITE,
+    CALCITE,
+    OBSIDIAN,
+    SNOW_LAYER,
+    SNOW_BLOCK,
+    POWDER_SNOW,
+    ICE,
+    SCULK,
 ];
 const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
     air: AIR,
@@ -165,6 +219,38 @@ const ENVIRONMENT_MATERIALS: EnvironmentMaterials = EnvironmentMaterials {
     water: WATER,
     sand: SAND,
     gravel: GRAVEL,
+    deepslate: DEEPSLATE,
+    coal_ore: COAL_ORE,
+    iron_ore: IRON_ORE,
+    copper_ore: COPPER_ORE,
+};
+pub const FULL_OVERWORLD_MATERIALS: FullOverworldMaterials = FullOverworldMaterials {
+    air: AIR,
+    stone: STONE,
+    grass: GRASS,
+    dirt: DIRT,
+    bedrock: BEDROCK,
+    water: WATER,
+    lava: LAVA,
+    sand: SAND,
+    red_sand: RED_SAND,
+    sandstone: SANDSTONE,
+    gravel: GRAVEL,
+    clay: CLAY,
+    mud: MUD,
+    rooted_dirt: ROOTED_DIRT,
+    coarse_dirt: COARSE_DIRT,
+    podzol: PODZOL,
+    granite: GRANITE,
+    diorite: DIORITE,
+    andesite: ANDESITE,
+    calcite: CALCITE,
+    obsidian: OBSIDIAN,
+    snow_layer: SNOW_LAYER,
+    snow_block: SNOW_BLOCK,
+    powder_snow: POWDER_SNOW,
+    ice: ICE,
+    sculk: SCULK,
     deepslate: DEEPSLATE,
     coal_ore: COAL_ORE,
     iron_ore: IRON_ORE,
@@ -212,6 +298,21 @@ pub const COOKED_BEEF_ITEM: ItemId = ItemId(61);
 pub const RAW_MUTTON_ITEM: ItemId = ItemId(62);
 pub const COOKED_MUTTON_ITEM: ItemId = ItemId(63);
 pub const ROTTEN_FLESH_ITEM: ItemId = ItemId(64);
+pub const GRANITE_ITEM: ItemId = ItemId(65);
+pub const DIORITE_ITEM: ItemId = ItemId(66);
+pub const ANDESITE_ITEM: ItemId = ItemId(67);
+pub const CALCITE_ITEM: ItemId = ItemId(68);
+pub const COARSE_DIRT_ITEM: ItemId = ItemId(69);
+pub const PODZOL_ITEM: ItemId = ItemId(70);
+pub const ROOTED_DIRT_ITEM: ItemId = ItemId(71);
+pub const MUD_ITEM: ItemId = ItemId(72);
+pub const RED_SAND_ITEM: ItemId = ItemId(73);
+pub const SANDSTONE_ITEM: ItemId = ItemId(74);
+pub const OBSIDIAN_ITEM: ItemId = ItemId(75);
+pub const SNOW_BLOCK_ITEM: ItemId = ItemId(76);
+pub const SCULK_ITEM: ItemId = ItemId(77);
+pub const SNOWBALL_ITEM: ItemId = ItemId(78);
+pub const CLAY_BALL_ITEM: ItemId = ItemId(79);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -241,8 +342,26 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
     match state.0 {
         v if v == SHORT_GRASS.0 => Some(SHORT_GRASS_WIRE_ID),
         v if v == WATER.0 => Some(WATER_WIRE_ID),
+        v if v == LAVA.0 => Some(LAVA_WIRE_ID),
         v if v == SAND.0 => Some(SAND_WIRE_ID),
+        v if v == RED_SAND.0 => Some(RED_SAND_WIRE_ID),
+        v if v == SANDSTONE.0 => Some(SANDSTONE_WIRE_ID),
         v if v == GRAVEL.0 => Some(GRAVEL_WIRE_ID),
+        v if v == CLAY.0 => Some(CLAY_WIRE_ID),
+        v if v == MUD.0 => Some(MUD_WIRE_ID),
+        v if v == ROOTED_DIRT.0 => Some(ROOTED_DIRT_WIRE_ID),
+        v if v == COARSE_DIRT.0 => Some(COARSE_DIRT_WIRE_ID),
+        v if v == PODZOL.0 => Some(PODZOL_WIRE_ID),
+        v if v == GRANITE.0 => Some(GRANITE_WIRE_ID),
+        v if v == DIORITE.0 => Some(DIORITE_WIRE_ID),
+        v if v == ANDESITE.0 => Some(ANDESITE_WIRE_ID),
+        v if v == CALCITE.0 => Some(CALCITE_WIRE_ID),
+        v if v == OBSIDIAN.0 => Some(OBSIDIAN_WIRE_ID),
+        v if v == SNOW_LAYER.0 => Some(SNOW_LAYER_WIRE_ID),
+        v if v == SNOW_BLOCK.0 => Some(SNOW_BLOCK_WIRE_ID),
+        v if v == POWDER_SNOW.0 => Some(POWDER_SNOW_WIRE_ID),
+        v if v == ICE.0 => Some(ICE_WIRE_ID),
+        v if v == SCULK.0 => Some(SCULK_WIRE_ID),
         v if v == DEEPSLATE.0 => Some(DEEPSLATE_WIRE_ID),
         v if v == COAL_ORE.0 => Some(COAL_ORE_WIRE_ID),
         v if v == IRON_ORE.0 => Some(IRON_ORE_WIRE_ID),
@@ -298,17 +417,38 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == FURNACE.0
             || v == FURNACE_LIT.0
             || v == CHEST.0
+            || v == RED_SAND.0
+            || v == SANDSTONE.0
+            || v == CLAY.0
+            || v == MUD.0
+            || v == ROOTED_DIRT.0
+            || v == COARSE_DIRT.0
+            || v == PODZOL.0
+            || v == GRANITE.0
+            || v == DIORITE.0
+            || v == ANDESITE.0
+            || v == CALCITE.0
+            || v == OBSIDIAN.0
+            || v == SNOW_LAYER.0
+            || v == SNOW_BLOCK.0
+            || v == POWDER_SNOW.0
+            || v == ICE.0
+            || v == SCULK.0
     )
 }
 
 /// Complete valid block state set for disposable Plains region persistence deltas.
 pub const fn is_valid_region_block_state(state: BlockState) -> bool {
-    state.0 == AIR.0 || state.0 == BEDROCK.0 || state.0 == WATER.0 || is_region_breakable(state)
+    state.0 == AIR.0
+        || state.0 == BEDROCK.0
+        || state.0 == WATER.0
+        || state.0 == LAVA.0
+        || is_region_breakable(state)
 }
 
 /// Blocks that may be replaced in place during placement in the Plains region.
 pub const fn is_region_replaceable(state: BlockState) -> bool {
-    state.0 == SHORT_GRASS.0 || state.0 == WATER.0
+    state.0 == SHORT_GRASS.0 || state.0 == WATER.0 || state.0 == LAVA.0 || state.0 == SNOW_LAYER.0
 }
 
 /// Non-cobblestone resource items admitted in the disposable Plains region.
@@ -344,6 +484,21 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == RAW_MUTTON_ITEM.0
             || v == COOKED_MUTTON_ITEM.0
             || v == ROTTEN_FLESH_ITEM.0
+            || v == GRANITE_ITEM.0
+            || v == DIORITE_ITEM.0
+            || v == ANDESITE_ITEM.0
+            || v == CALCITE_ITEM.0
+            || v == COARSE_DIRT_ITEM.0
+            || v == PODZOL_ITEM.0
+            || v == ROOTED_DIRT_ITEM.0
+            || v == MUD_ITEM.0
+            || v == RED_SAND_ITEM.0
+            || v == SANDSTONE_ITEM.0
+            || v == OBSIDIAN_ITEM.0
+            || v == SNOW_BLOCK_ITEM.0
+            || v == SCULK_ITEM.0
+            || v == SNOWBALL_ITEM.0
+            || v == CLAY_BALL_ITEM.0
     )
 }
 
@@ -351,19 +506,34 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
 pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
     match item.0 {
         v if v == STONE_ITEM.0 => Some(1),
+        v if v == GRANITE_ITEM.0 => Some(2),
+        v if v == DIORITE_ITEM.0 => Some(4),
+        v if v == ANDESITE_ITEM.0 => Some(6),
         v if v == COBBLED_DEEPSLATE_ITEM.0 => Some(9),
+        v if v == CALCITE_ITEM.0 => Some(11),
         v if v == DIRT_ITEM.0 => Some(55),
+        v if v == COARSE_DIRT_ITEM.0 => Some(56),
+        v if v == PODZOL_ITEM.0 => Some(57),
+        v if v == ROOTED_DIRT_ITEM.0 => Some(58),
+        v if v == MUD_ITEM.0 => Some(59),
         v if v == OAK_PLANKS_ITEM.0 => Some(63),
         v if v == OAK_SAPLING_ITEM.0 => Some(77),
         v if v == SAND_ITEM.0 => Some(88),
+        v if v == RED_SAND_ITEM.0 => Some(91),
         v if v == GRAVEL_ITEM.0 => Some(92),
         v if v == OAK_LOG_ITEM.0 => Some(163),
         v if v == SPRUCE_LOG_ITEM.0 => Some(164),
         v if v == BIRCH_LOG_ITEM.0 => Some(165),
+        v if v == SANDSTONE_ITEM.0 => Some(194),
+        v if v == OBSIDIAN_ITEM.0 => Some(306),
+        v if v == SNOW_BLOCK_ITEM.0 => Some(324),
         v if v == TORCH_ITEM.0 => Some(395),
+        v if v == SCULK_ITEM.0 => Some(399),
         v if v == CHEST_ITEM.0 => Some(404),
         v if v == CRAFTING_TABLE_ITEM.0 => Some(405),
         v if v == FURNACE_ITEM.0 => Some(407),
+        v if v == SNOWBALL_ITEM.0 => Some(828),
+        v if v == CLAY_BALL_ITEM.0 => Some(839),
         v if v == APPLE_ITEM.0 => Some(1007),
         v if v == COAL_ITEM.0 => Some(1010),
         v if v == CHARCOAL_ITEM.0 => Some(1011),
@@ -387,9 +557,22 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
 pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
     match item.0 {
         v if v == STONE_ITEM.0 => Some((STONE, 1)),
+        v if v == GRANITE_ITEM.0 => Some((GRANITE, GRANITE_WIRE_ID)),
+        v if v == DIORITE_ITEM.0 => Some((DIORITE, DIORITE_WIRE_ID)),
+        v if v == ANDESITE_ITEM.0 => Some((ANDESITE, ANDESITE_WIRE_ID)),
+        v if v == CALCITE_ITEM.0 => Some((CALCITE, CALCITE_WIRE_ID)),
         v if v == DIRT_ITEM.0 => Some((DIRT, 10)),
+        v if v == COARSE_DIRT_ITEM.0 => Some((COARSE_DIRT, COARSE_DIRT_WIRE_ID)),
+        v if v == PODZOL_ITEM.0 => Some((PODZOL, PODZOL_WIRE_ID)),
+        v if v == ROOTED_DIRT_ITEM.0 => Some((ROOTED_DIRT, ROOTED_DIRT_WIRE_ID)),
+        v if v == MUD_ITEM.0 => Some((MUD, MUD_WIRE_ID)),
         v if v == SAND_ITEM.0 => Some((SAND, SAND_WIRE_ID)),
+        v if v == RED_SAND_ITEM.0 => Some((RED_SAND, RED_SAND_WIRE_ID)),
+        v if v == SANDSTONE_ITEM.0 => Some((SANDSTONE, SANDSTONE_WIRE_ID)),
         v if v == GRAVEL_ITEM.0 => Some((GRAVEL, GRAVEL_WIRE_ID)),
+        v if v == OBSIDIAN_ITEM.0 => Some((OBSIDIAN, OBSIDIAN_WIRE_ID)),
+        v if v == SNOW_BLOCK_ITEM.0 => Some((SNOW_BLOCK, SNOW_BLOCK_WIRE_ID)),
+        v if v == SCULK_ITEM.0 => Some((SCULK, SCULK_WIRE_ID)),
         v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
         v if v == SPRUCE_LOG_ITEM.0 => Some((SPRUCE_LOG, SPRUCE_LOG_WIRE_ID)),
         v if v == BIRCH_LOG_ITEM.0 => Some((BIRCH_LOG, BIRCH_LOG_WIRE_ID)),
@@ -510,8 +693,20 @@ pub struct RegionBlockMiningSpec {
 
 pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMiningSpec> {
     match state.0 {
-        v if v == STONE.0 => Some(RegionBlockMiningSpec {
-            hardness: OrdinaryHardness::Timed(1.5),
+        v if v == STONE.0 || v == GRANITE.0 || v == DIORITE.0 || v == ANDESITE.0 => {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(1.5),
+                effective: Some(ToolFamily::Pickaxe),
+                requires_correct_tool: true,
+            })
+        }
+        v if v == SANDSTONE.0 || v == CALCITE.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.8),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == OBSIDIAN.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(50.0),
             effective: Some(ToolFamily::Pickaxe),
             requires_correct_tool: true,
         }),
@@ -527,13 +722,37 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             effective: Some(ToolFamily::Pickaxe),
             requires_correct_tool: true,
         }),
-        v if v == GRASS.0 || v == GRAVEL.0 => Some(RegionBlockMiningSpec {
+        v if v == GRASS.0 || v == GRAVEL.0 || v == CLAY.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(0.6),
             effective: Some(ToolFamily::Shovel),
             requires_correct_tool: false,
         }),
-        v if v == DIRT.0 || v == SAND.0 => Some(RegionBlockMiningSpec {
+        v if v == DIRT.0
+            || v == SAND.0
+            || v == RED_SAND.0
+            || v == MUD.0
+            || v == ROOTED_DIRT.0
+            || v == COARSE_DIRT.0
+            || v == PODZOL.0 =>
+        {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(0.5),
+                effective: Some(ToolFamily::Shovel),
+                requires_correct_tool: false,
+            })
+        }
+        v if v == ICE.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(0.5),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: false,
+        }),
+        v if v == SNOW_BLOCK.0 || v == POWDER_SNOW.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.25),
+            effective: Some(ToolFamily::Shovel),
+            requires_correct_tool: false,
+        }),
+        v if v == SNOW_LAYER.0 || v == SCULK.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.2),
             effective: Some(ToolFamily::Shovel),
             requires_correct_tool: false,
         }),
@@ -759,6 +978,12 @@ pub fn region_harvest_drop(
         .map(|tool| tool.tier);
     match block {
         b if b == STONE || b == SURFACE => held_pickaxe_tier.map(|_| COBBLESTONE_ITEM),
+        b if b == GRANITE => held_pickaxe_tier.map(|_| GRANITE_ITEM),
+        b if b == DIORITE => held_pickaxe_tier.map(|_| DIORITE_ITEM),
+        b if b == ANDESITE => held_pickaxe_tier.map(|_| ANDESITE_ITEM),
+        b if b == SANDSTONE => held_pickaxe_tier.map(|_| SANDSTONE_ITEM),
+        b if b == CALCITE => held_pickaxe_tier.map(|_| CALCITE_ITEM),
+        b if b == OBSIDIAN => held_pickaxe_tier.map(|_| OBSIDIAN_ITEM),
         b if b == DEEPSLATE => held_pickaxe_tier.map(|_| COBBLED_DEEPSLATE_ITEM),
         b if b == COAL_ORE => held_pickaxe_tier.map(|_| COAL_ITEM),
         b if b == IRON_ORE => held_pickaxe_tier
@@ -768,9 +993,17 @@ pub fn region_harvest_drop(
             .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
             .map(|_| RAW_COPPER_ITEM),
         b if b == FURNACE || b == FURNACE_LIT => held_pickaxe_tier.map(|_| FURNACE_ITEM),
-        b if b == DIRT || b == GRASS => Some(DIRT_ITEM),
+        b if b == DIRT || b == GRASS || b == PODZOL => Some(DIRT_ITEM),
+        b if b == COARSE_DIRT => Some(COARSE_DIRT_ITEM),
+        b if b == ROOTED_DIRT => Some(ROOTED_DIRT_ITEM),
+        b if b == MUD => Some(MUD_ITEM),
+        b if b == CLAY => Some(CLAY_BALL_ITEM),
         b if b == SAND => Some(SAND_ITEM),
+        b if b == RED_SAND => Some(RED_SAND_ITEM),
         b if b == GRAVEL => Some(GRAVEL_ITEM),
+        b if b == SNOW_LAYER || b == SNOW_BLOCK || b == POWDER_SNOW => Some(SNOWBALL_ITEM),
+        b if b == SCULK => Some(SCULK_ITEM),
+        b if b == ICE => None,
         b if b == OAK_LOG => Some(OAK_LOG_ITEM),
         b if b == BIRCH_LOG => Some(BIRCH_LOG_ITEM),
         b if b == SPRUCE_LOG => Some(SPRUCE_LOG_ITEM),
@@ -1135,6 +1368,7 @@ struct PrefetchState {
     center: ChunkPos,
     heading: (i64, i64),
     environment_preserve_spawn_radius: Option<i32>,
+    full_overworld_w1: bool,
     queue: VecDeque<ChunkPos>,
     in_flight: BTreeSet<ChunkPos>,
     pinned: BTreeSet<ChunkPos>,
@@ -1149,12 +1383,17 @@ struct OverworldPrefetchPool {
 }
 
 impl OverworldPrefetchPool {
-    fn new(seed: i64, environment_preserve_spawn_radius: Option<i32>) -> Self {
+    fn new(
+        seed: i64,
+        environment_preserve_spawn_radius: Option<i32>,
+        full_overworld_w1: bool,
+    ) -> Self {
         let shared = Arc::new((
             Mutex::new(PrefetchState {
                 center: ChunkPos { x: 0, z: 0 },
                 heading: (0, 0),
                 environment_preserve_spawn_radius,
+                full_overworld_w1,
                 queue: VecDeque::new(),
                 in_flight: BTreeSet::new(),
                 pinned: BTreeSet::new(),
@@ -1174,9 +1413,10 @@ impl OverworldPrefetchPool {
                 .name(format!("ironleaf-prefetch-{worker_idx}"))
                 .spawn(move || {
                     let mut generator: Option<OverworldDepthGenerator> = None;
+                    let mut biome_sampler: Option<OverworldBiomeSampler> = None;
                     let (lock, cvar) = &*shared;
                     loop {
-                        let (pos, env_radius) = {
+                        let (pos, env_radius, w1_enabled) = {
                             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                             while !state.shutdown && state.queue.is_empty() {
                                 state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -1191,7 +1431,11 @@ impl OverworldPrefetchPool {
                                 continue;
                             }
                             state.in_flight.insert(pos);
-                            (pos, state.environment_preserve_spawn_radius)
+                            (
+                                pos,
+                                state.environment_preserve_spawn_radius,
+                                state.full_overworld_w1,
+                            )
                         };
                         let result = (|| -> Result<ChunkSnapshot, NormalRegionError> {
                             let generator = match generator.as_mut() {
@@ -1202,11 +1446,28 @@ impl OverworldPrefetchPool {
                                     generator.insert(created)
                                 }
                             };
-                            generate_streaming_chunk_with(generator, seed, pos, env_radius)
+                            if w1_enabled && biome_sampler.is_none() {
+                                let sampler = OverworldBiomeSampler::new(seed).map_err(|err| {
+                                    NormalRegionError::Generation(
+                                        NormalSurfacePreviewError::Climate(err),
+                                    )
+                                })?;
+                                biome_sampler = Some(sampler);
+                            }
+                            generate_streaming_chunk_with(
+                                generator,
+                                biome_sampler.as_mut(),
+                                seed,
+                                pos,
+                                env_radius,
+                                w1_enabled,
+                            )
                         })();
                         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                         state.in_flight.remove(&pos);
-                        if state.environment_preserve_spawn_radius == env_radius {
+                        if state.environment_preserve_spawn_radius == env_radius
+                            && state.full_overworld_w1 == w1_enabled
+                        {
                             match result {
                                 Ok(snapshot) => {
                                     while state.cache.len() >= MAX_PREFETCH_CACHE {
@@ -1271,10 +1532,25 @@ impl fmt::Debug for OverworldPrefetchPool {
 
 fn generate_streaming_chunk_with(
     generator: &mut OverworldDepthGenerator,
+    biome_sampler: Option<&mut OverworldBiomeSampler>,
     seed: i64,
     position: ChunkPos,
     env_preserve_radius: Option<i32>,
+    full_overworld_w1: bool,
 ) -> Result<ChunkSnapshot, NormalRegionError> {
+    if full_overworld_w1 {
+        let sampler = biome_sampler.ok_or(NormalRegionError::MissingBiomes(position))?;
+        let biomes = sampler
+            .sample_chunk(position)
+            .map_err(NormalRegionError::Generation)?;
+        let mut snapshot = generator
+            .materialize_depth_chunk(position, FULL_DEPTH_MATERIALS, OverworldBiome::Plains)
+            .map_err(NormalRegionError::Generation)?;
+        apply_full_overworld_w1_to_chunk(seed, &biomes, FULL_OVERWORLD_MATERIALS, &mut snapshot)
+            .map_err(NormalRegionError::Environment)?;
+        vegetation::decorate_full_overworld_w1_chunk(seed, &biomes, &mut snapshot)?;
+        return Ok(snapshot);
+    }
     let biome = generator
         .classify_biome(position)
         .map_err(NormalRegionError::Generation)?;
@@ -1299,14 +1575,19 @@ fn generate_streaming_chunk_with(
     Ok(snapshot)
 }
 
+const MAX_BIOME_CACHE_CHUNKS: usize = 512;
+
 /// Deterministic streaming overworld base-chunk generator.
 /// The 3x3 origin around `(0, 0)` matches `generate_full_depth_region`; chunks outside it
 /// are biome-classified and decorated within their single-chunk footprint.
 #[derive(Debug)]
 pub struct OverworldStreamer {
     generator: OverworldDepthGenerator,
+    biome_sampler: OverworldBiomeSampler,
+    biome_cache: BTreeMap<ChunkPos, ChunkBiomeGrid>,
     origin_region: Arc<[ChunkSnapshot; REGION_CHUNKS]>,
     environment_preserve_spawn_radius: Option<i32>,
+    full_overworld_w1: bool,
     prefetch: Option<OverworldPrefetchPool>,
 }
 
@@ -1314,6 +1595,9 @@ impl OverworldStreamer {
     pub fn new(seed: i64) -> Result<Self, NormalRegionError> {
         let generator =
             OverworldDepthGenerator::new(seed).map_err(NormalRegionError::Generation)?;
+        let biome_sampler = OverworldBiomeSampler::new(seed).map_err(|err| {
+            NormalRegionError::Generation(NormalSurfacePreviewError::Climate(err))
+        })?;
         let origin_region = if seed == 0 {
             cached_seed_zero_origin()?
         } else {
@@ -1321,8 +1605,11 @@ impl OverworldStreamer {
         };
         Ok(Self {
             generator,
+            biome_sampler,
+            biome_cache: BTreeMap::new(),
             origin_region,
             environment_preserve_spawn_radius: None,
+            full_overworld_w1: false,
             prefetch: None,
         })
     }
@@ -1343,6 +1630,50 @@ impl OverworldStreamer {
         }
     }
 
+    /// Enable Wave W1 full 56-biome Overworld terrain, shorelines, snow, ice,
+    /// lava aquifers, and biome vegetation everywhere (including spawn).
+    pub fn enable_full_overworld_worldgen(&mut self) {
+        self.full_overworld_w1 = true;
+        self.environment_preserve_spawn_radius = None;
+        self.biome_cache.clear();
+        if let Some(pool) = &self.prefetch {
+            let (lock, cvar) = &*pool.shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.full_overworld_w1 = true;
+            state.environment_preserve_spawn_radius = None;
+            state.cache.clear();
+            state.errors.clear();
+            state.queue.clear();
+            cvar.notify_all();
+        }
+    }
+
+    pub fn is_full_overworld_worldgen_enabled(&self) -> bool {
+        self.full_overworld_w1
+    }
+
+    /// Sample (with bounded LRU-style eviction) the 24x64 wire-encoded biome sections for `position`.
+    pub fn sample_chunk_wire_biomes(
+        &mut self,
+        position: ChunkPos,
+    ) -> Result<[[i32; 64]; 24], NormalRegionError> {
+        if let Some(cached) = self.biome_cache.get(&position) {
+            return Ok(cached.wire_sections);
+        }
+        let sampled = self
+            .biome_sampler
+            .sample_chunk(position)
+            .map_err(NormalRegionError::Generation)?;
+        let sections = sampled.wire_sections;
+        if self.biome_cache.len() >= MAX_BIOME_CACHE_CHUNKS
+            && let Some(evict) = self.biome_cache.keys().next().copied()
+        {
+            self.biome_cache.remove(&evict);
+        }
+        self.biome_cache.insert(position, sampled);
+        Ok(sections)
+    }
+
     pub fn seed(&self) -> i64 {
         self.generator.seed()
     }
@@ -1352,6 +1683,7 @@ impl OverworldStreamer {
             self.prefetch = Some(OverworldPrefetchPool::new(
                 self.seed(),
                 self.environment_preserve_spawn_radius,
+                self.full_overworld_w1,
             ));
         }
     }
@@ -1406,6 +1738,9 @@ impl OverworldStreamer {
         &self,
         pos: ChunkPos,
     ) -> Result<Option<ChunkSnapshot>, NormalRegionError> {
+        if self.full_overworld_w1 {
+            return Ok(None);
+        }
         let Some(cached) = self
             .origin_region
             .iter()
@@ -1509,9 +1844,11 @@ impl OverworldStreamer {
         let seed = self.seed();
         generate_streaming_chunk_with(
             &mut self.generator,
+            Some(&mut self.biome_sampler),
             seed,
             position,
             self.environment_preserve_spawn_radius,
+            self.full_overworld_w1,
         )
     }
 
@@ -1571,6 +1908,7 @@ impl OverworldStreamer {
         } else {
             let seed = self.seed();
             let env_radius = self.environment_preserve_spawn_radius;
+            let full_w1 = self.full_overworld_w1;
             let miss_slots: Vec<Mutex<Option<Result<ChunkSnapshot, NormalRegionError>>>> =
                 (0..misses.len()).map(|_| Mutex::new(None)).collect();
             let next_idx = AtomicUsize::new(0);
@@ -1595,6 +1933,28 @@ impl OverworldStreamer {
                                 return;
                             }
                         };
+                        let mut biome_sampler = if full_w1 {
+                            match OverworldBiomeSampler::new(seed) {
+                                Ok(sampler) => Some(sampler),
+                                Err(err) => {
+                                    loop {
+                                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                                        if idx >= misses.len() {
+                                            break;
+                                        }
+                                        *miss_slots[idx]
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner()) =
+                                            Some(Err(NormalRegionError::Generation(
+                                                NormalSurfacePreviewError::Climate(err),
+                                            )));
+                                    }
+                                    return;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         loop {
                             let idx = next_idx.fetch_add(1, Ordering::Relaxed);
                             if idx >= misses.len() {
@@ -1603,9 +1963,11 @@ impl OverworldStreamer {
                             let (_, pos) = misses[idx];
                             let res = generate_streaming_chunk_with(
                                 &mut generator,
+                                biome_sampler.as_mut(),
                                 seed,
                                 pos,
                                 env_radius,
+                                full_w1,
                             );
                             *miss_slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
                         }
@@ -1741,7 +2103,10 @@ fn plains_compressed_context_key(
 
 /// Light propagation properties for every original region block state.
 pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
-    if matches!(state, AIR | SHORT_GRASS | DANDELION | POPPY) {
+    if matches!(
+        state,
+        AIR | SHORT_GRASS | DANDELION | POPPY | SNOW_LAYER | POWDER_SNOW
+    ) {
         BlockLightProps::TRANSPARENT
     } else if matches!(
         state,
@@ -1751,7 +2116,15 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
             opacity: 0,
             emission: 14,
         }
-    } else if matches!(state, OAK_LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES | WATER) {
+    } else if state == LAVA {
+        BlockLightProps {
+            opacity: 1,
+            emission: 15,
+        }
+    } else if matches!(
+        state,
+        OAK_LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES | WATER | ICE
+    ) {
         BlockLightProps {
             opacity: 1,
             emission: 0,
@@ -1766,14 +2139,12 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
     }
 }
 
-/// Stage a single resident chunk from an active region or streaming editor as a
-/// pre-compressed `0x2e` wire frame (`[PacketLength][DataLength][body]`), caching
-/// the resulting `Arc<[u8]>` by `(position, editor.revision(), threshold)` with real
+/// Stage a single resident chunk with explicit per-4x4x4-quart wire biome sections and real
 /// BFS sky/block lighting computed via `editor.chunk_light_or_compute`.
-pub fn stage_single_editor_chunk_compressed_with_real_light(
+pub fn stage_single_editor_chunk_compressed_with_biomes_and_real_light(
     editor: &ChunkEditor,
     position: ChunkPos,
-    profile: &CandidateCoreProfile,
+    biome_sections: &[[i32; 64]; 24],
     maximum_bytes: usize,
     threshold: usize,
     limits: FrameLimits,
@@ -1782,18 +2153,13 @@ pub fn stage_single_editor_chunk_compressed_with_real_light(
         return Err(NormalRegionError::UnavailableResident(position));
     }
     let output_limit = maximum_bytes.min(MAXIMUM_CHUNK_BYTES);
-    let wire_id = profile
-        .id("minecraft:worldgen/biome", "minecraft:plains")
-        .map_err(NormalRegionError::Profile)?
-        .wire_id();
-    let biome_sections = [[wire_id; 64]; 24];
     let renderer = cached_region_renderer()?;
     stage_single_editor_chunk_compressed_with_light(
         editor,
         position,
         &renderer.map,
         &renderer.catalogue,
-        &biome_sections,
+        biome_sections,
         MappedChunkLimits {
             maximum_entries: editor.entry_ceiling(),
             maximum_output_bytes: output_limit,
@@ -1809,6 +2175,33 @@ pub fn stage_single_editor_chunk_compressed_with_real_light(
         },
     )
     .map_err(NormalRegionError::Chunk)
+}
+
+/// Stage a single resident chunk from an active region or streaming editor as a
+/// pre-compressed `0x2e` wire frame (`[PacketLength][DataLength][body]`), caching
+/// the resulting `Arc<[u8]>` by `(position, editor.revision(), threshold)` with real
+/// BFS sky/block lighting computed via `editor.chunk_light_or_compute`.
+pub fn stage_single_editor_chunk_compressed_with_real_light(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    profile: &CandidateCoreProfile,
+    maximum_bytes: usize,
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Arc<[u8]>, NormalRegionError> {
+    let wire_id = profile
+        .id("minecraft:worldgen/biome", "minecraft:plains")
+        .map_err(NormalRegionError::Profile)?
+        .wire_id();
+    let biome_sections = [[wire_id; 64]; 24];
+    stage_single_editor_chunk_compressed_with_biomes_and_real_light(
+        editor,
+        position,
+        &biome_sections,
+        maximum_bytes,
+        threshold,
+        limits,
+    )
 }
 
 /// Stage a single resident chunk from an active region or streaming editor as a
@@ -2034,6 +2427,24 @@ impl RegionChunkRenderer {
             (FURNACE, FURNACE_WIRE_ID),
             (FURNACE_LIT, FURNACE_LIT_WIRE_ID),
             (CHEST, CHEST_WIRE_ID),
+            (LAVA, LAVA_WIRE_ID),
+            (RED_SAND, RED_SAND_WIRE_ID),
+            (SANDSTONE, SANDSTONE_WIRE_ID),
+            (CLAY, CLAY_WIRE_ID),
+            (MUD, MUD_WIRE_ID),
+            (ROOTED_DIRT, ROOTED_DIRT_WIRE_ID),
+            (COARSE_DIRT, COARSE_DIRT_WIRE_ID),
+            (PODZOL, PODZOL_WIRE_ID),
+            (GRANITE, GRANITE_WIRE_ID),
+            (DIORITE, DIORITE_WIRE_ID),
+            (ANDESITE, ANDESITE_WIRE_ID),
+            (CALCITE, CALCITE_WIRE_ID),
+            (OBSIDIAN, OBSIDIAN_WIRE_ID),
+            (SNOW_LAYER, SNOW_LAYER_WIRE_ID),
+            (SNOW_BLOCK, SNOW_BLOCK_WIRE_ID),
+            (POWDER_SNOW, POWDER_SNOW_WIRE_ID),
+            (ICE, ICE_WIRE_ID),
+            (SCULK, SCULK_WIRE_ID),
         ]
         .map(|(state, external_id)| StateMapping { state, external_id });
         let map = StateRegistryMap::new(
@@ -2046,6 +2457,8 @@ impl RegionChunkRenderer {
         let catalogue = FiniteBlockCatalogue::new(0, &states.map(|entry| entry.external_id))
             .map_err(NormalRegionError::Catalogue)?
             .with_fluid_id(WATER_WIRE_ID)
+            .map_err(NormalRegionError::Catalogue)?
+            .with_secondary_fluid_id(LAVA_WIRE_ID)
             .map_err(NormalRegionError::Catalogue)?;
         Ok(Self { map, catalogue })
     }
@@ -2805,7 +3218,7 @@ mod environment_pack_tests {
     fn survival_extension_blocks_items_tools_lights_and_32_state_palette_roundtrip()
     -> Result<(), NormalRegionError> {
         let renderer = RegionChunkRenderer::new()?;
-        assert_eq!(renderer.map.len(), 32);
+        assert_eq!(renderer.map.len(), 50);
 
         // Verify all 8 new light/container block states encode & emit expected light.
         for (state, wire_id, opacity, emission) in [
@@ -3018,5 +3431,71 @@ mod environment_pack_tests {
             raw_mob_drop_item(RegionMobSpecies::Zombie, true),
             ROTTEN_FLESH_ITEM
         );
+    }
+
+    #[test]
+    fn w1_catalogue_supports_all_50_states_lava_fluid_and_biomes() -> Result<(), NormalRegionError>
+    {
+        let renderer = RegionChunkRenderer::new()?;
+        let limits = SectionLimits {
+            maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
+            maximum_cells: MAXIMUM_CELLS,
+            maximum_comparisons: renderer.catalogue.comparison_ceiling(),
+        };
+        let mut blocks = [0_i32; 4096];
+        blocks[0] = LAVA_WIRE_ID;
+        blocks[1] = RED_SAND_WIRE_ID;
+        blocks[2] = SANDSTONE_WIRE_ID;
+        blocks[3] = CLAY_WIRE_ID;
+        blocks[4] = MUD_WIRE_ID;
+        blocks[5] = ROOTED_DIRT_WIRE_ID;
+        blocks[6] = COARSE_DIRT_WIRE_ID;
+        blocks[7] = PODZOL_WIRE_ID;
+        blocks[8] = GRANITE_WIRE_ID;
+        blocks[9] = DIORITE_WIRE_ID;
+        blocks[10] = ANDESITE_WIRE_ID;
+        blocks[11] = CALCITE_WIRE_ID;
+        blocks[12] = OBSIDIAN_WIRE_ID;
+        blocks[13] = SNOW_LAYER_WIRE_ID;
+        blocks[14] = SNOW_BLOCK_WIRE_ID;
+        blocks[15] = POWDER_SNOW_WIRE_ID;
+        blocks[16] = ICE_WIRE_ID;
+        blocks[17] = SCULK_WIRE_ID;
+        let mut biomes = [0_i32; 64];
+        biomes[0] = 4; // desert
+        biomes[1] = 27; // badlands
+        biomes[2] = 54; // deep_dark
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes,
+            },
+            &renderer.catalogue,
+            limits,
+        )
+        .map_err(NormalRegionError::Catalogue)?;
+        let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
+            .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(&decoded.blocks[..18], &blocks[..18]);
+        assert_eq!(decoded.biomes[..3], [4, 27, 54]);
+        assert!(!is_region_breakable(LAVA));
+        assert!(is_valid_region_block_state(LAVA));
+        assert!(is_region_breakable(SCULK));
+        assert_eq!(
+            region_harvest_drop(CLAY, None, BlockPos { x: 0, y: 60, z: 0 }, 0),
+            Some(CLAY_BALL_ITEM)
+        );
+        assert_eq!(
+            region_placeable_block(RED_SAND_ITEM),
+            Some((RED_SAND, RED_SAND_WIRE_ID))
+        );
+
+        let mut streamer = OverworldStreamer::new(0)?;
+        streamer.enable_full_overworld_worldgen();
+        let snap = streamer.generate_base_chunk(ChunkPos { x: 0, z: 0 })?;
+        let sec = streamer.sample_chunk_wire_biomes(ChunkPos { x: 0, z: 0 })?;
+        assert!(!snap.entries.is_empty());
+        assert_eq!(sec.len(), 24);
+        Ok(())
     }
 }

@@ -14,8 +14,22 @@ pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 pub const ALPHA30_WORKER_LIMIT: Duration = Duration::from_secs(1970);
 pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
 pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
+pub const WORLD_SEED_ENV: &str = "IRONLEAF_WORLD_SEED";
 pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
 pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
+
+pub fn parse_world_seed(value: Option<&OsStr>) -> Result<i64, RailwayConfigError> {
+    match value {
+        None => Ok(0),
+        Some(raw) => {
+            let s = raw.to_str().ok_or(RailwayConfigError)?.trim();
+            if s.is_empty() {
+                return Err(RailwayConfigError);
+            }
+            s.parse::<i64>().map_err(|_| RailwayConfigError)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailwayConfigError;
@@ -204,6 +218,7 @@ pub struct RailwayConfig {
     yard_policy: YardPolicy,
     session_policy: SessionPolicy,
     preview: NormalPreview,
+    world_seed: i64,
     region_save_dir: Option<std::path::PathBuf>,
 }
 impl std::fmt::Debug for RailwayConfig {
@@ -215,6 +230,7 @@ impl std::fmt::Debug for RailwayConfig {
             .field("yard_policy", &self.yard_policy)
             .field("session_policy", &self.session_policy)
             .field("preview", &self.preview)
+            .field("world_seed", &self.world_seed)
             .field(
                 "region_save_dir",
                 &self.region_save_dir.as_ref().map(|_| "[redacted]"),
@@ -250,6 +266,7 @@ impl RailwayConfig {
             yard_policy: YardPolicy::default(),
             session_policy: SessionPolicy::Railway60,
             preview: NormalPreview::Off,
+            world_seed: 0,
             region_save_dir: None,
         })
     }
@@ -338,6 +355,13 @@ impl RailwayConfig {
     }
     pub fn overworld_multiplayer(&self) -> bool {
         self.preview == NormalPreview::OverworldMultiplayer
+    }
+    pub fn with_world_seed(mut self, world_seed: i64) -> Self {
+        self.world_seed = world_seed;
+        self
+    }
+    pub fn world_seed(&self) -> i64 {
+        self.world_seed
     }
     pub fn with_region_save_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.region_save_dir = dir;
@@ -544,6 +568,18 @@ mod tests {
             assert!(RailwayConfig::from_uuid_sources(None, Some(bad_csv)).is_err());
         }
         assert!(RailwayConfig::from_uuid_sources(None, None).is_err());
+        assert_eq!(parse_world_seed(None), Ok(0));
+        assert_eq!(parse_world_seed(Some(OsStr::new("0"))), Ok(0));
+        assert_eq!(
+            parse_world_seed(Some(OsStr::new("-1234567890123"))),
+            Ok(-1234567890123)
+        );
+        for bad in ["", "   ", "abc", "9999999999999999999999999"] {
+            assert_eq!(
+                parse_world_seed(Some(OsStr::new(bad))),
+                Err(RailwayConfigError)
+            );
+        }
         Ok(())
     }
 }

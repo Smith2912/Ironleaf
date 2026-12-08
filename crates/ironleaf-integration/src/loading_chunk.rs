@@ -704,6 +704,10 @@ fn editor_render_context_key(
     mix(&mut hash, &default_id.to_le_bytes());
     mix(&mut hash, &catalogue.air().to_le_bytes());
     mix(&mut hash, &catalogue.fluid_id().unwrap_or(-1).to_le_bytes());
+    mix(
+        &mut hash,
+        &catalogue.secondary_fluid_id().unwrap_or(-1).to_le_bytes(),
+    );
     for &id in catalogue.ids() {
         mix(&mut hash, &id.to_le_bytes());
     }
@@ -800,11 +804,7 @@ fn encode_single_wire_section(
     }
     let start = sections.len();
     let nonair: i16 = if is_air { 0 } else { 4096 };
-    let fluid_count: i16 = if catalogue.fluid_id() == Some(wire_id) {
-        4096
-    } else {
-        0
-    };
+    let fluid_count: i16 = if catalogue.is_fluid(wire_id) { 4096 } else { 0 };
     sections.extend_from_slice(&nonair.to_be_bytes());
     sections.extend_from_slice(&fluid_count.to_be_bytes());
     sections.push(0);
@@ -858,7 +858,6 @@ fn encode_section_view_direct(
             data,
             ..
         } => {
-            let fluid_id = catalogue.fluid_id();
             let bits = usize::from(bits_per_entry);
             let lanes = 64 / bits;
             let mask = (1_u64 << bits) - 1;
@@ -918,7 +917,7 @@ fn encode_section_view_direct(
                         remap[pal_idx] = out_idx;
                         let is_nonair = wire_id != air_id;
                         pal_nonair[pal_idx] = is_nonair;
-                        pal_fluid[pal_idx] = fluid_id == Some(wire_id);
+                        pal_fluid[pal_idx] = catalogue.is_fluid(wire_id);
                         pal_motion[pal_idx] = is_nonair && limits.ground_cover_id != Some(wire_id);
                         pal_no_leaves[pal_idx] =
                             pal_motion[pal_idx] && limits.leaves_id != Some(wire_id);
@@ -953,7 +952,6 @@ fn encode_section_view_direct(
             )
         }
         ChunkSectionView::Direct { data, .. } => {
-            let fluid_id = catalogue.fluid_id();
             let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
             let mut wire_len = 0_usize;
             let mut indices = [0_u8; 4096];
@@ -993,7 +991,7 @@ fn encode_section_view_direct(
                         };
                         let oi = wi as u8;
                         let na = wire_id != air_id;
-                        let fl = fluid_id == Some(wire_id);
+                        let fl = catalogue.is_fluid(wire_id);
                         let mo = na && limits.ground_cover_id != Some(wire_id);
                         let nl = mo && limits.leaves_id != Some(wire_id);
                         last = Some((state, oi, na, fl, mo, nl));
@@ -1038,7 +1036,6 @@ fn encode_wire_blocks_direct(
     cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
 ) -> Result<(), CandidateChunkError> {
     let air_id = catalogue.air();
-    let fluid_id = catalogue.fluid_id();
     let mut wire_palette = [0_i32; MAX_SECTION_WIRE_PALETTE];
     let mut wire_len = 0_usize;
     let mut indices = [0_u8; 4096];
@@ -1076,7 +1073,7 @@ fn encode_wire_blocks_direct(
         if wire_id != air_id {
             nonair += 1;
         }
-        if fluid_id == Some(wire_id) {
+        if catalogue.is_fluid(wire_id) {
             fluid_count += 1;
         }
         indices[cell_idx] = out_idx;

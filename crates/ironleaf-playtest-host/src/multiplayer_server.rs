@@ -20,16 +20,17 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, CHEST, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE, DANDELION, DEEPSLATE,
-        DEEPSLATE_WIRE_ID, DIRT_ITEM, FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID,
-        GRASS, OAK_PLANKS_ITEM, OverworldStreamer, POPPY, SHORT_GRASS, STREAMING_OVERWORLD_RADIUS,
-        SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH,
-        WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST,
-        WALL_TORCH_WEST_WIRE_ID, is_region_breakable, is_region_replaceable,
-        region_block_light_props, region_food_nutrition, region_harvest_drop,
-        region_melee_attack_damage, region_placeable_block, region_terrain_state_id,
-        region_tool_spec, region_wire_item_id,
-        stage_single_editor_chunk_compressed_with_real_light,
+        AIR, CHEST, COARSE_DIRT, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE,
+        DANDELION, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM, FURNACE, FURNACE_LIT,
+        FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, GRAVEL, LAVA, MUD, OAK_PLANKS_ITEM,
+        OverworldStreamer, PODZOL, POPPY, RED_SAND, SAND, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER,
+        STONE, SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID,
+        WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID,
+        WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID, WATER, is_region_breakable,
+        is_region_replaceable, region_block_light_props, region_food_nutrition,
+        region_harvest_drop, region_melee_attack_damage, region_placeable_block,
+        region_terrain_state_id, region_tool_spec, region_wire_item_id,
+        stage_single_editor_chunk_compressed_with_biomes_and_real_light,
     },
 };
 use ironleaf_java::{
@@ -74,7 +75,6 @@ use std::{
 };
 
 pub(crate) const COMPRESSION_THRESHOLD: usize = 256;
-pub(crate) const WORLD_SEED: i64 = 0;
 pub(crate) const DEFAULT_MAX_PLAYERS: usize = 64;
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 600;
@@ -354,6 +354,7 @@ fn is_instant_break_block(state: BlockState) -> bool {
         SHORT_GRASS
             | DANDELION
             | POPPY
+            | SNOW_LAYER
             | TORCH
             | WALL_TORCH_NORTH
             | WALL_TORCH_SOUTH
@@ -399,6 +400,7 @@ pub(crate) struct MultiplayerWorld {
     pub coordinator: MultiplayerWorldCoordinator,
     pub profile: CandidateCoreProfile,
     pub streamer: OverworldStreamer,
+    pub world_seed: i64,
     pub origin_editor: ChunkEditor,
     pub extra_editors: BTreeMap<ChunkPos, ChunkEditor>,
     pub streaming_radius: i32,
@@ -442,9 +444,10 @@ impl MultiplayerWorld {
         .map_err(|e| format!("{e:?}"))?;
         coordinator.set_auto_checkpoint_interval(Some(CHECKPOINT_INTERVAL_TICKS));
 
+        let world_seed = config.world_seed();
         let profile = CandidateCoreProfile::new().map_err(|e| format!("{e:?}"))?;
-        let mut streamer = OverworldStreamer::new(WORLD_SEED).map_err(|e| format!("{e:?}"))?;
-        streamer.enable_environment_pack(STREAMING_OVERWORLD_RADIUS);
+        let mut streamer = OverworldStreamer::new(world_seed).map_err(|e| format!("{e:?}"))?;
+        streamer.enable_full_overworld_worldgen();
         streamer.enable_background_prefetch();
         let center = ChunkPos { x: 0, z: 0 };
         let snapshots = streamer
@@ -453,6 +456,18 @@ impl MultiplayerWorld {
         let mut origin_editor =
             ChunkEditor::new_streaming_overworld(center, streaming_radius, snapshots)
                 .map_err(|e| format!("{e:?}"))?;
+
+        let spawn_block = find_surface_spawn_or_search(&origin_editor, &mut streamer)
+            .unwrap_or(BlockPos { x: 8, y: 65, z: 8 });
+        let spawn_chunk = ironleaf_world::chunk_position(spawn_block);
+        if !origin_editor.contains_chunk(spawn_chunk) {
+            let relocated = streamer
+                .generate_window(spawn_chunk, streaming_radius)
+                .map_err(|e| format!("{e:?}"))?;
+            origin_editor =
+                ChunkEditor::new_streaming_overworld(spawn_chunk, streaming_radius, relocated)
+                    .map_err(|e| format!("{e:?}"))?;
+        }
 
         if let Some(checkpoint) = coordinator.loaded_checkpoint() {
             let mut in_origin = Vec::new();
@@ -467,10 +482,8 @@ impl MultiplayerWorld {
                     .map_err(|e| format!("{e:?}"))?;
             }
         }
-        streamer.prefetch_ring(center, streaming_radius + 1);
+        streamer.prefetch_ring(spawn_chunk, streaming_radius + 1);
 
-        let spawn_block =
-            find_surface_spawn(&origin_editor).unwrap_or(BlockPos { x: 8, y: 65, z: 8 });
         let spawn_pos = [
             f64::from(spawn_block.x) + 0.5,
             f64::from(spawn_block.y),
@@ -481,6 +494,7 @@ impl MultiplayerWorld {
             coordinator,
             profile,
             streamer,
+            world_seed,
             origin_editor,
             extra_editors: BTreeMap::new(),
             streaming_radius,
@@ -499,11 +513,15 @@ impl MultiplayerWorld {
     }
 
     fn stage_chunk_frame(&mut self, pos: ChunkPos) -> Result<Vec<u8>, &'static str> {
+        let biome_sections = self
+            .streamer
+            .sample_chunk_wire_biomes(pos)
+            .map_err(|_| "failed to sample chunk wire biomes")?;
         if self.origin_editor.contains_chunk(pos) {
-            let arc = stage_single_editor_chunk_compressed_with_real_light(
+            let arc = stage_single_editor_chunk_compressed_with_biomes_and_real_light(
                 &self.origin_editor,
                 pos,
-                &self.profile,
+                &biome_sections,
                 MAXIMUM_CHUNK_BYTES,
                 COMPRESSION_THRESHOLD,
                 wire_frame_limits(),
@@ -512,10 +530,10 @@ impl MultiplayerWorld {
             return Ok(arc.as_ref().to_vec());
         }
         if let Some(editor) = self.extra_editors.get(&pos) {
-            let arc = stage_single_editor_chunk_compressed_with_real_light(
+            let arc = stage_single_editor_chunk_compressed_with_biomes_and_real_light(
                 editor,
                 pos,
-                &self.profile,
+                &biome_sections,
                 MAXIMUM_CHUNK_BYTES,
                 COMPRESSION_THRESHOLD,
                 wire_frame_limits(),
@@ -540,10 +558,10 @@ impl MultiplayerWorld {
                 let _ = editor.apply_streaming_deltas(&chunk_deltas, checkpoint.generation);
             }
         }
-        let arc = stage_single_editor_chunk_compressed_with_real_light(
+        let arc = stage_single_editor_chunk_compressed_with_biomes_and_real_light(
             &editor,
             pos,
-            &self.profile,
+            &biome_sections,
             MAXIMUM_CHUNK_BYTES,
             COMPRESSION_THRESHOLD,
             wire_frame_limits(),
@@ -913,7 +931,7 @@ impl MultiplayerWorld {
                     spawn: CommonSpawnInfo {
                         dimension_type: dimension.wire_id(),
                         dimension_key: "minecraft:overworld",
-                        seed: WORLD_SEED,
+                        seed: self.world_seed,
                         current_mode: 0,
                         previous_mode: None,
                         debug: false,
@@ -2761,7 +2779,7 @@ impl MultiplayerWorld {
             CommonSpawnInfo {
                 dimension_type: dimension.wire_id(),
                 dimension_key: "minecraft:overworld",
-                seed: WORLD_SEED,
+                seed: self.world_seed,
                 current_mode: 0,
                 previous_mode: None,
                 debug: false,
@@ -3376,6 +3394,18 @@ impl MultiplayerWorld {
     }
 }
 
+fn is_dry_land_spawn_floor(state: BlockState) -> bool {
+    state == GRASS
+        || state == SAND
+        || state == RED_SAND
+        || state == PODZOL
+        || state == COARSE_DIRT
+        || state == SNOW_BLOCK
+        || state == MUD
+        || state == STONE
+        || state == GRAVEL
+}
+
 fn find_surface_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
     for z in 1..15 {
         for y in (-63..318).rev() {
@@ -3385,6 +3415,70 @@ fn find_surface_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
                     && editor.block(BlockPos { x, y: y + 1, z }) == Ok(AIR)
             }) {
                 return Some(BlockPos { x: 15, y, z });
+            }
+        }
+    }
+    None
+}
+
+fn find_dry_land_spawn_in_snapshot(snap: &ironleaf_world::ChunkSnapshot) -> Option<BlockPos> {
+    let mut column_top: [Option<(i32, BlockState)>; 256] = [None; 256];
+    for &(cell, state) in &snap.entries {
+        if state == AIR || state == SNOW_LAYER {
+            continue;
+        }
+        let idx = usize::from(cell.z) * 16 + usize::from(cell.x);
+        if column_top[idx].is_none_or(|(prev_y, _)| cell.y > prev_y) {
+            column_top[idx] = Some((cell.y, state));
+        }
+    }
+    let base_x = snap.position.x.saturating_mul(16);
+    let base_z = snap.position.z.saturating_mul(16);
+    for z in 2..14_usize {
+        for x in 2..14_usize {
+            let Some((y, floor)) = column_top[z * 16 + x] else {
+                continue;
+            };
+            if y < 62 || !is_dry_land_spawn_floor(floor) {
+                continue;
+            }
+            let neighbor_fluid = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                .into_iter()
+                .any(|(nx, nz)| {
+                    column_top[nz * 16 + nx]
+                        .is_some_and(|(ny, ns)| ny >= y - 1 && (ns == WATER || ns == LAVA))
+                });
+            if !neighbor_fluid {
+                return Some(BlockPos {
+                    x: base_x + x as i32,
+                    y: y + 1,
+                    z: base_z + z as i32,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn find_surface_spawn_or_search(
+    editor: &ChunkEditor,
+    streamer: &mut OverworldStreamer,
+) -> Option<BlockPos> {
+    if let Some(pos) = find_surface_spawn(editor) {
+        return Some(pos);
+    }
+    for radius in 0..=6_i32 {
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx.abs().max(dz.abs()) != radius {
+                    continue;
+                }
+                let Ok(snap) = streamer.generate_base_chunk(ChunkPos { x: dx, z: dz }) else {
+                    continue;
+                };
+                if let Some(pos) = find_dry_land_spawn_in_snapshot(&snap) {
+                    return Some(pos);
+                }
             }
         }
     }
@@ -5774,6 +5868,35 @@ mod tests {
         }
         assert!(saw_player_attack);
         assert!(saw_fluid_water);
+        Ok(())
+    }
+
+    #[test]
+    fn multiplayer_w1_stages_multi_biome_chunk_and_places_w1_blocks() -> Result<(), String> {
+        let uuid = "00000000-0000-4000-8000-000000000099";
+        let config = RailwayConfig::new(uuid)
+            .map_err(|_| "valid uuid")?
+            .with_world_mode(crate::railway_config::RailwayWorldMode::OverworldMultiplayer)
+            .with_world_seed(42);
+        let mut world = MultiplayerWorld::open_with_radius(&config, YardPolicy::default(), 4, 2)?;
+        assert_eq!(world.world_seed, 42);
+        let frame = world.stage_chunk_frame(ChunkPos { x: 0, z: 0 })?;
+        assert!(!frame.is_empty());
+        let decoded = ironleaf_wire::frame::decode_compressed(
+            &frame,
+            COMPRESSION_THRESHOLD,
+            wire_frame_limits(),
+        )
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("incomplete chunk frame")?;
+        assert_eq!(decoded.id, 0x2e);
+
+        let (red_sand, red_sand_wire) =
+            multiplayer_placeable_block(ironleaf_integration::normal_region::RED_SAND_ITEM)
+                .ok_or("missing red sand placeable")?;
+        assert_eq!(red_sand, RED_SAND);
+        assert_eq!(multiplayer_wire_block_id(red_sand), Some(red_sand_wire));
+        let _ = world.coordinator.shutdown();
         Ok(())
     }
 }

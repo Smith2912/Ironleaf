@@ -371,6 +371,7 @@ pub struct FiniteBlockCatalogue {
     length: usize,
     air: i32,
     fluid: Option<i32>,
+    secondary_fluid: Option<i32>,
 }
 impl FiniteBlockCatalogue {
     pub fn new(air: i32, ids: &[i32]) -> Result<Self, SectionError> {
@@ -393,6 +394,7 @@ impl FiniteBlockCatalogue {
             length: ids.len(),
             air,
             fluid: None,
+            secondary_fluid: None,
         };
         result.ids[..ids.len()].copy_from_slice(ids);
         Ok(result)
@@ -407,6 +409,16 @@ impl FiniteBlockCatalogue {
         self.fluid = Some(fluid_id);
         Ok(self)
     }
+    pub fn with_secondary_fluid_id(mut self, fluid_id: i32) -> Result<Self, SectionError> {
+        if fluid_id < 0 {
+            return Err(SectionError::NegativeId);
+        }
+        if fluid_id == self.air || !self.ids().contains(&fluid_id) {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        self.secondary_fluid = Some(fluid_id);
+        Ok(self)
+    }
     pub fn ids(&self) -> &[i32] {
         &self.ids[..self.length]
     }
@@ -415,6 +427,12 @@ impl FiniteBlockCatalogue {
     }
     pub fn fluid_id(&self) -> Option<i32> {
         self.fluid
+    }
+    pub fn secondary_fluid_id(&self) -> Option<i32> {
+        self.secondary_fluid
+    }
+    pub fn is_fluid(&self, id: i32) -> bool {
+        self.fluid == Some(id) || self.secondary_fluid == Some(id)
     }
     /// Covers membership/replanning and palette searches for both directions.
     /// Constructor's at-most64 squared identity comparisons are separate.
@@ -434,7 +452,7 @@ impl FiniteBlockCatalogue {
             if id != self.air {
                 nonair += 1;
             }
-            if self.fluid == Some(id) {
+            if self.is_fluid(id) {
                 fluids += 1;
             }
         }
@@ -477,7 +495,9 @@ pub fn decode_section_with_catalogue(
     let fluid = i16::from_be_bytes([bytes[2], bytes[3]]);
     if !(0..=4096).contains(&count)
         || !(0..=4096).contains(&fluid)
-        || (catalogue.fluid_id().is_none() && fluid != 0)
+        || (catalogue.fluid_id().is_none()
+            && catalogue.secondary_fluid_id().is_none()
+            && fluid != 0)
     {
         return Err(SectionError::Count);
     }

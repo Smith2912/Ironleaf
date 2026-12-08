@@ -12,14 +12,14 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM,
-        CRAFTING_TABLE_ITEM, DANDELION, GRASS, OAK_SAPLING_ITEM, OverworldStreamer, POPPY,
-        RAW_BEEF_ITEM, RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, ROTTEN_FLESH_ITEM, SHORT_GRASS,
-        STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH,
-        WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER,
-        WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM,
-        is_region_breakable, is_valid_region_block_state, region_food_nutrition,
-        region_furnace_catalog,
+        AIR, APPLE_ITEM, COARSE_DIRT, COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM,
+        CRAFTING_TABLE_ITEM, DANDELION, GRASS, LAVA, MUD, OAK_SAPLING_ITEM, OverworldStreamer,
+        PODZOL, POPPY, POWDER_SNOW, RAW_BEEF_ITEM, RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, RED_SAND,
+        ROTTEN_FLESH_ITEM, SAND, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE_AXE_ITEM,
+        STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST,
+        WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM,
+        WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable,
+        is_valid_region_block_state, region_food_nutrition, region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -42,7 +42,6 @@ use ironleaf_storage::{
 use ironleaf_world::chunk_position;
 use std::{collections::BTreeMap, thread};
 
-const SEED: i64 = 0;
 const PVP_REACH_BLOCKS: f64 = 4.0;
 const PVP_IFRAME_TICKS: u64 = 10;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
@@ -536,6 +535,7 @@ struct ShardDeltaBudget {
 pub struct MultiplayerWorldCoordinator {
     allowlist: MultiUuidAllowlist,
     yard_policy: YardPolicy,
+    world_seed: i64,
     shard_radius: i32,
     max_players: usize,
     auto_checkpoint_interval: Option<u64>,
@@ -617,7 +617,7 @@ impl MultiplayerWorldCoordinator {
                             "region checkpoint player UUID disagrees with allowlist",
                         ));
                     }
-                    if checkpoint.seed != SEED {
+                    if checkpoint.seed != config.world_seed() {
                         return Err(MultiplayerError::Configuration(
                             "region checkpoint seed mismatch",
                         ));
@@ -628,9 +628,10 @@ impl MultiplayerWorldCoordinator {
             None => (None, None),
         };
 
+        let world_seed = config.world_seed();
         let mut shards = BTreeMap::new();
         let origin_id = RegionShardId { rx: 0, rz: 0 };
-        let origin_editor = build_shard_editor(origin_id, shard_radius)?;
+        let origin_editor = build_shard_editor(origin_id, shard_radius, world_seed)?;
         shards.insert(
             origin_id,
             RegionShard {
@@ -731,7 +732,7 @@ impl MultiplayerWorldCoordinator {
                     .push((pos, state));
             }
             for (shard_id, deltas) in partitioned {
-                let shard = ensure_shard(&mut shards, shard_id, shard_radius)?;
+                let shard = ensure_shard(&mut shards, shard_id, shard_radius, world_seed)?;
                 shard
                     .editor
                     .apply_streaming_deltas(&deltas, checkpoint.generation)?;
@@ -789,6 +790,7 @@ impl MultiplayerWorldCoordinator {
         Ok(Self {
             allowlist: config.multi_membership().clone(),
             yard_policy,
+            world_seed,
             shard_radius,
             max_players,
             auto_checkpoint_interval: None,
@@ -914,7 +916,12 @@ impl MultiplayerWorldCoordinator {
             z: position[2].floor() as i32,
         };
         let shard_id = RegionShardId::from_block(block_pos);
-        let shard = ensure_shard(&mut self.shards, shard_id, self.shard_radius)?;
+        let shard = ensure_shard(
+            &mut self.shards,
+            shard_id,
+            self.shard_radius,
+            self.world_seed,
+        )?;
         shard.mobs.push(mob.clone());
         Ok(mob)
     }
@@ -1099,7 +1106,12 @@ impl MultiplayerWorldCoordinator {
         } else {
             let target_chunk = preferred_chunk.unwrap_or(ChunkPos { x: 0, z: 0 });
             let shard_id = RegionShardId::from_chunk(target_chunk);
-            let shard = ensure_shard(&mut self.shards, shard_id, self.shard_radius)?;
+            let shard = ensure_shard(
+                &mut self.shards,
+                shard_id,
+                self.shard_radius,
+                self.world_seed,
+            )?;
             let center = shard.shard_id.center_chunk();
             let actor = BlockPos {
                 x: center.x.saturating_mul(16).saturating_add(8),
@@ -1127,7 +1139,12 @@ impl MultiplayerWorldCoordinator {
             )
         };
 
-        let shard = ensure_shard(&mut self.shards, shard_id, self.shard_radius)?;
+        let shard = ensure_shard(
+            &mut self.shards,
+            shard_id,
+            self.shard_radius,
+            self.world_seed,
+        )?;
         shard.players.push(MultiplayerPlayerState {
             uuid,
             entity_id,
@@ -1785,7 +1802,12 @@ impl MultiplayerWorldCoordinator {
             .get(&uuid)
             .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
         let spawn_shard_id = RegionShardId { rx: 0, rz: 0 };
-        let _ = ensure_shard(&mut self.shards, spawn_shard_id, self.shard_radius)?;
+        let _ = ensure_shard(
+            &mut self.shards,
+            spawn_shard_id,
+            self.shard_radius,
+            self.world_seed,
+        )?;
 
         let spawn_actor = BlockPos { x: 8, y: 64, z: 8 };
         let spawn_pos = [
@@ -2175,7 +2197,12 @@ impl MultiplayerWorldCoordinator {
         let players_migrated = migrations.len();
         for (mut player, dest_shard_id) in migrations {
             player.shard = dest_shard_id;
-            let dest = ensure_shard(&mut self.shards, dest_shard_id, self.shard_radius)?;
+            let dest = ensure_shard(
+                &mut self.shards,
+                dest_shard_id,
+                self.shard_radius,
+                self.world_seed,
+            )?;
             dest.dirty = true;
             dest.players.push(player.clone());
             self.player_shards.insert(player.uuid, dest_shard_id);
@@ -2428,7 +2455,7 @@ impl MultiplayerWorldCoordinator {
 
         Ok(RegionCheckpointV2 {
             generation,
-            seed: SEED,
+            seed: self.world_seed,
             center,
             world_revision,
             world_time: self.world_time,
@@ -2444,12 +2471,12 @@ impl MultiplayerWorldCoordinator {
 fn build_shard_editor(
     shard_id: RegionShardId,
     shard_radius: i32,
+    world_seed: i64,
 ) -> Result<ChunkEditor, MultiplayerError> {
     let center = shard_id.center_chunk();
-    let mut streamer =
-        OverworldStreamer::new(SEED).map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
-    streamer
-        .enable_environment_pack(ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS);
+    let mut streamer = OverworldStreamer::new(world_seed)
+        .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
+    streamer.enable_full_overworld_worldgen();
     let snapshots = streamer
         .generate_window(center, shard_radius)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
@@ -2464,11 +2491,12 @@ fn ensure_shard(
     shards: &mut BTreeMap<RegionShardId, RegionShard>,
     shard_id: RegionShardId,
     shard_radius: i32,
+    world_seed: i64,
 ) -> Result<&mut RegionShard, MultiplayerError> {
     match shards.entry(shard_id) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
-            let editor = build_shard_editor(shard_id, shard_radius)?;
+            let editor = build_shard_editor(shard_id, shard_radius, world_seed)?;
             Ok(entry.insert(RegionShard {
                 shard_id,
                 editor,
@@ -2906,6 +2934,9 @@ fn mob_block_pos(position: [f64; 3]) -> BlockPos {
 fn is_mob_passable_state(state: BlockState) -> bool {
     state.0 == AIR.0
         || state.0 == WATER.0
+        || state.0 == LAVA.0
+        || state.0 == SNOW_LAYER.0
+        || state.0 == POWDER_SNOW.0
         || state.0 == SHORT_GRASS.0
         || state.0 == DANDELION.0
         || state.0 == POPPY.0
@@ -2971,7 +3002,7 @@ fn find_mob_spawn_pos(
             {
                 continue;
             }
-            for y in (56..=110).rev() {
+            for y in (56..=200).rev() {
                 let floor_pos = BlockPos { x: bx, y, z: bz };
                 let Ok(floor_state) = editor.block(floor_pos) else {
                     break;
@@ -2979,7 +3010,18 @@ fn find_mob_spawn_pos(
                 if is_mob_passable_state(floor_state) {
                     continue;
                 }
-                if require_grass && floor_state != GRASS {
+                if require_grass
+                    && !matches!(
+                        floor_state,
+                        s if s == GRASS
+                            || s == PODZOL
+                            || s == COARSE_DIRT
+                            || s == SNOW_BLOCK
+                            || s == SAND
+                            || s == RED_SAND
+                            || s == MUD
+                    )
+                {
                     break;
                 }
                 let ok1 = editor
@@ -2988,14 +3030,18 @@ fn find_mob_spawn_pos(
                         y: y + 1,
                         z: bz,
                     })
-                    .is_ok_and(|s| s != WATER && is_mob_passable_state(s));
+                    .is_ok_and(|s| {
+                        s != WATER && s != LAVA && s != POWDER_SNOW && is_mob_passable_state(s)
+                    });
                 let ok2 = editor
                     .block(BlockPos {
                         x: bx,
                         y: y + 2,
                         z: bz,
                     })
-                    .is_ok_and(|s| s != WATER && is_mob_passable_state(s));
+                    .is_ok_and(|s| {
+                        s != WATER && s != LAVA && s != POWDER_SNOW && is_mob_passable_state(s)
+                    });
                 if ok1 && ok2 {
                     return Some([cx, f64::from(y + 1), cz]);
                 }
