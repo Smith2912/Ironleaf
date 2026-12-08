@@ -7,9 +7,9 @@
 
 use crate::{
     multiplayer_host::{
-        CombatEvent, DamageKind, FURNACE_COOK_TOTAL_TICKS, MultiplayerTickReport,
-        MultiplayerWorldCoordinator, PlayerBlockAction, PlayerTickIntent, VitalsCause,
-        WorldContainer,
+        CombatEvent, DamageKind, FURNACE_COOK_TOTAL_TICKS, MOB_ENTITY_ID_BASE, MobTickEvent,
+        MultiplayerTickReport, MultiplayerWorldCoordinator, PlayerBlockAction, PlayerTickIntent,
+        VitalsCause, WorldContainer,
     },
     railway_config::RailwayConfig,
     yard_policy::YardPolicy,
@@ -20,13 +20,14 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, APPLE_ITEM, CHEST, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, FURNACE,
-        FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
+        AIR, CHEST, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, FURNACE, FURNACE_LIT,
+        FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
         OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, TORCH_WIRE_ID,
         WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID,
         WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID,
         is_region_breakable, is_region_replaceable, region_block_light_props,
-        region_melee_attack_damage, region_placeable_block, region_tool_spec, region_wire_item_id,
+        region_food_nutrition, region_melee_attack_damage, region_placeable_block,
+        region_tool_spec, region_wire_item_id,
         stage_single_editor_chunk_compressed_with_real_light,
     },
 };
@@ -46,13 +47,13 @@ use ironleaf_java::{
     join::{CommonSpawnInfo, JoinFields, JoinInput, JoinLimits, encode_join},
     level_setup::LevelLimits,
     multiplayer_packets::{
-        self, ClientCommandAction, ClientboundMultiplayer, ContainerClickMode, EquipmentEntry,
-        EquipmentSlot, Hand, MENU_TYPE_CRAFTING, MENU_TYPE_FURNACE, MENU_TYPE_GENERIC_9X3,
-        NbtTextComponent, PLAYER_ENTITY_TYPE_ID, PLAYER_INFO_ADD_PLAYER,
-        PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT, PLAYER_INFO_UPDATE_LATENCY,
-        PLAYER_INFO_UPDATE_LISTED, PlayerInfoEntry, ProfileProperty, RespawnInfo,
-        ServerboundMultiplayer, SlotItemStack, SwingAnimationKind, encode_clientbound,
-        encode_delta_coordinate,
+        self, COW_ENTITY_TYPE_ID, ClientCommandAction, ClientboundMultiplayer, ContainerClickMode,
+        EquipmentEntry, EquipmentSlot, Hand, MENU_TYPE_CRAFTING, MENU_TYPE_FURNACE,
+        MENU_TYPE_GENERIC_9X3, NbtTextComponent, PIG_ENTITY_TYPE_ID, PLAYER_ENTITY_TYPE_ID,
+        PLAYER_INFO_ADD_PLAYER, PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT,
+        PLAYER_INFO_UPDATE_LATENCY, PLAYER_INFO_UPDATE_LISTED, PlayerInfoEntry, ProfileProperty,
+        RespawnInfo, SHEEP_ENTITY_TYPE_ID, ServerboundMultiplayer, SlotItemStack,
+        SwingAnimationKind, ZOMBIE_ENTITY_TYPE_ID, encode_clientbound, encode_delta_coordinate,
     },
     packed_position,
     play::{ClientboundPlay, PlayLimits, PositionCorrection, encode_clientbound as encode_play_cb},
@@ -60,7 +61,7 @@ use ironleaf_java::{
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_nbt::NbtLimits;
 use ironleaf_session_policy::SessionPolicy;
-use ironleaf_sim::{BlockCommand, BlockOutcome, inventory::ItemId};
+use ironleaf_sim::{BlockCommand, BlockOutcome, inventory::ItemId, mob_ai::MobKind};
 use ironleaf_storage::{actors::StoredStack, region_checkpoint::StoredContainerKind};
 use ironleaf_wire::{
     frame::{FrameLimits, encode_compressed},
@@ -291,7 +292,6 @@ impl PlayerSessionState {
 }
 
 /// Wire descriptor for broadcasting a mob `AddEntity` packet.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MobSpawnSpec {
     pub entity_id: i32,
@@ -302,6 +302,24 @@ pub(crate) struct MobSpawnSpec {
     pub yaw: f32,
     pub pitch: f32,
     pub head_yaw: f32,
+}
+
+fn mob_entity_type_id(kind: MobKind) -> i32 {
+    match kind {
+        MobKind::Pig => PIG_ENTITY_TYPE_ID,
+        MobKind::Cow => COW_ENTITY_TYPE_ID,
+        MobKind::Sheep => SHEEP_ENTITY_TYPE_ID,
+        MobKind::Zombie => ZOMBIE_ENTITY_TYPE_ID,
+    }
+}
+
+fn mob_kind_label(kind: MobKind) -> &'static str {
+    match kind {
+        MobKind::Pig => "Pig",
+        MobKind::Cow => "Cow",
+        MobKind::Sheep => "Sheep",
+        MobKind::Zombie => "Zombie",
+    }
 }
 
 pub(crate) struct MultiplayerWorld {
@@ -670,6 +688,21 @@ impl MultiplayerWorld {
         player.push_frame(all_info_frame);
         for frame in existing_spawn_frames {
             player.push_frame(frame);
+        }
+        for mob in self.coordinator.mobs_snapshot() {
+            let spec = MobSpawnSpec {
+                entity_id: mob.entity_id,
+                uuid: mob.uuid,
+                entity_type: mob_entity_type_id(mob.kind),
+                position: mob.position,
+                velocity: mob.velocity,
+                yaw: mob.yaw,
+                pitch: mob.pitch,
+                head_yaw: mob.head_yaw,
+            };
+            if let Some(frame) = Self::mob_spawn_frame(&spec) {
+                player.push_frame(frame);
+            }
         }
 
         let join_info_frame =
@@ -1628,10 +1661,10 @@ impl MultiplayerWorld {
     }
 
     fn handle_pvp_attack(&mut self, attacker_id: i32, target_id: i32) {
-        let Some((attacker_uuid, attacker_slot)) = self
+        let Some((attacker_uuid, attacker_slot, attacker_pos)) = self
             .players
             .get(&attacker_id)
-            .map(|a| (a.uuid, a.selected_slot))
+            .map(|a| (a.uuid, a.selected_slot, a.position))
         else {
             return;
         };
@@ -1642,6 +1675,29 @@ impl MultiplayerWorld {
             .flatten()
             .map(|s| ItemId(s.item));
         let damage = region_melee_attack_damage(held_item);
+        if target_id >= MOB_ENTITY_ID_BASE || self.coordinator.mob(target_id).is_some() {
+            let attacker_yaw = self.coordinator.mob(target_id).map_or(0.0, |mob| {
+                let dx = attacker_pos[0] - mob.position[0];
+                let dz = attacker_pos[2] - mob.position[2];
+                (dz.atan2(dx).to_degrees() as f32) - 90.0
+            });
+            if let Ok(outcome) =
+                self.coordinator
+                    .apply_player_attack_mob(attacker_uuid, target_id, Some(damage))
+            {
+                self.broadcast_mob_hurt(
+                    outcome.entity_id,
+                    Some(attacker_id),
+                    attacker_yaw,
+                    Some(attacker_pos),
+                    "minecraft:generic",
+                );
+                if outcome.died {
+                    self.broadcast_mob_remove(vec![outcome.entity_id]);
+                }
+            }
+            return;
+        }
         if let Ok(event) =
             self.coordinator
                 .apply_pvp_attack_with_damage(attacker_uuid, target_id, Some(damage))
@@ -1656,9 +1712,19 @@ impl MultiplayerWorld {
         }
     }
 
+    /// Leave headroom in `outbound` for vitals, combat, chunk, and lifecycle packets
+    /// so high-frequency mob movement frames never starve critical updates.
+    fn push_best_effort_frame_to_all(&mut self, frame: Vec<u8>) {
+        let cap = MAX_OUTBOUND_QUEUE_FRAMES / 2;
+        for player in self.players.values_mut() {
+            if player.outbound.len() < cap {
+                player.push_frame(frame.clone());
+            }
+        }
+    }
+
     /// Encode an `AddEntity` Play frame for a mob entity (reusable both for live
     /// spawn broadcasts and for sending existing mobs to joining players).
-    #[allow(dead_code)]
     pub(crate) fn mob_spawn_frame(spec: &MobSpawnSpec) -> Option<Vec<u8>> {
         encode_multiplayer_frame(&ClientboundMultiplayer::AddEntity {
             entity_id: spec.entity_id,
@@ -1675,7 +1741,6 @@ impl MultiplayerWorld {
     }
 
     /// Broadcast a mob spawn (`AddEntity`) frame to all connected players.
-    #[allow(dead_code)]
     pub(crate) fn broadcast_mob_spawn(&mut self, spec: &MobSpawnSpec) {
         if let Some(frame) = Self::mob_spawn_frame(spec) {
             self.push_frame_to_all(frame);
@@ -1683,7 +1748,6 @@ impl MultiplayerWorld {
     }
 
     /// Broadcast a mob position + head rotation update (`EntityPositionSync` + `RotateHead`).
-    #[allow(dead_code)]
     pub(crate) fn broadcast_mob_move(
         &mut self,
         entity_id: i32,
@@ -1702,18 +1766,17 @@ impl MultiplayerWorld {
                 on_ground: grounded,
             })
         {
-            self.push_frame_to_all(pos_frame);
+            self.push_best_effort_frame_to_all(pos_frame);
         }
         if let Ok(head_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
             entity_id,
             head_yaw,
         }) {
-            self.push_frame_to_all(head_frame);
+            self.push_best_effort_frame_to_all(head_frame);
         }
     }
 
     /// Broadcast a mob hurt animation and damage event (`HurtAnimation` + `DamageEvent`).
-    #[allow(dead_code)]
     pub(crate) fn broadcast_mob_hurt(
         &mut self,
         entity_id: i32,
@@ -1742,7 +1805,6 @@ impl MultiplayerWorld {
     }
 
     /// Broadcast mob despawn/death removal (`RemoveEntities`) to all connected players.
-    #[allow(dead_code)]
     pub(crate) fn broadcast_mob_remove(&mut self, entity_ids: Vec<i32>) {
         if entity_ids.is_empty() {
             return;
@@ -2019,7 +2081,7 @@ impl MultiplayerWorld {
                 .player(&uuid)
                 .and_then(|cp| cp.slots.get(usize::from(selected_slot)).copied())
                 .flatten()
-            && held.item == APPLE_ITEM.0
+            && region_food_nutrition(ItemId(held.item)).is_some()
             && let Ok(event) = self.coordinator.eat_held_food(uuid)
         {
             let updated_stack = self
@@ -2383,6 +2445,166 @@ impl MultiplayerWorld {
         }
     }
 
+    fn handle_mob_tick_events(&mut self, events: &[MobTickEvent]) {
+        let mut removed_ids = Vec::new();
+        for ev in events {
+            match ev {
+                MobTickEvent::Spawned {
+                    entity_id,
+                    uuid,
+                    kind,
+                    position,
+                    yaw,
+                    pitch,
+                    head_yaw,
+                    ..
+                } => {
+                    self.broadcast_mob_spawn(&MobSpawnSpec {
+                        entity_id: *entity_id,
+                        uuid: *uuid,
+                        entity_type: mob_entity_type_id(*kind),
+                        position: *position,
+                        velocity: [0.0; 3],
+                        yaw: *yaw,
+                        pitch: *pitch,
+                        head_yaw: *head_yaw,
+                    });
+                }
+                MobTickEvent::Moved {
+                    entity_id,
+                    position,
+                    yaw,
+                    pitch,
+                    head_yaw,
+                    grounded,
+                } => {
+                    self.broadcast_mob_move(
+                        *entity_id, *position, *yaw, *pitch, *head_yaw, *grounded,
+                    );
+                }
+                MobTickEvent::Damaged {
+                    entity_id,
+                    attacker_uuid,
+                    on_fire,
+                    ..
+                } => {
+                    let attacker_id =
+                        attacker_uuid.and_then(|u| self.uuid_to_entity.get(&u).copied());
+                    let source_pos =
+                        attacker_id.and_then(|aid| self.players.get(&aid).map(|p| p.position));
+                    let damage_type = if *on_fire {
+                        "minecraft:on_fire"
+                    } else {
+                        "minecraft:generic"
+                    };
+                    self.broadcast_mob_hurt(*entity_id, attacker_id, 0.0, source_pos, damage_type);
+                }
+                MobTickEvent::Died { entity_id, .. } | MobTickEvent::Despawned { entity_id } => {
+                    removed_ids.push(*entity_id);
+                }
+                MobTickEvent::PlayerAttacked { .. } => {
+                    self.emit_mob_player_attack(ev);
+                }
+            }
+        }
+        self.broadcast_mob_remove(removed_ids);
+    }
+
+    fn emit_mob_player_attack(&mut self, event: &MobTickEvent) {
+        let MobTickEvent::PlayerAttacked {
+            mob_entity_id,
+            mob_kind,
+            victim_uuid,
+            victim_entity_id,
+            remaining_health,
+            knockback,
+            died,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        if died {
+            self.pending_intents
+                .retain(|intent| intent.player_uuid != victim_uuid);
+            if let Some(target) = self.players.get_mut(&victim_entity_id)
+                && let Some((cid, _)) = target.open_container.take()
+                && let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                    container_id: cid,
+                })
+            {
+                target.push_frame(cf);
+            }
+        }
+        let mob_pos = self.coordinator.mob(mob_entity_id).map(|m| m.position);
+        let (food, saturation) = if died {
+            (0, 0.0)
+        } else {
+            self.coordinator
+                .player(&victim_uuid)
+                .map_or((20, 5.0), |p| (p.food, p.saturation))
+        };
+        let Some((victim_name, attacker_yaw)) = (|| {
+            let target = self.players.get_mut(&victim_entity_id)?;
+            target.health = remaining_health;
+            target.dead = died;
+            if died {
+                target.dirty_motion = false;
+            }
+            let yaw = if let Some(mpos) = mob_pos {
+                let dx = mpos[0] - target.position[0];
+                let dz = mpos[2] - target.position[2];
+                (dz.atan2(dx).to_degrees() as f32) - 90.0
+            } else {
+                0.0
+            };
+            if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+                health: remaining_health,
+                food,
+                saturation,
+            }) {
+                target.push_frame(hf);
+            }
+            if !died
+                && knockback.iter().any(|v| v.abs() > 1e-4)
+                && let Ok(kb) = encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
+                    entity_id: victim_entity_id,
+                    velocity: knockback,
+                })
+            {
+                target.push_frame(kb);
+            }
+            Some((target.name.clone(), yaw))
+        })() else {
+            return;
+        };
+        let source_type_id = self.damage_type_wire_id("minecraft:generic", 15);
+        if let (Ok(hurt_frame), Ok(dmg_frame)) = (
+            encode_multiplayer_frame(&ClientboundMultiplayer::HurtAnimation {
+                entity_id: victim_entity_id,
+                yaw: attacker_yaw,
+            }),
+            encode_multiplayer_frame(&ClientboundMultiplayer::DamageEvent {
+                entity_id: victim_entity_id,
+                source_type_id,
+                source_cause_id: Some(mob_entity_id),
+                source_direct_id: Some(mob_entity_id),
+                source_position: mob_pos,
+            }),
+        ) {
+            self.push_frame_to_all(hurt_frame);
+            self.push_frame_to_all(dmg_frame);
+        }
+        if died
+            && let Ok(death_chat) = encode_system_chat_frame(format!(
+                "{victim_name} was slain by {}",
+                mob_kind_label(mob_kind)
+            ))
+        {
+            self.push_frame_to_all(death_chat);
+        }
+    }
+
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
         self.world_tick = self.world_tick.saturating_add(1);
         let raw_intents = std::mem::take(&mut self.pending_intents);
@@ -2395,6 +2617,7 @@ impl MultiplayerWorld {
         for event in report.combat_events.iter().cloned() {
             self.emit_combat_event(event);
         }
+        self.handle_mob_tick_events(&report.mob_events);
         for ev in &report.container_events {
             if let Some(lit) = ev.lit_changed {
                 let (expected, replacement, wire_id) = if lit {
@@ -3293,6 +3516,7 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use crate::railway_config::RailwayWorldMode;
+    use ironleaf_integration::normal_region::APPLE_ITEM;
     use ironleaf_wire::frame::decode_compressed;
 
     fn test_config() -> Result<RailwayConfig, String> {
@@ -4430,6 +4654,245 @@ mod tests {
             assert_eq!(dmg_count, 2);
             assert!(saw_remove);
         }
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn wave4_sharded_mobs_packets_porkchop_drop_cooking_eating_and_zombie_burn()
+    -> Result<(), String> {
+        use ironleaf_integration::normal_region::{
+            COOKED_PORKCHOP_ITEM, RAW_PORKCHOP_ITEM, WOODEN_SWORD_ITEM,
+        };
+        use ironleaf_java::multiplayer_packets::decode_clientbound;
+
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        let e1 = world
+            .admit_player([1; 16], "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        world.step_world_tick()?;
+        if let Some(p1) = world.coordinator.player_mut(&[1; 16]) {
+            p1.slots[0] = Some(StoredStack {
+                item: WOODEN_SWORD_ITEM.0,
+                count: 1,
+                wear: None,
+            });
+            p1.food = 8;
+            p1.saturation = 0.0;
+        }
+        let alice_spawn = world
+            .coordinator
+            .player(&[1; 16])
+            .ok_or("missing Alice")?
+            .position;
+        let pig = world
+            .coordinator
+            .spawn_mob(
+                MobKind::Pig,
+                [alice_spawn[0] + 1.0, alice_spawn[1], alice_spawn[2]],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+
+        // Joining player sees active sharded mobs immediately via AddEntity.
+        let e2 = world
+            .admit_player([2; 16], "Bob".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let bob_join =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
+        assert!(bob_join.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_ADD_ENTITY_ID
+                && matches!(
+                    decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::AddEntity {
+                        entity_id,
+                        entity_type,
+                        ..
+                    }) if entity_id == pig.entity_id && entity_type == PIG_ENTITY_TYPE_ID
+                )
+        }));
+        for eid in [e1, e2] {
+            if let Some(p) = world.players.get_mut(&eid) {
+                p.outbound.clear();
+            }
+        }
+
+        // Player melee attacks kill Pig -> RemoveEntities + RAW_PORKCHOP_ITEM drop.
+        let atk_bytes = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::Attack {
+            entity_id: pig.entity_id,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        for hit in 0..3 {
+            if hit > 0 {
+                for _ in 0..10 {
+                    world.step_world_tick()?;
+                }
+                if let Some(p_now) = world.coordinator.mob(pig.entity_id).cloned() {
+                    world.pending_intents.push(PlayerTickIntent {
+                        player_uuid: [1; 16],
+                        move_to: Some([
+                            p_now.position[0] - 1.5,
+                            p_now.position[1],
+                            p_now.position[2],
+                        ]),
+                        grounded: Some(true),
+                        rotation: None,
+                        selected_slot: None,
+                        action: None,
+                    });
+                    world.step_world_tick()?;
+                }
+            }
+            world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_ATTACK_ID, &atk_bytes);
+        }
+        assert!(world.coordinator.mob(pig.entity_id).is_none());
+        let bob_kill_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
+        let mut saw_pig_hurt = false;
+        let mut saw_pig_remove = false;
+        for (id, payload) in &bob_kill_frames {
+            match decode_clientbound(*id, payload).map_err(|e| format!("{e:?}"))? {
+                ClientboundMultiplayer::DamageEvent { entity_id, .. }
+                    if entity_id == pig.entity_id =>
+                {
+                    saw_pig_hurt = true;
+                }
+                ClientboundMultiplayer::RemoveEntities(ids) if ids.contains(&pig.entity_id) => {
+                    saw_pig_remove = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_pig_hurt && saw_pig_remove);
+        assert!(
+            world
+                .coordinator
+                .ground_items()
+                .iter()
+                .any(|g| g.stack.item == RAW_PORKCHOP_ITEM.0)
+        );
+        assert_eq!(
+            world
+                .coordinator
+                .furnace_rules()
+                .smelt_result(RAW_PORKCHOP_ITEM.0),
+            Some(COOKED_PORKCHOP_ITEM.0)
+        );
+
+        // Eating cooked porkchop via UseItem restores food (+8) and syncs SetHealth + slot.
+        if let Some(p1) = world.coordinator.player_mut(&[1; 16]) {
+            p1.slots[0] = Some(StoredStack {
+                item: COOKED_PORKCHOP_ITEM.0,
+                count: 1,
+                wear: None,
+            });
+        }
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+        let use_bytes = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_bytes);
+        let alice_eat =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        assert!(alice_eat.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID
+                && matches!(
+                    decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::SetHealth { food, .. }) if food == 16
+                )
+        }));
+
+        // Night Zombie attacks Alice -> DamageEvent + SetHealth broadcast.
+        world
+            .coordinator
+            .handle_command([1; 16], "/time set night")
+            .map_err(|e| format!("{e:?}"))?;
+        let target_alice = [alice_spawn[0] - 8.0, alice_spawn[1], alice_spawn[2]];
+        world.pending_intents.push(PlayerTickIntent {
+            player_uuid: [1; 16],
+            move_to: Some(target_alice),
+            grounded: Some(true),
+            rotation: None,
+            selected_slot: None,
+            action: None,
+        });
+        world.step_world_tick()?;
+        let z_melee = world
+            .coordinator
+            .spawn_mob(
+                MobKind::Zombie,
+                [target_alice[0] - 0.8, target_alice[1], target_alice[2]],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        for eid in [e1, e2] {
+            if let Some(p) = world.players.get_mut(&eid) {
+                p.outbound.clear();
+            }
+        }
+        world.step_world_tick()?;
+        let alice_hit =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        let bob_hit =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
+        assert!(alice_hit.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID
+                && matches!(
+                    decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health < 20.0
+                )
+        }));
+        assert!(bob_hit.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_DAMAGE_EVENT_ID
+                && matches!(
+                    decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::DamageEvent {
+                        entity_id,
+                        source_cause_id: Some(cause),
+                        ..
+                    }) if entity_id == e1 && cause == z_melee.entity_id
+                )
+        }));
+
+        // Day Zombie in open sky catches fire -> DamageEvent (`minecraft:on_fire`).
+        world
+            .coordinator
+            .handle_command([1; 16], "/time set day")
+            .map_err(|e| format!("{e:?}"))?;
+        let z_sun = world
+            .coordinator
+            .spawn_mob(MobKind::Zombie, [0.5, 85.0, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(p) = world.players.get_mut(&e2) {
+            p.outbound.clear();
+        }
+        let mut saw_sun_fire = false;
+        let on_fire_id = world.damage_type_wire_id("minecraft:on_fire", 3);
+        for _ in 0..25 {
+            world.step_world_tick()?;
+            let frames = decode_all_outbound(
+                &mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound,
+            )?;
+            for (id, payload) in &frames {
+                if let Ok(ClientboundMultiplayer::DamageEvent {
+                    entity_id,
+                    source_type_id,
+                    ..
+                }) = decode_clientbound(*id, payload)
+                    && entity_id == z_sun.entity_id
+                    && source_type_id == on_fire_id
+                {
+                    saw_sun_fire = true;
+                }
+            }
+        }
+        assert!(saw_sun_fire, "expected daylight Zombie DamageEvent");
 
         let _ = world.coordinator.shutdown();
         Ok(())

@@ -12,11 +12,13 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, CRAFTING_TABLE_ITEM, DANDELION, GRASS, OAK_SAPLING_ITEM,
-        OverworldStreamer, POPPY, SHORT_GRASS, STONE_AXE_ITEM, STONE_PICKAXE_ITEM,
-        STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
-        WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM,
-        WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable, is_valid_region_block_state,
+        AIR, APPLE_ITEM, COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM,
+        CRAFTING_TABLE_ITEM, DANDELION, GRASS, OAK_SAPLING_ITEM, OverworldStreamer, POPPY,
+        RAW_BEEF_ITEM, RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, ROTTEN_FLESH_ITEM, SHORT_GRASS,
+        STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH,
+        WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER,
+        WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM,
+        is_region_breakable, is_valid_region_block_state, region_food_nutrition,
         region_furnace_catalog,
     },
 };
@@ -77,14 +79,6 @@ pub const MOB_SPAWN_MIN_DIST: f64 = 24.0;
 pub const MOB_SPAWN_MAX_DIST: f64 = 64.0;
 pub const MOB_DESPAWN_DIST: f64 = 96.0;
 pub const NIGHT_ZOMBIE_SPAWN_TIME: i64 = 13_000;
-
-/// Wave 4 standalone local drop item IDs (non-colliding with `normal_region`),
-/// unified during Wave 4 integration glue with `RAW_PORKCHOP_ITEM` / `RAW_BEEF_ITEM` /
-/// `RAW_MUTTON_ITEM` / `ROTTEN_FLESH_ITEM`.
-pub const LOCAL_RAW_PORKCHOP_ITEM: u32 = 10_101;
-pub const LOCAL_RAW_BEEF_ITEM: u32 = 10_102;
-pub const LOCAL_RAW_MUTTON_ITEM: u32 = 10_103;
-pub const LOCAL_ROTTEN_FLESH_ITEM: u32 = 10_104;
 
 /// Each region shard owns a `32x32` chunk tile centered at `(rx * 32, rz * 32)`,
 /// keeping streaming windows up to `radius = 12` (`25x25`) strictly disjoint.
@@ -248,6 +242,9 @@ impl Default for FurnaceRules {
         smelt_recipes.insert(catalog.birch_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.spruce_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.cobblestone.0, catalog.stone.0);
+        smelt_recipes.insert(catalog.raw_porkchop.0, catalog.cooked_porkchop.0);
+        smelt_recipes.insert(catalog.raw_beef.0, catalog.cooked_beef.0);
+        smelt_recipes.insert(catalog.raw_mutton.0, catalog.cooked_mutton.0);
 
         let mut fuel_durations = BTreeMap::new();
         fuel_durations.insert(catalog.coal.0, FUEL_BURN_COAL_TICKS);
@@ -361,10 +358,10 @@ pub struct MobDropTable {
 impl Default for MobDropTable {
     fn default() -> Self {
         Self {
-            porkchop: LOCAL_RAW_PORKCHOP_ITEM,
-            beef: LOCAL_RAW_BEEF_ITEM,
-            mutton: LOCAL_RAW_MUTTON_ITEM,
-            rotten_flesh: LOCAL_ROTTEN_FLESH_ITEM,
+            porkchop: RAW_PORKCHOP_ITEM.0,
+            beef: RAW_BEEF_ITEM.0,
+            mutton: RAW_MUTTON_ITEM.0,
+            rotten_flesh: ROTTEN_FLESH_ITEM.0,
         }
     }
 }
@@ -774,7 +771,20 @@ impl MultiplayerWorldCoordinator {
         };
 
         let mut food_table = BTreeMap::new();
-        food_table.insert(APPLE_ITEM.0, (4, 2.4));
+        for item in [
+            APPLE_ITEM,
+            RAW_PORKCHOP_ITEM,
+            COOKED_PORKCHOP_ITEM,
+            RAW_BEEF_ITEM,
+            COOKED_BEEF_ITEM,
+            RAW_MUTTON_ITEM,
+            COOKED_MUTTON_ITEM,
+            ROTTEN_FLESH_ITEM,
+        ] {
+            if let Some((nutrition, saturation)) = region_food_nutrition(item) {
+                food_table.insert(item.0, (i32::from(nutrition), saturation));
+            }
+        }
 
         Ok(Self {
             allowlist: config.multi_membership().clone(),
@@ -965,6 +975,10 @@ impl MultiplayerWorldCoordinator {
         self.async_writer
             .as_ref()
             .and_then(|writer| writer.status().ok())
+    }
+
+    pub fn ground_items(&self) -> &[StoredRegionGroundItem] {
+        &self.base_ground.entries
     }
 
     pub fn player(&self, uuid: &[u8; 16]) -> Option<&MultiplayerPlayerState> {
@@ -4976,7 +4990,7 @@ mod tests {
             .map_err(show)?;
         assert!(kill.died);
         assert!(!kill.drops.is_empty());
-        assert_eq!(kill.drops[0].item, LOCAL_RAW_PORKCHOP_ITEM);
+        assert_eq!(kill.drops[0].item, RAW_PORKCHOP_ITEM.0);
         assert!(coord.mob(pig.entity_id).is_none());
 
         // Spawn Zombie next to player 1 at night -> chases/attacks player (`3.0` dmg, 20t cooldown),

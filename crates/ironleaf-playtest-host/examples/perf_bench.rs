@@ -43,7 +43,7 @@ use ironleaf_integration::{
     },
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, region_block_light_props,
+        AIR, GRASS, OverworldStreamer, STREAMING_OVERWORLD_RADIUS, WATER, region_block_light_props,
         stage_editor_chunks_parallel, stage_single_editor_chunk, stage_single_editor_chunk_cached,
         stage_single_editor_chunk_compressed_with_real_light,
     },
@@ -72,6 +72,7 @@ use ironleaf_sim::{
     ground_items::GroundItems,
     ground_locomotion::MAXIMUM_FULL_BLOCK_QUERIES,
     inventory::{Inventory, ItemId, Stack},
+    mob_ai::{MobEntity, MobKind, PlayerTarget, tick_mob},
     player_motion::{MotionProfile, PlayerMotionState},
     survival_mechanics::SurvivalVitals,
 };
@@ -723,110 +724,12 @@ struct MobLightSoakStats {
     tick_ms: f64,
 }
 
-#[derive(Clone, Copy)]
-struct SimMobEntity {
-    pos: [f64; 3],
-    vel: [f64; 3],
-    yaw: f32,
-    grounded: bool,
-    hostile: bool,
-    rng: u64,
-    wander_ticks: u16,
-    dir_x: f64,
-    dir_z: f64,
-}
-
-impl SimMobEntity {
-    fn new(idx: usize, spawn: BlockPos) -> Self {
-        let mut rng = splitmix64(0x9e37_79b9_u64 ^ (idx as u64 + 1));
-        rng = splitmix64(rng);
-        let hostile = idx % 4 == 3;
-        Self {
-            pos: [
-                f64::from(spawn.x) + 0.5,
-                f64::from(spawn.y),
-                f64::from(spawn.z) + 0.5,
-            ],
-            vel: [0.0; 3],
-            yaw: 0.0,
-            grounded: true,
-            hostile,
-            rng,
-            wander_ticks: ((rng % 40) + 10) as u16,
-            dir_x: if (rng & 1) == 0 { 0.08 } else { -0.08 },
-            dir_z: if (rng & 2) == 0 { 0.05 } else { -0.05 },
-        }
-    }
-
-    fn step(&mut self, editor: &ChunkEditor, target_pos: Option<[f64; 3]>) {
-        if self.hostile
-            && let Some(target) = target_pos
-        {
-            let dx = target[0] - self.pos[0];
-            let dz = target[2] - self.pos[2];
-            let dist_sq = dx * dx + dz * dz;
-            if (0.25..=256.0).contains(&dist_sq) {
-                let dist = dist_sq.sqrt();
-                let speed = 0.115;
-                self.dir_x = (dx / dist) * speed;
-                self.dir_z = (dz / dist) * speed;
-                self.yaw = (dx.atan2(dz).to_degrees()) as f32;
-            }
-        } else {
-            if self.wander_ticks == 0 {
-                self.rng = splitmix64(self.rng);
-                let angle = ((self.rng % 360) as f64).to_radians();
-                self.dir_x = angle.cos() * 0.07;
-                self.dir_z = angle.sin() * 0.07;
-                self.yaw = angle.to_degrees() as f32;
-                self.wander_ticks = 40 + (self.rng % 60) as u16;
-            } else {
-                self.wander_ticks -= 1;
-            }
-        }
-
-        let next_x = self.pos[0] + self.dir_x;
-        let next_z = self.pos[2] + self.dir_z;
-        let foot_y = self.pos[1].floor() as i32;
-        let dest_foot = BlockPos {
-            x: next_x.floor() as i32,
-            y: foot_y,
-            z: next_z.floor() as i32,
-        };
-        if editor.block(dest_foot).ok().is_some_and(|s| s == AIR) {
-            self.pos[0] = next_x;
-            self.pos[2] = next_z;
-        } else {
-            let step_head = BlockPos {
-                x: dest_foot.x,
-                y: foot_y + 1,
-                z: dest_foot.z,
-            };
-            if self.grounded && editor.block(step_head).ok().is_some_and(|s| s == AIR) {
-                self.pos[0] = next_x;
-                self.pos[1] = f64::from(foot_y + 1);
-                self.pos[2] = next_z;
-            } else {
-                self.dir_x = -self.dir_x;
-                self.dir_z = -self.dir_z;
-            }
-        }
-
-        if !self.grounded {
-            self.vel[1] = (self.vel[1] - 0.08) * 0.98;
-        }
-        let below = BlockPos {
-            x: self.pos[0].floor() as i32,
-            y: (self.pos[1] + self.vel[1] - 0.01).floor() as i32,
-            z: self.pos[2].floor() as i32,
-        };
-        if editor.block(below).ok().is_some_and(|s| s != AIR) {
-            self.vel[1] = 0.0;
-            self.grounded = true;
-        } else {
-            self.pos[1] += self.vel[1];
-            self.grounded = false;
-        }
+fn soak_mob_kind(idx: usize) -> MobKind {
+    match idx % 4 {
+        0 => MobKind::Pig,
+        1 => MobKind::Cow,
+        2 => MobKind::Sheep,
+        _ => MobKind::Zombie,
     }
 }
 
@@ -901,8 +804,21 @@ fn run_100p_mobs_light_soak(
         vitals.push(SurvivalVitals::new());
     }
 
-    let mut mobs: Vec<SimMobEntity> = (0..SOAK_MOBS_COUNT)
-        .map(|idx| SimMobEntity::new(idx, spawns[(idx * 3) % spawns.len()]))
+    let mut mobs: Vec<MobEntity> = (0..SOAK_MOBS_COUNT)
+        .map(|idx| {
+            let spawn = spawns[(idx * 3) % spawns.len()];
+            let pos = [
+                f64::from(spawn.x) + 0.5,
+                f64::from(spawn.y),
+                f64::from(spawn.z) + 0.5,
+            ];
+            MobEntity::new(
+                100_000 + idx as i32,
+                [idx as u8; 16],
+                soak_mob_kind(idx),
+                pos,
+            )
+        })
         .collect();
 
     let chunk_keys: Vec<ChunkPos> = compressed_cache.keys().copied().collect();
@@ -960,10 +876,35 @@ fn run_100p_mobs_light_soak(
                 }
             }
 
-            let lead_player = sessions.first().map(|s| s.motion.snapshot().position);
+            let lead_target = sessions.first().map(|s| PlayerTarget {
+                uuid: [1; 16],
+                position: s.motion.snapshot().position,
+            });
             for mob in &mut mobs {
-                mob.step(editor, lead_player);
-                black_box((mob.pos, mob.yaw));
+                let outcome = tick_mob(
+                    mob,
+                    t as u64 + 1,
+                    18_000,
+                    lead_target,
+                    |cell| {
+                        editor
+                            .block(cell)
+                            .ok()
+                            .is_some_and(|s| s != AIR && s != WATER)
+                    },
+                    |cell| editor.block(cell).ok().is_some_and(|s| s == WATER),
+                    |cell| {
+                        editor
+                            .block(BlockPos {
+                                x: cell.x,
+                                y: cell.y + 1,
+                                z: cell.z,
+                            })
+                            .ok()
+                            .is_some_and(|s| s == AIR)
+                    },
+                );
+                black_box((mob.position, mob.yaw, outcome.moved));
             }
         }
         Ok(fanout)
@@ -980,7 +921,7 @@ fn run_100p_mobs_light_soak(
         .map(|s| size_of::<MockPlayerSession>() + s.estimated_heap_bytes())
         .sum::<usize>()
         + vitals.capacity() * size_of::<SurvivalVitals>();
-    let mob_bytes = mobs.capacity() * size_of::<SimMobEntity>();
+    let mob_bytes = mobs.capacity() * size_of::<MobEntity>();
     let total_ram_bytes = editor
         .resident_memory_bytes()
         .saturating_add(compressed_cache_bytes)
