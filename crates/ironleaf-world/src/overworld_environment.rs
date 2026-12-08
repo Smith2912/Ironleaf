@@ -305,9 +305,18 @@ pub fn apply_full_overworld_w1_to_chunk(
         }
 
         if *state == materials.stone {
-            let cave_biome_id = biomes.biome_wire_id_at(cell.x, cell.y, cell.z);
-            *state =
-                full_w2_underground_block(seed, wx, cell.y, wz, biome, cave_biome_id, materials);
+            *state = full_w2_underground_block(
+                seed,
+                wx,
+                cell.y,
+                wz,
+                biome,
+                || {
+                    biomes.biome_wire_id_at(cell.x, cell.y, cell.z)
+                        == FullOverworldBiome::DripstoneCaves.wire_id()
+                },
+                materials,
+            );
         }
     }
 
@@ -532,39 +541,14 @@ fn is_occupied(occupied: &[u64; 1536], cell: LocalBlockPos) -> bool {
 }
 
 #[inline]
-fn ore_vein_match(
-    seed: i64,
-    salt: u64,
-    wx: i32,
-    wy: i32,
-    wz: i32,
-    spacing: i32,
-    denom: u64,
-) -> bool {
-    let gx = wx.div_euclid(spacing);
-    let gy = wy.div_euclid(spacing);
-    let gz = wz.div_euclid(spacing);
-    let h = hash_3d(seed ^ (salt as i64), gx, gy, gz);
-    if h % denom != 0 {
-        return false;
-    }
-    let ox = (h >> 8) % (spacing as u64);
-    let oy = (h >> 12) % (spacing as u64);
-    let oz = (h >> 16) % (spacing as u64);
-    let lx = wx.rem_euclid(spacing) as u64;
-    let ly = wy.rem_euclid(spacing) as u64;
-    let lz = wz.rem_euclid(spacing) as u64;
-    lx.abs_diff(ox) + ly.abs_diff(oy) + lz.abs_diff(oz) <= 1
-}
-
-#[inline]
+#[allow(clippy::too_many_arguments)]
 fn full_w2_underground_block(
     seed: i64,
     wx: i32,
     wy: i32,
     wz: i32,
     surface_biome: FullOverworldBiome,
-    cave_biome_id: i32,
+    is_dripstone_cave: impl FnOnce() -> bool,
     m: FullOverworldMaterials,
 ) -> BlockState {
     let is_deepslate = if wy < -8 {
@@ -575,133 +559,124 @@ fn full_w2_underground_block(
         false
     };
 
-    // 1. Emerald Ore (single-block veins in high mountain biomes).
-    if (-16..=320).contains(&wy) && surface_biome.is_mountain() {
-        let em_mod = if wy >= 120 { 96 } else { 192 };
-        if hash_3d(seed ^ 0x0e3e_4a1d, wx, wy, wz) % em_mod == 0 {
-            return if is_deepslate {
-                m.deepslate_emerald_ore
-            } else {
-                m.emerald_ore
-            };
-        }
-    }
+    // Single 4x4x4 cell hash (bitshifts, zero integer division) drives all 8 Overworld ores.
+    let vein_h = hash_3d(seed ^ 0x4f1e_0001, wx >> 2, wy >> 2, wz >> 2);
+    let slot = ((vein_h >> 16) & 0xff) as u32;
+    let ox = (vein_h >> 8) & 3;
+    let oy = (vein_h >> 10) & 3;
+    let oz = (vein_h >> 12) & 3;
+    let lx = (wx & 3) as u64;
+    let ly = (wy & 3) as u64;
+    let lz = (wz & 3) as u64;
+    let dist = lx.abs_diff(ox) + ly.abs_diff(oy) + lz.abs_diff(oz);
 
-    // 2. Diamond Ore (y in -63..=16, denser deeper down).
-    if (-63..=16).contains(&wy) {
-        let dia_denom = if wy <= -32 { 24 } else { 52 };
-        if ore_vein_match(seed, 0x0d1a_309d, wx, wy, wz, 4, dia_denom) {
-            return if is_deepslate {
-                m.deepslate_diamond_ore
-            } else {
-                m.diamond_ore
-            };
-        }
-    }
-
-    // 3. Redstone Ore (y in -63..=15).
-    if (-63..=15).contains(&wy) {
-        let red_denom = if wy <= -24 { 18 } else { 34 };
-        if ore_vein_match(seed, 0x04ed_5709, wx, wy, wz, 4, red_denom) {
-            return if is_deepslate {
-                m.deepslate_redstone_ore
-            } else {
-                m.redstone_ore
-            };
-        }
-    }
-
-    // 4. Lapis Lazuli Ore (y in -63..=64).
-    if (-63..=64).contains(&wy) {
-        let lap_denom = if (-32..=32).contains(&wy) { 28 } else { 56 };
-        if ore_vein_match(seed, 0x1a91_51a9, wx, wy, wz, 4, lap_denom) {
-            return if is_deepslate {
-                m.deepslate_lapis_ore
-            } else {
-                m.lapis_ore
-            };
-        }
-    }
-
-    // 5. Gold Ore (y in -63..=32 + elevated Badlands gold y in 32..=256).
-    let in_badlands = matches!(
-        surface_biome,
-        FullOverworldBiome::Badlands
-            | FullOverworldBiome::ErodedBadlands
-            | FullOverworldBiome::WoodedBadlands
-    );
-    if (-63..=32).contains(&wy) || (in_badlands && (32..=256).contains(&wy)) {
-        let gold_denom = if (-48..=16).contains(&wy) || in_badlands {
-            24
-        } else {
-            48
+    if slot < 108 && dist <= 1 {
+        let half_roll = (vein_h >> 24) & 1 == 0;
+        let ore = match slot {
+            // 1. Diamond Ore (y in -63..=16, denser deeper down).
+            0..=9 if (-63..=16).contains(&wy) && (wy <= -32 || half_roll) => {
+                Some(if is_deepslate {
+                    m.deepslate_diamond_ore
+                } else {
+                    m.diamond_ore
+                })
+            }
+            // 2. Redstone Ore (y in -63..=15).
+            10..=23 if (-63..=15).contains(&wy) && (wy <= -24 || half_roll) => {
+                Some(if is_deepslate {
+                    m.deepslate_redstone_ore
+                } else {
+                    m.redstone_ore
+                })
+            }
+            // 3. Lapis Lazuli Ore (y in -63..=64).
+            24..=32 if (-63..=64).contains(&wy) && ((-32..=32).contains(&wy) || half_roll) => {
+                Some(if is_deepslate {
+                    m.deepslate_lapis_ore
+                } else {
+                    m.lapis_ore
+                })
+            }
+            // 4. Gold Ore (y in -63..=32 + elevated Badlands gold y in 32..=256).
+            33..=43 => {
+                let in_badlands = matches!(
+                    surface_biome,
+                    FullOverworldBiome::Badlands
+                        | FullOverworldBiome::ErodedBadlands
+                        | FullOverworldBiome::WoodedBadlands
+                );
+                if ((-63..=32).contains(&wy) || (in_badlands && (32..=256).contains(&wy)))
+                    && ((-48..=16).contains(&wy) || in_badlands || half_roll)
+                {
+                    Some(if is_deepslate {
+                        m.deepslate_gold_ore
+                    } else {
+                        m.gold_ore
+                    })
+                } else {
+                    None
+                }
+            }
+            // 5. Iron Ore (y in -63..=256).
+            44..=61
+                if (-63..=256).contains(&wy)
+                    && ((-24..=56).contains(&wy) || wy >= 140 || half_roll) =>
+            {
+                Some(if is_deepslate {
+                    m.deepslate_iron_ore
+                } else {
+                    m.iron_ore
+                })
+            }
+            // 6. Coal Ore (y in -4..=256).
+            62..=79 if (-4..=256).contains(&wy) && (wy >= 48 || half_roll) => {
+                Some(if is_deepslate {
+                    m.deepslate_coal_ore
+                } else {
+                    m.coal_ore
+                })
+            }
+            // 7. Copper Ore (y in -16..=112, 2x denser in Dripstone Caves).
+            80..=107 if (-16..=112).contains(&wy) && (half_roll || is_dripstone_cave()) => {
+                Some(if is_deepslate {
+                    m.deepslate_copper_ore
+                } else {
+                    m.copper_ore
+                })
+            }
+            _ => None,
         };
-        if ore_vein_match(seed, 0x0601_d04e, wx, wy, wz, 4, gold_denom) {
-            return if is_deepslate {
-                m.deepslate_gold_ore
-            } else {
-                m.gold_ore
-            };
+        if let Some(block) = ore {
+            return block;
         }
     }
 
-    // 6. Copper Ore (y in -16..=112, 2x denser in Dripstone Caves).
-    if (-16..=112).contains(&wy) {
-        let in_dripstone = cave_biome_id == FullOverworldBiome::DripstoneCaves.wire_id();
-        let copper_denom = if in_dripstone { 9 } else { 18 };
-        if ore_vein_match(seed, 0x0c09_9e40, wx, wy, wz, 4, copper_denom) {
-            return if is_deepslate {
-                m.deepslate_copper_ore
-            } else {
-                m.copper_ore
-            };
-        }
-    }
-
-    // 7. Iron Ore (y in -63..=256).
-    if (-63..=256).contains(&wy) {
-        let iron_denom = if (-24..=56).contains(&wy) || wy >= 140 {
-            14
+    // 8. Emerald Ore (single-block veins in high mountain biomes).
+    if dist == 0
+        && (-16..=320).contains(&wy)
+        && surface_biome.is_mountain()
+        && slot >= if wy >= 120 { 108 } else { 182 }
+    {
+        return if is_deepslate {
+            m.deepslate_emerald_ore
         } else {
-            28
+            m.emerald_ore
         };
-        if ore_vein_match(seed, 0x0140_904e, wx, wy, wz, 4, iron_denom) {
-            return if is_deepslate {
-                m.deepslate_iron_ore
-            } else {
-                m.iron_ore
-            };
-        }
-    }
-
-    // 8. Coal Ore (y in -4..=256).
-    if (-4..=256).contains(&wy) {
-        let coal_denom = if wy >= 48 { 12 } else { 22 };
-        if ore_vein_match(seed, 0x0c0a_104e, wx, wy, wz, 4, coal_denom) {
-            return if is_deepslate {
-                m.deepslate_coal_ore
-            } else {
-                m.coal_ore
-            };
-        }
     }
 
     // 9. Rock Blobs: Tuff (`y in -60..0`) and Granite / Diorite / Andesite (`y >= 0`).
-    let blob_h = hash_3d(
-        seed ^ 0x5709_e810,
-        wx.div_euclid(7),
-        wy.div_euclid(6),
-        wz.div_euclid(7),
-    );
-    if (-60..0).contains(&wy) && blob_h % 7 == 0 {
-        return m.tuff;
-    }
-    if wy >= 0 && blob_h % 8 == 0 {
-        return match (blob_h >> 8) % 3 {
-            0 => m.granite,
-            1 => m.diorite,
-            _ => m.andesite,
-        };
+    let blob_h = hash_3d(seed ^ 0x5709_e810, wx >> 3, wy >> 3, wz >> 3);
+    if (blob_h & 7) == 0 {
+        if (-60..0).contains(&wy) {
+            return m.tuff;
+        }
+        if wy >= 0 {
+            return match (blob_h >> 8) % 3 {
+                0 => m.granite,
+                1 => m.diorite,
+                _ => m.andesite,
+            };
+        }
     }
 
     if is_deepslate { m.deepslate } else { m.stone }
