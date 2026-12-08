@@ -12,10 +12,10 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE_ITEM, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
-        OAK_SAPLING_ITEM, OverworldStreamer, STICK_ITEM, STONE_AXE_ITEM, STONE_PICKAXE_ITEM,
-        STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM,
-        WOODEN_SHOVEL_ITEM, is_region_breakable, is_valid_region_block_state,
+        AIR, APPLE_ITEM, CRAFTING_TABLE_ITEM, OAK_SAPLING_ITEM, OverworldStreamer, STONE_AXE_ITEM,
+        STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, WATER, WOODEN_AXE_ITEM,
+        WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable,
+        is_valid_region_block_state, region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -64,16 +64,6 @@ pub const FUEL_BURN_COAL_TICKS: u16 = 1600;
 pub const FUEL_BURN_WOOD_TICKS: u16 = 300;
 pub const FUEL_BURN_WOOD_TOOL_TICKS: u16 = 200;
 pub const FUEL_BURN_STICK_TICKS: u16 = 100;
-
-/// Wave 3 standalone local item IDs (non-colliding with `normal_region` 23..=36)
-/// until Wave 3 integration unifies with `normal_region` / `survival_mechanics`.
-pub const LOCAL_COAL_ITEM: u32 = 10_001;
-pub const LOCAL_CHARCOAL_ITEM: u32 = 10_002;
-pub const LOCAL_RAW_IRON_ITEM: u32 = 10_003;
-pub const LOCAL_IRON_INGOT_ITEM: u32 = 10_004;
-pub const LOCAL_RAW_COPPER_ITEM: u32 = 10_005;
-pub const LOCAL_COPPER_INGOT_ITEM: u32 = 10_006;
-pub const LOCAL_STONE_ITEM: u32 = 10_007;
 
 const CONTAINER_DEFAULT_MAX_STACK: u32 = 64;
 
@@ -231,22 +221,28 @@ pub struct FurnaceRules {
 
 impl Default for FurnaceRules {
     fn default() -> Self {
+        let catalog = region_furnace_catalog();
         let mut smelt_recipes = BTreeMap::new();
-        smelt_recipes.insert(LOCAL_RAW_IRON_ITEM, LOCAL_IRON_INGOT_ITEM);
-        smelt_recipes.insert(LOCAL_RAW_COPPER_ITEM, LOCAL_COPPER_INGOT_ITEM);
-        smelt_recipes.insert(OAK_LOG_ITEM.0, LOCAL_CHARCOAL_ITEM);
-        smelt_recipes.insert(COBBLESTONE_ITEM.0, LOCAL_STONE_ITEM);
+        smelt_recipes.insert(catalog.raw_iron.0, catalog.iron_ingot.0);
+        smelt_recipes.insert(catalog.raw_copper.0, catalog.copper_ingot.0);
+        smelt_recipes.insert(catalog.oak_log.0, catalog.charcoal.0);
+        smelt_recipes.insert(catalog.birch_log.0, catalog.charcoal.0);
+        smelt_recipes.insert(catalog.spruce_log.0, catalog.charcoal.0);
+        smelt_recipes.insert(catalog.cobblestone.0, catalog.stone.0);
 
         let mut fuel_durations = BTreeMap::new();
-        fuel_durations.insert(LOCAL_COAL_ITEM, FUEL_BURN_COAL_TICKS);
-        fuel_durations.insert(LOCAL_CHARCOAL_ITEM, FUEL_BURN_COAL_TICKS);
-        fuel_durations.insert(OAK_PLANKS_ITEM.0, FUEL_BURN_WOOD_TICKS);
-        fuel_durations.insert(OAK_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(catalog.coal.0, FUEL_BURN_COAL_TICKS);
+        fuel_durations.insert(catalog.charcoal.0, FUEL_BURN_COAL_TICKS);
+        fuel_durations.insert(catalog.planks.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(catalog.oak_log.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(catalog.birch_log.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(catalog.spruce_log.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(CRAFTING_TABLE_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(WOODEN_SWORD_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
         fuel_durations.insert(WOODEN_SHOVEL_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
         fuel_durations.insert(WOODEN_PICKAXE_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
         fuel_durations.insert(WOODEN_AXE_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
-        fuel_durations.insert(STICK_ITEM.0, FUEL_BURN_STICK_TICKS);
+        fuel_durations.insert(catalog.stick.0, FUEL_BURN_STICK_TICKS);
         fuel_durations.insert(OAK_SAPLING_ITEM.0, FUEL_BURN_STICK_TICKS);
 
         Self {
@@ -781,7 +777,7 @@ impl MultiplayerWorldCoordinator {
         self.player(uuid)
     }
 
-    fn player_mut(&mut self, uuid: &[u8; 16]) -> Option<&mut MultiplayerPlayerState> {
+    pub(crate) fn player_mut(&mut self, uuid: &[u8; 16]) -> Option<&mut MultiplayerPlayerState> {
         let shard_id = self.player_shards.get(uuid).copied()?;
         self.shards
             .get_mut(&shard_id)?
@@ -3009,6 +3005,9 @@ fn tick_player_vitals(
 mod tests {
     use super::*;
     use crate::railway_config::RailwayWorldMode;
+    use ironleaf_integration::normal_region::{
+        COAL_ITEM, IRON_INGOT_ITEM, OAK_PLANKS_ITEM, RAW_IRON_ITEM, STICK_ITEM,
+    };
     use ironleaf_storage::host::region::{RegionStore, RegionStoreError};
     use std::{
         fs,
@@ -3883,7 +3882,7 @@ mod tests {
                 .map_err(show)?;
             if let Some(p1) = coord.player_mut(&[1; 16]) {
                 p1.slots[1] = Some(StoredStack {
-                    item: LOCAL_RAW_IRON_ITEM,
+                    item: RAW_IRON_ITEM.0,
                     count: 2,
                     wear: None,
                 });
@@ -3893,7 +3892,7 @@ mod tests {
                     wear: None,
                 });
                 p1.slots[3] = Some(StoredStack {
-                    item: LOCAL_COAL_ITEM,
+                    item: COAL_ITEM.0,
                     count: 1,
                     wear: None,
                 });
@@ -3951,12 +3950,9 @@ mod tests {
             }) => {
                 assert_eq!(
                     slots[0].map(|s| (s.item, s.count)),
-                    Some((LOCAL_RAW_IRON_ITEM, 2))
+                    Some((RAW_IRON_ITEM.0, 2))
                 );
-                assert_eq!(
-                    slots[1].map(|s| (s.item, s.count)),
-                    Some((LOCAL_COAL_ITEM, 1))
-                );
+                assert_eq!(slots[1].map(|s| (s.item, s.count)), Some((COAL_ITEM.0, 1)));
                 *cook_time
             }
             other => return Err(format!("expected reloaded Furnace, got {other:?}")),
@@ -3980,7 +3976,7 @@ mod tests {
                 assert_eq!(
                     slots[2],
                     Some(StoredStack {
-                        item: LOCAL_IRON_INGOT_ITEM,
+                        item: IRON_INGOT_ITEM.0,
                         count: 2,
                         wear: None,
                     })

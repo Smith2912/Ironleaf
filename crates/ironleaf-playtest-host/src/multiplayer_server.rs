@@ -7,8 +7,9 @@
 
 use crate::{
     multiplayer_host::{
-        CombatEvent, DamageKind, MultiplayerTickReport, MultiplayerWorldCoordinator,
-        PlayerBlockAction, PlayerTickIntent,
+        CombatEvent, DamageKind, FURNACE_COOK_TOTAL_TICKS, MultiplayerTickReport,
+        MultiplayerWorldCoordinator, PlayerBlockAction, PlayerTickIntent, VitalsCause,
+        WorldContainer,
     },
     railway_config::RailwayConfig,
     yard_policy::YardPolicy,
@@ -19,10 +20,14 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
-        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, is_region_breakable,
-        is_region_replaceable, region_block_light_props, region_placeable_block, region_tool_spec,
-        region_wire_item_id, stage_single_editor_chunk_compressed_with_real_light,
+        AIR, APPLE_ITEM, CHEST, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, FURNACE,
+        FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
+        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, TORCH_WIRE_ID,
+        WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID,
+        WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID,
+        is_region_breakable, is_region_replaceable, region_block_light_props,
+        region_melee_attack_damage, region_placeable_block, region_tool_spec, region_wire_item_id,
+        stage_single_editor_chunk_compressed_with_real_light,
     },
 };
 use ironleaf_java::{
@@ -42,10 +47,11 @@ use ironleaf_java::{
     level_setup::LevelLimits,
     multiplayer_packets::{
         self, ClientCommandAction, ClientboundMultiplayer, ContainerClickMode, EquipmentEntry,
-        EquipmentSlot, Hand, MENU_TYPE_CRAFTING, NbtTextComponent, PLAYER_ENTITY_TYPE_ID,
-        PLAYER_INFO_ADD_PLAYER, PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT,
-        PLAYER_INFO_UPDATE_LATENCY, PLAYER_INFO_UPDATE_LISTED, PlayerInfoEntry, ProfileProperty,
-        RespawnInfo, ServerboundMultiplayer, SlotItemStack, SwingAnimationKind, encode_clientbound,
+        EquipmentSlot, Hand, MENU_TYPE_CRAFTING, MENU_TYPE_FURNACE, MENU_TYPE_GENERIC_9X3,
+        NbtTextComponent, PLAYER_ENTITY_TYPE_ID, PLAYER_INFO_ADD_PLAYER,
+        PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT, PLAYER_INFO_UPDATE_LATENCY,
+        PLAYER_INFO_UPDATE_LISTED, PlayerInfoEntry, ProfileProperty, RespawnInfo,
+        ServerboundMultiplayer, SlotItemStack, SwingAnimationKind, encode_clientbound,
         encode_delta_coordinate,
     },
     packed_position,
@@ -55,7 +61,7 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_nbt::NbtLimits;
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{BlockCommand, BlockOutcome, inventory::ItemId};
-use ironleaf_storage::actors::StoredStack;
+use ironleaf_storage::{actors::StoredStack, region_checkpoint::StoredContainerKind};
 use ironleaf_wire::{
     frame::{FrameLimits, encode_compressed},
     primitive::{Reader, decode_varint},
@@ -282,18 +288,6 @@ impl PlayerSessionState {
             data: 0,
         }
     }
-
-    fn main_hand_equipment_packet(&self) -> ClientboundMultiplayer {
-        let item_id = self.held_item_wire_id();
-        ClientboundMultiplayer::SetEquipment {
-            entity_id: self.entity_id,
-            slots: vec![EquipmentEntry {
-                slot: EquipmentSlot::MainHand,
-                item_id,
-                count: i32::from(item_id.is_some()),
-            }],
-        }
-    }
 }
 
 pub(crate) struct MultiplayerWorld {
@@ -462,6 +456,37 @@ impl MultiplayerWorld {
         Ok(arc.as_ref().to_vec())
     }
 
+    fn equipment_packet_for(&self, player: &PlayerSessionState) -> ClientboundMultiplayer {
+        let item_id = self
+            .coordinator
+            .player(&player.uuid)
+            .and_then(|cp| cp.slots.get(usize::from(player.selected_slot)).copied())
+            .flatten()
+            .and_then(|s| Self::stored_stack_to_slot_item(Some(s)))
+            .map(|s| s.item_id)
+            .or_else(|| player.held_item_wire_id());
+        ClientboundMultiplayer::SetEquipment {
+            entity_id: player.entity_id,
+            slots: vec![EquipmentEntry {
+                slot: EquipmentSlot::MainHand,
+                item_id,
+                count: i32::from(item_id.is_some()),
+            }],
+        }
+    }
+
+    fn held_placeable_for(&self, player: &PlayerSessionState) -> Option<(BlockState, i32)> {
+        if let Some(stack) = self
+            .coordinator
+            .player(&player.uuid)
+            .and_then(|cp| cp.slots.get(usize::from(player.selected_slot)).copied())
+            .flatten()
+        {
+            return region_placeable_block(ItemId(stack.item));
+        }
+        player.held_placeable_block()
+    }
+
     pub(crate) fn admit_player(
         &mut self,
         uuid: [u8; 16],
@@ -617,7 +642,7 @@ impl MultiplayerWorld {
                 },
             )?);
             existing_spawn_frames.push(encode_multiplayer_frame(
-                &existing.main_hand_equipment_packet(),
+                &self.equipment_packet_for(existing),
             )?);
         }
         let all_info_frame = encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
@@ -651,7 +676,7 @@ impl MultiplayerWorld {
                 pitch: player.pitch,
                 on_ground: player.grounded,
             })?;
-        let join_equip_frame = encode_multiplayer_frame(&player.main_hand_equipment_packet())?;
+        let join_equip_frame = encode_multiplayer_frame(&self.equipment_packet_for(&player))?;
         let join_chat_frame = encode_system_chat_frame(format!("{name} joined the game"))?;
 
         for other in self.players.values_mut() {
@@ -1209,7 +1234,6 @@ impl MultiplayerWorld {
     }
 
     fn handle_selected_slot(&mut self, entity_id: i32, slot: u8) {
-        let equip_frame;
         let uuid;
         {
             let Some(player) = self.players.get_mut(&entity_id) else {
@@ -1220,8 +1244,14 @@ impl MultiplayerWorld {
             }
             player.selected_slot = slot;
             uuid = player.uuid;
-            equip_frame = encode_multiplayer_frame(&player.main_hand_equipment_packet());
         }
+        if let Some(cp) = self.coordinator.player_mut(&uuid) {
+            cp.selected_slot = slot;
+        }
+        let equip_frame = self
+            .players
+            .get(&entity_id)
+            .map(|p| encode_multiplayer_frame(&self.equipment_packet_for(p)));
         self.pending_intents.push(PlayerTickIntent {
             player_uuid: uuid,
             move_to: None,
@@ -1230,7 +1260,7 @@ impl MultiplayerWorld {
             selected_slot: Some(slot),
             action: None,
         });
-        if let Ok(frame) = equip_frame {
+        if let Some(Ok(frame)) = equip_frame {
             for (&other_id, other) in &mut self.players {
                 if other_id != entity_id {
                     other.push_frame(frame.clone());
@@ -1354,6 +1384,10 @@ impl MultiplayerWorld {
             && (action.action == 2 || current == ironleaf_integration::normal_region::SHORT_GRASS)
             && self.apply_editor_block(pos, current, AIR)
         {
+            if matches!(current, CHEST | FURNACE | FURNACE_LIT) {
+                self.close_all_viewers_at(pos);
+                let _ = self.coordinator.break_container(pos);
+            }
             self.pending_intents.push(PlayerTickIntent {
                 player_uuid: uuid,
                 move_to: None,
@@ -1398,64 +1432,161 @@ impl MultiplayerWorld {
         let Some((uuid, ppos, dead, placeable)) = self
             .players
             .get(&entity_id)
-            .map(|p| (p.uuid, p.position, p.dead, p.held_placeable_block()))
+            .map(|p| (p.uuid, p.position, p.dead, self.held_placeable_for(p)))
         else {
             return;
         };
         let clicked_state = self.current_block_at(clicked);
-        if !dead && clicked_state == Some(CRAFTING_TABLE) && use_on.hand == 0 {
-            self.open_container_screen(
-                entity_id,
-                clicked,
-                MENU_TYPE_CRAFTING,
-                "Crafting",
-                vec![None; 46],
-            );
-            if let Some(player) = self.players.get_mut(&entity_id)
-                && let Ok(ack) =
-                    encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(use_on.sequence))
-            {
-                player.push_frame(ack);
-            }
-            return;
-        }
-        if !dead && let Some((place_state, wire_state_id)) = placeable {
-            let target_pos = if clicked_state.is_some_and(is_region_replaceable) {
-                clicked
-            } else {
-                BlockPos {
-                    x: clicked.x.saturating_add(dx),
-                    y: clicked.y.saturating_add(dy),
-                    z: clicked.z.saturating_add(dz),
-                }
-            };
-            let dist_x = (f64::from(target_pos.x) + 0.5) - ppos[0];
-            let dist_y = (f64::from(target_pos.y) + 0.5) - (ppos[1] + 1.62);
-            let dist_z = (f64::from(target_pos.z) + 0.5) - ppos[2];
-            if dist_x * dist_x + dist_y * dist_y + dist_z * dist_z <= 36.0
-                && let Some(expected) = self.current_block_at(target_pos)
-                && (expected == AIR || is_region_replaceable(expected))
-                && let Ok(packed_target) =
-                    packed_position::pack(target_pos.x, target_pos.y, target_pos.z)
-                && self.apply_editor_block(target_pos, expected, place_state)
-            {
-                self.pending_intents.push(PlayerTickIntent {
-                    player_uuid: uuid,
-                    move_to: None,
-                    grounded: None,
-                    rotation: None,
-                    selected_slot: None,
-                    action: Some(PlayerBlockAction::Place {
-                        pos: target_pos,
-                        expected,
-                        state: place_state,
-                    }),
-                });
-                self.broadcast_block_and_light_update(
-                    packed_target,
-                    wire_state_id,
-                    ironleaf_world::chunk_position(target_pos),
+        if !dead && use_on.hand == 0 {
+            let cdx = (f64::from(clicked.x) + 0.5) - ppos[0];
+            let cdy = (f64::from(clicked.y) + 0.5) - (ppos[1] + 1.62);
+            let cdz = (f64::from(clicked.z) + 0.5) - ppos[2];
+            let in_reach = cdx * cdx + cdy * cdy + cdz * cdz <= 36.0;
+            if in_reach && clicked_state == Some(CRAFTING_TABLE) {
+                self.open_container_screen(
+                    entity_id,
+                    clicked,
+                    MENU_TYPE_CRAFTING,
+                    "Crafting",
+                    vec![None; 46],
                 );
+                if let Some(player) = self.players.get_mut(&entity_id)
+                    && let Ok(ack) = encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(
+                        use_on.sequence,
+                    ))
+                {
+                    player.push_frame(ack);
+                }
+                return;
+            }
+            if in_reach
+                && matches!(
+                    clicked_state,
+                    Some(CHEST) | Some(FURNACE) | Some(FURNACE_LIT)
+                )
+            {
+                let p_slots = self.coordinator.player(&uuid).map(|p| p.slots);
+                let opened = p_slots.and_then(|p_slots| {
+                    let container = self.coordinator.open_container(uuid, clicked).ok()?;
+                    Some(match container {
+                        WorldContainer::Chest { slots } => (
+                            MENU_TYPE_GENERIC_9X3,
+                            "Chest",
+                            Self::build_menu_items(slots, &p_slots),
+                            None,
+                        ),
+                        WorldContainer::Furnace {
+                            burn_time,
+                            burn_duration,
+                            cook_time,
+                            slots,
+                        } => (
+                            MENU_TYPE_FURNACE,
+                            "Furnace",
+                            Self::build_menu_items(slots, &p_slots),
+                            Some((*burn_time, *burn_duration, *cook_time)),
+                        ),
+                    })
+                });
+                if let Some((menu_type, title, items, furnace_data)) = opened {
+                    self.open_container_screen(entity_id, clicked, menu_type, title, items);
+                    if let Some((burn_time, burn_duration, cook_time)) = furnace_data
+                        && let Some(player) = self.players.get_mut(&entity_id)
+                        && let Some((cid, _)) = player.open_container
+                    {
+                        for (prop, val) in [
+                            (0_i16, burn_time as i16),
+                            (1, burn_duration as i16),
+                            (2, cook_time as i16),
+                            (3, FURNACE_COOK_TOTAL_TICKS as i16),
+                        ] {
+                            if let Ok(df) = encode_multiplayer_frame(
+                                &ClientboundMultiplayer::ContainerSetData {
+                                    container_id: cid,
+                                    property: prop,
+                                    value: val,
+                                },
+                            ) {
+                                player.push_frame(df);
+                            }
+                        }
+                    }
+                    if let Some(player) = self.players.get_mut(&entity_id)
+                        && let Ok(ack) = encode_gameplay_frame(
+                            &ClientboundGameplay::Acknowledgement(use_on.sequence),
+                        )
+                    {
+                        player.push_frame(ack);
+                    }
+                    return;
+                }
+            }
+        }
+        if !dead && let Some((base_state, base_wire_id)) = placeable {
+            let replacing = clicked_state.is_some_and(is_region_replaceable);
+            let torch_oriented = if base_state == TORCH {
+                if replacing {
+                    Some((TORCH, TORCH_WIRE_ID))
+                } else {
+                    match use_on.face {
+                        1 => Some((TORCH, TORCH_WIRE_ID)),
+                        2 => Some((WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID)),
+                        3 => Some((WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID)),
+                        4 => Some((WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID)),
+                        5 => Some((WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID)),
+                        _ => None,
+                    }
+                }
+            } else {
+                Some((base_state, base_wire_id))
+            };
+            if let Some((place_state, wire_state_id)) = torch_oriented {
+                let target_pos = if replacing {
+                    clicked
+                } else {
+                    BlockPos {
+                        x: clicked.x.saturating_add(dx),
+                        y: clicked.y.saturating_add(dy),
+                        z: clicked.z.saturating_add(dz),
+                    }
+                };
+                let dist_x = (f64::from(target_pos.x) + 0.5) - ppos[0];
+                let dist_y = (f64::from(target_pos.y) + 0.5) - (ppos[1] + 1.62);
+                let dist_z = (f64::from(target_pos.z) + 0.5) - ppos[2];
+                if dist_x * dist_x + dist_y * dist_y + dist_z * dist_z <= 36.0
+                    && let Some(expected) = self.current_block_at(target_pos)
+                    && (expected == AIR || is_region_replaceable(expected))
+                    && let Ok(packed_target) =
+                        packed_position::pack(target_pos.x, target_pos.y, target_pos.z)
+                    && self.apply_editor_block(target_pos, expected, place_state)
+                {
+                    if place_state == CHEST {
+                        let _ = self
+                            .coordinator
+                            .place_container(target_pos, StoredContainerKind::Chest);
+                    } else if place_state == FURNACE {
+                        let _ = self
+                            .coordinator
+                            .place_container(target_pos, StoredContainerKind::Furnace);
+                    }
+                    self.pending_intents.push(PlayerTickIntent {
+                        player_uuid: uuid,
+                        move_to: None,
+                        grounded: None,
+                        rotation: None,
+                        selected_slot: None,
+                        action: Some(PlayerBlockAction::Place {
+                            pos: target_pos,
+                            expected,
+                            state: place_state,
+                        }),
+                    });
+                    self.broadcast_block_and_light_update(
+                        packed_target,
+                        wire_state_id,
+                        ironleaf_world::chunk_position(target_pos),
+                    );
+                }
             }
         }
         if let Some(player) = self.players.get_mut(&entity_id)
@@ -1483,12 +1614,32 @@ impl MultiplayerWorld {
     }
 
     fn handle_pvp_attack(&mut self, attacker_id: i32, target_id: i32) {
-        let Some(attacker_uuid) = self.players.get(&attacker_id).map(|a| a.uuid) else {
+        let Some((attacker_uuid, attacker_slot)) = self
+            .players
+            .get(&attacker_id)
+            .map(|a| (a.uuid, a.selected_slot))
+        else {
             return;
         };
-        if let Ok(event) = self.coordinator.apply_pvp_attack(attacker_uuid, target_id) {
+        let held_item = self
+            .coordinator
+            .player(&attacker_uuid)
+            .and_then(|cp| cp.slots.get(usize::from(attacker_slot)).copied())
+            .flatten()
+            .map(|s| ItemId(s.item));
+        let damage = region_melee_attack_damage(held_item);
+        if let Ok(event) =
+            self.coordinator
+                .apply_pvp_attack_with_damage(attacker_uuid, target_id, Some(damage))
+        {
             self.emit_combat_event(event);
         }
+    }
+
+    fn damage_type_wire_id(&self, entry: &str, fallback: i32) -> i32 {
+        self.profile
+            .id("minecraft:damage_type", entry)
+            .map_or(fallback, |id| id.wire_id())
     }
 
     fn damage_source_type_id(&self, kind: DamageKind) -> i32 {
@@ -1496,9 +1647,7 @@ impl MultiplayerWorld {
             DamageKind::Fall => ("minecraft:fall", 11),
             DamageKind::Melee => ("minecraft:generic", 15),
         };
-        self.profile
-            .id("minecraft:damage_type", entry)
-            .map_or(fallback, |id| id.wire_id())
+        self.damage_type_wire_id(entry, fallback)
     }
 
     fn emit_combat_event(&mut self, event: CombatEvent) {
@@ -1542,6 +1691,14 @@ impl MultiplayerWorld {
         if died {
             self.pending_intents
                 .retain(|intent| intent.player_uuid != victim_uuid);
+            if let Some(target) = self.players.get_mut(&target_id)
+                && let Some((cid, _)) = target.open_container.take()
+                && let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                    container_id: cid,
+                })
+            {
+                target.push_frame(cf);
+            }
         }
 
         let attacker_info = attacker_uuid
@@ -1681,20 +1838,109 @@ impl MultiplayerWorld {
         }
     }
 
+    fn build_menu_items(
+        container_slots: &[Option<StoredStack>],
+        player_slots: &[Option<StoredStack>],
+    ) -> Vec<Option<SlotItemStack>> {
+        let mut items = Vec::with_capacity(container_slots.len() + 36);
+        for &slot in container_slots {
+            items.push(Self::stored_stack_to_slot_item(slot));
+        }
+        for &slot in &player_slots[9..36] {
+            items.push(Self::stored_stack_to_slot_item(slot));
+        }
+        for &slot in &player_slots[0..9] {
+            items.push(Self::stored_stack_to_slot_item(slot));
+        }
+        items
+    }
+
+    fn close_all_viewers_at(&mut self, pos: BlockPos) {
+        for player in self.players.values_mut() {
+            if let Some((cid, open_pos)) = player.open_container
+                && open_pos == pos
+            {
+                player.open_container = None;
+                if let Ok(frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                        container_id: cid,
+                    })
+                {
+                    player.push_frame(frame);
+                }
+            }
+        }
+    }
+
     pub(crate) fn close_player_container(&mut self, entity_id: i32, container_id: i32) {
-        let Some(player) = self.players.get_mut(&entity_id) else {
+        let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) else {
             return;
         };
-        if player
-            .open_container
-            .is_some_and(|(active_id, _)| active_id == container_id)
+        if let Some(player) = self.players.get_mut(&entity_id)
+            && player
+                .open_container
+                .is_some_and(|(active_id, _)| active_id == container_id)
         {
             player.open_container = None;
+            let _ = self.coordinator.close_container(uuid);
         }
     }
 
     fn handle_use_item(&mut self, entity_id: i32, hand: Hand, sequence: i32) {
-        let _ = hand;
+        let Some((uuid, selected_slot, dead)) = self
+            .players
+            .get(&entity_id)
+            .map(|p| (p.uuid, p.selected_slot, p.dead))
+        else {
+            return;
+        };
+        if !dead
+            && hand == Hand::Main
+            && let Some(held) = self
+                .coordinator
+                .player(&uuid)
+                .and_then(|cp| cp.slots.get(usize::from(selected_slot)).copied())
+                .flatten()
+            && held.item == APPLE_ITEM.0
+            && let Ok(event) = self.coordinator.eat_held_food(uuid)
+        {
+            let updated_stack = self
+                .coordinator
+                .player(&uuid)
+                .and_then(|cp| cp.slots.get(usize::from(selected_slot)).copied())
+                .flatten();
+            if let Some(player) = self.players.get_mut(&entity_id) {
+                player.health = event.health;
+                let state_id = player.bump_container_state_id();
+                if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+                    health: event.health,
+                    food: event.food,
+                    saturation: event.saturation,
+                }) {
+                    player.push_frame(hf);
+                }
+                if let Ok(sf) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id: 0,
+                        state_id,
+                        slot: (HOTBAR_START + usize::from(selected_slot)) as i16,
+                        item: Self::stored_stack_to_slot_item(updated_stack),
+                    })
+                {
+                    player.push_frame(sf);
+                }
+            }
+            if updated_stack.is_none()
+                && let Some(p) = self.players.get(&entity_id)
+                && let Ok(equip_frame) = encode_multiplayer_frame(&self.equipment_packet_for(p))
+            {
+                for (&other_id, other) in &mut self.players {
+                    if other_id != entity_id {
+                        other.push_frame(equip_frame.clone());
+                    }
+                }
+            }
+        }
         if let Some(player) = self.players.get_mut(&entity_id)
             && !player.dead
             && let Ok(ack) = encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(sequence))
@@ -1712,34 +1958,155 @@ impl MultiplayerWorld {
         entity_id: i32,
         container_id: i32,
         _state_id: i32,
-        _slot_num: i16,
-        _button_num: i8,
-        _mode: ContainerClickMode,
+        slot_num: i16,
+        button_num: i8,
+        mode: ContainerClickMode,
     ) {
-        let Some(player) = self.players.get_mut(&entity_id) else {
-            return;
-        };
-        if !player
-            .open_container
-            .is_some_and(|(active_id, _)| active_id == container_id)
-        {
-            if let Ok(close_frame) =
-                encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose { container_id })
+        let Some((uuid, open_pos)) = self.players.get(&entity_id).and_then(|p| {
+            p.open_container
+                .filter(|(active_id, _)| *active_id == container_id)
+                .map(|(_, pos)| (p.uuid, pos))
+        }) else {
+            if let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(close_frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                        container_id,
+                    })
             {
                 player.push_frame(close_frame);
             }
             return;
+        };
+
+        let Some(mode_u8) = (match mode {
+            ContainerClickMode::Pickup => Some(0_u8),
+            ContainerClickMode::QuickMove => Some(1_u8),
+            _ => None,
+        }) else {
+            if let Some(player) = self.players.get_mut(&entity_id) {
+                let next_state_id = player.bump_container_state_id();
+                if let Ok(slot_frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id: -1,
+                        state_id: next_state_id,
+                        slot: -1,
+                        item: Self::stored_stack_to_slot_item(None),
+                    })
+                {
+                    player.push_frame(slot_frame);
+                }
+            }
+            return;
+        };
+
+        if self.coordinator.container(open_pos).is_none() {
+            if let Some(player) = self.players.get_mut(&entity_id) {
+                let next_state_id = player.bump_container_state_id();
+                if let Ok(slot_frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id: -1,
+                        state_id: next_state_id,
+                        slot: -1,
+                        item: Self::stored_stack_to_slot_item(None),
+                    })
+                {
+                    player.push_frame(slot_frame);
+                }
+            }
+            return;
         }
-        let next_state_id = player.bump_container_state_id();
-        if let Ok(slot_frame) =
-            encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+
+        let (Ok(slot_idx), Ok(button_u8)) = (usize::try_from(slot_num), u8::try_from(button_num))
+        else {
+            return;
+        };
+
+        let Ok(outcome) = self
+            .coordinator
+            .click_container_slot(uuid, open_pos, slot_idx, mode_u8, button_u8, 64)
+        else {
+            if let Some(player) = self.players.get_mut(&entity_id) {
+                let next_state_id = player.bump_container_state_id();
+                let cursor = self.coordinator.player(&uuid).and_then(|p| p.cursor);
+                if let Ok(slot_frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id: -1,
+                        state_id: next_state_id,
+                        slot: -1,
+                        item: Self::stored_stack_to_slot_item(cursor),
+                    })
+                {
+                    player.push_frame(slot_frame);
+                }
+            }
+            return;
+        };
+
+        for viewer_uuid in &outcome.viewers {
+            let Some(&viewer_eid) = self.uuid_to_entity.get(viewer_uuid) else {
+                continue;
+            };
+            let Some(viewer) = self.players.get_mut(&viewer_eid) else {
+                continue;
+            };
+            let Some((vcid, vpos)) = viewer.open_container else {
+                continue;
+            };
+            if vpos != outcome.position {
+                continue;
+            }
+            for change in &outcome.container_changes {
+                let vstate = viewer.bump_container_state_id();
+                if let Ok(sf) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id: vcid,
+                        state_id: vstate,
+                        slot: change.menu_slot as i16,
+                        item: Self::stored_stack_to_slot_item(change.stack),
+                    })
+                {
+                    viewer.push_frame(sf);
+                }
+            }
+        }
+
+        let mut hotbar_changed = false;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            for pchange in &outcome.player_slot_changes {
+                if pchange.player_slot == usize::from(player.selected_slot) {
+                    hotbar_changed = true;
+                }
+                let state_id = player.bump_container_state_id();
+                if let Ok(sf) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                        container_id,
+                        state_id,
+                        slot: pchange.menu_slot as i16,
+                        item: Self::stored_stack_to_slot_item(pchange.stack),
+                    })
+                {
+                    player.push_frame(sf);
+                }
+            }
+            let state_id = player.bump_container_state_id();
+            if let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
                 container_id: -1,
-                state_id: next_state_id,
+                state_id,
                 slot: -1,
-                item: Self::stored_stack_to_slot_item(None),
-            })
+                item: Self::stored_stack_to_slot_item(outcome.cursor),
+            }) {
+                player.push_frame(cf);
+            }
+        }
+        if hotbar_changed
+            && let Some(p) = self.players.get(&entity_id)
+            && let Ok(equip_frame) = encode_multiplayer_frame(&self.equipment_packet_for(p))
         {
-            player.push_frame(slot_frame);
+            for (&other_id, other) in &mut self.players {
+                if other_id != entity_id {
+                    other.push_frame(equip_frame.clone());
+                }
+            }
         }
     }
 
@@ -1904,11 +2271,136 @@ impl MultiplayerWorld {
         let intents = self.filter_valid_tick_intents(raw_intents);
         let report = self
             .coordinator
-            .step_tick(&intents)
+            .step_tick_with_vitals(&intents, &[])
             .map_err(|e| format!("{e:?}"))?;
 
         for event in report.combat_events.iter().cloned() {
             self.emit_combat_event(event);
+        }
+        for ev in &report.container_events {
+            if let Some(lit) = ev.lit_changed {
+                let (expected, replacement, wire_id) = if lit {
+                    (FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID)
+                } else {
+                    (FURNACE_LIT, FURNACE, FURNACE_WIRE_ID)
+                };
+                if self.apply_editor_block(ev.position, expected, replacement)
+                    && let Ok(packed_pos) =
+                        packed_position::pack(ev.position.x, ev.position.y, ev.position.z)
+                {
+                    self.broadcast_block_and_light_update(
+                        packed_pos,
+                        wire_id,
+                        ironleaf_world::chunk_position(ev.position),
+                    );
+                }
+            }
+            for player in self.players.values_mut() {
+                let Some((cid, open_pos)) = player.open_container else {
+                    continue;
+                };
+                if open_pos != ev.position {
+                    continue;
+                }
+                for (prop, val) in [
+                    (0_i16, ev.burn_time as i16),
+                    (1, ev.burn_duration as i16),
+                    (2, ev.cook_time as i16),
+                    (3, ev.cook_total as i16),
+                ] {
+                    if let Ok(df) =
+                        encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetData {
+                            container_id: cid,
+                            property: prop,
+                            value: val,
+                        })
+                    {
+                        player.push_frame(df);
+                    }
+                }
+                for &(slot_idx, stack) in &ev.slots_changed {
+                    let state_id = player.bump_container_state_id();
+                    if let Ok(sf) =
+                        encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                            container_id: cid,
+                            state_id,
+                            slot: slot_idx as i16,
+                            item: Self::stored_stack_to_slot_item(stack),
+                        })
+                    {
+                        player.push_frame(sf);
+                    }
+                }
+            }
+        }
+        for ev in &report.vitals_events {
+            let mut death_name = None;
+            if let Some(player) = self.players.get_mut(&ev.entity_id) {
+                player.health = ev.health;
+                player.dead = ev.dead;
+                if ev.dead {
+                    player.dirty_motion = false;
+                    death_name = Some(player.name.clone());
+                    if let Some((cid, _)) = player.open_container.take()
+                        && let Ok(cf) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                                container_id: cid,
+                            })
+                    {
+                        player.push_frame(cf);
+                    }
+                }
+                if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+                    health: ev.health,
+                    food: ev.food,
+                    saturation: ev.saturation,
+                }) {
+                    player.push_frame(hf);
+                }
+            }
+            if ev.dead {
+                self.pending_intents
+                    .retain(|intent| intent.player_uuid != ev.player_uuid);
+            }
+            if matches!(ev.cause, VitalsCause::Drowning | VitalsCause::Starvation) {
+                let source_type_id = match ev.cause {
+                    VitalsCause::Drowning => self.damage_type_wire_id("minecraft:drown", 9),
+                    VitalsCause::Starvation => self.damage_type_wire_id("minecraft:starve", 10),
+                    _ => self.damage_type_wire_id("minecraft:generic", 15),
+                };
+                if let (Ok(hurt_frame), Ok(dmg_frame)) = (
+                    encode_multiplayer_frame(&ClientboundMultiplayer::HurtAnimation {
+                        entity_id: ev.entity_id,
+                        yaw: 0.0,
+                    }),
+                    encode_multiplayer_frame(&ClientboundMultiplayer::DamageEvent {
+                        entity_id: ev.entity_id,
+                        source_type_id,
+                        source_cause_id: None,
+                        source_direct_id: None,
+                        source_position: None,
+                    }),
+                ) {
+                    for player in self.players.values_mut() {
+                        player.push_frame(hurt_frame.clone());
+                        player.push_frame(dmg_frame.clone());
+                    }
+                }
+            }
+            if ev.dead
+                && let Some(victim_name) = death_name
+            {
+                let msg = match ev.cause {
+                    VitalsCause::Drowning => format!("{victim_name} drowned"),
+                    VitalsCause::Starvation => format!("{victim_name} starved to death"),
+                    _ => format!("{victim_name} died"),
+                };
+                if let Ok(death_chat) = encode_system_chat_frame(msg) {
+                    for player in self.players.values_mut() {
+                        player.push_frame(death_chat.clone());
+                    }
+                }
+            }
         }
 
         // Broadcast dirty player movements/rotations to other connected players.
@@ -2860,12 +3352,15 @@ mod tests {
             p.outbound.clear();
         }
 
-        // PvP attack from Alice (stone pickaxe = 3.0 dmg, 10-tick i-frames -> 7 hits = 21 dmg).
+        // PvP attack from Alice (stone pickaxe = 3.0 dmg, 10-tick i-frames + natural saturation regen).
         let atk_bytes = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::Attack {
             entity_id: e2,
         })
         .map_err(|e| format!("{e:?}"))?;
-        for hit in 0..7 {
+        for hit in 0..9 {
+            if world.players.get(&e2).is_some_and(|p| p.dead) {
+                break;
+            }
             if hit > 0 {
                 for _ in 0..10 {
                     world.step_world_tick()?;
@@ -3260,6 +3755,415 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn wave3_torches_shared_chests_furnace_smelting_apple_and_drowning() -> Result<(), String> {
+        use ironleaf_integration::normal_region::{
+            CHEST_ITEM, COAL_ITEM, FURNACE_ITEM, IRON_INGOT_ITEM, RAW_IRON_ITEM, STONE, TORCH_ITEM,
+        };
+        use ironleaf_wire::primitive::Reader;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SAVE_NEXT: AtomicU64 = AtomicU64::new(1);
+        let save_dir = std::env::temp_dir().join(format!(
+            "ironleaf-w3-int-{}-{}",
+            std::process::id(),
+            SAVE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&save_dir);
+        std::fs::create_dir_all(&save_dir).map_err(|e| e.to_string())?;
+
+        let cfg = test_config()?.with_region_save_dir(Some(save_dir.clone()));
+        let chest_pos;
+        let furnace_pos;
+        {
+            let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+            let e1 = world
+                .admit_player([1; 16], "Alice".into(), Vec::new())
+                .map_err(str::to_owned)?;
+            let e2 = world
+                .admit_player([2; 16], "Bob".into(), Vec::new())
+                .map_err(str::to_owned)?;
+            world.step_world_tick()?;
+            let base = world.players.get(&e1).ok_or("missing Alice")?.position;
+            let bx = base[0].floor() as i32;
+            let by = base[1].floor() as i32;
+            let bz = base[2].floor() as i32;
+
+            let support = BlockPos {
+                x: bx + 1,
+                y: by,
+                z: bz,
+            };
+            let support_cur = world.current_block_at(support).unwrap_or(AIR);
+            world.apply_editor_block(support, support_cur, STONE);
+            let torch_pos = BlockPos {
+                x: bx + 2,
+                y: by,
+                z: bz,
+            };
+            if let Some(tc_cur) = world.current_block_at(torch_pos)
+                && tc_cur != AIR
+            {
+                world.apply_editor_block(torch_pos, tc_cur, AIR);
+            }
+            chest_pos = BlockPos {
+                x: bx,
+                y: by,
+                z: bz + 2,
+            };
+            if let Some(cur) = world.current_block_at(chest_pos)
+                && cur != AIR
+            {
+                world.apply_editor_block(chest_pos, cur, AIR);
+            }
+            furnace_pos = BlockPos {
+                x: bx - 1,
+                y: by,
+                z: bz + 2,
+            };
+            if let Some(cur) = world.current_block_at(furnace_pos)
+                && cur != AIR
+            {
+                world.apply_editor_block(furnace_pos, cur, AIR);
+            }
+
+            if let Some(p1) = world.coordinator.player_mut(&[1; 16]) {
+                p1.slots[1] = Some(StoredStack {
+                    item: TORCH_ITEM.0,
+                    count: 4,
+                    wear: None,
+                });
+                p1.slots[2] = Some(StoredStack {
+                    item: CHEST_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.slots[3] = Some(StoredStack {
+                    item: FURNACE_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.slots[4] = Some(StoredStack {
+                    item: RAW_IRON_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.slots[5] = Some(StoredStack {
+                    item: COAL_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.slots[6] = Some(StoredStack {
+                    item: APPLE_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.food = 10;
+            }
+            for eid in [e1, e2] {
+                if let Some(p) = world.players.get_mut(&eid) {
+                    p.outbound.clear();
+                }
+            }
+
+            let sel_slot = |s: i16| {
+                gameplay::encode_serverbound(
+                    &ServerboundGameplay::SelectedSlot(s),
+                    GameplayLimits {
+                        maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                    },
+                )
+            };
+            // 1. Wall-torch placement on East face (face=5) -> WALL_TORCH_EAST + LightUpdate (emission=14).
+            let s1 = sel_slot(1).map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x36, s1.as_bytes());
+            let support_packed = packed_position::pack(support.x, support.y, support.z)
+                .map_err(|e| format!("{e:?}"))?;
+            let place_torch = gameplay::encode_serverbound(
+                &ServerboundGameplay::UseItemOn(UseItemOn {
+                    hand: 0,
+                    packed_position: support_packed,
+                    face: 5,
+                    relative_hit: [0.5, 0.5, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 1,
+                }),
+                GameplayLimits {
+                    maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x42, place_torch.as_bytes());
+            assert_eq!(world.current_block_at(torch_pos), Some(WALL_TORCH_EAST));
+            let bob_torch_frames = decode_all_outbound(
+                &mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound,
+            )?;
+            assert!(bob_torch_frames.iter().any(|(id, _)| *id == 0x08));
+            let torch_light_payload = bob_torch_frames
+                .iter()
+                .find(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID)
+                .map(|(_, p)| p)
+                .ok_or("missing LightUpdate for wall torch")?;
+            let decoded_torch_light = multiplayer_packets::decode_clientbound(
+                multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID,
+                torch_light_payload,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            assert!(matches!(
+                decoded_torch_light,
+                ClientboundMultiplayer::LightUpdate { block_y_mask, ref block_updates, .. }
+                if block_y_mask != 0 && !block_updates.is_empty()
+            ));
+
+            // 2. Place chest & open by both Alice and Bob -> Alice deposits stone pickaxe slot 0 -> both see SetSlot.
+            let s2 = sel_slot(2).map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x36, s2.as_bytes());
+            let chest_under_packed =
+                packed_position::pack(chest_pos.x, chest_pos.y - 1, chest_pos.z)
+                    .map_err(|e| format!("{e:?}"))?;
+            let place_chest = gameplay::encode_serverbound(
+                &ServerboundGameplay::UseItemOn(UseItemOn {
+                    hand: 0,
+                    packed_position: chest_under_packed,
+                    face: 1,
+                    relative_hit: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 2,
+                }),
+                GameplayLimits {
+                    maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x42, place_chest.as_bytes());
+            assert_eq!(world.current_block_at(chest_pos), Some(CHEST));
+
+            let chest_packed = packed_position::pack(chest_pos.x, chest_pos.y, chest_pos.z)
+                .map_err(|e| format!("{e:?}"))?;
+            let open_chest = gameplay::encode_serverbound(
+                &ServerboundGameplay::UseItemOn(UseItemOn {
+                    hand: 0,
+                    packed_position: chest_packed,
+                    face: 1,
+                    relative_hit: [0.5, 0.5, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 3,
+                }),
+                GameplayLimits {
+                    maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x42, open_chest.as_bytes());
+            world.handle_client_packet(e2, 0x42, open_chest.as_bytes());
+            let alice_cid = world
+                .players
+                .get(&e1)
+                .and_then(|p| p.open_container)
+                .ok_or("Alice missing open chest")?
+                .0;
+            if let Some(p) = world.players.get_mut(&e2) {
+                p.outbound.clear();
+            }
+            let deposit =
+                multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ContainerClick {
+                    container_id: alice_cid,
+                    state_id: 1,
+                    slot_num: 54,
+                    button_num: 0,
+                    mode: ContainerClickMode::QuickMove,
+                    changed_slots: Vec::new(),
+                    carried: None,
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(
+                e1,
+                multiplayer_packets::SERVERBOUND_CONTAINER_CLICK_ID,
+                &deposit,
+            );
+            let bob_sync = decode_all_outbound(
+                &mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound,
+            )?;
+            assert!(bob_sync.iter().any(|(id, payload)| {
+                *id == multiplayer_packets::CLIENTBOUND_CONTAINER_SET_SLOT_ID
+                    && matches!(
+                        multiplayer_packets::decode_clientbound(*id, payload),
+                        Ok(ClientboundMultiplayer::ContainerSetSlot {
+                            slot: 0,
+                            item: Some(SlotItemStack { item_id: 1037, .. }),
+                            ..
+                        })
+                    )
+            }));
+
+            // 3. Place furnace, load raw_iron (slot 4) & coal (slot 5), step -> FURNACE_LIT + LightUpdate + IRON_INGOT!
+            let s3 = sel_slot(3).map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x36, s3.as_bytes());
+            let furn_under_packed =
+                packed_position::pack(furnace_pos.x, furnace_pos.y - 1, furnace_pos.z)
+                    .map_err(|e| format!("{e:?}"))?;
+            let place_furn = gameplay::encode_serverbound(
+                &ServerboundGameplay::UseItemOn(UseItemOn {
+                    hand: 0,
+                    packed_position: furn_under_packed,
+                    face: 1,
+                    relative_hit: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 4,
+                }),
+                GameplayLimits {
+                    maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x42, place_furn.as_bytes());
+            let furn_packed = packed_position::pack(furnace_pos.x, furnace_pos.y, furnace_pos.z)
+                .map_err(|e| format!("{e:?}"))?;
+            let open_furn = gameplay::encode_serverbound(
+                &ServerboundGameplay::UseItemOn(UseItemOn {
+                    hand: 0,
+                    packed_position: furn_packed,
+                    face: 1,
+                    relative_hit: [0.5, 0.5, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                    sequence: 5,
+                }),
+                GameplayLimits {
+                    maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x42, open_furn.as_bytes());
+            let furn_cid = world
+                .players
+                .get(&e1)
+                .and_then(|p| p.open_container)
+                .ok_or("Alice missing open furnace")?
+                .0;
+            for slot_num in [34_i16, 35_i16] {
+                let qm = multiplayer_packets::encode_serverbound(
+                    &ServerboundMultiplayer::ContainerClick {
+                        container_id: furn_cid,
+                        state_id: 1,
+                        slot_num,
+                        button_num: 0,
+                        mode: ContainerClickMode::QuickMove,
+                        changed_slots: Vec::new(),
+                        carried: None,
+                    },
+                )
+                .map_err(|e| format!("{e:?}"))?;
+                world.handle_client_packet(
+                    e1,
+                    multiplayer_packets::SERVERBOUND_CONTAINER_CLICK_ID,
+                    &qm,
+                );
+            }
+            if let Some(p) = world.players.get_mut(&e1) {
+                p.outbound.clear();
+            }
+            world.step_world_tick()?;
+            assert_eq!(world.current_block_at(furnace_pos), Some(FURNACE_LIT));
+            let lit_frames = decode_all_outbound(
+                &mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound,
+            )?;
+            assert!(
+                lit_frames
+                    .iter()
+                    .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID)
+            );
+            assert!(
+                lit_frames
+                    .iter()
+                    .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_CONTAINER_SET_DATA_ID)
+            );
+            for _ in 0..200 {
+                world.step_world_tick()?;
+            }
+            assert!(matches!(
+                world.coordinator.container(furnace_pos),
+                Some(WorldContainer::Furnace { slots, .. })
+                if slots[2].is_some_and(|s| s.item == IRON_INGOT_ITEM.0 && s.count == 1)
+            ));
+
+            // 4. Apple eating via UseItem + drowning DamageEvent("minecraft:drown").
+            let s6 = sel_slot(6).map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, 0x36, s6.as_bytes());
+            if let Some(p) = world.players.get_mut(&e1) {
+                p.outbound.clear();
+            }
+            let eat_pkt =
+                multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+                    hand: Hand::Main,
+                    sequence: 9,
+                    y_rot: 0.0,
+                    x_rot: 0.0,
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &eat_pkt);
+            let eat_frames = decode_all_outbound(
+                &mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound,
+            )?;
+            assert!(eat_frames.iter().any(|(id, payload)| {
+                *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID
+                    && matches!(
+                        multiplayer_packets::decode_clientbound(*id, payload),
+                        Ok(ClientboundMultiplayer::SetHealth { food: 14, .. })
+                    )
+            }));
+
+            world
+                .coordinator
+                .set_player_head_in_water([2; 16], true)
+                .map_err(|e| format!("{e:?}"))?;
+            if let Some(p) = world.players.get_mut(&e2) {
+                p.outbound.clear();
+            }
+            for _ in 0..320 {
+                world.step_world_tick()?;
+            }
+            let drown_frames = decode_all_outbound(
+                &mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound,
+            )?;
+            let drown_id = world.damage_type_wire_id("minecraft:drown", 9);
+            let mut saw_drown_event = false;
+            for (id, payload) in &drown_frames {
+                if *id == multiplayer_packets::CLIENTBOUND_DAMAGE_EVENT_ID {
+                    let mut r = Reader::new(payload);
+                    let victim = r.varint().map_err(|e| format!("{e:?}"))?;
+                    let src = r.varint().map_err(|e| format!("{e:?}"))?;
+                    if victim == e2 && src == drown_id {
+                        saw_drown_event = true;
+                    }
+                }
+            }
+            assert!(saw_drown_event);
+
+            world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
+        }
+
+        // 5. Reopen from ILRG v2 save and verify shared chest item + smelted furnace persisted.
+        let world2 = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        assert!(matches!(
+            world2.coordinator.container(chest_pos),
+            Some(WorldContainer::Chest { slots })
+            if slots[0].is_some_and(|s| s.item == STONE_PICKAXE_ITEM.0 && s.count == 1)
+        ));
+        assert!(matches!(
+            world2.coordinator.container(furnace_pos),
+            Some(WorldContainer::Furnace { slots, .. })
+            if slots[2].is_some_and(|s| s.item == IRON_INGOT_ITEM.0 && s.count == 1)
+        ));
+        let _ = world2.coordinator.shutdown();
+        let _ = std::fs::remove_dir_all(&save_dir);
         Ok(())
     }
 }
