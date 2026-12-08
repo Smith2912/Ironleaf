@@ -20,13 +20,14 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, CHEST, CRAFTING_TABLE, CRAFTING_TABLE_ITEM, DIRT_ITEM, FURNACE, FURNACE_LIT,
-        FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
-        OverworldStreamer, STONE_PICKAXE_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, TORCH_WIRE_ID,
-        WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID,
-        WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID,
-        is_region_breakable, is_region_replaceable, region_block_light_props,
-        region_food_nutrition, region_melee_attack_damage, region_placeable_block,
+        AIR, CHEST, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE, DANDELION, DEEPSLATE,
+        DEEPSLATE_WIRE_ID, DIRT_ITEM, FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID,
+        GRASS, OAK_PLANKS_ITEM, OverworldStreamer, POPPY, SHORT_GRASS, STREAMING_OVERWORLD_RADIUS,
+        SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH,
+        WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST,
+        WALL_TORCH_WEST_WIRE_ID, is_region_breakable, is_region_replaceable,
+        region_block_light_props, region_food_nutrition, region_harvest_drop,
+        region_melee_attack_damage, region_placeable_block, region_terrain_state_id,
         region_tool_spec, region_wire_item_id,
         stage_single_editor_chunk_compressed_with_real_light,
     },
@@ -239,29 +240,6 @@ impl PlayerSessionState {
         }
     }
 
-    fn held_item_wire_id(&self) -> Option<i32> {
-        match self.selected_slot {
-            0 => region_tool_spec(STONE_PICKAXE_ITEM).map(|s| s.wire_id),
-            1 => region_placeable_block(DIRT_ITEM).and(
-                ironleaf_integration::normal_region::region_wire_item_id(DIRT_ITEM),
-            ),
-            2 => ironleaf_integration::normal_region::region_wire_item_id(OAK_PLANKS_ITEM),
-            3 => ironleaf_integration::normal_region::region_wire_item_id(OAK_LOG_ITEM),
-            4 => ironleaf_integration::normal_region::region_wire_item_id(CRAFTING_TABLE_ITEM),
-            _ => None,
-        }
-    }
-
-    fn held_placeable_block(&self) -> Option<(BlockState, i32)> {
-        match self.selected_slot {
-            1 => region_placeable_block(DIRT_ITEM),
-            2 => region_placeable_block(OAK_PLANKS_ITEM),
-            3 => region_placeable_block(OAK_LOG_ITEM),
-            4 => region_placeable_block(CRAFTING_TABLE_ITEM),
-            _ => None,
-        }
-    }
-
     fn info_entry(&self) -> PlayerInfoEntry {
         PlayerInfoEntry {
             uuid: self.uuid,
@@ -320,6 +298,80 @@ fn mob_kind_label(kind: MobKind) -> &'static str {
         MobKind::Sheep => "Sheep",
         MobKind::Zombie => "Zombie",
     }
+}
+
+fn multiplayer_wire_item_id(item: ItemId) -> Option<i32> {
+    if item == COBBLESTONE_ITEM {
+        return Some(62);
+    }
+    region_wire_item_id(item).or_else(|| region_tool_spec(item).map(|spec| spec.wire_id))
+}
+
+fn multiplayer_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
+    if item == COBBLESTONE_ITEM {
+        return Some((SURFACE, 14));
+    }
+    if item == COBBLED_DEEPSLATE_ITEM {
+        return Some((DEEPSLATE, DEEPSLATE_WIRE_ID));
+    }
+    region_placeable_block(item)
+}
+
+fn multiplayer_wire_block_id(state: BlockState) -> Option<i32> {
+    if state == AIR {
+        return Some(0);
+    }
+    if state == SURFACE {
+        return Some(14);
+    }
+    region_terrain_state_id(state)
+}
+
+fn is_instant_break_block(state: BlockState) -> bool {
+    matches!(
+        state,
+        SHORT_GRASS
+            | DANDELION
+            | POPPY
+            | TORCH
+            | WALL_TORCH_NORTH
+            | WALL_TORCH_SOUTH
+            | WALL_TORCH_WEST
+            | WALL_TORCH_EAST
+    )
+}
+
+fn player_slot_to_inventory_menu_slot(slot_idx: usize) -> Option<usize> {
+    if slot_idx < 9 {
+        Some(HOTBAR_START + slot_idx)
+    } else if slot_idx < 36 {
+        Some(slot_idx)
+    } else {
+        None
+    }
+}
+
+fn block_overlaps_player(pos: BlockPos, ppos: [f64; 3]) -> bool {
+    let bx_min = f64::from(pos.x);
+    let bx_max = bx_min + 1.0;
+    let by_min = f64::from(pos.y);
+    let by_max = by_min + 1.0;
+    let bz_min = f64::from(pos.z);
+    let bz_max = bz_min + 1.0;
+
+    let px_min = ppos[0] - 0.3;
+    let px_max = ppos[0] + 0.3;
+    let py_min = ppos[1];
+    let py_max = ppos[1] + 1.8;
+    let pz_min = ppos[2] - 0.3;
+    let pz_max = ppos[2] + 0.3;
+
+    bx_min < px_max
+        && bx_max > px_min
+        && by_min < py_max
+        && by_max > py_min
+        && bz_min < pz_max
+        && bz_max > pz_min
 }
 
 pub(crate) struct MultiplayerWorld {
@@ -495,8 +547,7 @@ impl MultiplayerWorld {
             .and_then(|cp| cp.slots.get(usize::from(player.selected_slot)).copied())
             .flatten()
             .and_then(|s| Self::stored_stack_to_slot_item(Some(s)))
-            .map(|s| s.item_id)
-            .or_else(|| player.held_item_wire_id());
+            .map(|s| s.item_id);
         ClientboundMultiplayer::SetEquipment {
             entity_id: player.entity_id,
             slots: vec![EquipmentEntry {
@@ -508,15 +559,12 @@ impl MultiplayerWorld {
     }
 
     fn held_placeable_for(&self, player: &PlayerSessionState) -> Option<(BlockState, i32)> {
-        if let Some(stack) = self
-            .coordinator
+        self.coordinator
             .player(&player.uuid)
             .and_then(|cp| cp.slots.get(usize::from(player.selected_slot)).copied())
             .flatten()
-        {
-            return region_placeable_block(ItemId(stack.item));
-        }
-        player.held_placeable_block()
+            .filter(|stack| stack.count > 0)
+            .and_then(|stack| multiplayer_placeable_block(ItemId(stack.item)))
     }
 
     pub(crate) fn can_admit_player(&self, uuid: &[u8; 16]) -> Result<(), &'static str> {
@@ -577,11 +625,32 @@ impl MultiplayerWorld {
         };
 
         let coordinator_spawn_pos = start_pos;
-        if let Some(coord_state) = self.coordinator.loaded_checkpoint()
-            && !coord_state.players.iter().any(|p| p.player_uuid == uuid)
+        let is_new_saved_player = self
+            .coordinator
+            .loaded_checkpoint()
+            .is_none_or(|coord_state| !coord_state.players.iter().any(|p| p.player_uuid == uuid));
+        if self.coordinator.loaded_checkpoint().is_some()
+            && is_new_saved_player
             && ticks_stepped == 0
         {
             start_pos = self.spawn_pos;
+        }
+        if is_new_saved_player
+            && ticks_stepped == 0
+            && let Some(cp) = self.coordinator.player_mut(&uuid)
+            && cp.slots[1].is_none()
+            && cp.slots[2].is_none()
+        {
+            cp.slots[1] = Some(StoredStack {
+                item: DIRT_ITEM.0,
+                count: 64,
+                wear: None,
+            });
+            cp.slots[2] = Some(StoredStack {
+                item: OAK_PLANKS_ITEM.0,
+                count: 64,
+                wear: None,
+            });
         }
         if !start_pos.iter().all(|v| v.is_finite()) {
             start_pos = self.spawn_pos;
@@ -855,26 +924,24 @@ impl MultiplayerWorld {
         .map_err(|_| "failed to encode initial PlayerPosition")?;
 
         let mut slots: [Option<InventoryStack>; MENU_SLOTS] = [None; MENU_SLOTS];
-        slots[HOTBAR_START] = Some(InventoryStack {
-            count: 1,
-            item_id: region_tool_spec(STONE_PICKAXE_ITEM).map_or(1037, |s| s.wire_id),
-            damage: Some(0),
-        });
-        if let Some(dirt_id) = ironleaf_integration::normal_region::region_wire_item_id(DIRT_ITEM) {
-            slots[HOTBAR_START + 1] = Some(InventoryStack {
-                count: 64,
-                item_id: dirt_id,
-                damage: None,
-            });
-        }
-        if let Some(planks_id) =
-            ironleaf_integration::normal_region::region_wire_item_id(OAK_PLANKS_ITEM)
-        {
-            slots[HOTBAR_START + 2] = Some(InventoryStack {
-                count: 64,
-                item_id: planks_id,
-                damage: None,
-            });
+        if let Some(cp) = self.coordinator.player(&player.uuid) {
+            for (slot_idx, stored_opt) in cp.slots.iter().copied().enumerate() {
+                let Some(stored) = stored_opt else {
+                    continue;
+                };
+                let Some(menu_slot) = player_slot_to_inventory_menu_slot(slot_idx) else {
+                    continue;
+                };
+                if let Some(slot_item) = Self::stored_stack_to_slot_item(Some(stored)) {
+                    let count = u8::try_from(slot_item.count.clamp(1, 64)).unwrap_or(64);
+                    let damage = slot_item.damage.and_then(|d| u32::try_from(d).ok());
+                    slots[menu_slot] = Some(InventoryStack {
+                        count,
+                        item_id: slot_item.item_id,
+                        damage,
+                    });
+                }
+            }
         }
         let inv_payload = gameplay_inventory::encode_inventory_payload(
             &InventoryPayload::Content(ContainerContent {
@@ -1016,25 +1083,41 @@ impl MultiplayerWorld {
                 }
             }
             0x29 => {
-                if let Ok(ServerboundGameplay::Action(action)) = gameplay::decode_serverbound(
+                match gameplay::decode_serverbound(
                     packet_id,
                     payload,
                     GameplayLimits {
                         maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
                     },
                 ) {
-                    self.handle_block_action(entity_id, action);
+                    Ok(ServerboundGameplay::Action(action)) => {
+                        self.handle_block_action(entity_id, action);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "Original Ironleaf multiplayer gameplay decode refused (id=0x{packet_id:02x}): {err:?}"
+                        );
+                    }
                 }
             }
             0x42 => {
-                if let Ok(ServerboundGameplay::UseItemOn(use_on)) = gameplay::decode_serverbound(
+                match gameplay::decode_serverbound(
                     packet_id,
                     payload,
                     GameplayLimits {
                         maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
                     },
                 ) {
-                    self.handle_use_item_on(entity_id, use_on);
+                    Ok(ServerboundGameplay::UseItemOn(use_on)) => {
+                        self.handle_use_item_on(entity_id, use_on);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "Original Ironleaf multiplayer gameplay decode refused (id=0x{packet_id:02x}): {err:?}"
+                        );
+                    }
                 }
             }
             multiplayer_packets::SERVERBOUND_ATTACK_ID => {
@@ -1407,6 +1490,92 @@ impl MultiplayerWorld {
         }
     }
 
+    fn send_player_inventory_slot(&mut self, entity_id: i32, slot_idx: usize) {
+        let Some(menu_slot) = player_slot_to_inventory_menu_slot(slot_idx) else {
+            return;
+        };
+        let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) else {
+            return;
+        };
+        let item = self
+            .coordinator
+            .player(&uuid)
+            .and_then(|cp| cp.slots.get(slot_idx).copied())
+            .flatten();
+        let slot_item = Self::stored_stack_to_slot_item(item);
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            let state_id = player.bump_container_state_id();
+            if let Ok(sf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetSlot {
+                container_id: 0,
+                state_id,
+                slot: menu_slot as i16,
+                item: slot_item,
+            }) {
+                player.push_frame(sf);
+            }
+        }
+    }
+
+    fn give_player_item(&mut self, entity_id: i32, uuid: [u8; 16], item: ItemId) -> Option<usize> {
+        let target_slot = {
+            let cp = self.coordinator.player_mut(&uuid)?;
+            let mut chosen = None;
+            for (idx, slot) in cp.slots.iter_mut().take(36).enumerate() {
+                if let Some(stack) = slot
+                    && stack.wear.is_none()
+                    && stack.item == item.0
+                    && stack.count < 64
+                {
+                    stack.count += 1;
+                    chosen = Some(idx);
+                    break;
+                }
+            }
+            if chosen.is_none() {
+                for (idx, slot) in cp.slots.iter_mut().take(36).enumerate() {
+                    if slot.is_none() {
+                        *slot = Some(StoredStack {
+                            item: item.0,
+                            count: 1,
+                            wear: None,
+                        });
+                        chosen = Some(idx);
+                        break;
+                    }
+                }
+            }
+            chosen
+        };
+        if let Some(slot_idx) = target_slot {
+            self.send_player_inventory_slot(entity_id, slot_idx);
+        }
+        target_slot
+    }
+
+    fn consume_held_item(&mut self, entity_id: i32, uuid: [u8; 16], selected_slot: u8) -> bool {
+        let slot_idx = usize::from(selected_slot);
+        let Some((changed, emptied)) = (|| {
+            let cp = self.coordinator.player_mut(&uuid)?;
+            let slot = cp.slots.get_mut(slot_idx)?;
+            let Some(stack) = slot.as_mut() else {
+                return Some((false, false));
+            };
+            if stack.count > 1 {
+                stack.count -= 1;
+                Some((true, false))
+            } else {
+                *slot = None;
+                Some((true, true))
+            }
+        })() else {
+            return false;
+        };
+        if changed {
+            self.send_player_inventory_slot(entity_id, slot_idx);
+        }
+        emptied
+    }
+
     fn handle_block_action(&mut self, entity_id: i32, action: PlayerAction) {
         let packed = packed_position::unpack(action.packed_position);
         let pos = BlockPos {
@@ -1414,8 +1583,10 @@ impl MultiplayerWorld {
             y: packed.y,
             z: packed.z,
         };
-        // Accept FinishDigging (action == 2) or instant-break grass/leaves on StartDigging (0).
-        if action.action != 0 && action.action != 2 {
+        // MC 26.3 ServerboundPlayerActionPacket.Action ordinals:
+        // 0 = START_DESTROY_BLOCK, 1 = CHANGE_DESTROY_DIRECTION,
+        // 2 = ABORT_DESTROY_BLOCK, 3 = STOP_DESTROY_BLOCK.
+        if action.action != 0 && action.action != 3 {
             if let Some(player) = self.players.get_mut(&entity_id)
                 && let Ok(ack) =
                     encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(action.sequence))
@@ -1424,21 +1595,22 @@ impl MultiplayerWorld {
             }
             return;
         }
-        let Some((uuid, ppos, dead)) = self
+        let Some((uuid, ppos, dead, selected_slot)) = self
             .players
             .get(&entity_id)
-            .map(|p| (p.uuid, p.position, p.dead))
+            .map(|p| (p.uuid, p.position, p.dead, p.selected_slot))
         else {
             return;
         };
         let dx = (f64::from(pos.x) + 0.5) - ppos[0];
         let dy = (f64::from(pos.y) + 0.5) - (ppos[1] + 1.62);
         let dz = (f64::from(pos.z) + 0.5) - ppos[2];
+        let current_state = self.current_block_at(pos);
         if !dead
             && dx * dx + dy * dy + dz * dz <= 36.0
-            && let Some(current) = self.current_block_at(pos)
+            && let Some(current) = current_state
             && is_region_breakable(current)
-            && (action.action == 2 || current == ironleaf_integration::normal_region::SHORT_GRASS)
+            && (action.action == 3 || is_instant_break_block(current))
             && self.apply_editor_block(pos, current, AIR)
         {
             if matches!(current, CHEST | FURNACE | FURNACE_LIT) {
@@ -1461,6 +1633,25 @@ impl MultiplayerWorld {
                 0,
                 ironleaf_world::chunk_position(pos),
             );
+            let held_item = self
+                .coordinator
+                .player(&uuid)
+                .and_then(|cp| cp.slots.get(usize::from(selected_slot)).copied())
+                .flatten()
+                .map(|stack| ItemId(stack.item));
+            if let Some(drop_item) = region_harvest_drop(current, held_item, pos, self.world_tick) {
+                let _ = self.give_player_item(entity_id, uuid, drop_item);
+            }
+        } else if action.action == 3
+            && let Some(current) = current_state
+            && let Some(wire_id) = multiplayer_wire_block_id(current)
+            && let Ok(restore_frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                packed_position: action.packed_position,
+                state_id: wire_id,
+            })
+            && let Some(player) = self.players.get_mut(&entity_id)
+        {
+            player.push_frame(restore_frame);
         }
         if let Some(player) = self.players.get_mut(&entity_id)
             && let Ok(ack) =
@@ -1486,10 +1677,16 @@ impl MultiplayerWorld {
             5 => (1, 0, 0),
             _ => return,
         };
-        let Some((uuid, ppos, dead, placeable)) = self
-            .players
-            .get(&entity_id)
-            .map(|p| (p.uuid, p.position, p.dead, self.held_placeable_for(p)))
+        let Some((uuid, ppos, dead, selected_slot, placeable)) =
+            self.players.get(&entity_id).map(|p| {
+                (
+                    p.uuid,
+                    p.position,
+                    p.dead,
+                    p.selected_slot,
+                    self.held_placeable_for(p),
+                )
+            })
         else {
             return;
         };
@@ -1579,9 +1776,23 @@ impl MultiplayerWorld {
                 }
             }
         }
-        if !dead && let Some((base_state, base_wire_id)) = placeable {
-            let replacing = clicked_state.is_some_and(is_region_replaceable);
-            let torch_oriented = if base_state == TORCH {
+        let replacing = clicked_state.is_some_and(is_region_replaceable);
+        let default_target_pos = if replacing {
+            clicked
+        } else {
+            BlockPos {
+                x: clicked.x.saturating_add(dx),
+                y: clicked.y.saturating_add(dy),
+                z: clicked.z.saturating_add(dz),
+            }
+        };
+        let mut placed = false;
+        if !dead
+            && use_on.hand == 0
+            && let Some((base_state, base_wire_id)) = placeable
+        {
+            let is_torch = base_state == TORCH;
+            let torch_oriented = if is_torch {
                 if replacing {
                     Some((TORCH, TORCH_WIRE_ID))
                 } else {
@@ -1598,19 +1809,13 @@ impl MultiplayerWorld {
                 Some((base_state, base_wire_id))
             };
             if let Some((place_state, wire_state_id)) = torch_oriented {
-                let target_pos = if replacing {
-                    clicked
-                } else {
-                    BlockPos {
-                        x: clicked.x.saturating_add(dx),
-                        y: clicked.y.saturating_add(dy),
-                        z: clicked.z.saturating_add(dz),
-                    }
-                };
+                let target_pos = default_target_pos;
                 let dist_x = (f64::from(target_pos.x) + 0.5) - ppos[0];
                 let dist_y = (f64::from(target_pos.y) + 0.5) - (ppos[1] + 1.62);
                 let dist_z = (f64::from(target_pos.z) + 0.5) - ppos[2];
-                if dist_x * dist_x + dist_y * dist_y + dist_z * dist_z <= 36.0
+                let collides = !is_torch && block_overlaps_player(target_pos, ppos);
+                if !collides
+                    && dist_x * dist_x + dist_y * dist_y + dist_z * dist_z <= 36.0
                     && let Some(expected) = self.current_block_at(target_pos)
                     && (expected == AIR || is_region_replaceable(expected))
                     && let Ok(packed_target) =
@@ -1643,7 +1848,39 @@ impl MultiplayerWorld {
                         wire_state_id,
                         ironleaf_world::chunk_position(target_pos),
                     );
+                    let emptied = self.consume_held_item(entity_id, uuid, selected_slot);
+                    if emptied
+                        && let Some(p) = self.players.get(&entity_id)
+                        && let Ok(equip_frame) =
+                            encode_multiplayer_frame(&self.equipment_packet_for(p))
+                    {
+                        for (&other_id, other) in &mut self.players {
+                            if other_id != entity_id {
+                                other.push_frame(equip_frame.clone());
+                            }
+                        }
+                    }
+                    placed = true;
                 }
+            }
+        }
+        if !placed && use_on.hand == 0 {
+            self.send_player_inventory_slot(entity_id, usize::from(selected_slot));
+            if let Some(current_target) = self.current_block_at(default_target_pos)
+                && let Some(wire_id) = multiplayer_wire_block_id(current_target)
+                && let Ok(packed_target) = packed_position::pack(
+                    default_target_pos.x,
+                    default_target_pos.y,
+                    default_target_pos.z,
+                )
+                && let Ok(restore_frame) =
+                    encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                        packed_position: packed_target,
+                        state_id: wire_id,
+                    })
+                && let Some(player) = self.players.get_mut(&entity_id)
+            {
+                player.push_frame(restore_frame);
             }
         }
         if let Some(player) = self.players.get_mut(&entity_id)
@@ -1981,8 +2218,7 @@ impl MultiplayerWorld {
     pub(crate) fn stored_stack_to_slot_item(stack: Option<StoredStack>) -> Option<SlotItemStack> {
         let stack = stack?;
         let item_id = ItemId(stack.item);
-        let wire_id = region_wire_item_id(item_id)
-            .or_else(|| region_tool_spec(item_id).map(|spec| spec.wire_id))?;
+        let wire_id = multiplayer_wire_item_id(item_id)?;
         let count = i32::try_from(stack.count).ok()?;
         let damage = stack.wear.and_then(|w| i32::try_from(w.damage).ok());
         Some(SlotItemStack {
@@ -3577,7 +3813,7 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use crate::railway_config::RailwayWorldMode;
-    use ironleaf_integration::normal_region::APPLE_ITEM;
+    use ironleaf_integration::normal_region::{APPLE_ITEM, STONE_PICKAXE_ITEM};
     use ironleaf_wire::frame::decode_compressed;
 
     fn test_config() -> Result<RailwayConfig, String> {
@@ -4014,9 +4250,36 @@ mod tests {
 
         let packed =
             packed_position::pack(target.x, target.y, target.z).map_err(|e| format!("{e:?}"))?;
-        let dig = gameplay::encode_serverbound(
+        // Action=2 (ABORT_DESTROY_BLOCK) must NOT break the block!
+        let abort_dig = gameplay::encode_serverbound(
             &ServerboundGameplay::Action(PlayerAction {
                 action: 2,
+                packed_position: packed,
+                face: 1,
+                sequence: 6,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x29, abort_dig.as_bytes());
+        assert_ne!(world.current_block_at(target), Some(AIR));
+        let bob_abort =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
+        assert!(
+            !bob_abort
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_LIGHT_UPDATE_ID)
+        );
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+
+        // Action=3 (STOP_DESTROY_BLOCK) breaks the block, broadcasts LightUpdate, and grants harvest drop!
+        let dig = gameplay::encode_serverbound(
+            &ServerboundGameplay::Action(PlayerAction {
+                action: 3,
                 packed_position: packed,
                 face: 1,
                 sequence: 7,
@@ -4027,6 +4290,15 @@ mod tests {
         )
         .map_err(|e| format!("{e:?}"))?;
         world.handle_client_packet(e1, 0x29, dig.as_bytes());
+        assert_eq!(world.current_block_at(target), Some(AIR));
+
+        let alice_dig_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        assert!(
+            alice_dig_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_CONTAINER_SET_SLOT_ID)
+        );
 
         let bob_frames =
             decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
@@ -4045,6 +4317,93 @@ mod tests {
             ClientboundMultiplayer::LightUpdate { chunk_x, chunk_z, .. }
             if chunk_x == target_chunk.x && chunk_z == target_chunk.z
         ));
+
+        // COBBLESTONE_ITEM in hotbar places SURFACE (wire=14), decrements count, and rolls back on occupied target!
+        let support = BlockPos {
+            x: target.x + 2,
+            y: target.y,
+            z: target.z,
+        };
+        let place_pos = BlockPos {
+            x: support.x,
+            y: support.y + 1,
+            z: support.z,
+        };
+        if let Some(cur) = world.current_block_at(place_pos)
+            && cur != AIR
+        {
+            world.apply_editor_block(place_pos, cur, AIR);
+        }
+        if let Some(p1) = world.coordinator.player_mut(&[1; 16]) {
+            p1.slots[7] = Some(StoredStack {
+                item: COBBLESTONE_ITEM.0,
+                count: 5,
+                wear: None,
+            });
+        }
+        let s7 = gameplay::encode_serverbound(
+            &ServerboundGameplay::SelectedSlot(7),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x36, s7.as_bytes());
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+        let support_packed =
+            packed_position::pack(support.x, support.y, support.z).map_err(|e| format!("{e:?}"))?;
+        let place_cobble = gameplay::encode_serverbound(
+            &ServerboundGameplay::UseItemOn(UseItemOn {
+                hand: 0,
+                packed_position: support_packed,
+                face: 1,
+                relative_hit: [0.5, 1.0, 0.5],
+                inside: false,
+                world_border_hit: false,
+                sequence: 8,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x42, place_cobble.as_bytes());
+        assert_eq!(world.current_block_at(place_pos), Some(SURFACE));
+        assert_eq!(
+            world
+                .coordinator
+                .player(&[1; 16])
+                .and_then(|p| p.slots[7])
+                .map(|s| s.count),
+            Some(4)
+        );
+        let alice_place_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        assert!(
+            alice_place_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_CONTAINER_SET_SLOT_ID)
+        );
+        // Repeating on now-occupied place_pos refuses placement, keeps count=4, and sends restorative SetSlot!
+        world.handle_client_packet(e1, 0x42, place_cobble.as_bytes());
+        assert_eq!(
+            world
+                .coordinator
+                .player(&[1; 16])
+                .and_then(|p| p.slots[7])
+                .map(|s| s.count),
+            Some(4)
+        );
+        let alice_refuse_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        assert!(
+            alice_refuse_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_CONTAINER_SET_SLOT_ID)
+        );
+        assert!(alice_refuse_frames.iter().any(|(id, _)| *id == 0x08));
 
         let _ = world.coordinator.shutdown();
         Ok(())
