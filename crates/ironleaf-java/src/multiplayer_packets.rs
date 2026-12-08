@@ -15,7 +15,14 @@ use ironleaf_wire::{
     primitive::{Reader, StringLimits, encode_varint},
 };
 
-/// `BuiltInRegistries.ENTITY_TYPE` zero-based index for `EntityTypes.PLAYER`.
+/// `BuiltInRegistries.ENTITY_TYPE` zero-based indices (`EntityTypes.java` at
+/// `70d6596173e53d4191e0b815ccc6f1af45bda098`, 161 `Registry.register` entries
+/// `0..=160`; verified `ACACIA_BOAT=0`, `COW=30`, `PIG=101`, `SHEEP=114`,
+/// `ZOMBIE=154`, `PLAYER=159`, `FISHING_BOBBER=160` on the same declaration list).
+pub const COW_ENTITY_TYPE_ID: i32 = 30;
+pub const PIG_ENTITY_TYPE_ID: i32 = 101;
+pub const SHEEP_ENTITY_TYPE_ID: i32 = 114;
+pub const ZOMBIE_ENTITY_TYPE_ID: i32 = 154;
 pub const PLAYER_ENTITY_TYPE_ID: i32 = 159;
 
 /// `BuiltInRegistries.MENU` zero-based indices (`MenuType.java`).
@@ -1857,8 +1864,8 @@ pub fn decode_clientbound(
             ClientboundMultiplayer::DamageEvent {
                 entity_id,
                 source_type_id,
-                source_cause_id: (cause > 0).then_some((cause - 1) as i32),
-                source_direct_id: (direct > 0).then_some((direct - 1) as i32),
+                source_cause_id: cause.checked_sub(1).and_then(|v| i32::try_from(v).ok()),
+                source_direct_id: direct.checked_sub(1).and_then(|v| i32::try_from(v).ok()),
                 source_position,
             }
         }
@@ -2710,6 +2717,113 @@ mod tests {
             let decoded = decode_serverbound(pkt.id(), &bytes)?;
             assert_eq!(pkt, &decoded);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn mob_entity_type_add_entity_roundtrips() -> Result<(), MultiplayerPacketError> {
+        let mob_types = [
+            (COW_ENTITY_TYPE_ID, 30_i32, 100_001_i32),
+            (PIG_ENTITY_TYPE_ID, 101_i32, 100_002_i32),
+            (SHEEP_ENTITY_TYPE_ID, 114_i32, 100_003_i32),
+            (ZOMBIE_ENTITY_TYPE_ID, 154_i32, 100_004_i32),
+        ];
+        assert_eq!(PLAYER_ENTITY_TYPE_ID, 159);
+        for (idx, (entity_type, expected_id, entity_id)) in mob_types.into_iter().enumerate() {
+            assert_eq!(entity_type, expected_id);
+            let pkt = ClientboundMultiplayer::AddEntity {
+                entity_id,
+                uuid: [0xA0_u8.wrapping_add(idx as u8); 16],
+                entity_type,
+                position: [12.5 + idx as f64, 65.0, -4.25],
+                velocity: [0.05, -0.08, 0.0],
+                pitch: 0.0,
+                yaw: 45.0 * idx as f32,
+                head_yaw: 45.0 * idx as f32,
+                data: 0,
+            };
+            let bytes = encode_clientbound(&pkt)?;
+            let decoded = decode_clientbound(pkt.id(), &bytes)?;
+            match (pkt, decoded) {
+                (
+                    ClientboundMultiplayer::AddEntity {
+                        entity_id: id1,
+                        uuid: u1,
+                        entity_type: t1,
+                        position: p1,
+                        ..
+                    },
+                    ClientboundMultiplayer::AddEntity {
+                        entity_id: id2,
+                        uuid: u2,
+                        entity_type: t2,
+                        position: p2,
+                        ..
+                    },
+                ) => {
+                    assert_eq!((id1, u1, t1, p1), (id2, u2, t2, p2));
+                }
+                other => {
+                    assert_eq!(other.0.id(), other.1.id());
+                    return Err(MultiplayerPacketError::PayloadLimit);
+                }
+            }
+        }
+        let mob_sync_packets = [
+            ClientboundMultiplayer::EntityPositionSync {
+                entity_id: 100_004,
+                position: [15.5, 65.0, -4.25],
+                yaw: 90.0,
+                pitch: -5.0,
+                on_ground: true,
+            },
+            ClientboundMultiplayer::RotateHead {
+                entity_id: 100_004,
+                head_yaw: 90.0,
+            },
+            ClientboundMultiplayer::HurtAnimation {
+                entity_id: 100_004,
+                yaw: 180.0,
+            },
+            ClientboundMultiplayer::DamageEvent {
+                entity_id: 100_004,
+                source_type_id: 15,
+                source_cause_id: Some(1),
+                source_direct_id: Some(1),
+                source_position: Some([14.0, 65.0, -4.25]),
+            },
+            ClientboundMultiplayer::DamageEvent {
+                entity_id: 100_004,
+                source_type_id: 4,
+                source_cause_id: None,
+                source_direct_id: None,
+                source_position: None,
+            },
+            ClientboundMultiplayer::RemoveEntities(vec![100_001, 100_004]),
+        ];
+        for pkt in &mob_sync_packets {
+            let bytes = encode_clientbound(pkt)?;
+            let decoded = decode_clientbound(pkt.id(), &bytes)?;
+            match (pkt, decoded) {
+                (
+                    ClientboundMultiplayer::RotateHead {
+                        entity_id: e1,
+                        head_yaw: h1,
+                    },
+                    ClientboundMultiplayer::RotateHead {
+                        entity_id: e2,
+                        head_yaw: h2,
+                    },
+                ) => {
+                    assert_eq!(e1, &e2);
+                    assert!((h1 - h2).abs() < 2.0);
+                }
+                (left, right) => assert_eq!(left, &right),
+            }
+        }
+        let atk = ServerboundMultiplayer::Attack { entity_id: 100_004 };
+        let atk_bytes = encode_serverbound(&atk)?;
+        assert_eq!(decode_serverbound(SERVERBOUND_ATTACK_ID, &atk_bytes)?, atk);
         Ok(())
     }
 }

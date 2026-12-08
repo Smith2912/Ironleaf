@@ -290,6 +290,20 @@ impl PlayerSessionState {
     }
 }
 
+/// Wire descriptor for broadcasting a mob `AddEntity` packet.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MobSpawnSpec {
+    pub entity_id: i32,
+    pub uuid: [u8; 16],
+    pub entity_type: i32,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub head_yaw: f32,
+}
+
 pub(crate) struct MultiplayerWorld {
     pub coordinator: MultiplayerWorldCoordinator,
     pub profile: CandidateCoreProfile,
@@ -1633,6 +1647,110 @@ impl MultiplayerWorld {
                 .apply_pvp_attack_with_damage(attacker_uuid, target_id, Some(damage))
         {
             self.emit_combat_event(event);
+        }
+    }
+
+    fn push_frame_to_all(&mut self, frame: Vec<u8>) {
+        for player in self.players.values_mut() {
+            player.push_frame(frame.clone());
+        }
+    }
+
+    /// Encode an `AddEntity` Play frame for a mob entity (reusable both for live
+    /// spawn broadcasts and for sending existing mobs to joining players).
+    #[allow(dead_code)]
+    pub(crate) fn mob_spawn_frame(spec: &MobSpawnSpec) -> Option<Vec<u8>> {
+        encode_multiplayer_frame(&ClientboundMultiplayer::AddEntity {
+            entity_id: spec.entity_id,
+            uuid: spec.uuid,
+            entity_type: spec.entity_type,
+            position: spec.position,
+            velocity: spec.velocity,
+            pitch: spec.pitch,
+            yaw: spec.yaw,
+            head_yaw: spec.head_yaw,
+            data: 0,
+        })
+        .ok()
+    }
+
+    /// Broadcast a mob spawn (`AddEntity`) frame to all connected players.
+    #[allow(dead_code)]
+    pub(crate) fn broadcast_mob_spawn(&mut self, spec: &MobSpawnSpec) {
+        if let Some(frame) = Self::mob_spawn_frame(spec) {
+            self.push_frame_to_all(frame);
+        }
+    }
+
+    /// Broadcast a mob position + head rotation update (`EntityPositionSync` + `RotateHead`).
+    #[allow(dead_code)]
+    pub(crate) fn broadcast_mob_move(
+        &mut self,
+        entity_id: i32,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        head_yaw: f32,
+        grounded: bool,
+    ) {
+        if let Ok(pos_frame) =
+            encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+                entity_id,
+                position,
+                yaw,
+                pitch,
+                on_ground: grounded,
+            })
+        {
+            self.push_frame_to_all(pos_frame);
+        }
+        if let Ok(head_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
+            entity_id,
+            head_yaw,
+        }) {
+            self.push_frame_to_all(head_frame);
+        }
+    }
+
+    /// Broadcast a mob hurt animation and damage event (`HurtAnimation` + `DamageEvent`).
+    #[allow(dead_code)]
+    pub(crate) fn broadcast_mob_hurt(
+        &mut self,
+        entity_id: i32,
+        attacker_id: Option<i32>,
+        attacker_yaw: f32,
+        source_position: Option<[f64; 3]>,
+        damage_type_entry: &str,
+    ) {
+        let source_type_id = self.damage_type_wire_id(damage_type_entry, 15);
+        if let (Ok(hurt_frame), Ok(dmg_frame)) = (
+            encode_multiplayer_frame(&ClientboundMultiplayer::HurtAnimation {
+                entity_id,
+                yaw: attacker_yaw,
+            }),
+            encode_multiplayer_frame(&ClientboundMultiplayer::DamageEvent {
+                entity_id,
+                source_type_id,
+                source_cause_id: attacker_id,
+                source_direct_id: attacker_id,
+                source_position,
+            }),
+        ) {
+            self.push_frame_to_all(hurt_frame);
+            self.push_frame_to_all(dmg_frame);
+        }
+    }
+
+    /// Broadcast mob despawn/death removal (`RemoveEntities`) to all connected players.
+    #[allow(dead_code)]
+    pub(crate) fn broadcast_mob_remove(&mut self, entity_ids: Vec<i32>) {
+        if entity_ids.is_empty() {
+            return;
+        }
+        if let Ok(frame) =
+            encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(entity_ids))
+        {
+            self.push_frame_to_all(frame);
         }
     }
 
@@ -4164,6 +4282,156 @@ mod tests {
         ));
         let _ = world2.coordinator.shutdown();
         let _ = std::fs::remove_dir_all(&save_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mob_entity_broadcast_helpers_roundtrip() -> Result<(), String> {
+        use ironleaf_java::multiplayer_packets::{
+            COW_ENTITY_TYPE_ID, PIG_ENTITY_TYPE_ID, SHEEP_ENTITY_TYPE_ID, ZOMBIE_ENTITY_TYPE_ID,
+            decode_clientbound,
+        };
+
+        let cfg = test_config()?;
+        let mut world = MultiplayerWorld::open_with_radius(&cfg, YardPolicy::Material64, 8, 2)?;
+        let e1 = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        let e2 = world.admit_player([2; 16], "Bob".into(), Vec::new())?;
+        for eid in [e1, e2] {
+            if let Some(p) = world.players.get_mut(&eid) {
+                p.outbound.clear();
+            }
+        }
+
+        let spawns = [
+            MobSpawnSpec {
+                entity_id: 100_001,
+                uuid: [0xB1; 16],
+                entity_type: PIG_ENTITY_TYPE_ID,
+                position: [12.5, 65.0, 8.5],
+                velocity: [0.0, 0.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                head_yaw: 0.0,
+            },
+            MobSpawnSpec {
+                entity_id: 100_002,
+                uuid: [0xB2; 16],
+                entity_type: COW_ENTITY_TYPE_ID,
+                position: [14.5, 65.0, 8.5],
+                velocity: [0.0, 0.0, 0.0],
+                yaw: 90.0,
+                pitch: 0.0,
+                head_yaw: 90.0,
+            },
+            MobSpawnSpec {
+                entity_id: 100_003,
+                uuid: [0xB3; 16],
+                entity_type: SHEEP_ENTITY_TYPE_ID,
+                position: [16.5, 65.0, 8.5],
+                velocity: [0.0, 0.0, 0.0],
+                yaw: 180.0,
+                pitch: 0.0,
+                head_yaw: 180.0,
+            },
+            MobSpawnSpec {
+                entity_id: 100_004,
+                uuid: [0xB4; 16],
+                entity_type: ZOMBIE_ENTITY_TYPE_ID,
+                position: [18.5, 65.0, 8.5],
+                velocity: [0.0, 0.0, 0.0],
+                yaw: 270.0,
+                pitch: -4.0,
+                head_yaw: 270.0,
+            },
+        ];
+        for spec in &spawns {
+            assert!(MultiplayerWorld::mob_spawn_frame(spec).is_some());
+            world.broadcast_mob_spawn(spec);
+        }
+        world.broadcast_mob_move(100_004, [17.75, 65.0, 8.5], 265.0, 0.0, 268.0, true);
+        world.broadcast_mob_hurt(
+            100_004,
+            Some(e1),
+            45.0,
+            Some([16.0, 65.0, 8.5]),
+            "minecraft:player_attack",
+        );
+        world.broadcast_mob_hurt(100_004, None, 0.0, None, "minecraft:in_fire");
+        world.broadcast_mob_remove(vec![100_001, 100_004]);
+
+        for eid in [e1, e2] {
+            let frames = decode_all_outbound(
+                &mut world
+                    .players
+                    .get_mut(&eid)
+                    .ok_or("missing player")?
+                    .outbound,
+            )?;
+            let mut spawned_types = Vec::new();
+            let mut saw_move = false;
+            let mut saw_head = false;
+            let mut hurt_count = 0usize;
+            let mut dmg_count = 0usize;
+            let mut saw_remove = false;
+            for (pkt_id, payload) in &frames {
+                let decoded = decode_clientbound(*pkt_id, payload).map_err(|e| format!("{e:?}"))?;
+                match decoded {
+                    ClientboundMultiplayer::AddEntity {
+                        entity_id,
+                        entity_type,
+                        ..
+                    } => {
+                        assert!(entity_id >= 100_000);
+                        spawned_types.push(entity_type);
+                    }
+                    ClientboundMultiplayer::EntityPositionSync {
+                        entity_id: 100_004,
+                        position,
+                        on_ground,
+                        ..
+                    } => {
+                        assert!((position[0] - 17.75).abs() < 1e-6);
+                        assert!(on_ground);
+                        saw_move = true;
+                    }
+                    ClientboundMultiplayer::RotateHead {
+                        entity_id: 100_004, ..
+                    } => {
+                        saw_head = true;
+                    }
+                    ClientboundMultiplayer::HurtAnimation {
+                        entity_id: 100_004, ..
+                    } => {
+                        hurt_count += 1;
+                    }
+                    ClientboundMultiplayer::DamageEvent {
+                        entity_id: 100_004, ..
+                    } => {
+                        dmg_count += 1;
+                    }
+                    ClientboundMultiplayer::RemoveEntities(ids) => {
+                        assert_eq!(ids, vec![100_001, 100_004]);
+                        saw_remove = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                spawned_types,
+                vec![
+                    PIG_ENTITY_TYPE_ID,
+                    COW_ENTITY_TYPE_ID,
+                    SHEEP_ENTITY_TYPE_ID,
+                    ZOMBIE_ENTITY_TYPE_ID,
+                ]
+            );
+            assert!(saw_move && saw_head);
+            assert_eq!(hurt_count, 2);
+            assert_eq!(dmg_count, 2);
+            assert!(saw_remove);
+        }
+
+        let _ = world.coordinator.shutdown();
         Ok(())
     }
 }
