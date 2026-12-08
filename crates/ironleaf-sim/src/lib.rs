@@ -6,6 +6,7 @@ pub mod ground_items;
 pub mod ground_locomotion;
 pub mod inventory;
 pub mod mining_tools;
+pub mod mob_ai;
 pub mod movement;
 pub mod player_motion;
 mod queue;

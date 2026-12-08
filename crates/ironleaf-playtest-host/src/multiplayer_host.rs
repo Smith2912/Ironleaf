@@ -12,10 +12,12 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, CRAFTING_TABLE_ITEM, OAK_SAPLING_ITEM, OverworldStreamer, STONE_AXE_ITEM,
-        STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, WATER, WOODEN_AXE_ITEM,
-        WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable,
-        is_valid_region_block_state, region_furnace_catalog,
+        AIR, APPLE_ITEM, CRAFTING_TABLE_ITEM, DANDELION, GRASS, OAK_SAPLING_ITEM,
+        OverworldStreamer, POPPY, SHORT_GRASS, STONE_AXE_ITEM, STONE_PICKAXE_ITEM,
+        STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
+        WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM,
+        WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable, is_valid_region_block_state,
+        region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -23,6 +25,7 @@ use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     BlockCommand, BlockOutcome,
     inventory::{Inventory, Stack, ToolWear},
+    mob_ai::{MobDropKind, MobEntity, MobKind, PlayerTarget, apply_mob_hit, splitmix64, tick_mob},
 };
 use ironleaf_storage::{
     actors::{StoredStack, StoredToolWear},
@@ -66,6 +69,22 @@ pub const FUEL_BURN_WOOD_TOOL_TICKS: u16 = 200;
 pub const FUEL_BURN_STICK_TICKS: u16 = 100;
 
 const CONTAINER_DEFAULT_MAX_STACK: u32 = 64;
+
+pub const MAX_PASSIVE_PER_SHARD: usize = 12;
+pub const MAX_HOSTILE_PER_SHARD: usize = 12;
+pub const MOB_ENTITY_ID_BASE: i32 = 100_000;
+pub const MOB_SPAWN_MIN_DIST: f64 = 24.0;
+pub const MOB_SPAWN_MAX_DIST: f64 = 64.0;
+pub const MOB_DESPAWN_DIST: f64 = 96.0;
+pub const NIGHT_ZOMBIE_SPAWN_TIME: i64 = 13_000;
+
+/// Wave 4 standalone local drop item IDs (non-colliding with `normal_region`),
+/// unified during Wave 4 integration glue with `RAW_PORKCHOP_ITEM` / `RAW_BEEF_ITEM` /
+/// `RAW_MUTTON_ITEM` / `ROTTEN_FLESH_ITEM`.
+pub const LOCAL_RAW_PORKCHOP_ITEM: u32 = 10_101;
+pub const LOCAL_RAW_BEEF_ITEM: u32 = 10_102;
+pub const LOCAL_RAW_MUTTON_ITEM: u32 = 10_103;
+pub const LOCAL_ROTTEN_FLESH_ITEM: u32 = 10_104;
 
 /// Each region shard owns a `32x32` chunk tile centered at `(rx * 32, rz * 32)`,
 /// keeping streaming windows up to `radius = 12` (`25x25`) strictly disjoint.
@@ -331,6 +350,109 @@ pub struct VitalsEvent {
     pub drops: Vec<StoredStack>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobDropTable {
+    pub porkchop: u32,
+    pub beef: u32,
+    pub mutton: u32,
+    pub rotten_flesh: u32,
+}
+
+impl Default for MobDropTable {
+    fn default() -> Self {
+        Self {
+            porkchop: LOCAL_RAW_PORKCHOP_ITEM,
+            beef: LOCAL_RAW_BEEF_ITEM,
+            mutton: LOCAL_RAW_MUTTON_ITEM,
+            rotten_flesh: LOCAL_ROTTEN_FLESH_ITEM,
+        }
+    }
+}
+
+impl MobDropTable {
+    pub const fn item_for(&self, drop: MobDropKind) -> u32 {
+        match drop {
+            MobDropKind::Porkchop => self.porkchop,
+            MobDropKind::Beef => self.beef,
+            MobDropKind::Mutton => self.mutton,
+            MobDropKind::RottenFlesh => self.rotten_flesh,
+        }
+    }
+
+    fn drops_for(&self, kind: MobKind, entity_id: i32, world_tick: u64) -> Vec<StoredStack> {
+        let count =
+            kind.roll_drop_count(world_tick ^ ((entity_id as u64).wrapping_mul(0x9E37_79B9)));
+        if count == 0 {
+            return Vec::new();
+        }
+        vec![StoredStack {
+            item: self.item_for(kind.drop_kind()),
+            count,
+            wear: None,
+        }]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MobTickEvent {
+    Spawned {
+        entity_id: i32,
+        uuid: [u8; 16],
+        kind: MobKind,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        head_yaw: f32,
+        health: f32,
+    },
+    Moved {
+        entity_id: i32,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        head_yaw: f32,
+        grounded: bool,
+    },
+    Damaged {
+        entity_id: i32,
+        attacker_uuid: Option<[u8; 16]>,
+        damage: f32,
+        remaining_health: f32,
+        knockback: [f64; 3],
+        on_fire: bool,
+    },
+    Died {
+        entity_id: i32,
+        attacker_uuid: Option<[u8; 16]>,
+        drops: Vec<StoredStack>,
+    },
+    Despawned {
+        entity_id: i32,
+    },
+    PlayerAttacked {
+        mob_entity_id: i32,
+        mob_kind: MobKind,
+        victim_uuid: [u8; 16],
+        victim_entity_id: i32,
+        damage: f32,
+        remaining_health: f32,
+        knockback: [f64; 3],
+        died: bool,
+        drops: Vec<StoredStack>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobAttackOutcome {
+    pub entity_id: i32,
+    pub kind: MobKind,
+    pub damage: f32,
+    pub remaining_health: f32,
+    pub knockback: [f64; 3],
+    pub died: bool,
+    pub drops: Vec<StoredStack>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStepReport {
     pub shard_id: RegionShardId,
@@ -351,6 +473,7 @@ pub struct MultiplayerTickReport {
     pub combat_events: Vec<CombatEvent>,
     pub container_events: Vec<ContainerTickEvent>,
     pub vitals_events: Vec<VitalsEvent>,
+    pub mob_events: Vec<MobTickEvent>,
     pub checkpoint_enqueued_generation: Option<u64>,
 }
 
@@ -402,6 +525,7 @@ struct RegionShard {
     shard_id: RegionShardId,
     editor: ChunkEditor,
     players: Vec<MultiplayerPlayerState>,
+    mobs: Vec<MobEntity>,
     tick: u64,
     dirty: bool,
 }
@@ -423,6 +547,9 @@ pub struct MultiplayerWorldCoordinator {
     day_time: i64,
     daylight_frozen: bool,
     next_entity_id: i32,
+    next_mob_entity_id: i32,
+    mob_spawning_enabled: bool,
+    mob_drop_table: MobDropTable,
     shards: BTreeMap<RegionShardId, RegionShard>,
     player_shards: BTreeMap<[u8; 16], RegionShardId>,
     entity_uuids: BTreeMap<i32, [u8; 16]>,
@@ -513,6 +640,7 @@ impl MultiplayerWorldCoordinator {
                 shard_id: origin_id,
                 editor: origin_editor,
                 players: Vec::new(),
+                mobs: Vec::new(),
                 tick: 0,
                 dirty: false,
             },
@@ -659,6 +787,9 @@ impl MultiplayerWorldCoordinator {
             day_time,
             daylight_frozen: false,
             next_entity_id: 1,
+            next_mob_entity_id: MOB_ENTITY_ID_BASE,
+            mob_spawning_enabled: true,
+            mob_drop_table: MobDropTable::default(),
             shards,
             player_shards: BTreeMap::new(),
             entity_uuids: BTreeMap::new(),
@@ -712,6 +843,79 @@ impl MultiplayerWorldCoordinator {
         }
         self.food_table.insert(item, (nutrition, saturation));
         Ok(())
+    }
+
+    pub fn set_mob_spawning_enabled(&mut self, enabled: bool) {
+        self.mob_spawning_enabled = enabled;
+    }
+
+    pub fn mob_spawning_enabled(&self) -> bool {
+        self.mob_spawning_enabled
+    }
+
+    pub fn set_mob_drop_table(&mut self, table: MobDropTable) {
+        self.mob_drop_table = table;
+    }
+
+    pub fn register_mob_drop(&mut self, drop_kind: MobDropKind, item: u32) {
+        match drop_kind {
+            MobDropKind::Porkchop => self.mob_drop_table.porkchop = item,
+            MobDropKind::Beef => self.mob_drop_table.beef = item,
+            MobDropKind::Mutton => self.mob_drop_table.mutton = item,
+            MobDropKind::RottenFlesh => self.mob_drop_table.rotten_flesh = item,
+        }
+    }
+
+    pub fn mobs_snapshot(&self) -> Vec<MobEntity> {
+        let mut all: Vec<MobEntity> = self
+            .shards
+            .values()
+            .flat_map(|shard| shard.mobs.iter().cloned())
+            .collect();
+        all.sort_by_key(|mob| mob.entity_id);
+        all
+    }
+
+    pub fn mob(&self, entity_id: i32) -> Option<&MobEntity> {
+        self.shards
+            .values()
+            .flat_map(|shard| shard.mobs.iter())
+            .find(|mob| mob.entity_id == entity_id)
+    }
+
+    /// Manually spawn a deterministic `MobEntity` at `position` inside its
+    /// owning `RegionShard`, allocating a disjoint `entity_id >= 100_000`.
+    pub fn spawn_mob(
+        &mut self,
+        kind: MobKind,
+        position: [f64; 3],
+    ) -> Result<MobEntity, MultiplayerError> {
+        if !position.iter().all(|v| v.is_finite()) {
+            return Err(MultiplayerError::InvalidIntent(
+                "mob spawn position must be finite",
+            ));
+        }
+        let entity_id = self.allocate_mob_entity_id()?;
+        let uuid = deterministic_mob_uuid(entity_id, self.world_tick);
+        let mob = MobEntity::new(entity_id, uuid, kind, position);
+        let block_pos = BlockPos {
+            x: position[0].floor() as i32,
+            y: position[1].floor() as i32,
+            z: position[2].floor() as i32,
+        };
+        let shard_id = RegionShardId::from_block(block_pos);
+        let shard = ensure_shard(&mut self.shards, shard_id, self.shard_radius)?;
+        shard.mobs.push(mob.clone());
+        Ok(mob)
+    }
+
+    fn allocate_mob_entity_id(&mut self) -> Result<i32, MultiplayerError> {
+        let id = self.next_mob_entity_id;
+        self.next_mob_entity_id = self
+            .next_mob_entity_id
+            .checked_add(1)
+            .ok_or(MultiplayerError::Configuration("mob entity id exhausted"))?;
+        Ok(id)
     }
 
     pub fn set_auto_checkpoint_interval(&mut self, interval_ticks: Option<u64>) {
@@ -1448,6 +1652,115 @@ impl MultiplayerWorldCoordinator {
         }
     }
 
+    /// Authoritative player melee hit on a shard mob (`<= 4.0` reach, 10t
+    /// i-frames, knockback, passive panic, and deterministic death drops).
+    pub fn apply_player_attack_mob(
+        &mut self,
+        attacker_uuid: [u8; 16],
+        mob_entity_id: i32,
+        damage_override: Option<f32>,
+    ) -> Result<MobAttackOutcome, MultiplayerError> {
+        if let Some(dmg) = damage_override
+            && (!dmg.is_finite() || dmg < 0.0)
+        {
+            return Err(MultiplayerError::InvalidIntent(
+                "invalid melee damage override",
+            ));
+        }
+        let attacker = self
+            .player(&attacker_uuid)
+            .ok_or(CombatRefusal::AttackerNotFound)?
+            .clone();
+        if attacker.dead {
+            return Err(CombatRefusal::AttackerDead.into());
+        }
+
+        let (target_shard_id, mob_idx, mob_pos, invuln_until) = self
+            .shards
+            .iter()
+            .find_map(|(&shard_id, shard)| {
+                shard
+                    .mobs
+                    .iter()
+                    .position(|mob| mob.entity_id == mob_entity_id)
+                    .map(|idx| {
+                        (
+                            shard_id,
+                            idx,
+                            shard.mobs[idx].position,
+                            shard.mobs[idx].invulnerable_until_tick,
+                        )
+                    })
+            })
+            .ok_or(CombatRefusal::TargetNotFound)?;
+
+        let dx = mob_pos[0] - attacker.position[0];
+        let dy = mob_pos[1] - attacker.position[1];
+        let dz = mob_pos[2] - attacker.position[2];
+        if dx * dx + dy * dy + dz * dz > PVP_REACH_BLOCKS * PVP_REACH_BLOCKS {
+            return Err(CombatRefusal::OutOfReach.into());
+        }
+        if self.world_tick < invuln_until {
+            return Err(CombatRefusal::Invulnerable.into());
+        }
+
+        let damage = match damage_override.or(attacker.melee_damage_override) {
+            Some(override_dmg) => override_dmg,
+            None => melee_damage_for_item(
+                attacker
+                    .slots
+                    .get(usize::from(attacker.selected_slot))
+                    .copied()
+                    .flatten(),
+            ),
+        };
+
+        let world_tick = self.world_tick;
+        let hit_result = {
+            let shard = self
+                .shards
+                .get_mut(&target_shard_id)
+                .ok_or(CombatRefusal::TargetNotFound)?;
+            let Some(mob) = shard.mobs.get_mut(mob_idx) else {
+                return Err(CombatRefusal::TargetNotFound.into());
+            };
+            let hit = apply_mob_hit(mob, attacker.position, damage, world_tick)
+                .ok_or(CombatRefusal::Invulnerable)?;
+            let kind = mob.kind;
+            let drops = if hit.died {
+                let d = self
+                    .mob_drop_table
+                    .drops_for(kind, mob_entity_id, world_tick);
+                let _ = shard.mobs.remove(mob_idx);
+                d
+            } else {
+                Vec::new()
+            };
+            (hit, kind, drops)
+        };
+
+        let (hit, kind, drops) = hit_result;
+        if hit.died && !drops.is_empty() {
+            let drop_pos = BlockPos {
+                x: mob_pos[0].floor() as i32,
+                y: mob_pos[1].floor() as i32,
+                z: mob_pos[2].floor() as i32,
+            };
+            self.spawn_ground_drops(drop_pos, &drops);
+        }
+        self.dirty_since_enqueue = true;
+
+        Ok(MobAttackOutcome {
+            entity_id: mob_entity_id,
+            kind,
+            damage: hit.damage,
+            remaining_health: hit.remaining_health,
+            knockback: hit.knockback,
+            died: hit.died,
+            drops,
+        })
+    }
+
     /// Respawn a dead player back at origin spawn with full health/food/saturation.
     pub fn respawn_player(
         &mut self,
@@ -1728,7 +2041,9 @@ impl MultiplayerWorldCoordinator {
         let batch_size = shard_count.div_ceil(worker_threads).max(1);
 
         let current_tick = self.world_tick;
+        let current_day_time = self.day_time;
         let natural_regeneration = self.natural_regeneration;
+        let mob_drop_table = &self.mob_drop_table;
         let scoped_results: Vec<Result<ShardStepOutcome, MultiplayerError>> =
             thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(worker_threads);
@@ -1746,7 +2061,9 @@ impl MultiplayerWorldCoordinator {
                                 shard,
                                 shard_intents,
                                 current_tick,
+                                current_day_time,
                                 natural_regeneration,
+                                mob_drop_table,
                             ));
                         }
                         out
@@ -1768,8 +2085,10 @@ impl MultiplayerWorldCoordinator {
 
         let mut shard_reports = Vec::with_capacity(scoped_results.len());
         let mut migrations = Vec::new();
+        let mut migrated_mobs = Vec::new();
         let mut combat_events = Vec::new();
         let mut vitals_events = Vec::new();
+        let mut mob_events = Vec::new();
         let mut broken_positions = Vec::new();
         let mut dead_player_uuids = Vec::new();
         let mut pending_ground_drops = Vec::new();
@@ -1789,8 +2108,10 @@ impl MultiplayerWorldCoordinator {
             }
             shard_reports.push(outcome.report);
             migrations.extend(outcome.migrated);
+            migrated_mobs.extend(outcome.migrated_mobs);
             combat_events.extend(outcome.combat_events);
             vitals_events.extend(outcome.vitals_events);
+            mob_events.extend(outcome.mob_events);
             broken_positions.extend(outcome.broken_positions);
             dead_player_uuids.extend(outcome.dead_player_uuids);
             pending_ground_drops.extend(outcome.ground_drops);
@@ -1846,6 +2167,20 @@ impl MultiplayerWorldCoordinator {
             self.player_shards.insert(player.uuid, dest_shard_id);
             self.dirty_since_enqueue = true;
         }
+        for (mob, dest_shard_id) in migrated_mobs {
+            if let Some(dest) = self.shards.get_mut(&dest_shard_id)
+                && !dest.players.is_empty()
+            {
+                dest.mobs.push(mob);
+            } else {
+                mob_events.push(MobTickEvent::Despawned {
+                    entity_id: mob.entity_id,
+                });
+            }
+        }
+        if self.mob_spawning_enabled {
+            self.spawn_shard_mobs(&mut mob_events)?;
+        }
 
         self.world_tick = self.world_tick.saturating_add(1);
         self.world_time = self.world_time.saturating_add(1);
@@ -1874,8 +2209,81 @@ impl MultiplayerWorldCoordinator {
             combat_events,
             container_events,
             vitals_events,
+            mob_events,
             checkpoint_enqueued_generation,
         })
+    }
+
+    fn spawn_shard_mobs(
+        &mut self,
+        mob_events: &mut Vec<MobTickEvent>,
+    ) -> Result<(), MultiplayerError> {
+        let night_spawning = self.day_time.rem_euclid(24_000) >= NIGHT_ZOMBIE_SPAWN_TIME;
+        let world_tick = self.world_tick;
+        let mut pending: Vec<(RegionShardId, MobKind, [f64; 3])> = Vec::new();
+
+        for (&shard_id, shard) in &self.shards {
+            if shard.players.is_empty() {
+                continue;
+            }
+            let alive_players: Vec<[f64; 3]> = shard
+                .players
+                .iter()
+                .filter(|p| !p.dead)
+                .map(|p| p.position)
+                .collect();
+            if alive_players.is_empty() {
+                continue;
+            }
+            let passive_count = shard
+                .mobs
+                .iter()
+                .filter(|m| !m.kind.stats().hostile)
+                .count();
+            let hostile_count = shard.mobs.len().saturating_sub(passive_count);
+            let shard_seed = (world_tick.wrapping_add(1))
+                ^ (shard_id.rx as i64 as u64).wrapping_mul(0x9E37_79B9)
+                ^ (shard_id.rz as i64 as u64).wrapping_mul(0xBF58_476D);
+
+            if passive_count < MAX_PASSIVE_PER_SHARD
+                && let Some(pos) =
+                    find_mob_spawn_pos(&shard.editor, &alive_players, true, shard_seed)
+            {
+                let kind = match splitmix64(shard_seed ^ 0x11) % 3 {
+                    0 => MobKind::Pig,
+                    1 => MobKind::Cow,
+                    _ => MobKind::Sheep,
+                };
+                pending.push((shard_id, kind, pos));
+            }
+            if night_spawning
+                && hostile_count < MAX_HOSTILE_PER_SHARD
+                && let Some(pos) =
+                    find_mob_spawn_pos(&shard.editor, &alive_players, false, shard_seed ^ 0x55)
+            {
+                pending.push((shard_id, MobKind::Zombie, pos));
+            }
+        }
+
+        for (shard_id, kind, pos) in pending {
+            let entity_id = self.allocate_mob_entity_id()?;
+            let uuid = deterministic_mob_uuid(entity_id, world_tick);
+            let mob = MobEntity::new(entity_id, uuid, kind, pos);
+            if let Some(shard) = self.shards.get_mut(&shard_id) {
+                mob_events.push(MobTickEvent::Spawned {
+                    entity_id: mob.entity_id,
+                    uuid: mob.uuid,
+                    kind: mob.kind,
+                    position: mob.position,
+                    yaw: mob.yaw,
+                    pitch: mob.pitch,
+                    head_yaw: mob.head_yaw,
+                    health: mob.health,
+                });
+                shard.mobs.push(mob);
+            }
+        }
+        Ok(())
     }
 
     /// Build a coherent `RegionCheckpointV2` across all dirty/active shards and
@@ -2051,6 +2459,7 @@ fn ensure_shard(
                 shard_id,
                 editor,
                 players: Vec::new(),
+                mobs: Vec::new(),
                 tick: 0,
                 dirty: false,
             }))
@@ -2116,9 +2525,11 @@ fn drain_player_drops(player: &mut MultiplayerPlayerState) -> Vec<StoredStack> {
 struct ShardStepOutcome {
     report: ShardStepReport,
     migrated: Vec<(MultiplayerPlayerState, RegionShardId)>,
+    migrated_mobs: Vec<(MobEntity, RegionShardId)>,
     delta_budget: ShardDeltaBudget,
     combat_events: Vec<CombatEvent>,
     vitals_events: Vec<VitalsEvent>,
+    mob_events: Vec<MobTickEvent>,
     broken_positions: Vec<BlockPos>,
     dead_player_uuids: Vec<[u8; 16]>,
     ground_drops: Vec<(BlockPos, Vec<StoredStack>)>,
@@ -2128,7 +2539,9 @@ fn step_single_shard(
     shard: &mut RegionShard,
     intents: &[PlayerTickIntent],
     world_tick: u64,
+    day_time: i64,
     natural_regeneration: bool,
+    mob_drop_table: &MobDropTable,
 ) -> Result<ShardStepOutcome, MultiplayerError> {
     let mut edits_applied = 0_usize;
     let mut player_state_updated = 0_usize;
@@ -2136,6 +2549,7 @@ fn step_single_shard(
     let mut placed_delta = 0_u64;
     let mut combat_events = Vec::new();
     let mut vitals_events = Vec::new();
+    let mut mob_events = Vec::new();
     let mut broken_positions = Vec::new();
     let mut dead_player_uuids = Vec::new();
     let mut ground_drops = Vec::new();
@@ -2293,6 +2707,131 @@ fn step_single_shard(
         }
     }
 
+    let player_targets: Vec<PlayerTarget> = shard
+        .players
+        .iter()
+        .filter(|p| !p.dead)
+        .map(|p| PlayerTarget {
+            uuid: p.uuid,
+            position: p.position,
+        })
+        .collect();
+    let mut migrated_mobs = Vec::new();
+    let mut retained_mobs = Vec::with_capacity(shard.mobs.len());
+    for mut mob in shard.mobs.drain(..) {
+        if player_targets.is_empty() {
+            mob_events.push(MobTickEvent::Despawned {
+                entity_id: mob.entity_id,
+            });
+            continue;
+        }
+        let nearest = player_targets
+            .iter()
+            .copied()
+            .map(|target| {
+                let dx = target.position[0] - mob.position[0];
+                let dy = target.position[1] - mob.position[1];
+                let dz = target.position[2] - mob.position[2];
+                (target, dx * dx + dy * dy + dz * dz)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((_, min_dist_sq)) = nearest
+            && mob.kind.stats().hostile
+            && min_dist_sq > MOB_DESPAWN_DIST * MOB_DESPAWN_DIST
+        {
+            mob_events.push(MobTickEvent::Despawned {
+                entity_id: mob.entity_id,
+            });
+            continue;
+        }
+
+        let outcome = tick_mob(
+            &mut mob,
+            world_tick,
+            day_time,
+            nearest.map(|(t, _)| t),
+            |pos| is_mob_solid_block(&shard.editor, pos),
+            |pos| shard.editor.block(pos) == Ok(WATER),
+            |pos| is_mob_sky_exposed(&shard.editor, pos),
+        );
+
+        if let Some(fire_dmg) = outcome.damaged_by_fire {
+            mob_events.push(MobTickEvent::Damaged {
+                entity_id: mob.entity_id,
+                attacker_uuid: None,
+                damage: fire_dmg,
+                remaining_health: mob.health,
+                knockback: [0.0; 3],
+                on_fire: mob.on_fire_ticks > 0,
+            });
+        }
+        if outcome.died {
+            let drops = mob_drop_table.drops_for(mob.kind, mob.entity_id, world_tick);
+            if !drops.is_empty() {
+                ground_drops.push((mob_block_pos(mob.position), drops.clone()));
+            }
+            mob_events.push(MobTickEvent::Died {
+                entity_id: mob.entity_id,
+                attacker_uuid: None,
+                drops,
+            });
+            continue;
+        }
+        if let Some((victim_uuid, atk_dmg)) = outcome.attacked_player
+            && let Some(victim) = shard
+                .players
+                .iter_mut()
+                .find(|p| p.uuid == victim_uuid && !p.dead)
+            && world_tick >= victim.invulnerable_until_tick
+        {
+            let kb = compute_knockback_vector(mob.position, [mob.yaw, mob.pitch], victim.position);
+            victim.health = (victim.health - atk_dmg).max(0.0);
+            victim.invulnerable_until_tick = world_tick.saturating_add(PVP_IFRAME_TICKS);
+            victim.velocity = kb;
+            shard.dirty = true;
+            let died = victim.health <= 0.0;
+            let drops = if died {
+                victim.dead = true;
+                dead_player_uuids.push(victim.uuid);
+                let drained = drain_player_drops(victim);
+                if !drained.is_empty() {
+                    ground_drops.push((victim.actor_position, drained.clone()));
+                }
+                drained
+            } else {
+                Vec::new()
+            };
+            mob_events.push(MobTickEvent::PlayerAttacked {
+                mob_entity_id: mob.entity_id,
+                mob_kind: mob.kind,
+                victim_uuid: victim.uuid,
+                victim_entity_id: victim.entity_id,
+                damage: atk_dmg,
+                remaining_health: victim.health,
+                knockback: kb,
+                died,
+                drops,
+            });
+        }
+        if outcome.moved {
+            mob_events.push(MobTickEvent::Moved {
+                entity_id: mob.entity_id,
+                position: mob.position,
+                yaw: mob.yaw,
+                pitch: mob.pitch,
+                head_yaw: mob.head_yaw,
+                grounded: mob.grounded,
+            });
+        }
+        let target_shard = RegionShardId::from_block(mob_block_pos(mob.position));
+        if target_shard != shard.shard_id {
+            migrated_mobs.push((mob, target_shard));
+        } else {
+            retained_mobs.push(mob);
+        }
+    }
+    shard.mobs = retained_mobs;
+
     let mut migrated = Vec::new();
     let mut retained = Vec::with_capacity(shard.players.len());
     for player in shard.players.drain(..) {
@@ -2317,16 +2856,140 @@ fn step_single_shard(
     Ok(ShardStepOutcome {
         report,
         migrated,
+        migrated_mobs,
         delta_budget: ShardDeltaBudget {
             broken_delta,
             placed_delta,
         },
         combat_events,
         vitals_events,
+        mob_events,
         broken_positions,
         dead_player_uuids,
         ground_drops,
     })
+}
+
+fn deterministic_mob_uuid(entity_id: i32, world_tick: u64) -> [u8; 16] {
+    let hi = splitmix64((entity_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ world_tick);
+    let lo = splitmix64(hi ^ 0xD1B5_4A32_D192_ED03);
+    let mut uuid = [0_u8; 16];
+    uuid[..8].copy_from_slice(&hi.to_be_bytes());
+    uuid[8..].copy_from_slice(&lo.to_be_bytes());
+    uuid[6] = (uuid[6] & 0x0f) | 0x40;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    uuid
+}
+
+fn mob_block_pos(position: [f64; 3]) -> BlockPos {
+    BlockPos {
+        x: position[0].floor() as i32,
+        y: position[1].floor() as i32,
+        z: position[2].floor() as i32,
+    }
+}
+
+fn is_mob_passable_state(state: BlockState) -> bool {
+    state.0 == AIR.0
+        || state.0 == WATER.0
+        || state.0 == SHORT_GRASS.0
+        || state.0 == DANDELION.0
+        || state.0 == POPPY.0
+        || state.0 == TORCH.0
+        || state.0 == WALL_TORCH_NORTH.0
+        || state.0 == WALL_TORCH_SOUTH.0
+        || state.0 == WALL_TORCH_WEST.0
+        || state.0 == WALL_TORCH_EAST.0
+}
+
+fn is_mob_solid_block(editor: &ChunkEditor, pos: BlockPos) -> bool {
+    match editor.block(pos) {
+        Ok(state) => !is_mob_passable_state(state),
+        Err(_) => true,
+    }
+}
+
+fn is_mob_sky_exposed(editor: &ChunkEditor, pos: BlockPos) -> bool {
+    let max_y = pos.y.saturating_add(32).min(255);
+    for y in (pos.y + 1)..=max_y {
+        let Ok(state) = editor.block(BlockPos {
+            x: pos.x,
+            y,
+            z: pos.z,
+        }) else {
+            break;
+        };
+        if !is_mob_passable_state(state) {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_mob_spawn_pos(
+    editor: &ChunkEditor,
+    players: &[[f64; 3]],
+    require_grass: bool,
+    seed: u64,
+) -> Option<[f64; 3]> {
+    const RADII: [f64; 5] = [25.0, 28.0, 32.0, 42.0, 56.0];
+    let &anchor = players.first()?;
+    let start_dir = (splitmix64(seed) % 16) as usize;
+    for &radius in &RADII {
+        for step in 0..16 {
+            let dir = (start_dir + step) % 16;
+            let angle = (dir as f64) * (core::f64::consts::TAU / 16.0);
+            let bx = (anchor[0] + radius * angle.cos()).floor() as i32;
+            let bz = (anchor[2] + radius * angle.sin()).floor() as i32;
+            let cx = f64::from(bx) + 0.5;
+            let cz = f64::from(bz) + 0.5;
+
+            let min_p_sq = players
+                .iter()
+                .map(|p| {
+                    let dx = cx - p[0];
+                    let dz = cz - p[2];
+                    dx * dx + dz * dz
+                })
+                .fold(f64::INFINITY, f64::min);
+            if !(MOB_SPAWN_MIN_DIST * MOB_SPAWN_MIN_DIST..=MOB_SPAWN_MAX_DIST * MOB_SPAWN_MAX_DIST)
+                .contains(&min_p_sq)
+            {
+                continue;
+            }
+            for y in (56..=110).rev() {
+                let floor_pos = BlockPos { x: bx, y, z: bz };
+                let Ok(floor_state) = editor.block(floor_pos) else {
+                    break;
+                };
+                if is_mob_passable_state(floor_state) {
+                    continue;
+                }
+                if require_grass && floor_state != GRASS {
+                    break;
+                }
+                let ok1 = editor
+                    .block(BlockPos {
+                        x: bx,
+                        y: y + 1,
+                        z: bz,
+                    })
+                    .is_ok_and(|s| s != WATER && is_mob_passable_state(s));
+                let ok2 = editor
+                    .block(BlockPos {
+                        x: bx,
+                        y: y + 2,
+                        z: bz,
+                    })
+                    .is_ok_and(|s| s != WATER && is_mob_passable_state(s));
+                if ok1 && ok2 {
+                    return Some([cx, f64::from(y + 1), cz]);
+                }
+                break;
+            }
+        }
+    }
+    None
 }
 
 fn hydrate_containers(
@@ -4174,6 +4837,195 @@ mod tests {
                 ..
             } if (damage - 6.0).abs() < f32::EPSILON && (remaining_health - 14.0).abs() < f32::EPSILON
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn mobs_spawn_wander_attack_burn_despawn_and_step_across_parallel_shards() -> Result<(), String>
+    {
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let u2_str = "02020202-0202-0202-0202-020202020202";
+        let config = RailwayConfig::from_uuid_sources(Some(u1_str), Some(u2_str))
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            8,
+        )
+        .map_err(show)?;
+
+        coord.admit_player([1; 16]).map_err(show)?;
+        coord
+            .admit_player_at([2; 16], Some(ChunkPos { x: 32, z: 0 }))
+            .map_err(show)?;
+        // Avoid accidental player melee/regen side effects on spawn terrain by placing players at y=68 solid or open air.
+        coord
+            .handle_command([1; 16], "/time set night")
+            .map_err(show)?;
+
+        // Bounded spawner spawns passive & night Zombie across populated shards within caps.
+        let mut saw_passive_spawn = false;
+        let mut saw_zombie_spawn = false;
+        for _ in 0..14 {
+            let report = coord.step_tick(&[]).map_err(show)?;
+            for ev in &report.mob_events {
+                if let MobTickEvent::Spawned {
+                    entity_id,
+                    kind,
+                    position,
+                    ..
+                } = ev
+                {
+                    assert!(*entity_id >= MOB_ENTITY_ID_BASE);
+                    if *kind == MobKind::Zombie {
+                        saw_zombie_spawn = true;
+                    } else {
+                        saw_passive_spawn = true;
+                    }
+                    let shard_center_ok = position.iter().all(|v| v.is_finite());
+                    assert!(shard_center_ok);
+                }
+            }
+        }
+        assert!(
+            saw_passive_spawn,
+            "expected passive mob spawn on surface grass"
+        );
+        assert!(
+            saw_zombie_spawn,
+            "expected night Zombie spawn at day_time >= 13000"
+        );
+
+        let mobs_all = coord.mobs_snapshot();
+        assert!(!mobs_all.is_empty());
+        assert!(
+            mobs_all.iter().filter(|m| !m.kind.stats().hostile).count()
+                <= MAX_PASSIVE_PER_SHARD * 2
+        );
+        assert!(
+            mobs_all.iter().filter(|m| m.kind.stats().hostile).count() <= MAX_HOSTILE_PER_SHARD * 2
+        );
+
+        // Disable auto-spawning for deterministic combat, attack/burn, and despawn assertions.
+        coord.set_mob_spawning_enabled(false);
+        // Move player 2 away and clear shard (1, 0) mobs cleanly via empty-shard despawn.
+        coord.retire_player([2; 16]).map_err(show)?;
+        let empty_despawn = coord.step_tick(&[]).map_err(show)?;
+        assert!(
+            empty_despawn
+                .mob_events
+                .iter()
+                .any(|e| matches!(e, MobTickEvent::Despawned { .. }))
+        );
+
+        // Spawn distant Zombie (> 96 blocks from player 1) -> auto-despawns next tick.
+        let distant_z = coord
+            .spawn_mob(MobKind::Zombie, [120.5, 64.0, 8.5])
+            .map_err(show)?;
+        let distant_tick = coord.step_tick(&[]).map_err(show)?;
+        assert!(distant_tick.mob_events.iter().any(|e| matches!(
+            e,
+            MobTickEvent::Despawned { entity_id } if *entity_id == distant_z.entity_id
+        )));
+
+        // Spawn nearby Pig and test reach, 10t i-frames, knockback, kill, and ground loot drops.
+        let pig = coord
+            .spawn_mob(MobKind::Pig, [10.5, 64.0, 8.5])
+            .map_err(show)?;
+        let far_pig = coord
+            .spawn_mob(MobKind::Pig, [20.5, 64.0, 8.5])
+            .map_err(show)?;
+        assert!(matches!(
+            coord.apply_player_attack_mob([1; 16], far_pig.entity_id, None),
+            Err(MultiplayerError::Combat(CombatRefusal::OutOfReach))
+        ));
+        let hit1 = coord
+            .apply_player_attack_mob([1; 16], pig.entity_id, Some(4.0))
+            .map_err(show)?;
+        assert!(!hit1.died);
+        assert_eq!(hit1.remaining_health, 6.0);
+        assert!(matches!(
+            coord.apply_player_attack_mob([1; 16], pig.entity_id, Some(6.0)),
+            Err(MultiplayerError::Combat(CombatRefusal::Invulnerable))
+        ));
+        for _ in 0..10 {
+            coord.step_tick(&[]).map_err(show)?;
+        }
+        // Bring player close if pig panicked away slightly.
+        if let Some(p_now) = coord.mob(pig.entity_id).cloned() {
+            coord
+                .step_tick(&[PlayerTickIntent {
+                    player_uuid: [1; 16],
+                    move_to: Some([
+                        p_now.position[0] - 1.5,
+                        p_now.position[1],
+                        p_now.position[2],
+                    ]),
+                    grounded: Some(true),
+                    rotation: None,
+                    selected_slot: None,
+                    action: None,
+                }])
+                .map_err(show)?;
+        }
+        let kill = coord
+            .apply_player_attack_mob([1; 16], pig.entity_id, Some(10.0))
+            .map_err(show)?;
+        assert!(kill.died);
+        assert!(!kill.drops.is_empty());
+        assert_eq!(kill.drops[0].item, LOCAL_RAW_PORKCHOP_ITEM);
+        assert!(coord.mob(pig.entity_id).is_none());
+
+        // Spawn Zombie next to player 1 at night -> chases/attacks player (`3.0` dmg, 20t cooldown),
+        // then switch to daytime -> Zombie catches fire and takes `1.0` fire dmg at tick 20.
+        coord
+            .step_tick(&[PlayerTickIntent {
+                player_uuid: [1; 16],
+                move_to: Some([8.5, 64.0, 8.5]),
+                grounded: Some(true),
+                rotation: None,
+                selected_slot: None,
+                action: None,
+            }])
+            .map_err(show)?;
+        let z_close = coord
+            .spawn_mob(MobKind::Zombie, [9.5, 64.0, 8.5])
+            .map_err(show)?;
+        let atk_tick = coord.step_tick(&[]).map_err(show)?;
+        assert!(atk_tick.mob_events.iter().any(|e| matches!(
+            e,
+            MobTickEvent::PlayerAttacked { mob_entity_id, damage, .. }
+                if *mob_entity_id == z_close.entity_id && (*damage - 3.0).abs() < f32::EPSILON
+        )));
+
+        coord
+            .handle_command([1; 16], "/time set day")
+            .map_err(show)?;
+        // Put Zombie in open sky above surface (e.g. y=85) so tree shade doesn't block sun burn.
+        let z_sun = coord
+            .spawn_mob(MobKind::Zombie, [0.5, 85.0, 0.5])
+            .map_err(show)?;
+        let mut saw_fire_damage = false;
+        for _ in 0..25 {
+            let r = coord.step_tick(&[]).map_err(show)?;
+            for ev in r.mob_events {
+                if let MobTickEvent::Damaged {
+                    entity_id,
+                    on_fire: true,
+                    damage,
+                    ..
+                } = ev
+                    && entity_id == z_sun.entity_id
+                {
+                    assert_eq!(damage, 1.0);
+                    saw_fire_damage = true;
+                }
+            }
+        }
+        assert!(saw_fire_damage, "expected daylight Zombie fire damage");
         Ok(())
     }
 }
