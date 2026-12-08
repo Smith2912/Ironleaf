@@ -18,13 +18,54 @@ use ironleaf_wire::{
     frame::{
         FrameLimits, decode_compressed, decode_uncompressed, encode_compressed, encode_uncompressed,
     },
-    primitive::encode_varint,
+    primitive::{Reader, StringLimits, decode_varint, encode_varint},
 };
 
 const MAX_BYTES: usize = 1_048_576;
 const MAX_PLAN: usize = 64;
 const MAX_INBOUND: usize = 64;
 const MAX_WORK: usize = 1_048_576;
+
+/// Additional `minecraft:damage_type` registry entries appended after the 26
+/// core entries (`0..=25`) in MC 26.3 so combat attacks (`player_attack`,
+/// `mob_attack`, etc.) exist in client registries during multiplayer sessions.
+pub const MULTIPLAYER_EXTRA_DAMAGE_TYPES: [&str; 25] = [
+    "minecraft:player_attack",
+    "minecraft:mob_attack",
+    "minecraft:mob_attack_no_aggro",
+    "minecraft:sulfur_cube_hot",
+    "minecraft:falling_block",
+    "minecraft:falling_anvil",
+    "minecraft:falling_stalactite",
+    "minecraft:sting",
+    "minecraft:arrow",
+    "minecraft:trident",
+    "minecraft:mob_projectile",
+    "minecraft:spit",
+    "minecraft:wind_charge",
+    "minecraft:fireworks",
+    "minecraft:fireball",
+    "minecraft:unattributed_fireball",
+    "minecraft:wither_skull",
+    "minecraft:thrown",
+    "minecraft:indirect_magic",
+    "minecraft:thorns",
+    "minecraft:explosion",
+    "minecraft:player_explosion",
+    "minecraft:sonic_boom",
+    "minecraft:bad_respawn_point",
+    "minecraft:mace_smash",
+];
+pub const PLAYER_ATTACK_DAMAGE_TYPE_ID: i32 = 26;
+pub const MOB_ATTACK_DAMAGE_TYPE_ID: i32 = 27;
+
+/// Lookup wire ID for an extra multiplayer `minecraft:damage_type` entry (`26..=50`).
+pub fn multiplayer_extra_damage_type_id(entry: &str) -> Option<i32> {
+    MULTIPLAYER_EXTRA_DAMAGE_TYPES
+        .iter()
+        .position(|&candidate| candidate == entry)
+        .map(|idx| 26 + idx as i32)
+}
 #[derive(Debug, Clone, Copy)]
 pub struct ExchangeLimits {
     pub frame: FrameLimits,
@@ -614,6 +655,156 @@ impl ConfigurationExchange {
         self.compression_threshold
     }
 
+    /// Appends runtime-required MC 26.3 multiplayer registry entries (`damage_type`
+    /// `26..=50`, including `minecraft:player_attack`) and fluid tags (`minecraft:fluid`:
+    /// `water`, `lava`, `entity_floatable`) to the uncompressed core profile before
+    /// `with_compression_threshold`. Preserves existing registry indices `0..=25`.
+    pub fn with_multiplayer_runtime_additions(mut self) -> Result<Self, ExchangeError> {
+        if !self.is_initial_output_boundary() || self.compression_threshold.is_some() {
+            return Err(ExchangeError::UnexpectedPacket);
+        }
+        let Some(finish_start) = self.core_finish_start else {
+            return Err(ExchangeError::InvalidPlan);
+        };
+
+        let mut rebuilt = Vec::new();
+        let mut offset = 0_usize;
+        let mut saw_damage_type = false;
+        let mut saw_update_tags = false;
+
+        while offset < finish_start {
+            let packet = decode_uncompressed(&self.data[offset..finish_start], self.limits.frame)
+                .map_err(ExchangeError::Wire)?
+                .ok_or(ExchangeError::InvalidPlan)?;
+
+            match packet.id {
+                0x07 => {
+                    let mut r = Reader::new(packet.payload);
+                    let reg_name = r
+                        .string_utf8(StringLimits {
+                            maximum_bytes: 128,
+                            maximum_utf16_units: 128,
+                        })
+                        .map_err(ExchangeError::Wire)?;
+                    if reg_name == "minecraft:damage_type" {
+                        let existing_count = r.varint().map_err(ExchangeError::Wire)?;
+                        let existing_entries = r.remaining();
+                        let extra_count = i32::try_from(MULTIPLAYER_EXTRA_DAMAGE_TYPES.len())
+                            .map_err(|_| ExchangeError::QueueLimit)?;
+                        let new_count = existing_count
+                            .checked_add(extra_count)
+                            .ok_or(ExchangeError::QueueLimit)?;
+
+                        let mut new_payload = Vec::new();
+                        let (name_len, name_len_n) = encode_varint(reg_name.len() as i32);
+                        let (cnt_bytes, cnt_n) = encode_varint(new_count);
+                        new_payload.extend_from_slice(&name_len[..name_len_n]);
+                        new_payload.extend_from_slice(reg_name.as_bytes());
+                        new_payload.extend_from_slice(&cnt_bytes[..cnt_n]);
+                        new_payload.extend_from_slice(existing_entries);
+                        for entry in MULTIPLAYER_EXTRA_DAMAGE_TYPES {
+                            let (elen, elen_n) = encode_varint(entry.len() as i32);
+                            new_payload.extend_from_slice(&elen[..elen_n]);
+                            new_payload.extend_from_slice(entry.as_bytes());
+                            new_payload.push(0); // Optional.empty() NBT -> load from known pack
+                        }
+                        let frame = encode_uncompressed(0x07, &new_payload, self.limits.frame)
+                            .map_err(ExchangeError::Wire)?;
+                        rebuilt
+                            .try_reserve(frame.len())
+                            .map_err(|_| ExchangeError::AllocationCapacity)?;
+                        rebuilt.extend_from_slice(&frame);
+                        saw_damage_type = true;
+                    } else {
+                        let slice = &self.data[offset..offset + packet.consumed];
+                        rebuilt
+                            .try_reserve(slice.len())
+                            .map_err(|_| ExchangeError::AllocationCapacity)?;
+                        rebuilt.extend_from_slice(slice);
+                    }
+                }
+                0x0e => {
+                    let (group_count, count_consumed) =
+                        decode_varint(packet.payload).map_err(ExchangeError::Wire)?;
+                    let rest = &packet.payload[count_consumed..];
+                    let new_group_count = group_count
+                        .checked_add(1)
+                        .ok_or(ExchangeError::QueueLimit)?;
+
+                    let mut new_payload = Vec::new();
+                    let (gc_bytes, gc_n) = encode_varint(new_group_count);
+                    new_payload.extend_from_slice(&gc_bytes[..gc_n]);
+                    new_payload.extend_from_slice(rest);
+
+                    // Append `minecraft:fluid` tag group (`Fluids.java`: EMPTY=0, FLOWING_WATER=1,
+                    // WATER=2, FLOWING_LAVA=3, LAVA=4).
+                    let append_str = |buf: &mut Vec<u8>, s: &str| {
+                        let (lb, ln) = encode_varint(s.len() as i32);
+                        buf.extend_from_slice(&lb[..ln]);
+                        buf.extend_from_slice(s.as_bytes());
+                    };
+                    let append_int = |buf: &mut Vec<u8>, v: i32| {
+                        let (vb, vn) = encode_varint(v);
+                        buf.extend_from_slice(&vb[..vn]);
+                    };
+                    append_str(&mut new_payload, "minecraft:fluid");
+                    append_int(&mut new_payload, 3);
+                    for (tag_name, members) in [
+                        ("minecraft:water", &[1_i32, 2_i32][..]),
+                        ("minecraft:lava", &[3_i32, 4_i32][..]),
+                        ("minecraft:entity_floatable", &[1_i32, 2_i32][..]),
+                    ] {
+                        append_str(&mut new_payload, tag_name);
+                        append_int(&mut new_payload, members.len() as i32);
+                        for &m in members {
+                            append_int(&mut new_payload, m);
+                        }
+                    }
+
+                    let frame = encode_uncompressed(0x0e, &new_payload, self.limits.frame)
+                        .map_err(ExchangeError::Wire)?;
+                    rebuilt
+                        .try_reserve(frame.len())
+                        .map_err(|_| ExchangeError::AllocationCapacity)?;
+                    rebuilt.extend_from_slice(&frame);
+                    saw_update_tags = true;
+                }
+                _ => {
+                    let slice = &self.data[offset..offset + packet.consumed];
+                    rebuilt
+                        .try_reserve(slice.len())
+                        .map_err(|_| ExchangeError::AllocationCapacity)?;
+                    rebuilt.extend_from_slice(slice);
+                }
+            }
+            offset += packet.consumed;
+        }
+
+        if !saw_damage_type || !saw_update_tags {
+            return Err(ExchangeError::InvalidPlan);
+        }
+
+        let new_finish_start = rebuilt.len();
+        let finish_slice = &self.data[finish_start..];
+        rebuilt
+            .try_reserve(finish_slice.len())
+            .map_err(|_| ExchangeError::AllocationCapacity)?;
+        rebuilt.extend_from_slice(finish_slice);
+
+        let total = self
+            .offer
+            .len()
+            .checked_add(rebuilt.len())
+            .ok_or(ExchangeError::QueueLimit)?;
+        if total > self.limits.maximum_queued_bytes {
+            return Err(ExchangeError::QueueLimit);
+        }
+
+        self.data = rebuilt;
+        self.core_finish_start = Some(new_finish_start);
+        Ok(self)
+    }
+
     /// Re-frames the initial offer, data, and finish transcripts with Minecraft
     /// Java compressed framing (`threshold`). Must be called at the initial boundary.
     pub fn with_compression_threshold(mut self, threshold: usize) -> Result<Self, ExchangeError> {
@@ -990,6 +1181,142 @@ mod tests {
         exchange.consume_written(finish_len)?;
         assert_eq!(exchange.phase(), ExchangePhase::AwaitFinishAck);
 
+        let ack =
+            encode_compressed(3, &[], 256, test_limits().frame).map_err(ExchangeError::Wire)?;
+        assert_eq!(exchange.receive_consumed(&ack)?, Some(ack.len()));
+        assert_eq!(exchange.phase(), ExchangePhase::CandidateComplete);
+        Ok(())
+    }
+
+    #[test]
+    fn multiplayer_runtime_additions_append_damage_types_and_fluid_tags()
+    -> Result<(), ExchangeError> {
+        let mut exchange = ConfigurationExchange::new_core_profile(test_limits())?
+            .with_multiplayer_runtime_additions()?
+            .with_compression_threshold(256)?;
+        let offer_len = exchange.peek_output().ok_or(ExchangeError::NoOutput)?.len();
+        exchange.consume_written(offer_len)?;
+
+        let reply = encode_compressed(7, CORE_PACK, 256, test_limits().frame)
+            .map_err(ExchangeError::Wire)?;
+        assert_eq!(exchange.receive_consumed(&reply)?, Some(reply.len()));
+
+        let data = exchange.peek_output().ok_or(ExchangeError::NoOutput)?;
+        let mut offset = 0_usize;
+        let mut damage_entries: Vec<String> = Vec::new();
+        let mut fluid_tags: Vec<(String, Vec<i32>)> = Vec::new();
+
+        while offset < data.len() {
+            let pkt = decode_compressed(&data[offset..], 256, test_limits().frame)
+                .map_err(ExchangeError::Wire)?
+                .ok_or(ExchangeError::InvalidPlan)?;
+            offset += pkt.consumed;
+            match pkt.id {
+                0x07 => {
+                    let mut r = Reader::new(&pkt.payload);
+                    let reg = r
+                        .string_utf8(StringLimits {
+                            maximum_bytes: 128,
+                            maximum_utf16_units: 128,
+                        })
+                        .map_err(ExchangeError::Wire)?;
+                    if reg == "minecraft:damage_type" {
+                        let count = r.varint().map_err(ExchangeError::Wire)?;
+                        for _ in 0..count {
+                            let name = r
+                                .string_utf8(StringLimits {
+                                    maximum_bytes: 128,
+                                    maximum_utf16_units: 128,
+                                })
+                                .map_err(ExchangeError::Wire)?;
+                            let has_nbt = r.take(1, 1).map_err(ExchangeError::Wire)?[0];
+                            assert_eq!(has_nbt, 0);
+                            damage_entries.push(name.to_owned());
+                        }
+                        assert!(r.remaining().is_empty());
+                    }
+                }
+                0x0e => {
+                    let mut r = Reader::new(&pkt.payload);
+                    let groups = r.varint().map_err(ExchangeError::Wire)?;
+                    for _ in 0..groups {
+                        let reg = r
+                            .string_utf8(StringLimits {
+                                maximum_bytes: 128,
+                                maximum_utf16_units: 128,
+                            })
+                            .map_err(ExchangeError::Wire)?;
+                        let tags_len = r.varint().map_err(ExchangeError::Wire)?;
+                        for _ in 0..tags_len {
+                            let tname = r
+                                .string_utf8(StringLimits {
+                                    maximum_bytes: 128,
+                                    maximum_utf16_units: 128,
+                                })
+                                .map_err(ExchangeError::Wire)?;
+                            let mlen = r.varint().map_err(ExchangeError::Wire)?;
+                            let mut members = Vec::with_capacity(mlen as usize);
+                            for _ in 0..mlen {
+                                members.push(r.varint().map_err(ExchangeError::Wire)?);
+                            }
+                            if reg == "minecraft:fluid" {
+                                fluid_tags.push((tname.to_owned(), members));
+                            }
+                        }
+                    }
+                    assert!(r.remaining().is_empty());
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(damage_entries.len(), 51);
+        assert_eq!(
+            damage_entries.first().map(String::as_str),
+            Some("minecraft:in_fire")
+        );
+        assert_eq!(
+            damage_entries.get(8).map(String::as_str),
+            Some("minecraft:drown")
+        );
+        assert_eq!(
+            damage_entries.get(15).map(String::as_str),
+            Some("minecraft:generic")
+        );
+        assert_eq!(
+            damage_entries.get(25).map(String::as_str),
+            Some("minecraft:spear")
+        );
+        assert_eq!(
+            damage_entries
+                .get(PLAYER_ATTACK_DAMAGE_TYPE_ID as usize)
+                .map(String::as_str),
+            Some("minecraft:player_attack")
+        );
+        assert_eq!(
+            damage_entries
+                .get(MOB_ATTACK_DAMAGE_TYPE_ID as usize)
+                .map(String::as_str),
+            Some("minecraft:mob_attack")
+        );
+        assert_eq!(
+            damage_entries.last().map(String::as_str),
+            Some("minecraft:mace_smash")
+        );
+
+        assert_eq!(
+            fluid_tags,
+            vec![
+                ("minecraft:water".to_owned(), vec![1, 2]),
+                ("minecraft:lava".to_owned(), vec![3, 4]),
+                ("minecraft:entity_floatable".to_owned(), vec![1, 2]),
+            ]
+        );
+
+        let data_len = data.len();
+        exchange.consume_written(data_len)?;
+        let finish_len = exchange.peek_output().ok_or(ExchangeError::NoOutput)?.len();
+        exchange.consume_written(finish_len)?;
         let ack =
             encode_compressed(3, &[], 256, test_limits().frame).map_err(ExchangeError::Wire)?;
         assert_eq!(exchange.receive_consumed(&ack)?, Some(ack.len()));
