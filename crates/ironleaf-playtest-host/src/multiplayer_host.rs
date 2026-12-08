@@ -12,9 +12,10 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, OverworldStreamer, STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM,
-        STREAMING_OVERWORLD_RADIUS, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM,
-        is_region_breakable, is_valid_region_block_state,
+        AIR, APPLE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE_ITEM, OAK_LOG_ITEM, OAK_PLANKS_ITEM,
+        OAK_SAPLING_ITEM, OverworldStreamer, STICK_ITEM, STONE_AXE_ITEM, STONE_PICKAXE_ITEM,
+        STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM,
+        WOODEN_SHOVEL_ITEM, is_region_breakable, is_valid_region_block_state,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -28,9 +29,9 @@ use ironleaf_storage::{
     host::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter},
     region_checkpoint::{
         DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION, MAX_REGION_DELTAS,
-        MAX_REGION_GROUND_ITEMS, REGION_INVENTORY_SLOTS, RegionCheckpointV2, StoredContainerRecord,
-        StoredPlayerRecord, StoredRegionGround, StoredRegionGroundItem, StoredRegionLedger,
-        StoredRegionMotion,
+        MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, REGION_INVENTORY_SLOTS,
+        RegionCheckpointV2, StoredContainerKind, StoredContainerRecord, StoredPlayerRecord,
+        StoredRegionGround, StoredRegionGroundItem, StoredRegionLedger, StoredRegionMotion,
     },
 };
 use ironleaf_world::chunk_position;
@@ -42,6 +43,39 @@ const PVP_IFRAME_TICKS: u64 = 10;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
 const KNOCKBACK_VERTICAL: f64 = 0.4;
 const FALL_SAFE_DISTANCE: f64 = 3.0;
+const DEFAULT_PLAYER_AIR_TICKS: i16 = 300;
+const PLAYER_EYE_HEIGHT: f64 = 1.62;
+const FOOD_MAX_EXHAUSTION: f32 = 40.0;
+const FOOD_EXHAUSTION_DROP: f32 = 4.0;
+const FOOD_REGEN_SATURATED_TICKS: u32 = 10;
+const FOOD_REGEN_STANDARD_TICKS: u32 = 80;
+const FOOD_STARVE_TICKS: u32 = 80;
+const DROWN_DAMAGE_AIR_THRESHOLD: i16 = -20;
+const DROWN_DAMAGE: f32 = 2.0;
+const AIR_REFILL_PER_TICK: i16 = 4;
+
+pub const CHEST_SLOT_COUNT: usize = 27;
+pub const FURNACE_SLOT_COUNT: usize = 3;
+pub const FURNACE_SLOT_INPUT: usize = 0;
+pub const FURNACE_SLOT_FUEL: usize = 1;
+pub const FURNACE_SLOT_OUTPUT: usize = 2;
+pub const FURNACE_COOK_TOTAL_TICKS: u16 = 200;
+pub const FUEL_BURN_COAL_TICKS: u16 = 1600;
+pub const FUEL_BURN_WOOD_TICKS: u16 = 300;
+pub const FUEL_BURN_WOOD_TOOL_TICKS: u16 = 200;
+pub const FUEL_BURN_STICK_TICKS: u16 = 100;
+
+/// Wave 3 standalone local item IDs (non-colliding with `normal_region` 23..=36)
+/// until Wave 3 integration unifies with `normal_region` / `survival_mechanics`.
+pub const LOCAL_COAL_ITEM: u32 = 10_001;
+pub const LOCAL_CHARCOAL_ITEM: u32 = 10_002;
+pub const LOCAL_RAW_IRON_ITEM: u32 = 10_003;
+pub const LOCAL_IRON_INGOT_ITEM: u32 = 10_004;
+pub const LOCAL_RAW_COPPER_ITEM: u32 = 10_005;
+pub const LOCAL_COPPER_INGOT_ITEM: u32 = 10_006;
+pub const LOCAL_STONE_ITEM: u32 = 10_007;
+
+const CONTAINER_DEFAULT_MAX_STACK: u32 = 64;
 
 /// Each region shard owns a `32x32` chunk tile centered at `(rx * 32, rz * 32)`,
 /// keeping streaming windows up to `radius = 12` (`25x25`) strictly disjoint.
@@ -88,7 +122,7 @@ pub enum PlayerBlockAction {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlayerTickIntent {
     pub player_uuid: [u8; 16],
     pub move_to: Option<[f64; 3]>,
@@ -96,6 +130,13 @@ pub struct PlayerTickIntent {
     pub rotation: Option<[f32; 2]>,
     pub selected_slot: Option<u8>,
     pub action: Option<PlayerBlockAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PlayerVitalsIntent {
+    pub player_uuid: [u8; 16],
+    pub head_in_water: Option<bool>,
+    pub exhaustion_delta: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +153,11 @@ pub struct MultiplayerPlayerState {
     pub health: f32,
     pub food: i32,
     pub saturation: f32,
+    pub air_ticks: i16,
+    pub exhaustion: f32,
+    pub food_tick_timer: u32,
+    pub head_in_water: bool,
+    pub melee_damage_override: Option<f32>,
     pub invulnerable_until_tick: u64,
     pub fall_start_y: Option<f64>,
     pub grounded: bool,
@@ -163,6 +209,132 @@ pub enum CombatRefusal {
     PlayerDead,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum WorldContainer {
+    Chest {
+        slots: [Option<StoredStack>; CHEST_SLOT_COUNT],
+    },
+    Furnace {
+        burn_time: u16,
+        burn_duration: u16,
+        cook_time: u16,
+        slots: [Option<StoredStack>; FURNACE_SLOT_COUNT],
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FurnaceRules {
+    smelt_recipes: BTreeMap<u32, u32>,
+    fuel_durations: BTreeMap<u32, u16>,
+}
+
+impl Default for FurnaceRules {
+    fn default() -> Self {
+        let mut smelt_recipes = BTreeMap::new();
+        smelt_recipes.insert(LOCAL_RAW_IRON_ITEM, LOCAL_IRON_INGOT_ITEM);
+        smelt_recipes.insert(LOCAL_RAW_COPPER_ITEM, LOCAL_COPPER_INGOT_ITEM);
+        smelt_recipes.insert(OAK_LOG_ITEM.0, LOCAL_CHARCOAL_ITEM);
+        smelt_recipes.insert(COBBLESTONE_ITEM.0, LOCAL_STONE_ITEM);
+
+        let mut fuel_durations = BTreeMap::new();
+        fuel_durations.insert(LOCAL_COAL_ITEM, FUEL_BURN_COAL_TICKS);
+        fuel_durations.insert(LOCAL_CHARCOAL_ITEM, FUEL_BURN_COAL_TICKS);
+        fuel_durations.insert(OAK_PLANKS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(OAK_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(CRAFTING_TABLE_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(WOODEN_SHOVEL_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
+        fuel_durations.insert(WOODEN_PICKAXE_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
+        fuel_durations.insert(WOODEN_AXE_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
+        fuel_durations.insert(STICK_ITEM.0, FUEL_BURN_STICK_TICKS);
+        fuel_durations.insert(OAK_SAPLING_ITEM.0, FUEL_BURN_STICK_TICKS);
+
+        Self {
+            smelt_recipes,
+            fuel_durations,
+        }
+    }
+}
+
+impl FurnaceRules {
+    pub fn smelt_result(&self, input_item: u32) -> Option<u32> {
+        self.smelt_recipes.get(&input_item).copied()
+    }
+
+    pub fn fuel_burn_time(&self, fuel_item: u32) -> u16 {
+        self.fuel_durations.get(&fuel_item).copied().unwrap_or(0)
+    }
+
+    pub fn register_smelt_recipe(&mut self, input_item: u32, output_item: u32) {
+        self.smelt_recipes.insert(input_item, output_item);
+    }
+
+    pub fn register_fuel(&mut self, fuel_item: u32, burn_ticks: u16) {
+        if burn_ticks == 0 {
+            self.fuel_durations.remove(&fuel_item);
+        } else {
+            self.fuel_durations.insert(fuel_item, burn_ticks);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerSlotChange {
+    pub menu_slot: usize,
+    pub container_slot: Option<usize>,
+    pub stack: Option<StoredStack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerSlotChange {
+    pub player_slot: usize,
+    pub menu_slot: usize,
+    pub stack: Option<StoredStack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerClickOutcome {
+    pub position: BlockPos,
+    pub viewers: Vec<[u8; 16]>,
+    pub container_changes: Vec<ContainerSlotChange>,
+    pub player_slot_changes: Vec<PlayerSlotChange>,
+    pub cursor: Option<StoredStack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerTickEvent {
+    pub position: BlockPos,
+    pub lit_changed: Option<bool>,
+    pub burn_time: u16,
+    pub burn_duration: u16,
+    pub cook_time: u16,
+    pub cook_total: u16,
+    pub slots_changed: Vec<(usize, Option<StoredStack>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VitalsCause {
+    Tick,
+    NaturalRegen,
+    Starvation,
+    Drowning,
+    Eat,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VitalsEvent {
+    pub player_uuid: [u8; 16],
+    pub entity_id: i32,
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+    pub air_ticks: i16,
+    pub exhaustion: f32,
+    pub cause: VitalsCause,
+    pub dead: bool,
+    pub drops: Vec<StoredStack>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStepReport {
     pub shard_id: RegionShardId,
@@ -181,6 +353,8 @@ pub struct MultiplayerTickReport {
     pub players_migrated: usize,
     pub shard_reports: Vec<ShardStepReport>,
     pub combat_events: Vec<CombatEvent>,
+    pub container_events: Vec<ContainerTickEvent>,
+    pub vitals_events: Vec<VitalsEvent>,
     pub checkpoint_enqueued_generation: Option<u64>,
 }
 
@@ -257,7 +431,11 @@ pub struct MultiplayerWorldCoordinator {
     player_shards: BTreeMap<[u8; 16], RegionShardId>,
     entity_uuids: BTreeMap<i32, [u8; 16]>,
     saved_players: BTreeMap<[u8; 16], StoredPlayerRecord>,
-    containers: Vec<StoredContainerRecord>,
+    containers: BTreeMap<BlockPos, WorldContainer>,
+    open_containers: BTreeMap<[u8; 16], BlockPos>,
+    furnace_rules: FurnaceRules,
+    food_table: BTreeMap<u32, (i32, f32)>,
+    natural_regeneration: bool,
     primary_player_uuid: Option<[u8; 16]>,
     loaded_checkpoint: Option<RegionCheckpointV2>,
     base_ledger: StoredRegionLedger,
@@ -445,7 +623,7 @@ impl MultiplayerWorldCoordinator {
                 first.map(|p| p.player_uuid),
                 checkpoint.world_time,
                 checkpoint.day_time,
-                checkpoint.containers.clone(),
+                hydrate_containers(&checkpoint.containers)?,
                 checkpoint.ground.clone(),
                 first.map_or(base_ledger, |p| p.ledger),
                 first.map_or(base_slots, |p| p.slots),
@@ -457,7 +635,7 @@ impl MultiplayerWorldCoordinator {
                 None,
                 0,
                 0,
-                Vec::new(),
+                BTreeMap::new(),
                 StoredRegionGround {
                     revision: 0,
                     tick: 0,
@@ -470,6 +648,9 @@ impl MultiplayerWorldCoordinator {
                 base_inventory_max_count,
             )
         };
+
+        let mut food_table = BTreeMap::new();
+        food_table.insert(APPLE_ITEM.0, (4, 2.4));
 
         Ok(Self {
             allowlist: config.multi_membership().clone(),
@@ -487,6 +668,10 @@ impl MultiplayerWorldCoordinator {
             entity_uuids: BTreeMap::new(),
             saved_players,
             containers,
+            open_containers: BTreeMap::new(),
+            furnace_rules: FurnaceRules::default(),
+            food_table,
+            natural_regeneration: true,
             primary_player_uuid,
             loaded_checkpoint,
             base_ledger,
@@ -497,6 +682,40 @@ impl MultiplayerWorldCoordinator {
             async_writer,
             dirty_since_enqueue: false,
         })
+    }
+
+    pub fn set_natural_regeneration(&mut self, enabled: bool) {
+        self.natural_regeneration = enabled;
+    }
+
+    pub fn natural_regeneration(&self) -> bool {
+        self.natural_regeneration
+    }
+
+    pub fn furnace_rules(&self) -> &FurnaceRules {
+        &self.furnace_rules
+    }
+
+    pub fn register_smelt_recipe(&mut self, input_item: u32, output_item: u32) {
+        self.furnace_rules
+            .register_smelt_recipe(input_item, output_item);
+    }
+
+    pub fn register_furnace_fuel(&mut self, fuel_item: u32, burn_ticks: u16) {
+        self.furnace_rules.register_fuel(fuel_item, burn_ticks);
+    }
+
+    pub fn register_food_item(
+        &mut self,
+        item: u32,
+        nutrition: i32,
+        saturation: f32,
+    ) -> Result<(), MultiplayerError> {
+        if nutrition <= 0 || !saturation.is_finite() || saturation < 0.0 {
+            return Err(MultiplayerError::InvalidIntent("invalid food properties"));
+        }
+        self.food_table.insert(item, (nutrition, saturation));
+        Ok(())
     }
 
     pub fn set_auto_checkpoint_interval(&mut self, interval_ticks: Option<u64>) {
@@ -708,6 +927,11 @@ impl MultiplayerWorldCoordinator {
             health,
             food,
             saturation,
+            air_ticks: DEFAULT_PLAYER_AIR_TICKS,
+            exhaustion: 0.0,
+            food_tick_timer: 0,
+            head_in_water: false,
+            melee_damage_override: None,
             invulnerable_until_tick: 0,
             fall_start_y: None,
             grounded,
@@ -742,12 +966,373 @@ impl MultiplayerWorldCoordinator {
             None
         };
         if let Some(removed_player) = removed {
+            self.open_containers.remove(&uuid);
             self.entity_uuids.remove(&removed_player.entity_id);
             let record = self.stored_record_from_player(&removed_player);
             self.saved_players.insert(uuid, record);
             self.dirty_since_enqueue = true;
         }
         Ok(())
+    }
+
+    pub fn container(&self, pos: BlockPos) -> Option<&WorldContainer> {
+        self.containers.get(&pos)
+    }
+
+    pub fn container_count(&self) -> usize {
+        self.containers.len()
+    }
+
+    pub fn place_container(
+        &mut self,
+        pos: BlockPos,
+        kind: StoredContainerKind,
+    ) -> Result<(), MultiplayerError> {
+        if self.containers.contains_key(&pos) {
+            return Err(MultiplayerError::InvalidIntent(
+                "container already exists at position",
+            ));
+        }
+        if self.containers.len() >= MAX_REGION_V2_CONTAINERS {
+            return Err(MultiplayerError::DeltaLimitExceeded);
+        }
+        let container = match kind {
+            StoredContainerKind::Chest => WorldContainer::Chest {
+                slots: [None; CHEST_SLOT_COUNT],
+            },
+            StoredContainerKind::Furnace => WorldContainer::Furnace {
+                burn_time: 0,
+                burn_duration: 0,
+                cook_time: 0,
+                slots: [None; FURNACE_SLOT_COUNT],
+            },
+        };
+        self.containers.insert(pos, container);
+        self.dirty_since_enqueue = true;
+        Ok(())
+    }
+
+    pub fn break_container(&mut self, pos: BlockPos) -> Result<Vec<StoredStack>, MultiplayerError> {
+        let Some(removed) = self.containers.remove(&pos) else {
+            return Ok(Vec::new());
+        };
+        self.open_containers.retain(|_, open_pos| *open_pos != pos);
+        let drops: Vec<StoredStack> = match removed {
+            WorldContainer::Chest { slots } => slots.into_iter().flatten().collect(),
+            WorldContainer::Furnace { slots, .. } => slots.into_iter().flatten().collect(),
+        };
+        if !drops.is_empty() {
+            self.spawn_ground_drops(pos, &drops);
+        }
+        self.dirty_since_enqueue = true;
+        Ok(drops)
+    }
+
+    pub fn open_container(
+        &mut self,
+        uuid: [u8; 16],
+        pos: BlockPos,
+    ) -> Result<&WorldContainer, MultiplayerError> {
+        let player = self
+            .player(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        if player.dead {
+            return Err(CombatRefusal::PlayerDead.into());
+        }
+        if !self.containers.contains_key(&pos) {
+            return Err(MultiplayerError::InvalidIntent("container not found"));
+        }
+        self.open_containers.insert(uuid, pos);
+        self.containers
+            .get(&pos)
+            .ok_or(MultiplayerError::InvalidIntent("container not found"))
+    }
+
+    pub fn close_container(&mut self, uuid: [u8; 16]) -> Option<BlockPos> {
+        self.open_containers.remove(&uuid)
+    }
+
+    pub fn open_container_of(&self, uuid: &[u8; 16]) -> Option<BlockPos> {
+        self.open_containers.get(uuid).copied()
+    }
+
+    pub fn viewers_of(&self, pos: BlockPos) -> Vec<[u8; 16]> {
+        self.open_containers
+            .iter()
+            .filter_map(|(&uuid, &open_pos)| (open_pos == pos).then_some(uuid))
+            .collect()
+    }
+
+    /// Apply a `mode = 0` (Pickup/Swap) or `mode = 1` (Shift-Click `QuickMove`)
+    /// click against an open shared container and the player's 36-slot inventory.
+    pub fn click_container_slot(
+        &mut self,
+        uuid: [u8; 16],
+        pos: BlockPos,
+        slot_index: usize,
+        mode: u8,
+        button: u8,
+        max_stack: u32,
+    ) -> Result<ContainerClickOutcome, MultiplayerError> {
+        if max_stack == 0 {
+            return Err(MultiplayerError::InvalidIntent(
+                "max_stack must be positive",
+            ));
+        }
+        if !matches!(mode, 0 | 1) {
+            return Err(MultiplayerError::InvalidIntent(
+                "unsupported container click mode",
+            ));
+        }
+        if button > 1 {
+            return Err(MultiplayerError::InvalidIntent(
+                "unsupported container click button",
+            ));
+        }
+        if let Some(&open_pos) = self.open_containers.get(&uuid)
+            && open_pos != pos
+        {
+            return Err(MultiplayerError::InvalidIntent(
+                "player has a different container open",
+            ));
+        }
+
+        let (mut player_slots, mut cursor) = {
+            let player = self
+                .player(&uuid)
+                .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+            if player.dead {
+                return Err(CombatRefusal::PlayerDead.into());
+            }
+            (player.slots, player.cursor)
+        };
+        let orig_player_slots = player_slots;
+        let orig_cursor = cursor;
+
+        let (container_len, is_furnace, mut container_slots) = {
+            let container = self
+                .containers
+                .get(&pos)
+                .ok_or(MultiplayerError::InvalidIntent("container not found"))?;
+            match container {
+                WorldContainer::Chest { slots } => (CHEST_SLOT_COUNT, false, slots.to_vec()),
+                WorldContainer::Furnace { slots, .. } => (FURNACE_SLOT_COUNT, true, slots.to_vec()),
+            }
+        };
+        let total_menu_slots = container_len + 36;
+        if slot_index >= total_menu_slots {
+            return Err(MultiplayerError::InvalidIntent(
+                "container slot index out of range",
+            ));
+        }
+        let orig_container_slots = container_slots.clone();
+        let effective_max_stack = max_stack.min(CONTAINER_DEFAULT_MAX_STACK);
+
+        if mode == 0 {
+            apply_pickup_click(
+                slot_index,
+                button,
+                is_furnace,
+                container_len,
+                effective_max_stack,
+                &mut container_slots,
+                &mut player_slots,
+                &mut cursor,
+            );
+        } else {
+            apply_quick_move_click(
+                slot_index,
+                is_furnace,
+                container_len,
+                effective_max_stack,
+                &self.furnace_rules,
+                &mut container_slots,
+                &mut player_slots,
+            );
+        }
+
+        let container_changes: Vec<ContainerSlotChange> = container_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &after)| {
+                (orig_container_slots[idx] != after).then_some(ContainerSlotChange {
+                    menu_slot: idx,
+                    container_slot: Some(idx),
+                    stack: after,
+                })
+            })
+            .collect();
+
+        let player_slot_changes: Vec<PlayerSlotChange> = (0..36)
+            .filter_map(|p_idx| {
+                let after = player_slots[p_idx];
+                (orig_player_slots[p_idx] != after).then_some(PlayerSlotChange {
+                    player_slot: p_idx,
+                    menu_slot: player_slot_to_menu(p_idx, container_len),
+                    stack: after,
+                })
+            })
+            .collect();
+
+        if !container_changes.is_empty() || !player_slot_changes.is_empty() || cursor != orig_cursor
+        {
+            if let Some(container) = self.containers.get_mut(&pos) {
+                match container {
+                    WorldContainer::Chest { slots } => {
+                        for (dst, &src) in slots.iter_mut().zip(container_slots.iter()) {
+                            *dst = src;
+                        }
+                    }
+                    WorldContainer::Furnace {
+                        cook_time, slots, ..
+                    } => {
+                        let input_changed = orig_container_slots[FURNACE_SLOT_INPUT]
+                            .map(|s| s.item)
+                            != container_slots[FURNACE_SLOT_INPUT].map(|s| s.item);
+                        if input_changed {
+                            *cook_time = 0;
+                        }
+                        for (dst, &src) in slots.iter_mut().zip(container_slots.iter()) {
+                            *dst = src;
+                        }
+                    }
+                }
+            }
+            if let Some(player) = self.player_mut(&uuid) {
+                player.slots = player_slots;
+                player.cursor = cursor;
+            }
+            if let Some(&shard_id) = self.player_shards.get(&uuid)
+                && let Some(shard) = self.shards.get_mut(&shard_id)
+            {
+                shard.dirty = true;
+            }
+            self.dirty_since_enqueue = true;
+        }
+
+        Ok(ContainerClickOutcome {
+            position: pos,
+            viewers: self.viewers_of(pos),
+            container_changes,
+            player_slot_changes,
+            cursor,
+        })
+    }
+
+    pub fn set_player_head_in_water(
+        &mut self,
+        uuid: [u8; 16],
+        head_in_water: bool,
+    ) -> Result<(), MultiplayerError> {
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        if player.head_in_water != head_in_water {
+            player.head_in_water = head_in_water;
+            self.dirty_since_enqueue = true;
+        }
+        Ok(())
+    }
+
+    pub fn add_player_exhaustion(
+        &mut self,
+        uuid: [u8; 16],
+        amount: f32,
+    ) -> Result<(), MultiplayerError> {
+        if !amount.is_finite() || amount < 0.0 {
+            return Err(MultiplayerError::InvalidIntent("invalid exhaustion amount"));
+        }
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        if player.dead {
+            return Err(CombatRefusal::PlayerDead.into());
+        }
+        player.exhaustion = (player.exhaustion + amount).min(FOOD_MAX_EXHAUSTION);
+        self.dirty_since_enqueue = true;
+        Ok(())
+    }
+
+    pub fn set_player_melee_damage_override(
+        &mut self,
+        uuid: [u8; 16],
+        damage: Option<f32>,
+    ) -> Result<(), MultiplayerError> {
+        if let Some(d) = damage
+            && (!d.is_finite() || d < 0.0)
+        {
+            return Err(MultiplayerError::InvalidIntent(
+                "invalid melee damage override",
+            ));
+        }
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        player.melee_damage_override = damage;
+        Ok(())
+    }
+
+    /// Consume one food item (e.g. `APPLE_ITEM`) from the player's held slot.
+    pub fn eat_held_food(&mut self, uuid: [u8; 16]) -> Result<VitalsEvent, MultiplayerError> {
+        let food_table = &self.food_table;
+        let (entity_id, health, food, saturation, air_ticks, exhaustion) = {
+            let shard_id = *self
+                .player_shards
+                .get(&uuid)
+                .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+            let shard = self
+                .shards
+                .get_mut(&shard_id)
+                .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+            let player = shard
+                .players
+                .iter_mut()
+                .find(|p| p.uuid == uuid)
+                .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+            if player.dead {
+                return Err(CombatRefusal::PlayerDead.into());
+            }
+            if player.food >= DEFAULT_PLAYER_FOOD {
+                return Err(MultiplayerError::InvalidIntent("player is not hungry"));
+            }
+            let slot_idx = usize::from(player.selected_slot);
+            let Some(mut held) = player.slots.get(slot_idx).copied().flatten() else {
+                return Err(MultiplayerError::InvalidIntent("held slot is empty"));
+            };
+            let Some(&(nutrition, sat_gain)) = food_table.get(&held.item) else {
+                return Err(MultiplayerError::InvalidIntent("held item is not edible"));
+            };
+            if held.count <= 1 {
+                player.slots[slot_idx] = None;
+            } else {
+                held.count -= 1;
+                player.slots[slot_idx] = Some(held);
+            }
+            player.food = (player.food + nutrition).clamp(0, DEFAULT_PLAYER_FOOD);
+            player.saturation = (player.saturation + sat_gain).clamp(0.0, player.food as f32);
+            shard.dirty = true;
+            (
+                player.entity_id,
+                player.health,
+                player.food,
+                player.saturation,
+                player.air_ticks,
+                player.exhaustion,
+            )
+        };
+        self.dirty_since_enqueue = true;
+        Ok(VitalsEvent {
+            player_uuid: uuid,
+            entity_id,
+            health,
+            food,
+            saturation,
+            air_ticks,
+            exhaustion,
+            cause: VitalsCause::Eat,
+            dead: false,
+            drops: Vec::new(),
+        })
     }
 
     /// Authoritative melee PvP attack validated by reach (`<= 4.0` blocks),
@@ -757,6 +1342,23 @@ impl MultiplayerWorldCoordinator {
         attacker_uuid: [u8; 16],
         target_entity_id: i32,
     ) -> Result<CombatEvent, MultiplayerError> {
+        self.apply_pvp_attack_with_damage(attacker_uuid, target_entity_id, None)
+    }
+
+    /// Authoritative melee PvP attack with optional `melee_damage_override`.
+    pub fn apply_pvp_attack_with_damage(
+        &mut self,
+        attacker_uuid: [u8; 16],
+        target_entity_id: i32,
+        melee_damage_override: Option<f32>,
+    ) -> Result<CombatEvent, MultiplayerError> {
+        if let Some(dmg) = melee_damage_override
+            && (!dmg.is_finite() || dmg < 0.0)
+        {
+            return Err(MultiplayerError::InvalidIntent(
+                "invalid melee damage override",
+            ));
+        }
         let attacker = self
             .player(&attacker_uuid)
             .ok_or(CombatRefusal::AttackerNotFound)?
@@ -788,13 +1390,16 @@ impl MultiplayerWorldCoordinator {
             return Err(CombatRefusal::Invulnerable.into());
         }
 
-        let damage = melee_damage_for_item(
-            attacker
-                .slots
-                .get(usize::from(attacker.selected_slot))
-                .copied()
-                .flatten(),
-        );
+        let damage = match melee_damage_override.or(attacker.melee_damage_override) {
+            Some(override_dmg) => override_dmg,
+            None => melee_damage_for_item(
+                attacker
+                    .slots
+                    .get(usize::from(attacker.selected_slot))
+                    .copied()
+                    .flatten(),
+            ),
+        };
         let knockback =
             compute_knockback_vector(attacker.position, attacker.rotation, target.position);
         let invuln_until = self.world_tick.saturating_add(PVP_IFRAME_TICKS);
@@ -823,6 +1428,7 @@ impl MultiplayerWorldCoordinator {
         self.dirty_since_enqueue = true;
 
         if died {
+            self.open_containers.remove(&target_uuid);
             self.spawn_ground_drops(drop_pos, &drops);
             Ok(CombatEvent::Death {
                 victim_uuid: target_uuid,
@@ -886,6 +1492,10 @@ impl MultiplayerWorldCoordinator {
         player.health = DEFAULT_PLAYER_HEALTH;
         player.food = DEFAULT_PLAYER_FOOD;
         player.saturation = DEFAULT_PLAYER_SATURATION;
+        player.air_ticks = DEFAULT_PLAYER_AIR_TICKS;
+        player.exhaustion = 0.0;
+        player.food_tick_timer = 0;
+        player.head_in_water = false;
         player.fall_start_y = None;
         player.grounded = true;
         player.velocity = [0.0; 3];
@@ -893,6 +1503,7 @@ impl MultiplayerWorldCoordinator {
         player.actor_position = spawn_actor;
         player.position = spawn_pos;
         player.shard = spawn_shard_id;
+        self.open_containers.remove(&uuid);
 
         if let Some(dest) = self.shards.get_mut(&spawn_shard_id) {
             dest.dirty = true;
@@ -1048,8 +1659,38 @@ impl MultiplayerWorldCoordinator {
         &mut self,
         intents: &[PlayerTickIntent],
     ) -> Result<MultiplayerTickReport, MultiplayerError> {
+        self.step_tick_with_vitals(intents, &[])
+    }
+
+    /// Execute one simulation tick with optional per-player vitals intents
+    /// (`head_in_water`, `exhaustion_delta`), active furnace smelting, and
+    /// vitals progression.
+    pub fn step_tick_with_vitals(
+        &mut self,
+        intents: &[PlayerTickIntent],
+        vitals_intents: &[PlayerVitalsIntent],
+    ) -> Result<MultiplayerTickReport, MultiplayerError> {
         if let Some(ref writer) = self.async_writer {
             writer.poll_error()?;
+        }
+
+        for v in vitals_intents {
+            if !v.exhaustion_delta.is_finite() || v.exhaustion_delta < 0.0 {
+                return Err(MultiplayerError::InvalidIntent("invalid exhaustion delta"));
+            }
+            let player = self
+                .player_mut(&v.player_uuid)
+                .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+            if player.dead {
+                return Err(CombatRefusal::PlayerDead.into());
+            }
+            if let Some(in_water) = v.head_in_water {
+                player.head_in_water = in_water;
+            }
+            if v.exhaustion_delta > 0.0 {
+                player.exhaustion =
+                    (player.exhaustion + v.exhaustion_delta).min(FOOD_MAX_EXHAUSTION);
+            }
         }
 
         let mut intents_by_shard: BTreeMap<RegionShardId, Vec<PlayerTickIntent>> = BTreeMap::new();
@@ -1091,6 +1732,7 @@ impl MultiplayerWorldCoordinator {
         let batch_size = shard_count.div_ceil(worker_threads).max(1);
 
         let current_tick = self.world_tick;
+        let natural_regeneration = self.natural_regeneration;
         let scoped_results: Vec<Result<ShardStepOutcome, MultiplayerError>> =
             thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(worker_threads);
@@ -1104,7 +1746,12 @@ impl MultiplayerWorldCoordinator {
                                 .get(&shard.shard_id)
                                 .map(Vec::as_slice)
                                 .unwrap_or(empty);
-                            out.push(step_single_shard(shard, shard_intents, current_tick));
+                            out.push(step_single_shard(
+                                shard,
+                                shard_intents,
+                                current_tick,
+                                natural_regeneration,
+                            ));
                         }
                         out
                     }));
@@ -1126,6 +1773,9 @@ impl MultiplayerWorldCoordinator {
         let mut shard_reports = Vec::with_capacity(scoped_results.len());
         let mut migrations = Vec::new();
         let mut combat_events = Vec::new();
+        let mut vitals_events = Vec::new();
+        let mut broken_positions = Vec::new();
+        let mut dead_player_uuids = Vec::new();
         let mut pending_ground_drops = Vec::new();
         let mut total_broken_delta = 0_u64;
         let mut total_placed_delta = 0_u64;
@@ -1135,16 +1785,43 @@ impl MultiplayerWorldCoordinator {
                 total_broken_delta.saturating_add(outcome.delta_budget.broken_delta);
             total_placed_delta =
                 total_placed_delta.saturating_add(outcome.delta_budget.placed_delta);
-            if outcome.report.edits_applied > 0 || outcome.report.player_state_updated > 0 {
+            if outcome.report.edits_applied > 0
+                || outcome.report.player_state_updated > 0
+                || !outcome.vitals_events.is_empty()
+            {
                 self.dirty_since_enqueue = true;
             }
             shard_reports.push(outcome.report);
             migrations.extend(outcome.migrated);
             combat_events.extend(outcome.combat_events);
+            vitals_events.extend(outcome.vitals_events);
+            broken_positions.extend(outcome.broken_positions);
+            dead_player_uuids.extend(outcome.dead_player_uuids);
             pending_ground_drops.extend(outcome.ground_drops);
+        }
+        for uuid in dead_player_uuids {
+            self.open_containers.remove(&uuid);
         }
         for (pos, drops) in pending_ground_drops {
             self.spawn_ground_drops(pos, &drops);
+        }
+        if !self.containers.is_empty() {
+            for pos in broken_positions {
+                let _ = self.break_container(pos)?;
+            }
+        }
+        let mut container_events = Vec::new();
+        for (&pos, container) in &mut self.containers {
+            if let Some(event) = tick_single_furnace(pos, container, &self.furnace_rules) {
+                if event.lit_changed.is_some()
+                    || !event.slots_changed.is_empty()
+                    || event.burn_time > 0
+                    || event.cook_time > 0
+                {
+                    self.dirty_since_enqueue = true;
+                }
+                container_events.push(event);
+            }
         }
 
         if total_broken_delta > 0 {
@@ -1199,6 +1876,8 @@ impl MultiplayerWorldCoordinator {
             players_migrated,
             shard_reports,
             combat_events,
+            container_events,
+            vitals_events,
             checkpoint_enqueued_generation,
         })
     }
@@ -1323,6 +2002,12 @@ impl MultiplayerWorldCoordinator {
             return Err(MultiplayerError::DeltaLimitExceeded);
         }
 
+        let containers: Vec<StoredContainerRecord> = self
+            .containers
+            .iter()
+            .map(|(&position, container)| stored_record_from_container(position, container))
+            .collect();
+
         Ok(RegionCheckpointV2 {
             generation,
             seed: SEED,
@@ -1331,7 +2016,7 @@ impl MultiplayerWorldCoordinator {
             world_time: self.world_time,
             day_time: self.day_time,
             players,
-            containers: self.containers.clone(),
+            containers,
             ground: self.base_ground.clone(),
             block_deltas: deduped,
         })
@@ -1437,6 +2122,9 @@ struct ShardStepOutcome {
     migrated: Vec<(MultiplayerPlayerState, RegionShardId)>,
     delta_budget: ShardDeltaBudget,
     combat_events: Vec<CombatEvent>,
+    vitals_events: Vec<VitalsEvent>,
+    broken_positions: Vec<BlockPos>,
+    dead_player_uuids: Vec<[u8; 16]>,
     ground_drops: Vec<(BlockPos, Vec<StoredStack>)>,
 }
 
@@ -1444,12 +2132,16 @@ fn step_single_shard(
     shard: &mut RegionShard,
     intents: &[PlayerTickIntent],
     world_tick: u64,
+    natural_regeneration: bool,
 ) -> Result<ShardStepOutcome, MultiplayerError> {
     let mut edits_applied = 0_usize;
     let mut player_state_updated = 0_usize;
     let mut broken_delta = 0_u64;
     let mut placed_delta = 0_u64;
     let mut combat_events = Vec::new();
+    let mut vitals_events = Vec::new();
+    let mut broken_positions = Vec::new();
+    let mut dead_player_uuids = Vec::new();
     let mut ground_drops = Vec::new();
 
     for intent in intents {
@@ -1493,6 +2185,7 @@ fn step_single_shard(
                         player_state_updated = player_state_updated.saturating_add(1);
                         if player.health <= 0.0 {
                             player.dead = true;
+                            dead_player_uuids.push(player.uuid);
                             let drops = drain_player_drops(player);
                             if !drops.is_empty() {
                                 ground_drops.push((player.actor_position, drops.clone()));
@@ -1536,6 +2229,10 @@ fn step_single_shard(
             if player.dead {
                 return Err(CombatRefusal::PlayerDead.into());
             }
+            let broken_pos = match action {
+                PlayerBlockAction::Break { pos, .. } => Some(pos),
+                PlayerBlockAction::Place { .. } => None,
+            };
             let command = match action {
                 PlayerBlockAction::Break { pos, expected } => BlockCommand {
                     position: pos,
@@ -1565,6 +2262,9 @@ fn step_single_shard(
             {
                 edits_applied = edits_applied.saturating_add(1);
                 shard.dirty = true;
+                if let Some(pos) = broken_pos {
+                    broken_positions.push(pos);
+                }
                 if is_region_breakable(previous) && !is_region_breakable(current) {
                     broken_delta = broken_delta.saturating_add(1);
                 } else if !is_region_breakable(previous) && is_region_breakable(current) {
@@ -1573,6 +2273,28 @@ fn step_single_shard(
             }
         }
         player.ticks_stepped = player.ticks_stepped.saturating_add(1);
+    }
+
+    for player in &mut shard.players {
+        if player.dead {
+            continue;
+        }
+        let eye_pos = BlockPos {
+            x: player.position[0].floor() as i32,
+            y: (player.position[1] + PLAYER_EYE_HEIGHT).floor() as i32,
+            z: player.position[2].floor() as i32,
+        };
+        let in_water = player.head_in_water || shard.editor.block(eye_pos) == Ok(WATER);
+        if let Some(event) = tick_player_vitals(player, in_water, natural_regeneration) {
+            shard.dirty = true;
+            if event.dead {
+                dead_player_uuids.push(player.uuid);
+                if !event.drops.is_empty() {
+                    ground_drops.push((player.actor_position, event.drops.clone()));
+                }
+            }
+            vitals_events.push(event);
+        }
     }
 
     let mut migrated = Vec::new();
@@ -1604,7 +2326,682 @@ fn step_single_shard(
             placed_delta,
         },
         combat_events,
+        vitals_events,
+        broken_positions,
+        dead_player_uuids,
         ground_drops,
+    })
+}
+
+fn hydrate_containers(
+    records: &[StoredContainerRecord],
+) -> Result<BTreeMap<BlockPos, WorldContainer>, MultiplayerError> {
+    if records.len() > MAX_REGION_V2_CONTAINERS {
+        return Err(MultiplayerError::Configuration(
+            "region checkpoint exceeds container limit",
+        ));
+    }
+    let mut map = BTreeMap::new();
+    for record in records {
+        let container = match record.kind {
+            StoredContainerKind::Chest => {
+                if record.slots.len() > CHEST_SLOT_COUNT {
+                    return Err(MultiplayerError::Configuration(
+                        "region checkpoint chest slot count exceeds 27",
+                    ));
+                }
+                let mut slots = [None; CHEST_SLOT_COUNT];
+                for (dst, &src) in slots.iter_mut().zip(record.slots.iter()) {
+                    *dst = src;
+                }
+                WorldContainer::Chest { slots }
+            }
+            StoredContainerKind::Furnace => {
+                if record.slots.len() > FURNACE_SLOT_COUNT {
+                    return Err(MultiplayerError::Configuration(
+                        "region checkpoint furnace slot count exceeds 3",
+                    ));
+                }
+                let mut slots = [None; FURNACE_SLOT_COUNT];
+                for (dst, &src) in slots.iter_mut().zip(record.slots.iter()) {
+                    *dst = src;
+                }
+                WorldContainer::Furnace {
+                    burn_time: record.burn_time,
+                    burn_duration: record.burn_time,
+                    cook_time: record.cook_time,
+                    slots,
+                }
+            }
+        };
+        if map.insert(record.position, container).is_some() {
+            return Err(MultiplayerError::Configuration(
+                "region checkpoint contains duplicate container position",
+            ));
+        }
+    }
+    Ok(map)
+}
+
+fn stored_record_from_container(
+    position: BlockPos,
+    container: &WorldContainer,
+) -> StoredContainerRecord {
+    match container {
+        WorldContainer::Chest { slots } => StoredContainerRecord {
+            position,
+            kind: StoredContainerKind::Chest,
+            burn_time: 0,
+            cook_time: 0,
+            slots: slots.to_vec(),
+        },
+        WorldContainer::Furnace {
+            burn_time,
+            cook_time,
+            slots,
+            ..
+        } => StoredContainerRecord {
+            position,
+            kind: StoredContainerKind::Furnace,
+            burn_time: *burn_time,
+            cook_time: *cook_time,
+            slots: slots.to_vec(),
+        },
+    }
+}
+
+fn player_slot_to_menu(player_slot: usize, container_len: usize) -> usize {
+    if player_slot < 9 {
+        container_len + 27 + player_slot
+    } else {
+        container_len + (player_slot - 9)
+    }
+}
+
+fn menu_slot_to_target(menu_slot: usize, container_len: usize) -> (bool, usize) {
+    if menu_slot < container_len {
+        (true, menu_slot)
+    } else {
+        let rel = menu_slot - container_len;
+        if rel < 27 {
+            (false, 9 + rel)
+        } else {
+            (false, rel - 27)
+        }
+    }
+}
+
+fn read_menu_slot(
+    menu_slot: usize,
+    container_len: usize,
+    container_slots: &[Option<StoredStack>],
+    player_slots: &[Option<StoredStack>; REGION_INVENTORY_SLOTS],
+) -> Option<StoredStack> {
+    let (is_container, idx) = menu_slot_to_target(menu_slot, container_len);
+    if is_container {
+        container_slots.get(idx).copied().flatten()
+    } else {
+        player_slots.get(idx).copied().flatten()
+    }
+}
+
+fn write_menu_slot(
+    menu_slot: usize,
+    container_len: usize,
+    container_slots: &mut [Option<StoredStack>],
+    player_slots: &mut [Option<StoredStack>; REGION_INVENTORY_SLOTS],
+    value: Option<StoredStack>,
+) {
+    let (is_container, idx) = menu_slot_to_target(menu_slot, container_len);
+    if is_container {
+        if let Some(slot) = container_slots.get_mut(idx) {
+            *slot = value;
+        }
+    } else if let Some(slot) = player_slots.get_mut(idx) {
+        *slot = value;
+    }
+}
+
+fn can_merge_stacks(a: StoredStack, b: StoredStack) -> bool {
+    a.item == b.item && a.wear.is_none() && b.wear.is_none()
+}
+
+fn effective_stack_cap(stack: StoredStack, max_stack: u32) -> u32 {
+    if stack.wear.is_some() {
+        1
+    } else {
+        max_stack.max(1)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_pickup_click(
+    slot_index: usize,
+    button: u8,
+    is_furnace: bool,
+    container_len: usize,
+    max_stack: u32,
+    container_slots: &mut [Option<StoredStack>],
+    player_slots: &mut [Option<StoredStack>; REGION_INVENTORY_SLOTS],
+    cursor: &mut Option<StoredStack>,
+) {
+    let slot_val = read_menu_slot(slot_index, container_len, container_slots, player_slots);
+    let is_furnace_output = is_furnace && slot_index == FURNACE_SLOT_OUTPUT;
+
+    if is_furnace_output {
+        if let Some(out_stack) = slot_val {
+            match *cursor {
+                None => {
+                    *cursor = Some(out_stack);
+                    write_menu_slot(
+                        slot_index,
+                        container_len,
+                        container_slots,
+                        player_slots,
+                        None,
+                    );
+                }
+                Some(mut cur)
+                    if can_merge_stacks(cur, out_stack)
+                        && cur.count.saturating_add(out_stack.count)
+                            <= effective_stack_cap(out_stack, max_stack) =>
+                {
+                    cur.count = cur.count.saturating_add(out_stack.count);
+                    *cursor = Some(cur);
+                    write_menu_slot(
+                        slot_index,
+                        container_len,
+                        container_slots,
+                        player_slots,
+                        None,
+                    );
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
+    match (*cursor, slot_val, button) {
+        (None, Some(mut s), 0) => {
+            let cap = effective_stack_cap(s, max_stack);
+            if s.count <= cap {
+                *cursor = Some(s);
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    None,
+                );
+            } else {
+                let remaining = s.count - cap;
+                s.count = cap;
+                *cursor = Some(s);
+                let mut left = s;
+                left.count = remaining;
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(left),
+                );
+            }
+        }
+        (None, Some(mut s), 1) => {
+            let take = s.count.div_ceil(2);
+            let mut picked = s;
+            picked.count = take;
+            *cursor = Some(picked);
+            if s.count <= take {
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    None,
+                );
+            } else {
+                s.count -= take;
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(s),
+                );
+            }
+        }
+        (Some(mut c), None, 0) => {
+            let cap = effective_stack_cap(c, max_stack);
+            let place = c.count.min(cap);
+            let mut placed = c;
+            placed.count = place;
+            write_menu_slot(
+                slot_index,
+                container_len,
+                container_slots,
+                player_slots,
+                Some(placed),
+            );
+            if c.count <= place {
+                *cursor = None;
+            } else {
+                c.count -= place;
+                *cursor = Some(c);
+            }
+        }
+        (Some(mut c), None, 1) => {
+            let mut placed = c;
+            placed.count = 1;
+            write_menu_slot(
+                slot_index,
+                container_len,
+                container_slots,
+                player_slots,
+                Some(placed),
+            );
+            if c.count <= 1 {
+                *cursor = None;
+            } else {
+                c.count -= 1;
+                *cursor = Some(c);
+            }
+        }
+        (Some(mut c), Some(mut s), 0) => {
+            if can_merge_stacks(c, s) {
+                let cap = effective_stack_cap(s, max_stack);
+                let space = cap.saturating_sub(s.count);
+                let moved = c.count.min(space);
+                s.count = s.count.saturating_add(moved);
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(s),
+                );
+                if c.count <= moved {
+                    *cursor = None;
+                } else {
+                    c.count -= moved;
+                    *cursor = Some(c);
+                }
+            } else {
+                *cursor = Some(s);
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(c),
+                );
+            }
+        }
+        (Some(mut c), Some(mut s), 1) => {
+            if can_merge_stacks(c, s) {
+                let cap = effective_stack_cap(s, max_stack);
+                if s.count < cap {
+                    s.count = s.count.saturating_add(1);
+                    write_menu_slot(
+                        slot_index,
+                        container_len,
+                        container_slots,
+                        player_slots,
+                        Some(s),
+                    );
+                    if c.count <= 1 {
+                        *cursor = None;
+                    } else {
+                        c.count -= 1;
+                        *cursor = Some(c);
+                    }
+                }
+            } else {
+                *cursor = Some(s);
+                write_menu_slot(
+                    slot_index,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(c),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn move_stack_into_targets(
+    source_stack: &mut Option<StoredStack>,
+    target_menu_slots: &[usize],
+    container_len: usize,
+    max_stack: u32,
+    container_slots: &mut [Option<StoredStack>],
+    player_slots: &mut [Option<StoredStack>; REGION_INVENTORY_SLOTS],
+) {
+    let Some(mut src) = *source_stack else {
+        return;
+    };
+    let cap = effective_stack_cap(src, max_stack);
+
+    // Pass 1: merge into existing partial stacks of the same stackable item.
+    if src.wear.is_none() {
+        for &target_menu in target_menu_slots {
+            if src.count == 0 {
+                break;
+            }
+            if let Some(mut dst) =
+                read_menu_slot(target_menu, container_len, container_slots, player_slots)
+                && can_merge_stacks(src, dst)
+                && dst.count < cap
+            {
+                let moved = src.count.min(cap - dst.count);
+                dst.count += moved;
+                src.count -= moved;
+                write_menu_slot(
+                    target_menu,
+                    container_len,
+                    container_slots,
+                    player_slots,
+                    Some(dst),
+                );
+            }
+        }
+    }
+
+    // Pass 2: fill empty slots.
+    for &target_menu in target_menu_slots {
+        if src.count == 0 {
+            break;
+        }
+        if read_menu_slot(target_menu, container_len, container_slots, player_slots).is_none() {
+            let moved = src.count.min(cap);
+            let mut placed = src;
+            placed.count = moved;
+            src.count -= moved;
+            write_menu_slot(
+                target_menu,
+                container_len,
+                container_slots,
+                player_slots,
+                Some(placed),
+            );
+        }
+    }
+
+    *source_stack = if src.count == 0 { None } else { Some(src) };
+}
+
+fn apply_quick_move_click(
+    slot_index: usize,
+    is_furnace: bool,
+    container_len: usize,
+    max_stack: u32,
+    furnace_rules: &FurnaceRules,
+    container_slots: &mut [Option<StoredStack>],
+    player_slots: &mut [Option<StoredStack>; REGION_INVENTORY_SLOTS],
+) {
+    let mut source = read_menu_slot(slot_index, container_len, container_slots, player_slots);
+    let Some(src_peek) = source else {
+        return;
+    };
+
+    let targets: Vec<usize> = if slot_index < container_len {
+        // Container -> player inventory (MC reverseDirection: hotbar 8..=0, then main 35..=9).
+        (container_len..(container_len + 36)).rev().collect()
+    } else if !is_furnace {
+        // Player inventory -> Chest 0..27.
+        (0..container_len).collect()
+    } else if furnace_rules.smelt_result(src_peek.item).is_some() {
+        // Smeltable item -> Furnace input slot 0.
+        vec![FURNACE_SLOT_INPUT]
+    } else if furnace_rules.fuel_burn_time(src_peek.item) > 0 {
+        // Fuel item -> Furnace fuel slot 1.
+        vec![FURNACE_SLOT_FUEL]
+    } else if slot_index < container_len + 27 {
+        // Main inventory -> hotbar.
+        ((container_len + 27)..(container_len + 36)).collect()
+    } else {
+        // Hotbar -> main inventory.
+        (container_len..(container_len + 27)).collect()
+    };
+
+    move_stack_into_targets(
+        &mut source,
+        &targets,
+        container_len,
+        max_stack,
+        container_slots,
+        player_slots,
+    );
+    write_menu_slot(
+        slot_index,
+        container_len,
+        container_slots,
+        player_slots,
+        source,
+    );
+}
+
+fn furnace_can_accept_output(output_slot: Option<StoredStack>, output_item: u32) -> bool {
+    match output_slot {
+        None => true,
+        Some(existing) => {
+            existing.item == output_item
+                && existing.wear.is_none()
+                && existing.count < CONTAINER_DEFAULT_MAX_STACK
+        }
+    }
+}
+
+fn tick_single_furnace(
+    position: BlockPos,
+    container: &mut WorldContainer,
+    rules: &FurnaceRules,
+) -> Option<ContainerTickEvent> {
+    let WorldContainer::Furnace {
+        burn_time,
+        burn_duration,
+        cook_time,
+        slots,
+    } = container
+    else {
+        return None;
+    };
+
+    let orig_slots = *slots;
+    let orig_cook_time = *cook_time;
+    let was_lit = *burn_time > 0;
+    let mut is_lit = if *burn_time > 0 {
+        *burn_time -= 1;
+        *burn_time > 0
+    } else {
+        false
+    };
+
+    let input_item = slots[FURNACE_SLOT_INPUT].map(|s| s.item);
+    let smelt_output = input_item.and_then(|item| rules.smelt_result(item));
+    let has_input = input_item.is_some();
+    let has_fuel = slots[FURNACE_SLOT_FUEL].is_some();
+
+    if !is_lit && (!has_fuel || !has_input) {
+        if *cook_time > 0 {
+            *cook_time = cook_time.saturating_sub(2);
+        }
+    } else if let Some(output_item) = smelt_output
+        && furnace_can_accept_output(slots[FURNACE_SLOT_OUTPUT], output_item)
+    {
+        if !is_lit && let Some(mut fuel_stack) = slots[FURNACE_SLOT_FUEL] {
+            let new_burn = rules.fuel_burn_time(fuel_stack.item);
+            if new_burn > 0 {
+                *burn_time = new_burn;
+                *burn_duration = new_burn;
+                if fuel_stack.count <= 1 {
+                    slots[FURNACE_SLOT_FUEL] = None;
+                } else {
+                    fuel_stack.count -= 1;
+                    slots[FURNACE_SLOT_FUEL] = Some(fuel_stack);
+                }
+                is_lit = true;
+            }
+        }
+        if is_lit {
+            *cook_time = cook_time.saturating_add(1);
+            if *cook_time >= FURNACE_COOK_TOTAL_TICKS {
+                *cook_time = 0;
+                if let Some(mut ing) = slots[FURNACE_SLOT_INPUT] {
+                    if ing.count <= 1 {
+                        slots[FURNACE_SLOT_INPUT] = None;
+                    } else {
+                        ing.count -= 1;
+                        slots[FURNACE_SLOT_INPUT] = Some(ing);
+                    }
+                }
+                slots[FURNACE_SLOT_OUTPUT] = Some(match slots[FURNACE_SLOT_OUTPUT] {
+                    Some(mut out) => {
+                        out.count = out.count.saturating_add(1);
+                        out
+                    }
+                    None => StoredStack {
+                        item: output_item,
+                        count: 1,
+                        wear: None,
+                    },
+                });
+            }
+        } else {
+            *cook_time = 0;
+        }
+    } else {
+        *cook_time = 0;
+    }
+
+    if !is_lit {
+        *burn_duration = 0;
+    }
+
+    let lit_changed = if was_lit != is_lit {
+        Some(is_lit)
+    } else {
+        None
+    };
+    let slots_changed: Vec<(usize, Option<StoredStack>)> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &after)| (orig_slots[idx] != after).then_some((idx, after)))
+        .collect();
+
+    if was_lit
+        || is_lit
+        || *cook_time != orig_cook_time
+        || lit_changed.is_some()
+        || !slots_changed.is_empty()
+    {
+        Some(ContainerTickEvent {
+            position,
+            lit_changed,
+            burn_time: *burn_time,
+            burn_duration: *burn_duration,
+            cook_time: *cook_time,
+            cook_total: FURNACE_COOK_TOTAL_TICKS,
+            slots_changed,
+        })
+    } else {
+        None
+    }
+}
+
+fn tick_player_vitals(
+    player: &mut MultiplayerPlayerState,
+    in_water: bool,
+    natural_regeneration: bool,
+) -> Option<VitalsEvent> {
+    let prev_health = player.health;
+    let prev_food = player.food;
+    let prev_sat = player.saturation;
+    let prev_air = player.air_ticks;
+    let prev_exh = player.exhaustion;
+    let mut cause = VitalsCause::Tick;
+
+    if player.exhaustion > FOOD_EXHAUSTION_DROP {
+        player.exhaustion -= FOOD_EXHAUSTION_DROP;
+        if player.saturation > 0.0 {
+            player.saturation = (player.saturation - 1.0).max(0.0);
+        } else {
+            player.food = (player.food - 1).max(0);
+        }
+    }
+
+    if natural_regeneration
+        && player.saturation > 0.0
+        && player.health < DEFAULT_PLAYER_HEALTH
+        && player.food >= DEFAULT_PLAYER_FOOD
+    {
+        player.food_tick_timer = player.food_tick_timer.saturating_add(1);
+        if player.food_tick_timer >= FOOD_REGEN_SATURATED_TICKS {
+            let sat_spent = player.saturation.min(6.0);
+            player.health = (player.health + sat_spent / 6.0).min(DEFAULT_PLAYER_HEALTH);
+            player.exhaustion = (player.exhaustion + sat_spent).min(FOOD_MAX_EXHAUSTION);
+            player.food_tick_timer = 0;
+            cause = VitalsCause::NaturalRegen;
+        }
+    } else if natural_regeneration && player.food >= 18 && player.health < DEFAULT_PLAYER_HEALTH {
+        player.food_tick_timer = player.food_tick_timer.saturating_add(1);
+        if player.food_tick_timer >= FOOD_REGEN_STANDARD_TICKS {
+            player.health = (player.health + 1.0).min(DEFAULT_PLAYER_HEALTH);
+            player.exhaustion = (player.exhaustion + 6.0).min(FOOD_MAX_EXHAUSTION);
+            player.food_tick_timer = 0;
+            cause = VitalsCause::NaturalRegen;
+        }
+    } else if player.food <= 0 {
+        player.food_tick_timer = player.food_tick_timer.saturating_add(1);
+        if player.food_tick_timer >= FOOD_STARVE_TICKS {
+            if player.health > 1.0 {
+                player.health = (player.health - 1.0).max(1.0);
+                cause = VitalsCause::Starvation;
+            }
+            player.food_tick_timer = 0;
+        }
+    } else {
+        player.food_tick_timer = 0;
+    }
+
+    let mut drops = Vec::new();
+    if in_water {
+        player.air_ticks = player.air_ticks.saturating_sub(1);
+        if player.air_ticks <= DROWN_DAMAGE_AIR_THRESHOLD {
+            player.air_ticks = 0;
+            player.health = (player.health - DROWN_DAMAGE).max(0.0);
+            cause = VitalsCause::Drowning;
+            if player.health <= 0.0 {
+                player.dead = true;
+                drops = drain_player_drops(player);
+            }
+        }
+    } else if player.air_ticks < DEFAULT_PLAYER_AIR_TICKS {
+        player.air_ticks = (player.air_ticks + AIR_REFILL_PER_TICK).min(DEFAULT_PLAYER_AIR_TICKS);
+    }
+
+    let changed = (player.health - prev_health).abs() > 1.0e-6
+        || player.food != prev_food
+        || (player.saturation - prev_sat).abs() > 1.0e-6
+        || player.air_ticks != prev_air
+        || (player.exhaustion - prev_exh).abs() > 1.0e-6
+        || player.dead;
+
+    changed.then_some(VitalsEvent {
+        player_uuid: player.uuid,
+        entity_id: player.entity_id,
+        health: player.health,
+        food: player.food,
+        saturation: player.saturation,
+        air_ticks: player.air_ticks,
+        exhaustion: player.exhaustion,
+        cause,
+        dead: player.dead,
+        drops,
     })
 }
 
@@ -2145,13 +3542,18 @@ mod tests {
             Err(MultiplayerError::Combat(CombatRefusal::Invulnerable))
         ));
 
-        // Advance 10 ticks per hit until Bob dies (17 -> 14 -> 11 -> 8 -> 5 -> 2 -> 0 = 6 hits).
+        // Advance 10 ticks per hit until Bob dies (with 10-tick saturated natural regen).
         let mut final_event = None;
-        for _ in 0..6 {
+        for _ in 0..8 {
             for _ in 0..10 {
                 coord.step_tick(&[]).map_err(show)?;
             }
-            final_event = Some(coord.apply_pvp_attack([1; 16], p2_eid).map_err(show)?);
+            let event = coord.apply_pvp_attack([1; 16], p2_eid).map_err(show)?;
+            let died = matches!(event, CombatEvent::Death { .. });
+            final_event = Some(event);
+            if died {
+                break;
+            }
         }
         match final_event {
             Some(CombatEvent::Death {
@@ -2348,6 +3750,434 @@ mod tests {
                 .map_err(show)?
                 .contains("world_time=3")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn shared_chest_multiviewer_quickmove_and_ilrg_v2_persistence() -> Result<(), String> {
+        let dir = TempDir::new("chest-sync")?;
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let u2_str = "02020202-0202-0202-0202-020202020202";
+        let config = RailwayConfig::from_uuid_sources(Some(u1_str), Some(u2_str))
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+            .with_region_save_dir(Some(dir.0.clone()));
+
+        let chest_pos = BlockPos { x: 9, y: 64, z: 8 };
+        let planks = StoredStack {
+            item: OAK_PLANKS_ITEM.0,
+            count: 20,
+            wear: None,
+        };
+        {
+            let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+                &config,
+                SessionPolicy::Alpha30,
+                YardPolicy::Material64,
+                1,
+                8,
+            )
+            .map_err(show)?;
+            coord.admit_player([1; 16]).map_err(show)?;
+            coord.admit_player([2; 16]).map_err(show)?;
+            if let Some(p1) = coord.player_mut(&[1; 16]) {
+                p1.slots[1] = Some(planks);
+            }
+
+            coord
+                .place_container(chest_pos, StoredContainerKind::Chest)
+                .map_err(show)?;
+            assert!(matches!(
+                coord.place_container(chest_pos, StoredContainerKind::Chest),
+                Err(MultiplayerError::InvalidIntent(_))
+            ));
+
+            coord.open_container([1; 16], chest_pos).map_err(show)?;
+            coord.open_container([2; 16], chest_pos).map_err(show)?;
+            assert_eq!(coord.viewers_of(chest_pos), vec![[1; 16], [2; 16]]);
+
+            // QuickMove from Alice's hotbar slot 1 (ChestMenu slot 27 + 27 + 1 = 55) into chest slot 0.
+            let qm = coord
+                .click_container_slot([1; 16], chest_pos, 55, 1, 0, 64)
+                .map_err(show)?;
+            assert_eq!(qm.viewers, vec![[1; 16], [2; 16]]);
+            assert_eq!(qm.container_changes.len(), 1);
+            assert_eq!(qm.container_changes[0].container_slot, Some(0));
+            assert_eq!(qm.container_changes[0].stack, Some(planks));
+            assert_eq!(qm.player_slot_changes.len(), 1);
+            assert_eq!(qm.player_slot_changes[0].player_slot, 1);
+            assert_eq!(qm.player_slot_changes[0].stack, None);
+
+            // Bob right-clicks chest slot 0 (Pickup half = 10), then left-clicks chest slot 5.
+            let bob_take = coord
+                .click_container_slot([2; 16], chest_pos, 0, 0, 1, 64)
+                .map_err(show)?;
+            assert_eq!(bob_take.cursor.map(|s| s.count), Some(10));
+            assert_eq!(
+                bob_take.container_changes,
+                vec![ContainerSlotChange {
+                    menu_slot: 0,
+                    container_slot: Some(0),
+                    stack: Some(StoredStack {
+                        item: OAK_PLANKS_ITEM.0,
+                        count: 10,
+                        wear: None,
+                    }),
+                }]
+            );
+            let bob_place = coord
+                .click_container_slot([2; 16], chest_pos, 5, 0, 0, 64)
+                .map_err(show)?;
+            assert_eq!(bob_place.cursor, None);
+            assert_eq!(
+                coord.close_container([1; 16]),
+                Some(chest_pos),
+                "closing Alice updates viewer list"
+            );
+            assert_eq!(coord.viewers_of(chest_pos), vec![[2; 16]]);
+            coord.shutdown().map_err(show)?;
+        }
+
+        // Reopen from ILRG v2 and confirm both chest slots survive reload.
+        let coord2 = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            8,
+        )
+        .map_err(show)?;
+        match coord2.container(chest_pos) {
+            Some(WorldContainer::Chest { slots }) => {
+                assert_eq!(slots[0].map(|s| s.count), Some(10));
+                assert_eq!(slots[5].map(|s| s.count), Some(10));
+            }
+            other => return Err(format!("expected reloaded Chest, got {other:?}")),
+        }
+        coord2.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn furnace_smelting_lit_toggle_quickmove_and_persistence() -> Result<(), String> {
+        let dir = TempDir::new("furnace-smelt")?;
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let config = RailwayConfig::new(u1_str)
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+            .with_region_save_dir(Some(dir.0.clone()));
+
+        let furnace_pos = BlockPos { x: 10, y: 64, z: 8 };
+        {
+            let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+                &config,
+                SessionPolicy::Alpha30,
+                YardPolicy::Material64,
+                1,
+                4,
+            )
+            .map_err(show)?;
+            coord.admit_player([1; 16]).map_err(show)?;
+            coord
+                .place_container(furnace_pos, StoredContainerKind::Furnace)
+                .map_err(show)?;
+            if let Some(p1) = coord.player_mut(&[1; 16]) {
+                p1.slots[1] = Some(StoredStack {
+                    item: LOCAL_RAW_IRON_ITEM,
+                    count: 2,
+                    wear: None,
+                });
+                p1.slots[2] = Some(StoredStack {
+                    item: STICK_ITEM.0,
+                    count: 1,
+                    wear: None,
+                });
+                p1.slots[3] = Some(StoredStack {
+                    item: LOCAL_COAL_ITEM,
+                    count: 1,
+                    wear: None,
+                });
+            }
+
+            coord.open_container([1; 16], furnace_pos).map_err(show)?;
+            // QuickMove raw iron from hotbar slot 1 (FurnaceMenu slot 3 + 27 + 1 = 31) -> input 0.
+            let qm_in = coord
+                .click_container_slot([1; 16], furnace_pos, 31, 1, 0, 64)
+                .map_err(show)?;
+            assert_eq!(qm_in.container_changes[0].container_slot, Some(0));
+
+            // QuickMove stick (100 ticks fuel) from hotbar slot 2 (menu 32) -> fuel 1.
+            let qm_fuel = coord
+                .click_container_slot([1; 16], furnace_pos, 32, 1, 0, 64)
+                .map_err(show)?;
+            assert_eq!(qm_fuel.container_changes[0].container_slot, Some(1));
+
+            // Tick 1 lights the stick (burn_time=100, cook_time=1, lit_changed=Some(true)).
+            let t1 = coord.step_tick(&[]).map_err(show)?;
+            assert_eq!(t1.container_events.len(), 1);
+            assert_eq!(t1.container_events[0].lit_changed, Some(true));
+            assert_eq!(t1.container_events[0].burn_time, FUEL_BURN_STICK_TICKS);
+            assert_eq!(t1.container_events[0].burn_duration, FUEL_BURN_STICK_TICKS);
+            assert_eq!(t1.container_events[0].cook_time, 1);
+
+            // Advance 99 ticks: stick expires on tick 101 -> lit_changed=Some(false), cook_time cools.
+            for _ in 0..99 {
+                coord.step_tick(&[]).map_err(show)?;
+            }
+            let extinguish = coord.step_tick(&[]).map_err(show)?;
+            assert_eq!(extinguish.container_events[0].lit_changed, Some(false));
+            assert_eq!(extinguish.container_events[0].burn_time, 0);
+
+            // Insert coal (1600 ticks) into fuel slot 1 (menu slot 1) via QuickMove from hotbar 3 (menu 33).
+            coord
+                .click_container_slot([1; 16], furnace_pos, 33, 1, 0, 64)
+                .map_err(show)?;
+            // Persist mid-cook state to ILRG v2 and reopen.
+            coord.shutdown().map_err(show)?;
+        }
+
+        let mut coord2 = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            4,
+        )
+        .map_err(show)?;
+        coord2.admit_player([1; 16]).map_err(show)?;
+        let saved_cook_time = match coord2.container(furnace_pos) {
+            Some(WorldContainer::Furnace {
+                cook_time, slots, ..
+            }) => {
+                assert_eq!(
+                    slots[0].map(|s| (s.item, s.count)),
+                    Some((LOCAL_RAW_IRON_ITEM, 2))
+                );
+                assert_eq!(
+                    slots[1].map(|s| (s.item, s.count)),
+                    Some((LOCAL_COAL_ITEM, 1))
+                );
+                *cook_time
+            }
+            other => return Err(format!("expected reloaded Furnace, got {other:?}")),
+        };
+        assert!(saved_cook_time > 0 && saved_cook_time < FURNACE_COOK_TOTAL_TICKS);
+
+        // Run enough ticks to smelt all 2 raw iron into iron ingots (<= 400 ticks).
+        for _ in 0..400 {
+            coord2.step_tick(&[]).map_err(show)?;
+        }
+        match coord2.container(furnace_pos) {
+            Some(WorldContainer::Furnace {
+                burn_time,
+                cook_time,
+                slots,
+                ..
+            }) => {
+                assert!(*burn_time > 1000 && *burn_time <= FUEL_BURN_COAL_TICKS);
+                assert_eq!(*cook_time, 0);
+                assert_eq!(slots[0], None);
+                assert_eq!(
+                    slots[2],
+                    Some(StoredStack {
+                        item: LOCAL_IRON_INGOT_ITEM,
+                        count: 2,
+                        wear: None,
+                    })
+                );
+            }
+            other => return Err(format!("expected smelted Furnace, got {other:?}")),
+        }
+        // Attempting to place cursor item into output slot 2 is rejected cleanly.
+        if let Some(p1) = coord2.player_mut(&[1; 16]) {
+            p1.cursor = Some(StoredStack {
+                item: OAK_PLANKS_ITEM.0,
+                count: 4,
+                wear: None,
+            });
+        }
+        let blocked = coord2
+            .click_container_slot([1; 16], furnace_pos, 2, 0, 0, 64)
+            .map_err(show)?;
+        assert!(blocked.container_changes.is_empty());
+        assert_eq!(blocked.cursor.map(|c| c.count), Some(4));
+
+        coord2.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn container_break_closes_viewers_and_drops_contents() -> Result<(), String> {
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let config = RailwayConfig::new(u1_str)
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            4,
+        )
+        .map_err(show)?;
+        coord.admit_player([1; 16]).map_err(show)?;
+        let pos = BlockPos { x: 8, y: 64, z: 9 };
+        let stick = StoredStack {
+            item: STICK_ITEM.0,
+            count: 12,
+            wear: None,
+        };
+        if let Some(p1) = coord.player_mut(&[1; 16]) {
+            p1.slots[1] = Some(stick);
+        }
+        coord
+            .place_container(pos, StoredContainerKind::Chest)
+            .map_err(show)?;
+        coord.open_container([1; 16], pos).map_err(show)?;
+        coord
+            .click_container_slot([1; 16], pos, 55, 1, 0, 64)
+            .map_err(show)?;
+
+        let drops = coord.break_container(pos).map_err(show)?;
+        assert_eq!(drops, vec![stick]);
+        assert!(coord.container(pos).is_none());
+        assert_eq!(coord.container_count(), 0);
+        assert!(coord.viewers_of(pos).is_empty());
+        assert_eq!(coord.open_container_of(&[1; 16]), None);
+        assert_eq!(coord.base_ground.entries.len(), 1);
+        assert_eq!(coord.base_ground.entries[0].stack, stick);
+        Ok(())
+    }
+
+    #[test]
+    fn vitals_eat_regen_starvation_drowning_and_melee_override() -> Result<(), String> {
+        let u1_str = "01010101-0101-0101-0101-010101010101";
+        let u2_str = "02020202-0202-0202-0202-020202020202";
+        let config = RailwayConfig::from_uuid_sources(Some(u1_str), Some(u2_str))
+            .map_err(show)?
+            .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            &config,
+            SessionPolicy::Alpha30,
+            YardPolicy::Material64,
+            1,
+            4,
+        )
+        .map_err(show)?;
+        coord.admit_player([1; 16]).map_err(show)?;
+        let p2_eid = coord.admit_player([2; 16]).map_err(show)?.entity_id;
+
+        // 1. Eating held apple restores +4 food, +2.4 saturation.
+        if let Some(p1) = coord.player_mut(&[1; 16]) {
+            p1.food = 14;
+            p1.saturation = 1.0;
+            p1.health = 16.0;
+            p1.selected_slot = 1;
+            p1.slots[1] = Some(StoredStack {
+                item: APPLE_ITEM.0,
+                count: 2,
+                wear: None,
+            });
+        }
+        let ate = coord.eat_held_food([1; 16]).map_err(show)?;
+        assert_eq!(ate.food, 18);
+        assert!((ate.saturation - 3.4).abs() < 1.0e-5);
+        assert_eq!(
+            coord
+                .player(&[1; 16])
+                .and_then(|p| p.slots[1])
+                .map(|s| s.count),
+            Some(1)
+        );
+
+        // 2. Natural regen at food=18 (< 20): heals 1.0 HP on tick 80.
+        for _ in 0..79 {
+            coord.step_tick(&[]).map_err(show)?;
+        }
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.health), Some(16.0));
+        let regen_tick = coord.step_tick(&[]).map_err(show)?;
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.health), Some(17.0));
+        assert!(
+            regen_tick
+                .vitals_events
+                .iter()
+                .any(|e| e.player_uuid == [1; 16] && e.cause == VitalsCause::NaturalRegen)
+        );
+
+        // 3. Normal-difficulty starvation at food=0 deals 1.0 damage every 80 ticks down to 1.0 HP.
+        if let Some(p1) = coord.player_mut(&[1; 16]) {
+            p1.food = 0;
+            p1.saturation = 0.0;
+            p1.exhaustion = 0.0;
+            p1.health = 2.0;
+            p1.food_tick_timer = 0;
+        }
+        for _ in 0..80 {
+            coord.step_tick(&[]).map_err(show)?;
+        }
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.health), Some(1.0));
+        for _ in 0..80 {
+            coord.step_tick(&[]).map_err(show)?;
+        }
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.health), Some(1.0));
+        assert!(!coord.player(&[1; 16]).is_some_and(|p| p.dead));
+
+        // 4. Drowning drains air_ticks from 300, deals 2.0 every 20t below 0, refills on surface, and can kill.
+        if let Some(p1) = coord.player_mut(&[1; 16]) {
+            p1.health = 4.0;
+            p1.food = 17;
+        }
+        coord
+            .set_player_head_in_water([1; 16], true)
+            .map_err(show)?;
+        // 300 ticks drains air_ticks to 0 with no damage yet; 20 more ticks hits -20 -> 2.0 dmg & resets air=0.
+        for _ in 0..320 {
+            coord.step_tick(&[]).map_err(show)?;
+        }
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.health), Some(2.0));
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.air_ticks), Some(0));
+
+        // Breaching air refills air_ticks (+4/tick), then submerging again kills at 0 HP.
+        coord
+            .step_tick_with_vitals(
+                &[],
+                &[PlayerVitalsIntent {
+                    player_uuid: [1; 16],
+                    head_in_water: Some(false),
+                    exhaustion_delta: 0.0,
+                }],
+            )
+            .map_err(show)?;
+        assert_eq!(coord.player(&[1; 16]).map(|p| p.air_ticks), Some(4));
+        coord
+            .set_player_head_in_water([1; 16], true)
+            .map_err(show)?;
+        // Drain 4 + 20 = 24 ticks -> final 2.0 drown damage kills player 1.
+        let mut died_event = None;
+        for _ in 0..24 {
+            let report = coord.step_tick(&[]).map_err(show)?;
+            for ev in report.vitals_events {
+                if ev.player_uuid == [1; 16] && ev.dead {
+                    died_event = Some(ev);
+                }
+            }
+        }
+        assert!(died_event.is_some_and(|e| e.cause == VitalsCause::Drowning && e.health == 0.0));
+        assert!(coord.player(&[1; 16]).is_some_and(|p| p.dead));
+
+        // 5. melee_damage_override on apply_pvp_attack_with_damage & player override.
+        coord.respawn_player([1; 16]).map_err(show)?;
+        let hit = coord
+            .apply_pvp_attack_with_damage([1; 16], p2_eid, Some(6.0))
+            .map_err(show)?;
+        assert!(matches!(
+            hit,
+            CombatEvent::Damage {
+                damage,
+                remaining_health,
+                ..
+            } if (damage - 6.0).abs() < f32::EPSILON && (remaining_health - 14.0).abs() < f32::EPSILON
+        ));
         Ok(())
     }
 }
