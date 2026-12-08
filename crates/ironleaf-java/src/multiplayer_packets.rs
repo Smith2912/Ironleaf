@@ -18,10 +18,19 @@ use ironleaf_wire::{
 /// `BuiltInRegistries.ENTITY_TYPE` zero-based index for `EntityTypes.PLAYER`.
 pub const PLAYER_ENTITY_TYPE_ID: i32 = 159;
 
+/// `BuiltInRegistries.MENU` zero-based indices (`MenuType.java`).
+pub const MENU_TYPE_GENERIC_9X3: i32 = 2;
+pub const MENU_TYPE_CRAFTING: i32 = 12;
+pub const MENU_TYPE_FURNACE: i32 = 14;
+
 /// Exact 26.3 clientbound Play packet IDs (`GameProtocols.CLIENTBOUND_TEMPLATE`).
 pub const CLIENTBOUND_ADD_ENTITY_ID: i32 = 0x01;
 pub const CLIENTBOUND_ANIMATE_ID: i32 = 0x02;
 pub const CLIENTBOUND_BLOCK_UPDATE_ID: i32 = 0x08;
+pub const CLIENTBOUND_CONTAINER_CLOSE_ID: i32 = 0x11;
+pub const CLIENTBOUND_CONTAINER_SET_CONTENT_ID: i32 = 0x12;
+pub const CLIENTBOUND_CONTAINER_SET_DATA_ID: i32 = 0x13;
+pub const CLIENTBOUND_CONTAINER_SET_SLOT_ID: i32 = 0x14;
 pub const CLIENTBOUND_DAMAGE_EVENT_ID: i32 = 0x19;
 pub const CLIENTBOUND_ENTITY_POSITION_SYNC_ID: i32 = 0x23;
 pub const CLIENTBOUND_HURT_ANIMATION_ID: i32 = 0x2b;
@@ -29,6 +38,7 @@ pub const CLIENTBOUND_LIGHT_UPDATE_ID: i32 = 0x31;
 pub const CLIENTBOUND_MOVE_ENTITY_POS_ID: i32 = 0x36;
 pub const CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID: i32 = 0x37;
 pub const CLIENTBOUND_MOVE_ENTITY_ROT_ID: i32 = 0x39;
+pub const CLIENTBOUND_OPEN_SCREEN_ID: i32 = 0x3c;
 pub const CLIENTBOUND_PLAYER_INFO_REMOVE_ID: i32 = 0x46;
 pub const CLIENTBOUND_PLAYER_INFO_UPDATE_ID: i32 = 0x47;
 pub const CLIENTBOUND_REMOVE_ENTITIES_ID: i32 = 0x4e;
@@ -46,9 +56,12 @@ pub const SERVERBOUND_ATTACK_ID: i32 = 0x01;
 pub const SERVERBOUND_CHAT_COMMAND_ID: i32 = 0x07;
 pub const SERVERBOUND_CHAT_ID: i32 = 0x09;
 pub const SERVERBOUND_CLIENT_COMMAND_ID: i32 = 0x0c;
+pub const SERVERBOUND_CONTAINER_CLICK_ID: i32 = 0x12;
+pub const SERVERBOUND_CONTAINER_CLOSE_ID: i32 = 0x13;
 pub const SERVERBOUND_INTERACT_ID: i32 = 0x1a;
 /// `GamePacketTypes.SERVERBOUND_PUNCH` (arm swing / punch unit packet).
 pub const SERVERBOUND_SWING_ID: i32 = 0x2e;
+pub const SERVERBOUND_USE_ITEM_ID: i32 = 0x43;
 
 pub const MAXIMUM_PAYLOAD_BYTES: usize = 16_384;
 pub const MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES: usize = chunk_semantics::MAXIMUM_SEMANTIC_BYTES;
@@ -192,6 +205,51 @@ impl ClientCommandAction {
             other => Err(MultiplayerPacketError::InvalidEnum(other)),
         }
     }
+}
+
+/// Matching `net.minecraft.world.inventory.ContainerInput` ordinals (`0..=6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerClickMode {
+    Pickup = 0,
+    QuickMove = 1,
+    Swap = 2,
+    Clone = 3,
+    Throw = 4,
+    QuickCraft = 5,
+    PickupAll = 6,
+}
+
+impl ContainerClickMode {
+    pub fn from_i32(value: i32) -> Result<Self, MultiplayerPacketError> {
+        match value {
+            0 => Ok(Self::Pickup),
+            1 => Ok(Self::QuickMove),
+            2 => Ok(Self::Swap),
+            3 => Ok(Self::Clone),
+            4 => Ok(Self::Throw),
+            5 => Ok(Self::QuickCraft),
+            6 => Ok(Self::PickupAll),
+            other => Err(MultiplayerPacketError::InvalidEnum(other)),
+        }
+    }
+}
+
+/// Wire item stack compatible with `ItemStack.OPTIONAL_STREAM_CODEC` (empty or `item_id` + `count`
+/// + optional pinned `minecraft:damage` component ID `3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotItemStack {
+    pub item_id: i32,
+    pub count: i32,
+    pub damage: Option<i32>,
+}
+
+/// Wire hashed stack claim matching `HashedStack.STREAM_CODEC` (`ServerboundContainerClickPacket`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashedItemClaim {
+    pub item_id: i32,
+    pub count: i32,
+    pub added_components: Vec<(i32, u32)>,
+    pub removed_components: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,6 +454,34 @@ pub enum ClientboundMultiplayer {
         partial_tick: f32,
         rate: f32,
     },
+    /// `0x3c`: `ClientboundOpenScreenPacket`
+    OpenScreen {
+        container_id: i32,
+        menu_type: i32,
+        title: NbtTextComponent,
+    },
+    /// `0x13`: `ClientboundContainerSetDataPacket`
+    ContainerSetData {
+        container_id: i32,
+        property: i16,
+        value: i16,
+    },
+    /// `0x12`: `ClientboundContainerSetContentPacket`
+    ContainerSetContent {
+        container_id: i32,
+        state_id: i32,
+        items: Vec<Option<SlotItemStack>>,
+        carried: Option<SlotItemStack>,
+    },
+    /// `0x14`: `ClientboundContainerSetSlotPacket`
+    ContainerSetSlot {
+        container_id: i32,
+        state_id: i32,
+        slot: i16,
+        item: Option<SlotItemStack>,
+    },
+    /// `0x11`: `ClientboundContainerClosePacket`
+    ContainerClose { container_id: i32 },
     /// `0x7c`: `ClientboundSystemChatPacket` (Network NBT `Component`)
     SystemChat {
         content: NbtTextComponent,
@@ -426,6 +512,11 @@ impl ClientboundMultiplayer {
             Self::SetEquipment { .. } => CLIENTBOUND_SET_EQUIPMENT_ID,
             Self::SetTime { .. } => CLIENTBOUND_SET_TIME_ID,
             Self::LightUpdate { .. } => CLIENTBOUND_LIGHT_UPDATE_ID,
+            Self::OpenScreen { .. } => CLIENTBOUND_OPEN_SCREEN_ID,
+            Self::ContainerSetData { .. } => CLIENTBOUND_CONTAINER_SET_DATA_ID,
+            Self::ContainerSetContent { .. } => CLIENTBOUND_CONTAINER_SET_CONTENT_ID,
+            Self::ContainerSetSlot { .. } => CLIENTBOUND_CONTAINER_SET_SLOT_ID,
+            Self::ContainerClose { .. } => CLIENTBOUND_CONTAINER_CLOSE_ID,
             Self::SystemChat { .. } => CLIENTBOUND_SYSTEM_CHAT_ID,
         }
     }
@@ -458,6 +549,25 @@ pub enum ServerboundMultiplayer {
     Swing,
     /// `0x0c`: `ServerboundClientCommandPacket`
     ClientCommand(ClientCommandAction),
+    /// `0x43`: `ServerboundUseItemPacket`
+    UseItem {
+        hand: Hand,
+        sequence: i32,
+        y_rot: f32,
+        x_rot: f32,
+    },
+    /// `0x13`: `ServerboundContainerClosePacket`
+    ContainerClose { container_id: i32 },
+    /// `0x12`: `ServerboundContainerClickPacket`
+    ContainerClick {
+        container_id: i32,
+        state_id: i32,
+        slot_num: i16,
+        button_num: i8,
+        mode: ContainerClickMode,
+        changed_slots: Vec<(i16, Option<HashedItemClaim>)>,
+        carried: Option<HashedItemClaim>,
+    },
 }
 
 impl ServerboundMultiplayer {
@@ -469,6 +579,9 @@ impl ServerboundMultiplayer {
             Self::Interact { .. } => SERVERBOUND_INTERACT_ID,
             Self::Swing => SERVERBOUND_SWING_ID,
             Self::ClientCommand(_) => SERVERBOUND_CLIENT_COMMAND_ID,
+            Self::UseItem { .. } => SERVERBOUND_USE_ITEM_ID,
+            Self::ContainerClose { .. } => SERVERBOUND_CONTAINER_CLOSE_ID,
+            Self::ContainerClick { .. } => SERVERBOUND_CONTAINER_CLICK_ID,
         }
     }
 }
@@ -839,6 +952,157 @@ fn convert_light_layers(
         out.push(arr);
     }
     Ok(out)
+}
+
+fn encode_optional_slot_stack(
+    out: &mut Vec<u8>,
+    item: Option<SlotItemStack>,
+) -> Result<(), MultiplayerPacketError> {
+    match item {
+        None => push_varint(out, 0),
+        Some(stack) => {
+            if stack.count <= 0 || stack.item_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(out, stack.count);
+            push_varint(out, stack.item_id);
+            match stack.damage {
+                None => {
+                    push_varint(out, 0);
+                    push_varint(out, 0);
+                }
+                Some(damage) => {
+                    if damage < 0 {
+                        return Err(MultiplayerPacketError::NegativeValue);
+                    }
+                    push_varint(out, 1);
+                    push_varint(out, 0);
+                    push_varint(out, 3); // `DataComponents.DAMAGE` ID 3
+                    push_varint(out, damage);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_optional_slot_stack(
+    r: &mut Reader<'_>,
+) -> Result<Option<SlotItemStack>, MultiplayerPacketError> {
+    let count = r.varint()?;
+    if count < 0 {
+        return Err(MultiplayerPacketError::NegativeValue);
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let item_id = r.varint()?;
+    if item_id < 0 {
+        return Err(MultiplayerPacketError::NegativeValue);
+    }
+    let added = r.varint()?;
+    let removed = r.varint()?;
+    if !(0..=1).contains(&added) || removed != 0 {
+        return Err(MultiplayerPacketError::InvalidEnum(added));
+    }
+    let damage = if added == 1 {
+        let comp_id = r.varint()?;
+        if comp_id != 3 {
+            return Err(MultiplayerPacketError::InvalidEnum(comp_id));
+        }
+        let val = r.varint()?;
+        if val < 0 {
+            return Err(MultiplayerPacketError::NegativeValue);
+        }
+        Some(val)
+    } else {
+        None
+    };
+    Ok(Some(SlotItemStack {
+        item_id,
+        count,
+        damage,
+    }))
+}
+
+fn encode_hashed_item_claim(
+    out: &mut Vec<u8>,
+    claim: Option<&HashedItemClaim>,
+) -> Result<(), MultiplayerPacketError> {
+    match claim {
+        None => out.push(0),
+        Some(item) => {
+            if item.item_id < 0 || item.count <= 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            if item.added_components.len() > 256 || item.removed_components.len() > 256 {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            out.push(1);
+            push_varint(out, item.item_id);
+            push_varint(out, item.count);
+            push_varint(out, item.added_components.len() as i32);
+            for &(comp_id, hash) in &item.added_components {
+                if comp_id < 0 {
+                    return Err(MultiplayerPacketError::NegativeValue);
+                }
+                push_varint(out, comp_id);
+                out.extend_from_slice(&hash.to_be_bytes());
+            }
+            push_varint(out, item.removed_components.len() as i32);
+            for &comp_id in &item.removed_components {
+                if comp_id < 0 {
+                    return Err(MultiplayerPacketError::NegativeValue);
+                }
+                push_varint(out, comp_id);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_hashed_item_claim(
+    r: &mut Reader<'_>,
+) -> Result<Option<HashedItemClaim>, MultiplayerPacketError> {
+    if !read_bool(r)? {
+        return Ok(None);
+    }
+    let item_id = r.varint()?;
+    let count = r.varint()?;
+    if item_id < 0 || count <= 0 {
+        return Err(MultiplayerPacketError::NegativeValue);
+    }
+    let added_len = nonneg(r.varint()?)?;
+    if added_len > 256 {
+        return Err(MultiplayerPacketError::CollectionLimit);
+    }
+    let mut added_components = Vec::with_capacity(added_len);
+    for _ in 0..added_len {
+        let comp_id = r.varint()?;
+        if comp_id < 0 {
+            return Err(MultiplayerPacketError::NegativeValue);
+        }
+        let hash = read_u32_be(r)?;
+        added_components.push((comp_id, hash));
+    }
+    let removed_len = nonneg(r.varint()?)?;
+    if removed_len > 256 {
+        return Err(MultiplayerPacketError::CollectionLimit);
+    }
+    let mut removed_components = Vec::with_capacity(removed_len);
+    for _ in 0..removed_len {
+        let comp_id = r.varint()?;
+        if comp_id < 0 {
+            return Err(MultiplayerPacketError::NegativeValue);
+        }
+        removed_components.push(comp_id);
+    }
+    Ok(Some(HashedItemClaim {
+        item_id,
+        count,
+        added_components,
+        removed_components,
+    }))
 }
 
 fn encode_common_spawn_info(
@@ -1243,6 +1507,70 @@ pub fn encode_clientbound(
             push_varlong(&mut out, *overworld_ticks);
             out.extend_from_slice(&partial_tick.to_be_bytes());
             out.extend_from_slice(&rate.to_be_bytes());
+        }
+        ClientboundMultiplayer::OpenScreen {
+            container_id,
+            menu_type,
+            title,
+        } => {
+            if *container_id < 0 || *menu_type < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(&mut out, *container_id);
+            push_varint(&mut out, *menu_type);
+            encode_nbt_component(&mut out, title)?;
+        }
+        ClientboundMultiplayer::ContainerSetData {
+            container_id,
+            property,
+            value,
+        } => {
+            if *container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(&mut out, *container_id);
+            out.extend_from_slice(&property.to_be_bytes());
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        ClientboundMultiplayer::ContainerSetContent {
+            container_id,
+            state_id,
+            items,
+            carried,
+        } => {
+            if *container_id < 0 || *state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            if items.len() > MAXIMUM_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            push_varint(&mut out, *container_id);
+            push_varint(&mut out, *state_id);
+            push_varint(&mut out, items.len() as i32);
+            for item in items {
+                encode_optional_slot_stack(&mut out, *item)?;
+            }
+            encode_optional_slot_stack(&mut out, *carried)?;
+        }
+        ClientboundMultiplayer::ContainerSetSlot {
+            container_id,
+            state_id,
+            slot,
+            item,
+        } => {
+            if *state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(&mut out, *container_id);
+            push_varint(&mut out, *state_id);
+            out.extend_from_slice(&slot.to_be_bytes());
+            encode_optional_slot_stack(&mut out, *item)?;
+        }
+        ClientboundMultiplayer::ContainerClose { container_id } => {
+            if *container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(&mut out, *container_id);
         }
         ClientboundMultiplayer::SystemChat { content, overlay } => {
             encode_nbt_component(&mut out, content)?;
@@ -1660,6 +1988,76 @@ pub fn decode_clientbound(
                 block_updates,
             }
         }
+        CLIENTBOUND_OPEN_SCREEN_ID => {
+            let container_id = r.varint()?;
+            let menu_type = r.varint()?;
+            if container_id < 0 || menu_type < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let title = decode_nbt_component(&mut r)?;
+            ClientboundMultiplayer::OpenScreen {
+                container_id,
+                menu_type,
+                title,
+            }
+        }
+        CLIENTBOUND_CONTAINER_SET_DATA_ID => {
+            let container_id = r.varint()?;
+            if container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let property = read_i16_be(&mut r)?;
+            let value = read_i16_be(&mut r)?;
+            ClientboundMultiplayer::ContainerSetData {
+                container_id,
+                property,
+                value,
+            }
+        }
+        CLIENTBOUND_CONTAINER_SET_CONTENT_ID => {
+            let container_id = r.varint()?;
+            let state_id = r.varint()?;
+            if container_id < 0 || state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let len = nonneg(r.varint()?)?;
+            if len > MAXIMUM_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            let mut items = Vec::with_capacity(len);
+            for _ in 0..len {
+                items.push(decode_optional_slot_stack(&mut r)?);
+            }
+            let carried = decode_optional_slot_stack(&mut r)?;
+            ClientboundMultiplayer::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                carried,
+            }
+        }
+        CLIENTBOUND_CONTAINER_SET_SLOT_ID => {
+            let container_id = r.varint()?;
+            let state_id = r.varint()?;
+            if state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let slot = read_i16_be(&mut r)?;
+            let item = decode_optional_slot_stack(&mut r)?;
+            ClientboundMultiplayer::ContainerSetSlot {
+                container_id,
+                state_id,
+                slot,
+                item,
+            }
+        }
+        CLIENTBOUND_CONTAINER_CLOSE_ID => {
+            let container_id = r.varint()?;
+            if container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            ClientboundMultiplayer::ContainerClose { container_id }
+        }
         CLIENTBOUND_SYSTEM_CHAT_ID => {
             let content = decode_nbt_component(&mut r)?;
             let overlay = read_bool(&mut r)?;
@@ -1722,6 +2120,54 @@ pub fn encode_serverbound(
         ServerboundMultiplayer::ClientCommand(action) => {
             push_varint(&mut out, *action as i32);
         }
+        ServerboundMultiplayer::UseItem {
+            hand,
+            sequence,
+            y_rot,
+            x_rot,
+        } => {
+            if *sequence < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            check_f32_arr(&[*y_rot, *x_rot])?;
+            push_varint(&mut out, *hand as i32);
+            push_varint(&mut out, *sequence);
+            out.extend_from_slice(&y_rot.to_be_bytes());
+            out.extend_from_slice(&x_rot.to_be_bytes());
+        }
+        ServerboundMultiplayer::ContainerClose { container_id } => {
+            if *container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            push_varint(&mut out, *container_id);
+        }
+        ServerboundMultiplayer::ContainerClick {
+            container_id,
+            state_id,
+            slot_num,
+            button_num,
+            mode,
+            changed_slots,
+            carried,
+        } => {
+            if *container_id < 0 || *state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            if changed_slots.len() > MAXIMUM_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            push_varint(&mut out, *container_id);
+            push_varint(&mut out, *state_id);
+            out.extend_from_slice(&slot_num.to_be_bytes());
+            out.push(*button_num as u8);
+            push_varint(&mut out, *mode as i32);
+            push_varint(&mut out, changed_slots.len() as i32);
+            for (slot, claim) in changed_slots {
+                out.extend_from_slice(&slot.to_be_bytes());
+                encode_hashed_item_claim(&mut out, claim.as_ref())?;
+            }
+            encode_hashed_item_claim(&mut out, carried.as_ref())?;
+        }
     }
     Ok(out)
 }
@@ -1780,6 +2226,59 @@ pub fn decode_serverbound(
         SERVERBOUND_SWING_ID => ServerboundMultiplayer::Swing,
         SERVERBOUND_CLIENT_COMMAND_ID => {
             ServerboundMultiplayer::ClientCommand(ClientCommandAction::from_i32(r.varint()?)?)
+        }
+        SERVERBOUND_USE_ITEM_ID => {
+            let hand = Hand::from_i32(r.varint()?)?;
+            let sequence = r.varint()?;
+            if sequence < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let y_rot = read_f32_be(&mut r)?;
+            let x_rot = read_f32_be(&mut r)?;
+            check_f32_arr(&[y_rot, x_rot])?;
+            ServerboundMultiplayer::UseItem {
+                hand,
+                sequence,
+                y_rot,
+                x_rot,
+            }
+        }
+        SERVERBOUND_CONTAINER_CLOSE_ID => {
+            let container_id = r.varint()?;
+            if container_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            ServerboundMultiplayer::ContainerClose { container_id }
+        }
+        SERVERBOUND_CONTAINER_CLICK_ID => {
+            let container_id = r.varint()?;
+            let state_id = r.varint()?;
+            if container_id < 0 || state_id < 0 {
+                return Err(MultiplayerPacketError::NegativeValue);
+            }
+            let slot_num = read_i16_be(&mut r)?;
+            let button_num = r.take(1, 1)?[0] as i8;
+            let mode = ContainerClickMode::from_i32(r.varint()?)?;
+            let changed_len = nonneg(r.varint()?)?;
+            if changed_len > MAXIMUM_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            let mut changed_slots = Vec::with_capacity(changed_len);
+            for _ in 0..changed_len {
+                let slot = read_i16_be(&mut r)?;
+                let claim = decode_hashed_item_claim(&mut r)?;
+                changed_slots.push((slot, claim));
+            }
+            let carried = decode_hashed_item_claim(&mut r)?;
+            ServerboundMultiplayer::ContainerClick {
+                container_id,
+                state_id,
+                slot_num,
+                button_num,
+                mode,
+                changed_slots,
+                carried,
+            }
         }
         other => return Err(MultiplayerPacketError::UnknownPacketId(other)),
     };
@@ -2112,6 +2611,105 @@ mod tests {
             block_updates: Vec::new(),
         };
         assert!(encode_clientbound(&overlap).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn container_and_use_item_roundtrips() -> Result<(), MultiplayerPacketError> {
+        let cb_packets = [
+            ClientboundMultiplayer::OpenScreen {
+                container_id: 3,
+                menu_type: MENU_TYPE_GENERIC_9X3,
+                title: NbtTextComponent::Plain("Chest".into()),
+            },
+            ClientboundMultiplayer::OpenScreen {
+                container_id: 4,
+                menu_type: MENU_TYPE_FURNACE,
+                title: NbtTextComponent::Compound {
+                    text: "Furnace".into(),
+                    color: Some("gold".into()),
+                    bold: Some(true),
+                },
+            },
+            ClientboundMultiplayer::ContainerSetData {
+                container_id: 4,
+                property: 0,
+                value: 1600,
+            },
+            ClientboundMultiplayer::ContainerSetContent {
+                container_id: 3,
+                state_id: 7,
+                items: vec![
+                    Some(SlotItemStack {
+                        item_id: 1037,
+                        count: 1,
+                        damage: Some(12),
+                    }),
+                    None,
+                    Some(SlotItemStack {
+                        item_id: 55,
+                        count: 16,
+                        damage: None,
+                    }),
+                ],
+                carried: Some(SlotItemStack {
+                    item_id: 63,
+                    count: 4,
+                    damage: None,
+                }),
+            },
+            ClientboundMultiplayer::ContainerSetSlot {
+                container_id: 3,
+                state_id: 8,
+                slot: 1,
+                item: Some(SlotItemStack {
+                    item_id: 1007,
+                    count: 3,
+                    damage: None,
+                }),
+            },
+            ClientboundMultiplayer::ContainerClose { container_id: 3 },
+        ];
+        for pkt in &cb_packets {
+            let bytes = encode_clientbound(pkt)?;
+            let decoded = decode_clientbound(pkt.id(), &bytes)?;
+            assert_eq!(pkt, &decoded);
+        }
+
+        let sb_packets = [
+            ServerboundMultiplayer::UseItem {
+                hand: Hand::Main,
+                sequence: 9,
+                y_rot: -45.5,
+                x_rot: 12.25,
+            },
+            ServerboundMultiplayer::ContainerClose { container_id: 3 },
+            ServerboundMultiplayer::ContainerClick {
+                container_id: 3,
+                state_id: 7,
+                slot_num: 14,
+                button_num: 0,
+                mode: ContainerClickMode::QuickMove,
+                changed_slots: vec![
+                    (14, None),
+                    (
+                        36,
+                        Some(HashedItemClaim {
+                            item_id: 1037,
+                            count: 1,
+                            added_components: vec![(3, 0x1234_5678)],
+                            removed_components: Vec::new(),
+                        }),
+                    ),
+                ],
+                carried: None,
+            },
+        ];
+        for pkt in &sb_packets {
+            let bytes = encode_serverbound(pkt)?;
+            let decoded = decode_serverbound(pkt.id(), &bytes)?;
+            assert_eq!(pkt, &decoded);
+        }
         Ok(())
     }
 }
