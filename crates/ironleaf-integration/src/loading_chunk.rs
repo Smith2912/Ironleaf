@@ -34,14 +34,14 @@ use ironleaf_world::{
 pub const MAXIMUM_CHUNK_BYTES: usize = 131_072;
 pub const CHUNK_CELLS: usize = 98_304;
 pub const CHUNK_COMPARISONS: usize = 196_608;
-pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * 64;
+pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * MAXIMUM_FINITE_STATES;
 const MAX_SECTION_WIRE_PALETTE: usize = if MAXIMUM_FINITE_STATES > 64 {
     MAXIMUM_FINITE_STATES
 } else {
     64
 };
 const MAX_FINITE_SECTION_BYTES_CAPACITY: usize =
-    4 + (2 + MAX_SECTION_WIRE_PALETTE * 5 + 410 * 8) + (2 + 8 * 5 + 4 * 8);
+    4 + (2 + MAX_SECTION_WIRE_PALETTE * 5 + 512 * 8) + (2 + 8 * 5 + 4 * 8);
 const REAL_LIGHT_CONTEXT_TAG: u128 = 0x5245_414c_4c49_4748_545f_5631_0000_0001;
 const CHUNK_WITH_LIGHT_PACKET_ID: i32 = 0x2e;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.

@@ -12,14 +12,16 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, COARSE_DIRT, COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM,
-        CRAFTING_TABLE_ITEM, DANDELION, GRASS, LAVA, MUD, OAK_SAPLING_ITEM, OverworldStreamer,
-        PODZOL, POPPY, POWDER_SNOW, RAW_BEEF_ITEM, RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, RED_SAND,
-        ROTTEN_FLESH_ITEM, SAND, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE_AXE_ITEM,
-        STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST,
-        WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM,
-        WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable,
-        is_valid_region_block_state, region_food_nutrition, region_furnace_catalog,
+        AIR, APPLE_ITEM, CAVE_VINES_LIT, CAVE_VINES_PLANT_LIT, COARSE_DIRT, COOKED_BEEF_ITEM,
+        COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM, CRAFTING_TABLE_ITEM, DANDELION,
+        GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM, GRASS, LAVA, MOSS_CARPET, MUD, OAK_SAPLING_ITEM,
+        OverworldStreamer, PODZOL, POPPY, POWDER_SNOW, RAW_BEEF_ITEM, RAW_GOLD_ITEM,
+        RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, RED_SAND, ROTTEN_FLESH_ITEM, SAND, SHORT_GRASS,
+        SNOW_BLOCK, SNOW_LAYER, STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM,
+        STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH,
+        WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM,
+        WOODEN_SWORD_ITEM, is_region_breakable, is_valid_region_block_state, region_food_nutrition,
+        region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -237,6 +239,7 @@ impl Default for FurnaceRules {
         let mut smelt_recipes = BTreeMap::new();
         smelt_recipes.insert(catalog.raw_iron.0, catalog.iron_ingot.0);
         smelt_recipes.insert(catalog.raw_copper.0, catalog.copper_ingot.0);
+        smelt_recipes.insert(RAW_GOLD_ITEM.0, GOLD_INGOT_ITEM.0);
         smelt_recipes.insert(catalog.oak_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.birch_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.spruce_log.0, catalog.charcoal.0);
@@ -781,6 +784,7 @@ impl MultiplayerWorldCoordinator {
             RAW_MUTTON_ITEM,
             COOKED_MUTTON_ITEM,
             ROTTEN_FLESH_ITEM,
+            GLOW_BERRIES_ITEM,
         ] {
             if let Some((nutrition, saturation)) = region_food_nutrition(item) {
                 food_table.insert(item.0, (i32::from(nutrition), saturation));
@@ -2938,6 +2942,9 @@ fn is_mob_passable_state(state: BlockState) -> bool {
         || state.0 == SNOW_LAYER.0
         || state.0 == POWDER_SNOW.0
         || state.0 == SHORT_GRASS.0
+        || state.0 == MOSS_CARPET.0
+        || state.0 == CAVE_VINES_LIT.0
+        || state.0 == CAVE_VINES_PLANT_LIT.0
         || state.0 == DANDELION.0
         || state.0 == POPPY.0
         || state.0 == TORCH.0

@@ -69,10 +69,35 @@ pub struct FullOverworldMaterials {
     pub powder_snow: BlockState,
     pub ice: BlockState,
     pub sculk: BlockState,
+    pub sculk_catalyst: BlockState,
     pub deepslate: BlockState,
     pub coal_ore: BlockState,
+    pub deepslate_coal_ore: BlockState,
     pub iron_ore: BlockState,
+    pub deepslate_iron_ore: BlockState,
     pub copper_ore: BlockState,
+    pub deepslate_copper_ore: BlockState,
+    pub gold_ore: BlockState,
+    pub deepslate_gold_ore: BlockState,
+    pub redstone_ore: BlockState,
+    pub deepslate_redstone_ore: BlockState,
+    pub lapis_ore: BlockState,
+    pub deepslate_lapis_ore: BlockState,
+    pub diamond_ore: BlockState,
+    pub deepslate_diamond_ore: BlockState,
+    pub emerald_ore: BlockState,
+    pub deepslate_emerald_ore: BlockState,
+    pub tuff: BlockState,
+    pub dripstone_block: BlockState,
+    pub pointed_dripstone_up: BlockState,
+    pub pointed_dripstone_down: BlockState,
+    pub moss_block: BlockState,
+    pub moss_carpet: BlockState,
+    pub cave_vines_lit: BlockState,
+    pub cave_vines_plant_lit: BlockState,
+    pub sulfur: BlockState,
+    pub cinnabar: BlockState,
+    pub sulfur_spike_up: BlockState,
 }
 
 /// Apply Wave W1 full 56-biome Overworld surface rules, bedrock gradient,
@@ -112,10 +137,35 @@ pub fn apply_full_overworld_w1_to_chunk(
         materials.powder_snow,
         materials.ice,
         materials.sculk,
+        materials.sculk_catalyst,
         materials.deepslate,
         materials.coal_ore,
+        materials.deepslate_coal_ore,
         materials.iron_ore,
+        materials.deepslate_iron_ore,
         materials.copper_ore,
+        materials.deepslate_copper_ore,
+        materials.gold_ore,
+        materials.deepslate_gold_ore,
+        materials.redstone_ore,
+        materials.deepslate_redstone_ore,
+        materials.lapis_ore,
+        materials.deepslate_lapis_ore,
+        materials.diamond_ore,
+        materials.deepslate_diamond_ore,
+        materials.emerald_ore,
+        materials.deepslate_emerald_ore,
+        materials.tuff,
+        materials.dripstone_block,
+        materials.pointed_dripstone_up,
+        materials.pointed_dripstone_down,
+        materials.moss_block,
+        materials.moss_carpet,
+        materials.cave_vines_lit,
+        materials.cave_vines_plant_lit,
+        materials.sulfur,
+        materials.cinnabar,
+        materials.sulfur_spike_up,
     ];
     if non_air.contains(&materials.air) {
         return Err(OverworldEnvironmentError::EqualStates);
@@ -124,17 +174,14 @@ pub fn apply_full_overworld_w1_to_chunk(
     let base_z = checked_chunk_origin(snapshot.position.z)?;
 
     let mut column_top: [Option<i32>; 256] = [None; 256];
-    let mut deep_occupied = [0_u8; 320]; // 16 * 16 * 10 bits (`y = -63..=-54`)
+    let mut occupied = [0_u64; 1536]; // 384 * 256 bits (`y = -64..=319`)
     for &(cell, _) in &snapshot.entries {
         let idx = column_index(cell.x, cell.z);
         column_top[idx] = Some(match column_top[idx] {
             Some(prev) => prev.max(cell.y),
             None => cell.y,
         });
-        if (-63..=-54).contains(&cell.y) {
-            let bit = idx * 10 + usize::try_from(cell.y + 63).unwrap_or(0);
-            deep_occupied[bit >> 3] |= 1_u8 << (bit & 7);
-        }
+        set_occupied(&mut occupied, cell);
     }
 
     let mut column_biome = [FullOverworldBiome::Plains; 256];
@@ -160,58 +207,21 @@ pub fn apply_full_overworld_w1_to_chunk(
                     || (!biome.is_mountain() && top == OVERWORLD_SEA_LEVEL);
             }
             for y in -63..=-54 {
-                if y < top {
-                    let bit = idx * 10 + usize::try_from(y + 63).unwrap_or(0);
-                    if (deep_occupied[bit >> 3] & (1_u8 << (bit & 7))) == 0 {
-                        extra_count += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    // Read-only exposed-void check for `DeepDark` sculk patches before mutating entries.
-    let mut deep_sculk_indices = Vec::new();
-    if biomes.has_deep_dark {
-        for (i, &(cell, state)) in snapshot.entries.iter().enumerate() {
-            if cell.y < -16
-                && cell.y > -64
-                && state == materials.stone
-                && snapshot
-                    .entries
-                    .binary_search_by_key(
-                        &LocalBlockPos {
-                            x: cell.x,
-                            y: cell.y + 1,
-                            z: cell.z,
+                if y < top
+                    && !is_occupied(
+                        &occupied,
+                        LocalBlockPos {
+                            x: x as u8,
+                            y,
+                            z: z as u8,
                         },
-                        |(pos, _)| *pos,
                     )
-                    .is_err()
-            {
-                let wx = base_x + i32::from(cell.x);
-                let wz = base_z + i32::from(cell.z);
-                if hash_3d(seed ^ 0x5c01_cafe, wx, cell.y, wz) % 3 != 0 {
-                    deep_sculk_indices.push(i);
+                {
+                    extra_count += 1;
                 }
             }
         }
     }
-
-    let env_mats = EnvironmentMaterials {
-        air: materials.air,
-        stone: materials.stone,
-        grass: materials.grass,
-        dirt: materials.dirt,
-        bedrock: materials.bedrock,
-        water: materials.water,
-        sand: materials.sand,
-        gravel: materials.gravel,
-        deepslate: materials.deepslate,
-        coal_ore: materials.coal_ore,
-        iron_ore: materials.iron_ore,
-        copper_ore: materials.copper_ore,
-    };
 
     for &mut (cell, ref mut state) in &mut snapshot.entries {
         if cell.y == -64 {
@@ -295,22 +305,17 @@ pub fn apply_full_overworld_w1_to_chunk(
         }
 
         if *state == materials.stone {
-            *state = underground_stone_variant(seed, wx, cell.y, wz, false, env_mats);
+            let cave_biome_id = biomes.biome_wire_id_at(cell.x, cell.y, cell.z);
+            *state =
+                full_w2_underground_block(seed, wx, cell.y, wz, biome, cave_biome_id, materials);
         }
     }
 
-    for sculk_idx in deep_sculk_indices {
-        if let Some((_, state)) = snapshot.entries.get_mut(sculk_idx)
-            && *state != materials.bedrock
-        {
-            *state = materials.sculk;
-        }
-    }
-
+    // Add Wave 1 fluids/snow first and update `occupied` so Wave 2 cave decorations never collide.
     if extra_count > 0 {
         snapshot
             .entries
-            .try_reserve_exact(extra_count)
+            .try_reserve(extra_count)
             .map_err(|_| OverworldEnvironmentError::AllocationCapacity)?;
         for z in 0..16_u8 {
             for x in 0..16_u8 {
@@ -323,36 +328,172 @@ pub fn apply_full_overworld_w1_to_chunk(
                     let start_y = top.saturating_add(1).max(CHUNK_MIN_Y + 1);
                     let end_y = OVERWORLD_SEA_LEVEL.min(CHUNK_MAX_Y - 1);
                     for y in start_y..=end_y {
-                        let fluid_or_ice = if y == OVERWORLD_SEA_LEVEL && biome.is_frozen() {
-                            materials.ice
-                        } else {
-                            materials.water
-                        };
-                        snapshot
-                            .entries
-                            .push((LocalBlockPos { x, y, z }, fluid_or_ice));
+                        let pos = LocalBlockPos { x, y, z };
+                        if !is_occupied(&occupied, pos) {
+                            let fluid_or_ice = if y == OVERWORLD_SEA_LEVEL && biome.is_frozen() {
+                                materials.ice
+                            } else {
+                                materials.water
+                            };
+                            set_occupied(&mut occupied, pos);
+                            snapshot.entries.push((pos, fluid_or_ice));
+                        }
                     }
                 } else if biome.is_dry_snowy() && top + 1 < CHUNK_MAX_Y {
-                    snapshot
-                        .entries
-                        .push((LocalBlockPos { x, y: top + 1, z }, materials.snow_layer));
+                    let pos = LocalBlockPos { x, y: top + 1, z };
+                    if !is_occupied(&occupied, pos) {
+                        set_occupied(&mut occupied, pos);
+                        snapshot.entries.push((pos, materials.snow_layer));
+                    }
                 }
 
                 for y in -63..=-54 {
-                    if y < top {
-                        let bit = idx * 10 + usize::try_from(y + 63).unwrap_or(0);
-                        if (deep_occupied[bit >> 3] & (1_u8 << (bit & 7))) == 0 {
-                            let block = if y == -54 && top < -53 {
-                                materials.obsidian
-                            } else {
-                                materials.lava
-                            };
-                            snapshot.entries.push((LocalBlockPos { x, y, z }, block));
-                        }
+                    let pos = LocalBlockPos { x, y, z };
+                    if y < top && !is_occupied(&occupied, pos) {
+                        let block = if y == -54 && top < -53 {
+                            materials.obsidian
+                        } else {
+                            materials.lava
+                        };
+                        set_occupied(&mut occupied, pos);
+                        snapshot.entries.push((pos, block));
                     }
                 }
             }
         }
+    }
+
+    // Wave 2 cave biome surface replacement and floor/ceiling decorations (`y in -58..=48`).
+    let mut cave_extras: Vec<(LocalBlockPos, BlockState)> = Vec::new();
+    let lush_id = FullOverworldBiome::LushCaves.wire_id();
+    let dripstone_id = FullOverworldBiome::DripstoneCaves.wire_id();
+    let deep_dark_id = FullOverworldBiome::DeepDark.wire_id();
+    let sulfur_id = FullOverworldBiome::SulfurCaves.wire_id();
+
+    let terrain_len = snapshot.entries.len();
+    for i in 0..terrain_len {
+        let (cell, state) = snapshot.entries[i];
+        if !(-58..=48).contains(&cell.y) {
+            continue;
+        }
+        if state != materials.stone && state != materials.deepslate {
+            continue;
+        }
+        let cave_biome_id = biomes.biome_wire_id_at(cell.x, cell.y, cell.z);
+        if cave_biome_id != lush_id
+            && cave_biome_id != dripstone_id
+            && cave_biome_id != deep_dark_id
+            && cave_biome_id != sulfur_id
+        {
+            continue;
+        }
+        let above_pos = LocalBlockPos {
+            x: cell.x,
+            y: cell.y + 1,
+            z: cell.z,
+        };
+        let below_pos = LocalBlockPos {
+            x: cell.x,
+            y: cell.y - 1,
+            z: cell.z,
+        };
+        let floor_exposed = !is_occupied(&occupied, above_pos);
+        let ceiling_exposed = !is_occupied(&occupied, below_pos);
+        if !floor_exposed && !ceiling_exposed {
+            continue;
+        }
+
+        let wx = base_x + i32::from(cell.x);
+        let wz = base_z + i32::from(cell.z);
+        let h = hash_3d(seed ^ 0xca7e_b10e, wx, cell.y, wz);
+
+        if cave_biome_id == deep_dark_id {
+            if floor_exposed && cell.y < -16 && h % 3 != 0 {
+                snapshot.entries[i].1 = materials.sculk;
+                if (h >> 8) % 32 == 0 {
+                    set_occupied(&mut occupied, above_pos);
+                    cave_extras.push((above_pos, materials.sculk_catalyst));
+                }
+            }
+        } else if cave_biome_id == lush_id {
+            if floor_exposed && (h >> 4) % 9 == 0 {
+                snapshot.entries[i].1 = materials.clay;
+            } else {
+                snapshot.entries[i].1 = materials.moss_block;
+            }
+            if floor_exposed && (h >> 8) % 10 < 3 {
+                set_occupied(&mut occupied, above_pos);
+                cave_extras.push((above_pos, materials.moss_carpet));
+            } else if ceiling_exposed && (h >> 12) % 6 == 0 {
+                let len = 1 + ((h >> 16) % 3) as i32;
+                let mut vine_coords = [LocalBlockPos { x: 0, y: 0, z: 0 }; 3];
+                let mut placed = 0_usize;
+                for step in 1..=len {
+                    let y = cell.y - step;
+                    if y <= -63 {
+                        break;
+                    }
+                    let vpos = LocalBlockPos {
+                        x: cell.x,
+                        y,
+                        z: cell.z,
+                    };
+                    if is_occupied(&occupied, vpos) {
+                        break;
+                    }
+                    vine_coords[placed] = vpos;
+                    placed += 1;
+                }
+                for (v_idx, &vpos) in vine_coords[..placed].iter().enumerate() {
+                    set_occupied(&mut occupied, vpos);
+                    let vine_state = if v_idx + 1 == placed {
+                        materials.cave_vines_lit
+                    } else {
+                        materials.cave_vines_plant_lit
+                    };
+                    cave_extras.push((vpos, vine_state));
+                }
+            }
+        } else if cave_biome_id == dripstone_id {
+            let patch = hash_3d(
+                seed ^ 0x0d15_704e,
+                wx.div_euclid(3),
+                cell.y.div_euclid(4),
+                wz.div_euclid(3),
+            );
+            if patch % 9 < 5 {
+                snapshot.entries[i].1 = materials.dripstone_block;
+                if floor_exposed && (h >> 8) % 9 < 2 {
+                    set_occupied(&mut occupied, above_pos);
+                    cave_extras.push((above_pos, materials.pointed_dripstone_up));
+                } else if ceiling_exposed && (h >> 12) % 9 < 2 {
+                    set_occupied(&mut occupied, below_pos);
+                    cave_extras.push((below_pos, materials.pointed_dripstone_down));
+                }
+            }
+        } else if cave_biome_id == sulfur_id {
+            let mat_roll = h % 10;
+            if mat_roll < 6 {
+                snapshot.entries[i].1 = materials.sulfur;
+                if floor_exposed && (h >> 8) % 7 == 0 {
+                    set_occupied(&mut occupied, above_pos);
+                    cave_extras.push((above_pos, materials.sulfur_spike_up));
+                }
+            } else if mat_roll < 8 {
+                snapshot.entries[i].1 = materials.cinnabar;
+            }
+        }
+    }
+
+    if !cave_extras.is_empty() {
+        snapshot
+            .entries
+            .try_reserve(cave_extras.len())
+            .map_err(|_| OverworldEnvironmentError::AllocationCapacity)?;
+        snapshot.entries.extend(cave_extras);
+    }
+
+    if extra_count > 0 || !snapshot.entries.is_empty() {
         snapshot.entries.sort_unstable_by_key(|&(pos, _)| pos);
     }
 
@@ -363,6 +504,207 @@ pub fn apply_full_overworld_w1_to_chunk(
             .all(|w| w[0].0 < w[1].0 && w[0].1 != materials.air && w[1].1 != materials.air)
     );
     Ok(())
+}
+
+#[inline]
+fn occupied_bit_index(cell: LocalBlockPos) -> Option<(usize, u64)> {
+    if !(CHUNK_MIN_Y..CHUNK_MAX_Y).contains(&cell.y) {
+        return None;
+    }
+    let y_idx = usize::try_from(cell.y - CHUNK_MIN_Y).ok()?;
+    let bit_idx = y_idx * 256 + column_index(cell.x, cell.z);
+    Some((bit_idx >> 6, 1_u64 << (bit_idx & 63)))
+}
+
+#[inline]
+fn set_occupied(occupied: &mut [u64; 1536], cell: LocalBlockPos) {
+    if let Some((word, mask)) = occupied_bit_index(cell) {
+        occupied[word] |= mask;
+    }
+}
+
+#[inline]
+fn is_occupied(occupied: &[u64; 1536], cell: LocalBlockPos) -> bool {
+    match occupied_bit_index(cell) {
+        Some((word, mask)) => (occupied[word] & mask) != 0,
+        None => true,
+    }
+}
+
+#[inline]
+fn ore_vein_match(
+    seed: i64,
+    salt: u64,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    spacing: i32,
+    denom: u64,
+) -> bool {
+    let gx = wx.div_euclid(spacing);
+    let gy = wy.div_euclid(spacing);
+    let gz = wz.div_euclid(spacing);
+    let h = hash_3d(seed ^ (salt as i64), gx, gy, gz);
+    if h % denom != 0 {
+        return false;
+    }
+    let ox = (h >> 8) % (spacing as u64);
+    let oy = (h >> 12) % (spacing as u64);
+    let oz = (h >> 16) % (spacing as u64);
+    let lx = wx.rem_euclid(spacing) as u64;
+    let ly = wy.rem_euclid(spacing) as u64;
+    let lz = wz.rem_euclid(spacing) as u64;
+    lx.abs_diff(ox) + ly.abs_diff(oy) + lz.abs_diff(oz) <= 1
+}
+
+#[inline]
+fn full_w2_underground_block(
+    seed: i64,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    surface_biome: FullOverworldBiome,
+    cave_biome_id: i32,
+    m: FullOverworldMaterials,
+) -> BlockState {
+    let is_deepslate = if wy < -8 {
+        true
+    } else if wy <= 0 {
+        (hash_3d(seed ^ 0x0dee_951a, wx, wy, wz) % 9) as i32 > (wy + 8)
+    } else {
+        false
+    };
+
+    // 1. Emerald Ore (single-block veins in high mountain biomes).
+    if (-16..=320).contains(&wy) && surface_biome.is_mountain() {
+        let em_mod = if wy >= 120 { 96 } else { 192 };
+        if hash_3d(seed ^ 0x0e3e_4a1d, wx, wy, wz) % em_mod == 0 {
+            return if is_deepslate {
+                m.deepslate_emerald_ore
+            } else {
+                m.emerald_ore
+            };
+        }
+    }
+
+    // 2. Diamond Ore (y in -63..=16, denser deeper down).
+    if (-63..=16).contains(&wy) {
+        let dia_denom = if wy <= -32 { 24 } else { 52 };
+        if ore_vein_match(seed, 0x0d1a_309d, wx, wy, wz, 4, dia_denom) {
+            return if is_deepslate {
+                m.deepslate_diamond_ore
+            } else {
+                m.diamond_ore
+            };
+        }
+    }
+
+    // 3. Redstone Ore (y in -63..=15).
+    if (-63..=15).contains(&wy) {
+        let red_denom = if wy <= -24 { 18 } else { 34 };
+        if ore_vein_match(seed, 0x04ed_5709, wx, wy, wz, 4, red_denom) {
+            return if is_deepslate {
+                m.deepslate_redstone_ore
+            } else {
+                m.redstone_ore
+            };
+        }
+    }
+
+    // 4. Lapis Lazuli Ore (y in -63..=64).
+    if (-63..=64).contains(&wy) {
+        let lap_denom = if (-32..=32).contains(&wy) { 28 } else { 56 };
+        if ore_vein_match(seed, 0x1a91_51a9, wx, wy, wz, 4, lap_denom) {
+            return if is_deepslate {
+                m.deepslate_lapis_ore
+            } else {
+                m.lapis_ore
+            };
+        }
+    }
+
+    // 5. Gold Ore (y in -63..=32 + elevated Badlands gold y in 32..=256).
+    let in_badlands = matches!(
+        surface_biome,
+        FullOverworldBiome::Badlands
+            | FullOverworldBiome::ErodedBadlands
+            | FullOverworldBiome::WoodedBadlands
+    );
+    if (-63..=32).contains(&wy) || (in_badlands && (32..=256).contains(&wy)) {
+        let gold_denom = if (-48..=16).contains(&wy) || in_badlands {
+            24
+        } else {
+            48
+        };
+        if ore_vein_match(seed, 0x0601_d04e, wx, wy, wz, 4, gold_denom) {
+            return if is_deepslate {
+                m.deepslate_gold_ore
+            } else {
+                m.gold_ore
+            };
+        }
+    }
+
+    // 6. Copper Ore (y in -16..=112, 2x denser in Dripstone Caves).
+    if (-16..=112).contains(&wy) {
+        let in_dripstone = cave_biome_id == FullOverworldBiome::DripstoneCaves.wire_id();
+        let copper_denom = if in_dripstone { 9 } else { 18 };
+        if ore_vein_match(seed, 0x0c09_9e40, wx, wy, wz, 4, copper_denom) {
+            return if is_deepslate {
+                m.deepslate_copper_ore
+            } else {
+                m.copper_ore
+            };
+        }
+    }
+
+    // 7. Iron Ore (y in -63..=256).
+    if (-63..=256).contains(&wy) {
+        let iron_denom = if (-24..=56).contains(&wy) || wy >= 140 {
+            14
+        } else {
+            28
+        };
+        if ore_vein_match(seed, 0x0140_904e, wx, wy, wz, 4, iron_denom) {
+            return if is_deepslate {
+                m.deepslate_iron_ore
+            } else {
+                m.iron_ore
+            };
+        }
+    }
+
+    // 8. Coal Ore (y in -4..=256).
+    if (-4..=256).contains(&wy) {
+        let coal_denom = if wy >= 48 { 12 } else { 22 };
+        if ore_vein_match(seed, 0x0c0a_104e, wx, wy, wz, 4, coal_denom) {
+            return if is_deepslate {
+                m.deepslate_coal_ore
+            } else {
+                m.coal_ore
+            };
+        }
+    }
+
+    // 9. Rock Blobs: Tuff (`y in -60..0`) and Granite / Diorite / Andesite (`y >= 0`).
+    let blob_h = hash_3d(
+        seed ^ 0x5709_e810,
+        wx.div_euclid(7),
+        wy.div_euclid(6),
+        wz.div_euclid(7),
+    );
+    if (-60..0).contains(&wy) && blob_h % 7 == 0 {
+        return m.tuff;
+    }
+    if wy >= 0 && blob_h % 8 == 0 {
+        return match (blob_h >> 8) % 3 {
+            0 => m.granite,
+            1 => m.diorite,
+            _ => m.andesite,
+        };
+    }
+
+    if is_deepslate { m.deepslate } else { m.stone }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -992,10 +1334,35 @@ mod tests {
             powder_snow: BlockState(54),
             ice: BlockState(50),
             sculk: BlockState(55),
+            sculk_catalyst: BlockState(74),
             deepslate: BlockState(22),
             coal_ore: BlockState(23),
+            deepslate_coal_ore: BlockState(61),
             iron_ore: BlockState(24),
+            deepslate_iron_ore: BlockState(60),
             copper_ore: BlockState(25),
+            deepslate_copper_ore: BlockState(70),
+            gold_ore: BlockState(58),
+            deepslate_gold_ore: BlockState(59),
+            redstone_ore: BlockState(66),
+            deepslate_redstone_ore: BlockState(67),
+            lapis_ore: BlockState(62),
+            deepslate_lapis_ore: BlockState(63),
+            diamond_ore: BlockState(64),
+            deepslate_diamond_ore: BlockState(65),
+            emerald_ore: BlockState(68),
+            deepslate_emerald_ore: BlockState(69),
+            tuff: BlockState(71),
+            dripstone_block: BlockState(75),
+            pointed_dripstone_up: BlockState(76),
+            pointed_dripstone_down: BlockState(77),
+            moss_block: BlockState(82),
+            moss_carpet: BlockState(81),
+            cave_vines_lit: BlockState(79),
+            cave_vines_plant_lit: BlockState(80),
+            sulfur: BlockState(72),
+            cinnabar: BlockState(73),
+            sulfur_spike_up: BlockState(78),
         }
     }
 
@@ -1121,6 +1488,94 @@ mod tests {
                 .find(|(p, _)| *p == LocalBlockPos { x: 1, y: 69, z: 1 })
                 .map(|(_, s)| *s),
             Some(mats.snow_layer)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_overworld_w2_generates_ores_tuff_and_all_four_cave_biomes()
+    -> Result<(), OverworldEnvironmentError> {
+        let mats = test_full_materials();
+        let make_cave_chunk = |cave_biome: FullOverworldBiome| -> ChunkSnapshot {
+            let mut entries = Vec::new();
+            for x in 0..16_u8 {
+                for z in 0..16_u8 {
+                    for y in -64..=160_i32 {
+                        // Carve upper (10..=22) and deep (-36..=-24) cave chambers so all cave biomes expose.
+                        if (10..=22).contains(&y) || (-36..=-24).contains(&y) {
+                            continue;
+                        }
+                        let st = if y == -64 {
+                            mats.bedrock
+                        } else if y == 160 {
+                            mats.grass
+                        } else {
+                            mats.stone
+                        };
+                        entries.push((LocalBlockPos { x, y, z }, st));
+                    }
+                }
+            }
+            entries.sort_unstable_by_key(|&(pos, _)| pos);
+            let mut wire_sections = [[FullOverworldBiome::JaggedPeaks.wire_id(); 64]; 24];
+            for sec in &mut wire_sections[..7] {
+                *sec = [cave_biome.wire_id(); 64];
+            }
+            let grid = ChunkBiomeGrid {
+                surface: [FullOverworldBiome::JaggedPeaks; 16],
+                has_deep_dark: cave_biome == FullOverworldBiome::DeepDark,
+                wire_sections,
+            };
+            let mut snap = ChunkSnapshot {
+                position: ChunkPos { x: 2, z: -2 },
+                default_state: mats.air,
+                entries,
+            };
+            let _ = apply_full_overworld_w1_to_chunk(0, &grid, mats, &mut snap);
+            snap
+        };
+
+        // 1. Lush Caves + Rock Blobs + Ores: verify moss, moss carpet, lit cave vines, tuff & deepslate ores.
+        let lush = make_cave_chunk(FullOverworldBiome::LushCaves);
+        assert!(lush.entries.iter().any(|&(_, s)| s == mats.moss_block));
+        assert!(lush.entries.iter().any(|&(_, s)| s == mats.moss_carpet));
+        assert!(lush.entries.iter().any(|&(_, s)| s == mats.cave_vines_lit));
+        assert!(lush.entries.iter().any(|&(_, s)| s == mats.tuff));
+        assert!(
+            lush.entries
+                .iter()
+                .any(|&(_, s)| s == mats.diamond_ore || s == mats.deepslate_diamond_ore)
+        );
+        assert!(
+            lush.entries
+                .iter()
+                .any(|&(_, s)| s == mats.redstone_ore || s == mats.deepslate_redstone_ore)
+        );
+        assert!(lush.entries.iter().any(|&(_, s)| s == mats.emerald_ore));
+
+        // 2. Dripstone Caves: verify dripstone block + pointed dripstone up & down.
+        let drip = make_cave_chunk(FullOverworldBiome::DripstoneCaves);
+        assert!(drip.entries.iter().any(|&(_, s)| s == mats.dripstone_block));
+        assert!(
+            drip.entries
+                .iter()
+                .any(|&(_, s)| s == mats.pointed_dripstone_up)
+        );
+        assert!(
+            drip.entries
+                .iter()
+                .any(|&(_, s)| s == mats.pointed_dripstone_down)
+        );
+
+        // 3. Sulfur Caves: verify sulfur, cinnabar & sulfur spike.
+        let sulfur = make_cave_chunk(FullOverworldBiome::SulfurCaves);
+        assert!(sulfur.entries.iter().any(|&(_, s)| s == mats.sulfur));
+        assert!(sulfur.entries.iter().any(|&(_, s)| s == mats.cinnabar));
+        assert!(
+            sulfur
+                .entries
+                .iter()
+                .any(|&(_, s)| s == mats.sulfur_spike_up)
         );
         Ok(())
     }

@@ -813,6 +813,15 @@ impl ChunkBiomeGrid {
         let qz = (usize::from(lz) >> 2).min(3);
         self.surface[qz * 4 + qx]
     }
+
+    #[inline]
+    pub fn biome_wire_id_at(&self, lx: u8, y: i32, lz: u8) -> i32 {
+        let sec = ((y + 64) >> 4).clamp(0, 23) as usize;
+        let qy = (((y + 64) & 15) >> 2).clamp(0, 3) as usize;
+        let qx = (usize::from(lx) >> 2).min(3);
+        let qz = (usize::from(lz) >> 2).min(3);
+        self.wire_sections[sec][(qy * 4 + qz) * 4 + qx]
+    }
 }
 
 /// Samples all 5 Overworld climate fields once per 4x4 quart column for fast chunk biome classification.

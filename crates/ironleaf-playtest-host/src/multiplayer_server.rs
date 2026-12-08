@@ -20,16 +20,16 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, CHEST, COARSE_DIRT, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CRAFTING_TABLE,
-        DANDELION, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM, FURNACE, FURNACE_LIT,
-        FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, GRAVEL, LAVA, MUD, OAK_PLANKS_ITEM,
-        OverworldStreamer, PODZOL, POPPY, RED_SAND, SAND, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER,
-        STONE, SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID,
-        WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID,
-        WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID, WATER, is_region_breakable,
-        is_region_replaceable, region_block_light_props, region_food_nutrition,
-        region_harvest_drop, region_melee_attack_damage, region_placeable_block,
-        region_terrain_state_id, region_tool_spec, region_wire_item_id,
+        AIR, CAVE_VINES_LIT, CAVE_VINES_PLANT_LIT, CHEST, COARSE_DIRT, COBBLED_DEEPSLATE_ITEM,
+        COBBLESTONE_ITEM, CRAFTING_TABLE, DANDELION, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM,
+        FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, GRAVEL, LAVA,
+        MOSS_CARPET, MUD, OAK_PLANKS_ITEM, OverworldStreamer, PODZOL, POPPY, RED_SAND, SAND,
+        SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE, SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST,
+        WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH,
+        WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID, WATER,
+        is_region_breakable, is_region_replaceable, region_block_light_props,
+        region_food_nutrition, region_harvest_drop, region_melee_attack_damage,
+        region_placeable_block, region_terrain_state_id, region_tool_spec, region_wire_item_id,
         stage_single_editor_chunk_compressed_with_biomes_and_real_light,
     },
 };
@@ -355,6 +355,9 @@ fn is_instant_break_block(state: BlockState) -> bool {
             | DANDELION
             | POPPY
             | SNOW_LAYER
+            | MOSS_CARPET
+            | CAVE_VINES_LIT
+            | CAVE_VINES_PLANT_LIT
             | TORCH
             | WALL_TORCH_NORTH
             | WALL_TORCH_SOUTH
@@ -5898,5 +5901,30 @@ mod tests {
         assert_eq!(multiplayer_wire_block_id(red_sand), Some(red_sand_wire));
         let _ = world.coordinator.shutdown();
         Ok(())
+    }
+
+    #[test]
+    fn multiplayer_w2_smelts_gold_eats_glow_berries_and_places_cave_blocks() -> Result<(), String> {
+        use ironleaf_integration::normal_region::{
+            DRIPSTONE_BLOCK, DRIPSTONE_BLOCK_ITEM, GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM,
+            RAW_GOLD_ITEM,
+        };
+        assert_eq!(world_furnace_gold_result(), Some(GOLD_INGOT_ITEM.0));
+        assert_eq!(region_food_nutrition(GLOW_BERRIES_ITEM), Some((2, 0.4)));
+        assert!(is_instant_break_block(CAVE_VINES_LIT));
+        assert!(is_instant_break_block(CAVE_VINES_PLANT_LIT));
+        assert!(is_instant_break_block(MOSS_CARPET));
+        let (drip, drip_wire) = multiplayer_placeable_block(DRIPSTONE_BLOCK_ITEM)
+            .ok_or("missing dripstone placeable")?;
+        assert_eq!(drip, DRIPSTONE_BLOCK);
+        assert_eq!(multiplayer_wire_block_id(drip), Some(drip_wire));
+        assert_eq!(multiplayer_wire_item_id(RAW_GOLD_ITEM), Some(1021));
+        assert_eq!(multiplayer_wire_item_id(GOLD_INGOT_ITEM), Some(1022));
+        Ok(())
+    }
+
+    fn world_furnace_gold_result() -> Option<u32> {
+        crate::multiplayer_host::FurnaceRules::default()
+            .smelt_result(ironleaf_integration::normal_region::RAW_GOLD_ITEM.0)
     }
 }

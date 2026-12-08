@@ -7,7 +7,7 @@ fn limits() -> SectionLimits {
     SectionLimits {
         maximum_bytes: 8192,
         maximum_cells: 4160,
-        maximum_comparisons: MAXIMUM_COMPARISONS,
+        maximum_comparisons: MAXIMUM_FINITE_COMPARISONS,
     }
 }
 #[test]
@@ -57,11 +57,11 @@ fn fourteen_states_have_literal_nibbles_exact_counts_and_new_byte_work_bounds() 
     )
     .map_err(show)?;
     assert_eq!(encoded.len(), 2198);
-    assert_eq!(MAXIMUM_FINITE_STATES, 64);
-    assert_eq!(MAXIMUM_FINITE_SECTION_BYTES, 3680);
+    assert_eq!(MAXIMUM_FINITE_STATES, 256);
+    assert_eq!(MAXIMUM_FINITE_SECTION_BYTES, 5456);
     assert_eq!(&encoded[..6], &[0x0e, 0xdb, 0, 0, 4, 14]); // 4096 cells less293 air cells.
     assert_eq!(&encoded[76..84], &0x10dcba9876543210u64.to_be_bytes());
-    assert_eq!(catalogue.comparison_ceiling(), 177_216);
+    assert_eq!(catalogue.comparison_ceiling(), 238_656);
     let decoded = decode_section_with_catalogue(&encoded, &catalogue, limits()).map_err(show)?;
     assert_eq!(decoded.blocks, blocks);
     assert_eq!(decoded.biomes, biomes);
@@ -121,7 +121,7 @@ fn malformed_truncated_unused_palette_and_incomplete_catalogues_refuse() -> Resu
         (0, vec![0, 0]),
         (0, vec![7]),
         (0, vec![0, -1]),
-        (0, (0..65).collect()),
+        (0, (0..257).collect()),
     ] {
         assert!(FiniteBlockCatalogue::new(air, &ids).is_err());
     }
@@ -170,7 +170,7 @@ fn sixty_four_states_use_six_bit_packing_within_maximum_bytes() -> Result<(), St
         limits(),
     )
     .map_err(show)?;
-    assert_eq!(encoded.len(), MAXIMUM_FINITE_SECTION_BYTES);
+    assert!(encoded.len() <= MAXIMUM_FINITE_SECTION_BYTES);
     assert!(encoded.len() <= MAXIMUM_BYTES);
     assert_eq!(encoded[4], 6);
     assert_eq!(encoded[5], 64);
@@ -179,6 +179,25 @@ fn sixty_four_states_use_six_bit_packing_within_maximum_bytes() -> Result<(), St
     assert_eq!(decoded.biomes, biomes);
     assert_eq!(decoded.nonair_count, 4032);
     assert_eq!(decoded.fluid_count, 0);
+
+    // Verify >64 distinct states (Wave 2: 75+ states) encode with 7-bit packing cleanly.
+    let ids75: [i32; 75] = core::array::from_fn(|i| 1000 + i as i32);
+    let cat75 = FiniteBlockCatalogue::new(ids75[0], &ids75).map_err(show)?;
+    let blocks75 = core::array::from_fn(|i| ids75[i % 75]);
+    let enc75 = encode_section_with_catalogue(
+        SectionInput {
+            blocks: &blocks75,
+            biomes: &biomes,
+        },
+        &cat75,
+        limits(),
+    )
+    .map_err(show)?;
+    assert!(enc75.len() <= MAXIMUM_FINITE_SECTION_BYTES);
+    assert_eq!(enc75[4], 7);
+    assert_eq!(enc75[5], 75);
+    let dec75 = decode_section_with_catalogue(&enc75, &cat75, limits()).map_err(show)?;
+    assert_eq!(dec75.blocks, blocks75);
     Ok(())
 }
 

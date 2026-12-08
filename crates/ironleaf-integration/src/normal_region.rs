@@ -111,6 +111,31 @@ pub const SNOW_BLOCK: BlockState = BlockState(54);
 pub const POWDER_SNOW: BlockState = BlockState(55);
 pub const ICE: BlockState = BlockState(56);
 pub const SCULK: BlockState = BlockState(57);
+pub const GOLD_ORE: BlockState = BlockState(58);
+pub const DEEPSLATE_GOLD_ORE: BlockState = BlockState(59);
+pub const DEEPSLATE_IRON_ORE: BlockState = BlockState(60);
+pub const DEEPSLATE_COAL_ORE: BlockState = BlockState(61);
+pub const LAPIS_ORE: BlockState = BlockState(62);
+pub const DEEPSLATE_LAPIS_ORE: BlockState = BlockState(63);
+pub const DIAMOND_ORE: BlockState = BlockState(64);
+pub const DEEPSLATE_DIAMOND_ORE: BlockState = BlockState(65);
+pub const REDSTONE_ORE: BlockState = BlockState(66);
+pub const DEEPSLATE_REDSTONE_ORE: BlockState = BlockState(67);
+pub const EMERALD_ORE: BlockState = BlockState(68);
+pub const DEEPSLATE_EMERALD_ORE: BlockState = BlockState(69);
+pub const DEEPSLATE_COPPER_ORE: BlockState = BlockState(70);
+pub const TUFF: BlockState = BlockState(71);
+pub const SULFUR: BlockState = BlockState(72);
+pub const CINNABAR: BlockState = BlockState(73);
+pub const SCULK_CATALYST: BlockState = BlockState(74);
+pub const DRIPSTONE_BLOCK: BlockState = BlockState(75);
+pub const POINTED_DRIPSTONE_UP: BlockState = BlockState(76);
+pub const POINTED_DRIPSTONE_DOWN: BlockState = BlockState(77);
+pub const SULFUR_SPIKE_UP: BlockState = BlockState(78);
+pub const CAVE_VINES_LIT: BlockState = BlockState(79);
+pub const CAVE_VINES_PLANT_LIT: BlockState = BlockState(80);
+pub const MOSS_CARPET: BlockState = BlockState(81);
+pub const MOSS_BLOCK: BlockState = BlockState(82);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
 pub const WATER_WIRE_ID: i32 = 89;
@@ -136,8 +161,33 @@ pub const ROOTED_DIRT_WIRE_ID: i32 = 33772;
 pub const MUD_WIRE_ID: i32 = 33773;
 pub const DEEPSLATE_WIRE_ID: i32 = 33775;
 pub const COAL_ORE_WIRE_ID: i32 = 136;
+pub const DEEPSLATE_COAL_ORE_WIRE_ID: i32 = 137;
 pub const IRON_ORE_WIRE_ID: i32 = 134;
+pub const DEEPSLATE_IRON_ORE_WIRE_ID: i32 = 135;
 pub const COPPER_ORE_WIRE_ID: i32 = 31148;
+pub const DEEPSLATE_COPPER_ORE_WIRE_ID: i32 = 31149;
+pub const GOLD_ORE_WIRE_ID: i32 = 132;
+pub const DEEPSLATE_GOLD_ORE_WIRE_ID: i32 = 133;
+pub const LAPIS_ORE_WIRE_ID: i32 = 662;
+pub const DEEPSLATE_LAPIS_ORE_WIRE_ID: i32 = 663;
+pub const DIAMOND_ORE_WIRE_ID: i32 = 6863;
+pub const DEEPSLATE_DIAMOND_ORE_WIRE_ID: i32 = 6864;
+pub const REDSTONE_ORE_WIRE_ID: i32 = 8552;
+pub const DEEPSLATE_REDSTONE_ORE_WIRE_ID: i32 = 8554;
+pub const EMERALD_ORE_WIRE_ID: i32 = 11315;
+pub const DEEPSLATE_EMERALD_ORE_WIRE_ID: i32 = 11316;
+pub const TUFF_WIRE_ID: i32 = 26810;
+pub const SULFUR_WIRE_ID: i32 = 28045;
+pub const CINNABAR_WIRE_ID: i32 = 29284;
+pub const SCULK_CATALYST_WIRE_ID: i32 = 31131;
+pub const DRIPSTONE_BLOCK_WIRE_ID: i32 = 33566;
+pub const POINTED_DRIPSTONE_UP_WIRE_ID: i32 = 33572;
+pub const POINTED_DRIPSTONE_DOWN_WIRE_ID: i32 = 33574;
+pub const SULFUR_SPIKE_UP_WIRE_ID: i32 = 33592;
+pub const CAVE_VINES_LIT_WIRE_ID: i32 = 33607;
+pub const CAVE_VINES_PLANT_LIT_WIRE_ID: i32 = 33659;
+pub const MOSS_CARPET_WIRE_ID: i32 = 33664;
+pub const MOSS_BLOCK_WIRE_ID: i32 = 33713;
 pub const BIRCH_LOG_WIRE_ID: i32 = 146;
 pub const BIRCH_LEAVES_WIRE_ID: i32 = 350;
 pub const SPRUCE_LOG_WIRE_ID: i32 = 143;
@@ -155,7 +205,7 @@ pub const CHEST_WIRE_ID: i32 = 5544;
 // Furnace(facing=north, lit=true|false): base=6883 (lit=true), +1=6884 (lit=false).
 pub const FURNACE_LIT_WIRE_ID: i32 = 6883;
 pub const FURNACE_WIRE_ID: i32 = 6884;
-pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 46] = [
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 71] = [
     SURFACE,
     STONE,
     GRASS,
@@ -202,6 +252,31 @@ pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 46] = [
     POWDER_SNOW,
     ICE,
     SCULK,
+    GOLD_ORE,
+    DEEPSLATE_GOLD_ORE,
+    DEEPSLATE_IRON_ORE,
+    DEEPSLATE_COAL_ORE,
+    LAPIS_ORE,
+    DEEPSLATE_LAPIS_ORE,
+    DIAMOND_ORE,
+    DEEPSLATE_DIAMOND_ORE,
+    REDSTONE_ORE,
+    DEEPSLATE_REDSTONE_ORE,
+    EMERALD_ORE,
+    DEEPSLATE_EMERALD_ORE,
+    DEEPSLATE_COPPER_ORE,
+    TUFF,
+    SULFUR,
+    CINNABAR,
+    SCULK_CATALYST,
+    DRIPSTONE_BLOCK,
+    POINTED_DRIPSTONE_UP,
+    POINTED_DRIPSTONE_DOWN,
+    SULFUR_SPIKE_UP,
+    CAVE_VINES_LIT,
+    CAVE_VINES_PLANT_LIT,
+    MOSS_CARPET,
+    MOSS_BLOCK,
 ];
 const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
     air: AIR,
@@ -251,10 +326,35 @@ pub const FULL_OVERWORLD_MATERIALS: FullOverworldMaterials = FullOverworldMateri
     powder_snow: POWDER_SNOW,
     ice: ICE,
     sculk: SCULK,
+    sculk_catalyst: SCULK_CATALYST,
     deepslate: DEEPSLATE,
     coal_ore: COAL_ORE,
+    deepslate_coal_ore: DEEPSLATE_COAL_ORE,
     iron_ore: IRON_ORE,
+    deepslate_iron_ore: DEEPSLATE_IRON_ORE,
     copper_ore: COPPER_ORE,
+    deepslate_copper_ore: DEEPSLATE_COPPER_ORE,
+    gold_ore: GOLD_ORE,
+    deepslate_gold_ore: DEEPSLATE_GOLD_ORE,
+    redstone_ore: REDSTONE_ORE,
+    deepslate_redstone_ore: DEEPSLATE_REDSTONE_ORE,
+    lapis_ore: LAPIS_ORE,
+    deepslate_lapis_ore: DEEPSLATE_LAPIS_ORE,
+    diamond_ore: DIAMOND_ORE,
+    deepslate_diamond_ore: DEEPSLATE_DIAMOND_ORE,
+    emerald_ore: EMERALD_ORE,
+    deepslate_emerald_ore: DEEPSLATE_EMERALD_ORE,
+    tuff: TUFF,
+    dripstone_block: DRIPSTONE_BLOCK,
+    pointed_dripstone_up: POINTED_DRIPSTONE_UP,
+    pointed_dripstone_down: POINTED_DRIPSTONE_DOWN,
+    moss_block: MOSS_BLOCK,
+    moss_carpet: MOSS_CARPET,
+    cave_vines_lit: CAVE_VINES_LIT,
+    cave_vines_plant_lit: CAVE_VINES_PLANT_LIT,
+    sulfur: SULFUR,
+    cinnabar: CINNABAR,
+    sulfur_spike_up: SULFUR_SPIKE_UP,
 };
 pub const COBBLESTONE_ITEM: ItemId = ItemId(23);
 pub const STONE_PICKAXE_ITEM: ItemId = ItemId(24);
@@ -313,6 +413,22 @@ pub const SNOW_BLOCK_ITEM: ItemId = ItemId(76);
 pub const SCULK_ITEM: ItemId = ItemId(77);
 pub const SNOWBALL_ITEM: ItemId = ItemId(78);
 pub const CLAY_BALL_ITEM: ItemId = ItemId(79);
+pub const TUFF_ITEM: ItemId = ItemId(80);
+pub const SULFUR_ITEM: ItemId = ItemId(81);
+pub const CINNABAR_ITEM: ItemId = ItemId(82);
+pub const DRIPSTONE_BLOCK_ITEM: ItemId = ItemId(83);
+pub const MOSS_CARPET_ITEM: ItemId = ItemId(84);
+pub const MOSS_BLOCK_ITEM: ItemId = ItemId(85);
+pub const SCULK_CATALYST_ITEM: ItemId = ItemId(86);
+pub const REDSTONE_ITEM: ItemId = ItemId(87);
+pub const DIAMOND_ITEM: ItemId = ItemId(88);
+pub const EMERALD_ITEM: ItemId = ItemId(89);
+pub const LAPIS_LAZULI_ITEM: ItemId = ItemId(90);
+pub const RAW_GOLD_ITEM: ItemId = ItemId(91);
+pub const GOLD_INGOT_ITEM: ItemId = ItemId(92);
+pub const GLOW_BERRIES_ITEM: ItemId = ItemId(93);
+pub const POINTED_DRIPSTONE_ITEM: ItemId = ItemId(94);
+pub const SULFUR_SPIKE_ITEM: ItemId = ItemId(95);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -362,10 +478,35 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
         v if v == POWDER_SNOW.0 => Some(POWDER_SNOW_WIRE_ID),
         v if v == ICE.0 => Some(ICE_WIRE_ID),
         v if v == SCULK.0 => Some(SCULK_WIRE_ID),
+        v if v == SCULK_CATALYST.0 => Some(SCULK_CATALYST_WIRE_ID),
         v if v == DEEPSLATE.0 => Some(DEEPSLATE_WIRE_ID),
         v if v == COAL_ORE.0 => Some(COAL_ORE_WIRE_ID),
+        v if v == DEEPSLATE_COAL_ORE.0 => Some(DEEPSLATE_COAL_ORE_WIRE_ID),
         v if v == IRON_ORE.0 => Some(IRON_ORE_WIRE_ID),
+        v if v == DEEPSLATE_IRON_ORE.0 => Some(DEEPSLATE_IRON_ORE_WIRE_ID),
         v if v == COPPER_ORE.0 => Some(COPPER_ORE_WIRE_ID),
+        v if v == DEEPSLATE_COPPER_ORE.0 => Some(DEEPSLATE_COPPER_ORE_WIRE_ID),
+        v if v == GOLD_ORE.0 => Some(GOLD_ORE_WIRE_ID),
+        v if v == DEEPSLATE_GOLD_ORE.0 => Some(DEEPSLATE_GOLD_ORE_WIRE_ID),
+        v if v == LAPIS_ORE.0 => Some(LAPIS_ORE_WIRE_ID),
+        v if v == DEEPSLATE_LAPIS_ORE.0 => Some(DEEPSLATE_LAPIS_ORE_WIRE_ID),
+        v if v == DIAMOND_ORE.0 => Some(DIAMOND_ORE_WIRE_ID),
+        v if v == DEEPSLATE_DIAMOND_ORE.0 => Some(DEEPSLATE_DIAMOND_ORE_WIRE_ID),
+        v if v == REDSTONE_ORE.0 => Some(REDSTONE_ORE_WIRE_ID),
+        v if v == DEEPSLATE_REDSTONE_ORE.0 => Some(DEEPSLATE_REDSTONE_ORE_WIRE_ID),
+        v if v == EMERALD_ORE.0 => Some(EMERALD_ORE_WIRE_ID),
+        v if v == DEEPSLATE_EMERALD_ORE.0 => Some(DEEPSLATE_EMERALD_ORE_WIRE_ID),
+        v if v == TUFF.0 => Some(TUFF_WIRE_ID),
+        v if v == SULFUR.0 => Some(SULFUR_WIRE_ID),
+        v if v == CINNABAR.0 => Some(CINNABAR_WIRE_ID),
+        v if v == DRIPSTONE_BLOCK.0 => Some(DRIPSTONE_BLOCK_WIRE_ID),
+        v if v == POINTED_DRIPSTONE_UP.0 => Some(POINTED_DRIPSTONE_UP_WIRE_ID),
+        v if v == POINTED_DRIPSTONE_DOWN.0 => Some(POINTED_DRIPSTONE_DOWN_WIRE_ID),
+        v if v == SULFUR_SPIKE_UP.0 => Some(SULFUR_SPIKE_UP_WIRE_ID),
+        v if v == CAVE_VINES_LIT.0 => Some(CAVE_VINES_LIT_WIRE_ID),
+        v if v == CAVE_VINES_PLANT_LIT.0 => Some(CAVE_VINES_PLANT_LIT_WIRE_ID),
+        v if v == MOSS_CARPET.0 => Some(MOSS_CARPET_WIRE_ID),
+        v if v == MOSS_BLOCK.0 => Some(MOSS_BLOCK_WIRE_ID),
         v if v == BIRCH_LOG.0 => Some(BIRCH_LOG_WIRE_ID),
         v if v == BIRCH_LEAVES.0 => Some(BIRCH_LEAVES_WIRE_ID),
         v if v == SPRUCE_LOG.0 => Some(SPRUCE_LOG_WIRE_ID),
@@ -434,6 +575,31 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == POWDER_SNOW.0
             || v == ICE.0
             || v == SCULK.0
+            || v == GOLD_ORE.0
+            || v == DEEPSLATE_GOLD_ORE.0
+            || v == DEEPSLATE_IRON_ORE.0
+            || v == DEEPSLATE_COAL_ORE.0
+            || v == LAPIS_ORE.0
+            || v == DEEPSLATE_LAPIS_ORE.0
+            || v == DIAMOND_ORE.0
+            || v == DEEPSLATE_DIAMOND_ORE.0
+            || v == REDSTONE_ORE.0
+            || v == DEEPSLATE_REDSTONE_ORE.0
+            || v == EMERALD_ORE.0
+            || v == DEEPSLATE_EMERALD_ORE.0
+            || v == DEEPSLATE_COPPER_ORE.0
+            || v == TUFF.0
+            || v == SULFUR.0
+            || v == CINNABAR.0
+            || v == SCULK_CATALYST.0
+            || v == DRIPSTONE_BLOCK.0
+            || v == POINTED_DRIPSTONE_UP.0
+            || v == POINTED_DRIPSTONE_DOWN.0
+            || v == SULFUR_SPIKE_UP.0
+            || v == CAVE_VINES_LIT.0
+            || v == CAVE_VINES_PLANT_LIT.0
+            || v == MOSS_CARPET.0
+            || v == MOSS_BLOCK.0
     )
 }
 
@@ -499,6 +665,22 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == SCULK_ITEM.0
             || v == SNOWBALL_ITEM.0
             || v == CLAY_BALL_ITEM.0
+            || v == TUFF_ITEM.0
+            || v == SULFUR_ITEM.0
+            || v == CINNABAR_ITEM.0
+            || v == DRIPSTONE_BLOCK_ITEM.0
+            || v == MOSS_CARPET_ITEM.0
+            || v == MOSS_BLOCK_ITEM.0
+            || v == SCULK_CATALYST_ITEM.0
+            || v == REDSTONE_ITEM.0
+            || v == DIAMOND_ITEM.0
+            || v == EMERALD_ITEM.0
+            || v == LAPIS_LAZULI_ITEM.0
+            || v == RAW_GOLD_ITEM.0
+            || v == GOLD_INGOT_ITEM.0
+            || v == GLOW_BERRIES_ITEM.0
+            || v == POINTED_DRIPSTONE_ITEM.0
+            || v == SULFUR_SPIKE_ITEM.0
     )
 }
 
@@ -549,6 +731,22 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == ROTTEN_FLESH_ITEM.0 => Some(1264),
         v if v == RAW_MUTTON_ITEM.0 => Some(1415),
         v if v == COOKED_MUTTON_ITEM.0 => Some(1416),
+        v if v == TUFF_ITEM.0 => Some(12),
+        v if v == SULFUR_ITEM.0 => Some(26),
+        v if v == CINNABAR_ITEM.0 => Some(40),
+        v if v == DRIPSTONE_BLOCK_ITEM.0 => Some(53),
+        v if v == MOSS_CARPET_ITEM.0 => Some(332),
+        v if v == MOSS_BLOCK_ITEM.0 => Some(333),
+        v if v == SCULK_CATALYST_ITEM.0 => Some(505),
+        v if v == REDSTONE_ITEM.0 => Some(824),
+        v if v == DIAMOND_ITEM.0 => Some(1012),
+        v if v == EMERALD_ITEM.0 => Some(1013),
+        v if v == LAPIS_LAZULI_ITEM.0 => Some(1014),
+        v if v == RAW_GOLD_ITEM.0 => Some(1021),
+        v if v == GOLD_INGOT_ITEM.0 => Some(1022),
+        v if v == GLOW_BERRIES_ITEM.0 => Some(1526),
+        v if v == POINTED_DRIPSTONE_ITEM.0 => Some(1571),
+        v if v == SULFUR_SPIKE_ITEM.0 => Some(1572),
         _ => None,
     }
 }
@@ -573,6 +771,17 @@ pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
         v if v == OBSIDIAN_ITEM.0 => Some((OBSIDIAN, OBSIDIAN_WIRE_ID)),
         v if v == SNOW_BLOCK_ITEM.0 => Some((SNOW_BLOCK, SNOW_BLOCK_WIRE_ID)),
         v if v == SCULK_ITEM.0 => Some((SCULK, SCULK_WIRE_ID)),
+        v if v == TUFF_ITEM.0 => Some((TUFF, TUFF_WIRE_ID)),
+        v if v == SULFUR_ITEM.0 => Some((SULFUR, SULFUR_WIRE_ID)),
+        v if v == CINNABAR_ITEM.0 => Some((CINNABAR, CINNABAR_WIRE_ID)),
+        v if v == DRIPSTONE_BLOCK_ITEM.0 => Some((DRIPSTONE_BLOCK, DRIPSTONE_BLOCK_WIRE_ID)),
+        v if v == MOSS_CARPET_ITEM.0 => Some((MOSS_CARPET, MOSS_CARPET_WIRE_ID)),
+        v if v == MOSS_BLOCK_ITEM.0 => Some((MOSS_BLOCK, MOSS_BLOCK_WIRE_ID)),
+        v if v == SCULK_CATALYST_ITEM.0 => Some((SCULK_CATALYST, SCULK_CATALYST_WIRE_ID)),
+        v if v == POINTED_DRIPSTONE_ITEM.0 => {
+            Some((POINTED_DRIPSTONE_UP, POINTED_DRIPSTONE_UP_WIRE_ID))
+        }
+        v if v == SULFUR_SPIKE_ITEM.0 => Some((SULFUR_SPIKE_UP, SULFUR_SPIKE_UP_WIRE_ID)),
         v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
         v if v == SPRUCE_LOG_ITEM.0 => Some((SPRUCE_LOG, SPRUCE_LOG_WIRE_ID)),
         v if v == BIRCH_LOG_ITEM.0 => Some((BIRCH_LOG, BIRCH_LOG_WIRE_ID)),
@@ -710,13 +919,61 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             effective: Some(ToolFamily::Pickaxe),
             requires_correct_tool: true,
         }),
-        v if v == DEEPSLATE.0 || v == COAL_ORE.0 || v == IRON_ORE.0 || v == COPPER_ORE.0 => {
+        v if v == DEEPSLATE.0
+            || v == COAL_ORE.0
+            || v == IRON_ORE.0
+            || v == COPPER_ORE.0
+            || v == GOLD_ORE.0
+            || v == REDSTONE_ORE.0
+            || v == LAPIS_ORE.0
+            || v == DIAMOND_ORE.0
+            || v == EMERALD_ORE.0 =>
+        {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Timed(3.0),
                 effective: Some(ToolFamily::Pickaxe),
                 requires_correct_tool: true,
             })
         }
+        v if v == DEEPSLATE_GOLD_ORE.0
+            || v == DEEPSLATE_IRON_ORE.0
+            || v == DEEPSLATE_COAL_ORE.0
+            || v == DEEPSLATE_LAPIS_ORE.0
+            || v == DEEPSLATE_DIAMOND_ORE.0
+            || v == DEEPSLATE_REDSTONE_ORE.0
+            || v == DEEPSLATE_EMERALD_ORE.0
+            || v == DEEPSLATE_COPPER_ORE.0 =>
+        {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(4.5),
+                effective: Some(ToolFamily::Pickaxe),
+                requires_correct_tool: true,
+            })
+        }
+        v if v == TUFF.0
+            || v == SULFUR.0
+            || v == CINNABAR.0
+            || v == DRIPSTONE_BLOCK.0
+            || v == POINTED_DRIPSTONE_UP.0
+            || v == POINTED_DRIPSTONE_DOWN.0
+            || v == SULFUR_SPIKE_UP.0 =>
+        {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(1.5),
+                effective: Some(ToolFamily::Pickaxe),
+                requires_correct_tool: true,
+            })
+        }
+        v if v == SCULK_CATALYST.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(3.0),
+            effective: None,
+            requires_correct_tool: false,
+        }),
+        v if v == MOSS_BLOCK.0 || v == MOSS_CARPET.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.1),
+            effective: None,
+            requires_correct_tool: false,
+        }),
         v if v == SURFACE.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(2.0),
             effective: Some(ToolFamily::Pickaxe),
@@ -783,6 +1040,8 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
         v if v == SHORT_GRASS.0
             || v == DANDELION.0
             || v == POPPY.0
+            || v == CAVE_VINES_LIT.0
+            || v == CAVE_VINES_PLANT_LIT.0
             || v == TORCH.0
             || v == WALL_TORCH_NORTH.0
             || v == WALL_TORCH_SOUTH.0
@@ -896,6 +1155,7 @@ pub const fn region_food_nutrition(item: ItemId) -> Option<(u8, f32)> {
         v if v == RAW_MUTTON_ITEM.0 => Some((2, 1.2)),
         v if v == COOKED_MUTTON_ITEM.0 => Some((6, 9.6)),
         v if v == ROTTEN_FLESH_ITEM.0 => Some((4, 0.8)),
+        v if v == GLOW_BERRIES_ITEM.0 => Some((2, 0.4)),
         _ => None,
     }
 }
@@ -984,15 +1244,42 @@ pub fn region_harvest_drop(
         b if b == SANDSTONE => held_pickaxe_tier.map(|_| SANDSTONE_ITEM),
         b if b == CALCITE => held_pickaxe_tier.map(|_| CALCITE_ITEM),
         b if b == OBSIDIAN => held_pickaxe_tier.map(|_| OBSIDIAN_ITEM),
+        b if b == TUFF => held_pickaxe_tier.map(|_| TUFF_ITEM),
+        b if b == DRIPSTONE_BLOCK => held_pickaxe_tier.map(|_| DRIPSTONE_BLOCK_ITEM),
+        b if b == POINTED_DRIPSTONE_UP || b == POINTED_DRIPSTONE_DOWN => {
+            held_pickaxe_tier.map(|_| POINTED_DRIPSTONE_ITEM)
+        }
+        b if b == SULFUR => held_pickaxe_tier.map(|_| SULFUR_ITEM),
+        b if b == CINNABAR => held_pickaxe_tier.map(|_| CINNABAR_ITEM),
+        b if b == SULFUR_SPIKE_UP => held_pickaxe_tier.map(|_| SULFUR_SPIKE_ITEM),
         b if b == DEEPSLATE => held_pickaxe_tier.map(|_| COBBLED_DEEPSLATE_ITEM),
-        b if b == COAL_ORE => held_pickaxe_tier.map(|_| COAL_ITEM),
-        b if b == IRON_ORE => held_pickaxe_tier
+        b if b == COAL_ORE || b == DEEPSLATE_COAL_ORE => held_pickaxe_tier.map(|_| COAL_ITEM),
+        b if b == IRON_ORE || b == DEEPSLATE_IRON_ORE => held_pickaxe_tier
             .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
             .map(|_| RAW_IRON_ITEM),
-        b if b == COPPER_ORE => held_pickaxe_tier
+        b if b == COPPER_ORE || b == DEEPSLATE_COPPER_ORE => held_pickaxe_tier
             .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
             .map(|_| RAW_COPPER_ITEM),
+        b if b == LAPIS_ORE || b == DEEPSLATE_LAPIS_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
+            .map(|_| LAPIS_LAZULI_ITEM),
+        b if b == GOLD_ORE || b == DEEPSLATE_GOLD_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold | ToolTier::Stone))
+            .map(|_| RAW_GOLD_ITEM),
+        b if b == REDSTONE_ORE || b == DEEPSLATE_REDSTONE_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold | ToolTier::Stone))
+            .map(|_| REDSTONE_ITEM),
+        b if b == DIAMOND_ORE || b == DEEPSLATE_DIAMOND_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold | ToolTier::Stone))
+            .map(|_| DIAMOND_ITEM),
+        b if b == EMERALD_ORE || b == DEEPSLATE_EMERALD_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold | ToolTier::Stone))
+            .map(|_| EMERALD_ITEM),
         b if b == FURNACE || b == FURNACE_LIT => held_pickaxe_tier.map(|_| FURNACE_ITEM),
+        b if b == MOSS_BLOCK => Some(MOSS_BLOCK_ITEM),
+        b if b == MOSS_CARPET => Some(MOSS_CARPET_ITEM),
+        b if b == CAVE_VINES_LIT || b == CAVE_VINES_PLANT_LIT => Some(GLOW_BERRIES_ITEM),
+        b if b == SCULK_CATALYST => Some(SCULK_CATALYST_ITEM),
         b if b == DIRT || b == GRASS || b == PODZOL => Some(DIRT_ITEM),
         b if b == COARSE_DIRT => Some(COARSE_DIRT_ITEM),
         b if b == ROOTED_DIRT => Some(ROOTED_DIRT_ITEM),
@@ -2105,16 +2392,35 @@ fn plains_compressed_context_key(
 pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
     if matches!(
         state,
-        AIR | SHORT_GRASS | DANDELION | POPPY | SNOW_LAYER | POWDER_SNOW
+        AIR | SHORT_GRASS
+            | DANDELION
+            | POPPY
+            | SNOW_LAYER
+            | POWDER_SNOW
+            | MOSS_CARPET
+            | POINTED_DRIPSTONE_UP
+            | POINTED_DRIPSTONE_DOWN
+            | SULFUR_SPIKE_UP
     ) {
         BlockLightProps::TRANSPARENT
     } else if matches!(
         state,
-        TORCH | WALL_TORCH_NORTH | WALL_TORCH_SOUTH | WALL_TORCH_WEST | WALL_TORCH_EAST
+        TORCH
+            | WALL_TORCH_NORTH
+            | WALL_TORCH_SOUTH
+            | WALL_TORCH_WEST
+            | WALL_TORCH_EAST
+            | CAVE_VINES_LIT
+            | CAVE_VINES_PLANT_LIT
     ) {
         BlockLightProps {
             opacity: 0,
             emission: 14,
+        }
+    } else if state == SCULK_CATALYST {
+        BlockLightProps {
+            opacity: 15,
+            emission: 6,
         }
     } else if state == LAVA {
         BlockLightProps {
@@ -2445,6 +2751,31 @@ impl RegionChunkRenderer {
             (POWDER_SNOW, POWDER_SNOW_WIRE_ID),
             (ICE, ICE_WIRE_ID),
             (SCULK, SCULK_WIRE_ID),
+            (GOLD_ORE, GOLD_ORE_WIRE_ID),
+            (DEEPSLATE_GOLD_ORE, DEEPSLATE_GOLD_ORE_WIRE_ID),
+            (DEEPSLATE_IRON_ORE, DEEPSLATE_IRON_ORE_WIRE_ID),
+            (DEEPSLATE_COAL_ORE, DEEPSLATE_COAL_ORE_WIRE_ID),
+            (LAPIS_ORE, LAPIS_ORE_WIRE_ID),
+            (DEEPSLATE_LAPIS_ORE, DEEPSLATE_LAPIS_ORE_WIRE_ID),
+            (DIAMOND_ORE, DIAMOND_ORE_WIRE_ID),
+            (DEEPSLATE_DIAMOND_ORE, DEEPSLATE_DIAMOND_ORE_WIRE_ID),
+            (REDSTONE_ORE, REDSTONE_ORE_WIRE_ID),
+            (DEEPSLATE_REDSTONE_ORE, DEEPSLATE_REDSTONE_ORE_WIRE_ID),
+            (EMERALD_ORE, EMERALD_ORE_WIRE_ID),
+            (DEEPSLATE_EMERALD_ORE, DEEPSLATE_EMERALD_ORE_WIRE_ID),
+            (DEEPSLATE_COPPER_ORE, DEEPSLATE_COPPER_ORE_WIRE_ID),
+            (TUFF, TUFF_WIRE_ID),
+            (SULFUR, SULFUR_WIRE_ID),
+            (CINNABAR, CINNABAR_WIRE_ID),
+            (SCULK_CATALYST, SCULK_CATALYST_WIRE_ID),
+            (DRIPSTONE_BLOCK, DRIPSTONE_BLOCK_WIRE_ID),
+            (POINTED_DRIPSTONE_UP, POINTED_DRIPSTONE_UP_WIRE_ID),
+            (POINTED_DRIPSTONE_DOWN, POINTED_DRIPSTONE_DOWN_WIRE_ID),
+            (SULFUR_SPIKE_UP, SULFUR_SPIKE_UP_WIRE_ID),
+            (CAVE_VINES_LIT, CAVE_VINES_LIT_WIRE_ID),
+            (CAVE_VINES_PLANT_LIT, CAVE_VINES_PLANT_LIT_WIRE_ID),
+            (MOSS_CARPET, MOSS_CARPET_WIRE_ID),
+            (MOSS_BLOCK, MOSS_BLOCK_WIRE_ID),
         ]
         .map(|(state, external_id)| StateMapping { state, external_id });
         let map = StateRegistryMap::new(
@@ -3218,7 +3549,7 @@ mod environment_pack_tests {
     fn survival_extension_blocks_items_tools_lights_and_32_state_palette_roundtrip()
     -> Result<(), NormalRegionError> {
         let renderer = RegionChunkRenderer::new()?;
-        assert_eq!(renderer.map.len(), 50);
+        assert_eq!(renderer.map.len(), 75);
 
         // Verify all 8 new light/container block states encode & emit expected light.
         for (state, wire_id, opacity, emission) in [
@@ -3496,6 +3827,57 @@ mod environment_pack_tests {
         let sec = streamer.sample_chunk_wire_biomes(ChunkPos { x: 0, z: 0 })?;
         assert!(!snap.entries.is_empty());
         assert_eq!(sec.len(), 24);
+        Ok(())
+    }
+
+    #[test]
+    fn w2_catalogue_supports_all_75_states_ores_lights_and_drops() -> Result<(), NormalRegionError>
+    {
+        let renderer = RegionChunkRenderer::new()?;
+        assert_eq!(renderer.catalogue.ids().len(), 75);
+        let limits = SectionLimits {
+            maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
+            maximum_cells: MAXIMUM_CELLS,
+            maximum_comparisons: renderer.catalogue.comparison_ceiling(),
+        };
+        let mut blocks = [0_i32; 4096];
+        for (idx, &mapping) in renderer.catalogue.ids().iter().enumerate() {
+            blocks[idx] = mapping;
+        }
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &[0; 64],
+            },
+            &renderer.catalogue,
+            limits,
+        )
+        .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(encoded[4], 7);
+        let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
+            .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(&decoded.blocks[..75], &blocks[..75]);
+
+        let origin = BlockPos { x: 0, y: -20, z: 0 };
+        assert_eq!(
+            region_harvest_drop(DEEPSLATE_DIAMOND_ORE, Some(STONE_PICKAXE_ITEM), origin, 0),
+            None
+        );
+        assert_eq!(
+            region_harvest_drop(DEEPSLATE_DIAMOND_ORE, Some(IRON_PICKAXE_ITEM), origin, 0),
+            Some(DIAMOND_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(DEEPSLATE_GOLD_ORE, Some(IRON_PICKAXE_ITEM), origin, 0),
+            Some(RAW_GOLD_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(CAVE_VINES_LIT, None, origin, 0),
+            Some(GLOW_BERRIES_ITEM)
+        );
+        assert_eq!(region_food_nutrition(GLOW_BERRIES_ITEM), Some((2, 0.4)));
+        assert_eq!(region_block_light_props(CAVE_VINES_LIT).emission, 14);
+        assert_eq!(region_block_light_props(SCULK_CATALYST).emission, 6);
         Ok(())
     }
 }

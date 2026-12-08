@@ -14,6 +14,13 @@ pub const BIOME_CELLS: usize = 64;
 pub const MAXIMUM_BYTES: usize = 8192;
 pub const MAXIMUM_CELLS: usize = BLOCK_CELLS + BIOME_CELLS;
 pub const MAXIMUM_COMPARISONS: usize = BLOCK_CELLS * 256 + BIOME_CELLS * 8;
+pub const MAXIMUM_FINITE_STATES: usize = 256;
+pub const MAXIMUM_FINITE_SECTION_BYTES: usize =
+    4 + (2 + MAXIMUM_FINITE_STATES * 5 + BLOCK_CELLS.div_ceil(64 / 8) * 8) + (2 + 8 * 5 + 4 * 8);
+pub const MAXIMUM_FINITE_COMPARISONS: usize = 3 * BLOCK_CELLS * MAXIMUM_FINITE_STATES
+    + 2 * BIOME_CELLS * 8
+    + MAXIMUM_FINITE_STATES * MAXIMUM_FINITE_STATES
+    + 64;
 #[derive(Debug, Clone, Copy)]
 pub struct SectionLimits {
     pub maximum_bytes: usize,
@@ -50,10 +57,15 @@ pub struct SectionData {
     pub blocks: [i32; BLOCK_CELLS],
     pub biomes: [i32; BIOME_CELLS],
 }
-fn limits(policy: SectionLimits, cells: usize, comparisons: usize) -> Result<(), SectionError> {
+fn limits_with(
+    policy: SectionLimits,
+    cells: usize,
+    comparisons: usize,
+    maximum_comparisons: usize,
+) -> Result<(), SectionError> {
     if policy.maximum_bytes > MAXIMUM_BYTES
         || policy.maximum_cells > MAXIMUM_CELLS
-        || policy.maximum_comparisons > MAXIMUM_COMPARISONS
+        || policy.maximum_comparisons > maximum_comparisons
     {
         return Err(SectionError::InvalidLimits);
     }
@@ -64,6 +76,16 @@ fn limits(policy: SectionLimits, cells: usize, comparisons: usize) -> Result<(),
         return Err(SectionError::ComparisonLimit);
     }
     Ok(())
+}
+fn limits(policy: SectionLimits, cells: usize, comparisons: usize) -> Result<(), SectionError> {
+    limits_with(policy, cells, comparisons, MAXIMUM_COMPARISONS)
+}
+fn finite_limits(
+    policy: SectionLimits,
+    cells: usize,
+    comparisons: usize,
+) -> Result<(), SectionError> {
+    limits_with(policy, cells, comparisons, MAXIMUM_FINITE_COMPARISONS)
 }
 struct Palette<const N: usize> {
     ids: [i32; 256],
@@ -362,9 +384,6 @@ const _: () = assert!(core::mem::size_of::<SectionData>() <= 16648);
 /// Explicit original caller-declared air/solid/optional-fluid catalogue. These IDs
 /// carry no registry-membership,material-property or lighting qualification.
 /// Existing air0/1|14 wrappers remain unchanged.
-pub const MAXIMUM_FINITE_STATES: usize = 64;
-pub const MAXIMUM_FINITE_SECTION_BYTES: usize =
-    4 + (2 + MAXIMUM_FINITE_STATES * 5 + BLOCK_CELLS.div_ceil(64 / 6) * 8) + (2 + 8 * 5 + 4 * 8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FiniteBlockCatalogue {
     ids: [i32; MAXIMUM_FINITE_STATES],
@@ -435,7 +454,7 @@ impl FiniteBlockCatalogue {
         self.fluid == Some(id) || self.secondary_fluid == Some(id)
     }
     /// Covers membership/replanning and palette searches for both directions.
-    /// Constructor's at-most64 squared identity comparisons are separate.
+    /// Constructor's at-most256 squared identity comparisons are separate.
     pub fn comparison_ceiling(&self) -> usize {
         3 * BLOCK_CELLS * self.length
             + 2 * BIOME_CELLS * 8
@@ -466,7 +485,7 @@ pub fn encode_section_with_catalogue(
     catalogue: &FiniteBlockCatalogue,
     policy: SectionLimits,
 ) -> Result<Vec<u8>, SectionError> {
-    limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
+    finite_limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
     let (nonair, fluids) = catalogue.counts(input.blocks)?;
     let blocks = stage(input.blocks, catalogue.length, 4)?;
     let biomes = stage(input.biomes, 8, 1)?;
@@ -485,7 +504,7 @@ pub fn decode_section_with_catalogue(
     catalogue: &FiniteBlockCatalogue,
     policy: SectionLimits,
 ) -> Result<SectionData, SectionError> {
-    limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
+    finite_limits(policy, MAXIMUM_CELLS, catalogue.comparison_ceiling())?;
     if payload.len() > policy.maximum_bytes {
         return Err(SectionError::ByteLimit);
     }
@@ -501,7 +520,7 @@ pub fn decode_section_with_catalogue(
     {
         return Err(SectionError::Count);
     }
-    let blocks = decode(&mut input, catalogue.length, 4, 6)?;
+    let blocks = decode(&mut input, catalogue.length, 4, 8)?;
     let biomes = decode(&mut input, 8, 1, 3)?;
     if !input.is_empty() {
         return Err(SectionError::TrailingPayload);
