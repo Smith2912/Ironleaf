@@ -34,9 +34,10 @@ use ironleaf_java::{
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_sim::{
     BlockCommand, BlockEvent,
-    crafting::{FullSurvivalItems, RecipeRules},
+    crafting::{ExtendedRecipeRules, ExtendedSurvivalItems, FullSurvivalItems, RecipeRules},
     inventory::ItemId,
     mining_tools::{ToolFamily, ToolTier},
+    survival_mechanics::{FurnaceCatalog, MeleeWeaponCatalog, melee_attack_damage},
 };
 use ironleaf_wire::{
     WireError,
@@ -83,6 +84,14 @@ pub const SPRUCE_LOG: BlockState = BlockState(28);
 pub const SPRUCE_LEAVES: BlockState = BlockState(29);
 pub const DANDELION: BlockState = BlockState(30);
 pub const POPPY: BlockState = BlockState(31);
+pub const TORCH: BlockState = BlockState(32);
+pub const WALL_TORCH_NORTH: BlockState = BlockState(33);
+pub const WALL_TORCH_SOUTH: BlockState = BlockState(34);
+pub const WALL_TORCH_WEST: BlockState = BlockState(35);
+pub const WALL_TORCH_EAST: BlockState = BlockState(36);
+pub const FURNACE: BlockState = BlockState(37);
+pub const FURNACE_LIT: BlockState = BlockState(38);
+pub const CHEST: BlockState = BlockState(39);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
 pub const WATER_WIRE_ID: i32 = 89;
@@ -98,7 +107,18 @@ pub const SPRUCE_LOG_WIRE_ID: i32 = 143;
 pub const SPRUCE_LEAVES_WIRE_ID: i32 = 322;
 pub const DANDELION_WIRE_ID: i32 = 3813;
 pub const POPPY_WIRE_ID: i32 = 3816;
-pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 21] = [
+// Exact MC 26.3 (70d65961) global block state IDs anchored to CRAFTING_TABLE=6866 and POPPY=3816.
+pub const TORCH_WIRE_ID: i32 = 4926;
+pub const WALL_TORCH_NORTH_WIRE_ID: i32 = 4927;
+pub const WALL_TORCH_SOUTH_WIRE_ID: i32 = 4928;
+pub const WALL_TORCH_WEST_WIRE_ID: i32 = 4929;
+pub const WALL_TORCH_EAST_WIRE_ID: i32 = 4930;
+// Chest(facing=north, type=single, waterlogged=false): base=5543 (waterlogged=true), +1=5544.
+pub const CHEST_WIRE_ID: i32 = 5544;
+// Furnace(facing=north, lit=true|false): base=6883 (lit=true), +1=6884 (lit=false).
+pub const FURNACE_LIT_WIRE_ID: i32 = 6883;
+pub const FURNACE_WIRE_ID: i32 = 6884;
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 29] = [
     SURFACE,
     STONE,
     GRASS,
@@ -120,6 +140,14 @@ pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 21] = [
     SPRUCE_LEAVES,
     DANDELION,
     POPPY,
+    TORCH,
+    WALL_TORCH_NORTH,
+    WALL_TORCH_SOUTH,
+    WALL_TORCH_WEST,
+    WALL_TORCH_EAST,
+    FURNACE,
+    FURNACE_LIT,
+    CHEST,
 ];
 const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
     air: AIR,
@@ -156,6 +184,27 @@ pub const WOODEN_PICKAXE_ITEM: ItemId = ItemId(33);
 pub const WOODEN_AXE_ITEM: ItemId = ItemId(34);
 pub const STONE_SHOVEL_ITEM: ItemId = ItemId(35);
 pub const STONE_AXE_ITEM: ItemId = ItemId(36);
+pub const COAL_ITEM: ItemId = ItemId(37);
+pub const CHARCOAL_ITEM: ItemId = ItemId(38);
+pub const RAW_IRON_ITEM: ItemId = ItemId(39);
+pub const RAW_COPPER_ITEM: ItemId = ItemId(40);
+pub const IRON_INGOT_ITEM: ItemId = ItemId(41);
+pub const COPPER_INGOT_ITEM: ItemId = ItemId(42);
+pub const TORCH_ITEM: ItemId = ItemId(43);
+pub const FURNACE_ITEM: ItemId = ItemId(44);
+pub const CHEST_ITEM: ItemId = ItemId(45);
+pub const WOODEN_SWORD_ITEM: ItemId = ItemId(46);
+pub const STONE_SWORD_ITEM: ItemId = ItemId(47);
+pub const IRON_SWORD_ITEM: ItemId = ItemId(48);
+pub const IRON_SHOVEL_ITEM: ItemId = ItemId(49);
+pub const IRON_PICKAXE_ITEM: ItemId = ItemId(50);
+pub const IRON_AXE_ITEM: ItemId = ItemId(51);
+pub const SAND_ITEM: ItemId = ItemId(52);
+pub const GRAVEL_ITEM: ItemId = ItemId(53);
+pub const BIRCH_LOG_ITEM: ItemId = ItemId(54);
+pub const SPRUCE_LOG_ITEM: ItemId = ItemId(55);
+pub const COBBLED_DEEPSLATE_ITEM: ItemId = ItemId(56);
+pub const STONE_ITEM: ItemId = ItemId(57);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -197,6 +246,14 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
         v if v == SPRUCE_LEAVES.0 => Some(SPRUCE_LEAVES_WIRE_ID),
         v if v == DANDELION.0 => Some(DANDELION_WIRE_ID),
         v if v == POPPY.0 => Some(POPPY_WIRE_ID),
+        v if v == TORCH.0 => Some(TORCH_WIRE_ID),
+        v if v == WALL_TORCH_NORTH.0 => Some(WALL_TORCH_NORTH_WIRE_ID),
+        v if v == WALL_TORCH_SOUTH.0 => Some(WALL_TORCH_SOUTH_WIRE_ID),
+        v if v == WALL_TORCH_WEST.0 => Some(WALL_TORCH_WEST_WIRE_ID),
+        v if v == WALL_TORCH_EAST.0 => Some(WALL_TORCH_EAST_WIRE_ID),
+        v if v == FURNACE.0 => Some(FURNACE_WIRE_ID),
+        v if v == FURNACE_LIT.0 => Some(FURNACE_LIT_WIRE_ID),
+        v if v == CHEST.0 => Some(CHEST_WIRE_ID),
         _ => protected_terrain_state_id(state),
     }
 }
@@ -226,6 +283,14 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == SPRUCE_LEAVES.0
             || v == DANDELION.0
             || v == POPPY.0
+            || v == TORCH.0
+            || v == WALL_TORCH_NORTH.0
+            || v == WALL_TORCH_SOUTH.0
+            || v == WALL_TORCH_WEST.0
+            || v == WALL_TORCH_EAST.0
+            || v == FURNACE.0
+            || v == FURNACE_LIT.0
+            || v == CHEST.0
     )
 }
 
@@ -250,19 +315,49 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == APPLE_ITEM.0
             || v == OAK_PLANKS_ITEM.0
             || v == CRAFTING_TABLE_ITEM.0
+            || v == COAL_ITEM.0
+            || v == CHARCOAL_ITEM.0
+            || v == RAW_IRON_ITEM.0
+            || v == RAW_COPPER_ITEM.0
+            || v == IRON_INGOT_ITEM.0
+            || v == COPPER_INGOT_ITEM.0
+            || v == TORCH_ITEM.0
+            || v == FURNACE_ITEM.0
+            || v == CHEST_ITEM.0
+            || v == SAND_ITEM.0
+            || v == GRAVEL_ITEM.0
+            || v == BIRCH_LOG_ITEM.0
+            || v == SPRUCE_LOG_ITEM.0
+            || v == COBBLED_DEEPSLATE_ITEM.0
+            || v == STONE_ITEM.0
     )
 }
 
-/// Exact MC 26.3 wire item IDs for disposable Plains region drops & crafted items.
+/// Exact MC 26.3 (`70d65961` / `Items.java`) wire item IDs for region drops & crafted items.
 pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
     match item.0 {
+        v if v == STONE_ITEM.0 => Some(1),
+        v if v == COBBLED_DEEPSLATE_ITEM.0 => Some(9),
         v if v == DIRT_ITEM.0 => Some(55),
-        v if v == OAK_LOG_ITEM.0 => Some(163),
-        v if v == OAK_SAPLING_ITEM.0 => Some(77),
-        v if v == STICK_ITEM.0 => Some(1060),
-        v if v == APPLE_ITEM.0 => Some(1007),
         v if v == OAK_PLANKS_ITEM.0 => Some(63),
+        v if v == OAK_SAPLING_ITEM.0 => Some(77),
+        v if v == SAND_ITEM.0 => Some(88),
+        v if v == GRAVEL_ITEM.0 => Some(92),
+        v if v == OAK_LOG_ITEM.0 => Some(163),
+        v if v == SPRUCE_LOG_ITEM.0 => Some(164),
+        v if v == BIRCH_LOG_ITEM.0 => Some(165),
+        v if v == TORCH_ITEM.0 => Some(395),
+        v if v == CHEST_ITEM.0 => Some(404),
         v if v == CRAFTING_TABLE_ITEM.0 => Some(405),
+        v if v == FURNACE_ITEM.0 => Some(407),
+        v if v == APPLE_ITEM.0 => Some(1007),
+        v if v == COAL_ITEM.0 => Some(1010),
+        v if v == CHARCOAL_ITEM.0 => Some(1011),
+        v if v == RAW_IRON_ITEM.0 => Some(1017),
+        v if v == IRON_INGOT_ITEM.0 => Some(1018),
+        v if v == RAW_COPPER_ITEM.0 => Some(1019),
+        v if v == COPPER_INGOT_ITEM.0 => Some(1020),
+        v if v == STICK_ITEM.0 => Some(1060),
         _ => None,
     }
 }
@@ -270,10 +365,18 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
 /// Plains region items that place a block (model state + MC 26.3 block state ID).
 pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
     match item.0 {
+        v if v == STONE_ITEM.0 => Some((STONE, 1)),
         v if v == DIRT_ITEM.0 => Some((DIRT, 10)),
+        v if v == SAND_ITEM.0 => Some((SAND, SAND_WIRE_ID)),
+        v if v == GRAVEL_ITEM.0 => Some((GRAVEL, GRAVEL_WIRE_ID)),
         v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
+        v if v == SPRUCE_LOG_ITEM.0 => Some((SPRUCE_LOG, SPRUCE_LOG_WIRE_ID)),
+        v if v == BIRCH_LOG_ITEM.0 => Some((BIRCH_LOG, BIRCH_LOG_WIRE_ID)),
         v if v == OAK_PLANKS_ITEM.0 => Some((OAK_PLANKS, 15)),
         v if v == CRAFTING_TABLE_ITEM.0 => Some((CRAFTING_TABLE, 6866)),
+        v if v == TORCH_ITEM.0 => Some((TORCH, TORCH_WIRE_ID)),
+        v if v == FURNACE_ITEM.0 => Some((FURNACE, FURNACE_WIRE_ID)),
+        v if v == CHEST_ITEM.0 => Some((CHEST, CHEST_WIRE_ID)),
         _ => None,
     }
 }
@@ -289,6 +392,13 @@ pub struct RegionToolSpec {
 
 pub const fn region_tool_spec(item: ItemId) -> Option<RegionToolSpec> {
     match item.0 {
+        v if v == WOODEN_SWORD_ITEM.0 => Some(RegionToolSpec {
+            item: WOODEN_SWORD_ITEM,
+            wire_id: 1025,
+            family: ToolFamily::Sword,
+            tier: ToolTier::Wood,
+            durability: 59,
+        }),
         v if v == WOODEN_SHOVEL_ITEM.0 => Some(RegionToolSpec {
             item: WOODEN_SHOVEL_ITEM,
             wire_id: 1026,
@@ -310,6 +420,13 @@ pub const fn region_tool_spec(item: ItemId) -> Option<RegionToolSpec> {
             tier: ToolTier::Wood,
             durability: 59,
         }),
+        v if v == STONE_SWORD_ITEM.0 => Some(RegionToolSpec {
+            item: STONE_SWORD_ITEM,
+            wire_id: 1035,
+            family: ToolFamily::Sword,
+            tier: ToolTier::Stone,
+            durability: 131,
+        }),
         v if v == STONE_SHOVEL_ITEM.0 => Some(RegionToolSpec {
             item: STONE_SHOVEL_ITEM,
             wire_id: 1036,
@@ -330,6 +447,34 @@ pub const fn region_tool_spec(item: ItemId) -> Option<RegionToolSpec> {
             family: ToolFamily::Axe,
             tier: ToolTier::Stone,
             durability: 131,
+        }),
+        v if v == IRON_SWORD_ITEM.0 => Some(RegionToolSpec {
+            item: IRON_SWORD_ITEM,
+            wire_id: 1045,
+            family: ToolFamily::Sword,
+            tier: ToolTier::Iron,
+            durability: 250,
+        }),
+        v if v == IRON_SHOVEL_ITEM.0 => Some(RegionToolSpec {
+            item: IRON_SHOVEL_ITEM,
+            wire_id: 1046,
+            family: ToolFamily::Shovel,
+            tier: ToolTier::Iron,
+            durability: 250,
+        }),
+        v if v == IRON_PICKAXE_ITEM.0 => Some(RegionToolSpec {
+            item: IRON_PICKAXE_ITEM,
+            wire_id: 1047,
+            family: ToolFamily::Pickaxe,
+            tier: ToolTier::Iron,
+            durability: 250,
+        }),
+        v if v == IRON_AXE_ITEM.0 => Some(RegionToolSpec {
+            item: IRON_AXE_ITEM,
+            wire_id: 1048,
+            family: ToolFamily::Axe,
+            tier: ToolTier::Iron,
+            durability: 250,
         }),
         _ => None,
     }
@@ -378,10 +523,15 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
                 requires_correct_tool: false,
             })
         }
-        v if v == CRAFTING_TABLE.0 => Some(RegionBlockMiningSpec {
+        v if v == CRAFTING_TABLE.0 || v == CHEST.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(2.5),
             effective: Some(ToolFamily::Axe),
             requires_correct_tool: false,
+        }),
+        v if v == FURNACE.0 || v == FURNACE_LIT.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(3.5),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
         }),
         v if v == OAK_LEAVES.0 || v == BIRCH_LEAVES.0 || v == SPRUCE_LEAVES.0 => {
             Some(RegionBlockMiningSpec {
@@ -390,7 +540,15 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
                 requires_correct_tool: false,
             })
         }
-        v if v == SHORT_GRASS.0 || v == DANDELION.0 || v == POPPY.0 => {
+        v if v == SHORT_GRASS.0
+            || v == DANDELION.0
+            || v == POPPY.0
+            || v == TORCH.0
+            || v == WALL_TORCH_NORTH.0
+            || v == WALL_TORCH_SOUTH.0
+            || v == WALL_TORCH_WEST.0
+            || v == WALL_TORCH_EAST.0 =>
+        {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Instant,
                 effective: None,
@@ -417,11 +575,88 @@ pub fn region_full_survival_items() -> FullSurvivalItems {
     }
 }
 
+pub fn region_extended_survival_items() -> ExtendedSurvivalItems {
+    ExtendedSurvivalItems {
+        log: OAK_LOG_ITEM,
+        birch_log: BIRCH_LOG_ITEM,
+        spruce_log: SPRUCE_LOG_ITEM,
+        planks: OAK_PLANKS_ITEM,
+        stick: STICK_ITEM,
+        table: CRAFTING_TABLE_ITEM,
+        cobblestone: COBBLESTONE_ITEM,
+        coal: COAL_ITEM,
+        charcoal: CHARCOAL_ITEM,
+        iron_ingot: IRON_INGOT_ITEM,
+        torch: TORCH_ITEM,
+        furnace: FURNACE_ITEM,
+        chest: CHEST_ITEM,
+        wooden_sword: WOODEN_SWORD_ITEM,
+        wooden_shovel: WOODEN_SHOVEL_ITEM,
+        wooden_pickaxe: WOODEN_PICKAXE_ITEM,
+        wooden_axe: WOODEN_AXE_ITEM,
+        stone_sword: STONE_SWORD_ITEM,
+        stone_shovel: STONE_SHOVEL_ITEM,
+        stone_pickaxe: STONE_PICKAXE_ITEM,
+        stone_axe: STONE_AXE_ITEM,
+        iron_sword: IRON_SWORD_ITEM,
+        iron_shovel: IRON_SHOVEL_ITEM,
+        iron_pickaxe: IRON_PICKAXE_ITEM,
+        iron_axe: IRON_AXE_ITEM,
+    }
+}
+
 pub fn region_recipe_rules() -> RecipeRules {
     let Ok(rules) = RecipeRules::new(59, 131, 131) else {
         unreachable!()
     };
     rules
+}
+
+pub fn region_extended_recipe_rules() -> ExtendedRecipeRules {
+    let Ok(rules) = ExtendedRecipeRules::new(59, 131, 250, 250) else {
+        unreachable!()
+    };
+    rules
+}
+
+/// Region furnace smelting/fuel item catalogue bound to `normal_region` item IDs.
+pub const fn region_furnace_catalog() -> FurnaceCatalog {
+    FurnaceCatalog {
+        coal: COAL_ITEM,
+        charcoal: CHARCOAL_ITEM,
+        oak_log: OAK_LOG_ITEM,
+        birch_log: BIRCH_LOG_ITEM,
+        spruce_log: SPRUCE_LOG_ITEM,
+        planks: OAK_PLANKS_ITEM,
+        stick: STICK_ITEM,
+        raw_iron: RAW_IRON_ITEM,
+        iron_ingot: IRON_INGOT_ITEM,
+        raw_copper: RAW_COPPER_ITEM,
+        copper_ingot: COPPER_INGOT_ITEM,
+        cobblestone: COBBLESTONE_ITEM,
+        stone: STONE_ITEM,
+    }
+}
+
+/// Returns authoritative MC 26.3 melee damage for the held region item (`1.0` hand).
+pub const fn region_melee_attack_damage(held: Option<ItemId>) -> f32 {
+    melee_attack_damage(
+        held,
+        MeleeWeaponCatalog {
+            wooden_sword: WOODEN_SWORD_ITEM,
+            stone_sword: STONE_SWORD_ITEM,
+            iron_sword: IRON_SWORD_ITEM,
+            wooden_shovel: WOODEN_SHOVEL_ITEM,
+            stone_shovel: STONE_SHOVEL_ITEM,
+            iron_shovel: IRON_SHOVEL_ITEM,
+            wooden_pickaxe: WOODEN_PICKAXE_ITEM,
+            stone_pickaxe: STONE_PICKAXE_ITEM,
+            iron_pickaxe: IRON_PICKAXE_ITEM,
+            wooden_axe: WOODEN_AXE_ITEM,
+            stone_axe: STONE_AXE_ITEM,
+            iron_axe: IRON_AXE_ITEM,
+        },
+    )
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -431,29 +666,45 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Deterministic Plains block-drop selection for region blocks given the held tool.
+/// Deterministic Plains & survival block-drop selection for region blocks given the held tool.
 pub fn region_harvest_drop(
     block: BlockState,
     held: Option<ItemId>,
     pos: BlockPos,
     resource_revision: u64,
 ) -> Option<ItemId> {
+    let held_pickaxe_tier = held
+        .and_then(region_tool_spec)
+        .filter(|tool| tool.family == ToolFamily::Pickaxe)
+        .map(|tool| tool.tier);
     match block {
-        b if b == STONE
-            || b == SURFACE
-            || b == DEEPSLATE
-            || b == COAL_ORE
-            || b == IRON_ORE
-            || b == COPPER_ORE =>
-        {
-            held.and_then(region_tool_spec)
-                .is_some_and(|tool| tool.family == ToolFamily::Pickaxe)
-                .then_some(COBBLESTONE_ITEM)
-        }
+        b if b == STONE || b == SURFACE => held_pickaxe_tier.map(|_| COBBLESTONE_ITEM),
+        b if b == DEEPSLATE => held_pickaxe_tier.map(|_| COBBLED_DEEPSLATE_ITEM),
+        b if b == COAL_ORE => held_pickaxe_tier.map(|_| COAL_ITEM),
+        b if b == IRON_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
+            .map(|_| RAW_IRON_ITEM),
+        b if b == COPPER_ORE => held_pickaxe_tier
+            .filter(|tier| !matches!(tier, ToolTier::Wood | ToolTier::Gold))
+            .map(|_| RAW_COPPER_ITEM),
+        b if b == FURNACE || b == FURNACE_LIT => held_pickaxe_tier.map(|_| FURNACE_ITEM),
         b if b == DIRT || b == GRASS => Some(DIRT_ITEM),
-        b if b == OAK_LOG || b == BIRCH_LOG || b == SPRUCE_LOG => Some(OAK_LOG_ITEM),
+        b if b == SAND => Some(SAND_ITEM),
+        b if b == GRAVEL => Some(GRAVEL_ITEM),
+        b if b == OAK_LOG => Some(OAK_LOG_ITEM),
+        b if b == BIRCH_LOG => Some(BIRCH_LOG_ITEM),
+        b if b == SPRUCE_LOG => Some(SPRUCE_LOG_ITEM),
         b if b == OAK_PLANKS => Some(OAK_PLANKS_ITEM),
         b if b == CRAFTING_TABLE => Some(CRAFTING_TABLE_ITEM),
+        b if b == CHEST => Some(CHEST_ITEM),
+        b if b == TORCH
+            || b == WALL_TORCH_NORTH
+            || b == WALL_TORCH_SOUTH
+            || b == WALL_TORCH_WEST
+            || b == WALL_TORCH_EAST =>
+        {
+            Some(TORCH_ITEM)
+        }
         b if b == OAK_LEAVES || b == BIRCH_LEAVES || b == SPRUCE_LEAVES => {
             let mut state = resource_revision;
             for component in [pos.x, pos.y, pos.z] {
@@ -1412,10 +1663,23 @@ fn plains_compressed_context_key(
 pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
     if matches!(state, AIR | SHORT_GRASS | DANDELION | POPPY) {
         BlockLightProps::TRANSPARENT
+    } else if matches!(
+        state,
+        TORCH | WALL_TORCH_NORTH | WALL_TORCH_SOUTH | WALL_TORCH_WEST | WALL_TORCH_EAST
+    ) {
+        BlockLightProps {
+            opacity: 0,
+            emission: 14,
+        }
     } else if matches!(state, OAK_LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES | WATER) {
         BlockLightProps {
             opacity: 1,
             emission: 0,
+        }
+    } else if state == FURNACE_LIT {
+        BlockLightProps {
+            opacity: 15,
+            emission: 13,
         }
     } else {
         BlockLightProps::OPAQUE
@@ -1682,6 +1946,14 @@ impl RegionChunkRenderer {
             (SPRUCE_LEAVES, SPRUCE_LEAVES_WIRE_ID),
             (DANDELION, DANDELION_WIRE_ID),
             (POPPY, POPPY_WIRE_ID),
+            (TORCH, TORCH_WIRE_ID),
+            (WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID),
+            (WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID),
+            (WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID),
+            (WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID),
+            (FURNACE, FURNACE_WIRE_ID),
+            (FURNACE_LIT, FURNACE_LIT_WIRE_ID),
+            (CHEST, CHEST_WIRE_ID),
         ]
         .map(|(state, external_id)| StateMapping { state, external_id });
         let map = StateRegistryMap::new(
@@ -2446,6 +2718,166 @@ mod environment_pack_tests {
         let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
             .map_err(NormalRegionError::Catalogue)?;
         assert!(decoded.fluid_count > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn survival_extension_blocks_items_tools_lights_and_32_state_palette_roundtrip()
+    -> Result<(), NormalRegionError> {
+        let renderer = RegionChunkRenderer::new()?;
+        assert_eq!(renderer.map.len(), 32);
+
+        // Verify all 8 new light/container block states encode & emit expected light.
+        for (state, wire_id, opacity, emission) in [
+            (TORCH, TORCH_WIRE_ID, 0, 14),
+            (WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID, 0, 14),
+            (WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, 0, 14),
+            (WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID, 0, 14),
+            (WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, 0, 14),
+            (FURNACE, FURNACE_WIRE_ID, 15, 0),
+            (FURNACE_LIT, FURNACE_LIT_WIRE_ID, 15, 13),
+            (CHEST, CHEST_WIRE_ID, 15, 0),
+        ] {
+            assert!(is_region_breakable(state));
+            assert!(is_valid_region_block_state(state));
+            assert_eq!(region_terrain_state_id(state), Some(wire_id));
+            let props = region_block_light_props(state);
+            assert_eq!(props.opacity, opacity);
+            assert_eq!(props.emission, emission);
+        }
+
+        // Verify wire item IDs, placeables, tools, and melee damages.
+        for (item, wire_id) in [
+            (COAL_ITEM, 1010),
+            (CHARCOAL_ITEM, 1011),
+            (RAW_IRON_ITEM, 1017),
+            (RAW_COPPER_ITEM, 1019),
+            (IRON_INGOT_ITEM, 1018),
+            (COPPER_INGOT_ITEM, 1020),
+            (TORCH_ITEM, 395),
+            (FURNACE_ITEM, 407),
+            (CHEST_ITEM, 404),
+            (SAND_ITEM, 88),
+            (GRAVEL_ITEM, 92),
+            (BIRCH_LOG_ITEM, 165),
+            (SPRUCE_LOG_ITEM, 164),
+            (COBBLED_DEEPSLATE_ITEM, 9),
+        ] {
+            assert!(is_region_resource_item(item));
+            assert_eq!(region_wire_item_id(item), Some(wire_id));
+        }
+
+        assert_eq!(region_placeable_block(TORCH_ITEM), Some((TORCH, 4926)));
+        assert_eq!(region_placeable_block(FURNACE_ITEM), Some((FURNACE, 6884)));
+        assert_eq!(region_placeable_block(CHEST_ITEM), Some((CHEST, 5544)));
+
+        for (tool, wire_id, dur) in [
+            (WOODEN_SWORD_ITEM, 1025, 59),
+            (STONE_SWORD_ITEM, 1035, 131),
+            (IRON_SWORD_ITEM, 1045, 250),
+            (IRON_SHOVEL_ITEM, 1046, 250),
+            (IRON_PICKAXE_ITEM, 1047, 250),
+            (IRON_AXE_ITEM, 1048, 250),
+        ] {
+            let spec = region_tool_spec(tool).ok_or(NormalRegionError::InvalidEdit)?;
+            assert_eq!(spec.wire_id, wire_id);
+            assert_eq!(spec.durability, dur);
+        }
+        assert_eq!(region_melee_attack_damage(None), 1.0);
+        assert_eq!(region_melee_attack_damage(Some(WOODEN_SWORD_ITEM)), 4.0);
+        assert_eq!(region_melee_attack_damage(Some(STONE_SWORD_ITEM)), 5.0);
+        assert_eq!(region_melee_attack_damage(Some(IRON_SWORD_ITEM)), 6.0);
+
+        // Harvest drop rules: wood pickaxe mines coal/deepslate/furnace but not iron/copper ore.
+        let origin = BlockPos { x: 0, y: 0, z: 0 };
+        assert_eq!(
+            region_harvest_drop(COAL_ORE, Some(WOODEN_PICKAXE_ITEM), origin, 0),
+            Some(COAL_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(DEEPSLATE, Some(WOODEN_PICKAXE_ITEM), origin, 0),
+            Some(COBBLED_DEEPSLATE_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(IRON_ORE, Some(WOODEN_PICKAXE_ITEM), origin, 0),
+            None
+        );
+        assert_eq!(
+            region_harvest_drop(IRON_ORE, Some(STONE_PICKAXE_ITEM), origin, 0),
+            Some(RAW_IRON_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(COPPER_ORE, Some(IRON_PICKAXE_ITEM), origin, 0),
+            Some(RAW_COPPER_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(FURNACE_LIT, Some(STONE_PICKAXE_ITEM), origin, 0),
+            Some(FURNACE_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(CHEST, None, origin, 0),
+            Some(CHEST_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(WALL_TORCH_EAST, None, origin, 0),
+            Some(TORCH_ITEM)
+        );
+
+        // 32-state section fits 5-bit palette and round-trips cleanly.
+        let all_states = [
+            0,
+            14,
+            1,
+            9,
+            10,
+            88,
+            140,
+            OAK_LEAVES_WIRE_ID,
+            15,
+            6866,
+            SHORT_GRASS_WIRE_ID,
+            WATER_WIRE_ID,
+            SAND_WIRE_ID,
+            GRAVEL_WIRE_ID,
+            DEEPSLATE_WIRE_ID,
+            COAL_ORE_WIRE_ID,
+            IRON_ORE_WIRE_ID,
+            COPPER_ORE_WIRE_ID,
+            BIRCH_LOG_WIRE_ID,
+            BIRCH_LEAVES_WIRE_ID,
+            SPRUCE_LOG_WIRE_ID,
+            SPRUCE_LEAVES_WIRE_ID,
+            DANDELION_WIRE_ID,
+            POPPY_WIRE_ID,
+            TORCH_WIRE_ID,
+            WALL_TORCH_NORTH_WIRE_ID,
+            WALL_TORCH_SOUTH_WIRE_ID,
+            WALL_TORCH_WEST_WIRE_ID,
+            WALL_TORCH_EAST_WIRE_ID,
+            FURNACE_WIRE_ID,
+            FURNACE_LIT_WIRE_ID,
+            CHEST_WIRE_ID,
+        ];
+        let mut blocks = [0_i32; 4096];
+        blocks[..all_states.len()].copy_from_slice(&all_states);
+        let limits = SectionLimits {
+            maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
+            maximum_cells: MAXIMUM_CELLS,
+            maximum_comparisons: renderer.catalogue.comparison_ceiling(),
+        };
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &[0; 64],
+            },
+            &renderer.catalogue,
+            limits,
+        )
+        .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(encoded[4], 5);
+        let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
+            .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(&decoded.blocks[..32], &blocks[..32]);
         Ok(())
     }
 }

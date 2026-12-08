@@ -587,6 +587,362 @@ pub fn prepare_craft<'a>(
     })
 }
 
+/// Trusted durability bounds for wooden, stone, and iron extended survival tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtendedRecipeRules {
+    wooden_durability: u32,
+    stone_durability: u32,
+    iron_durability: u32,
+}
+
+impl ExtendedRecipeRules {
+    pub const fn wooden_durability(self) -> u32 {
+        self.wooden_durability
+    }
+
+    pub const fn stone_durability(self) -> u32 {
+        self.stone_durability
+    }
+
+    pub const fn iron_durability(self) -> u32 {
+        self.iron_durability
+    }
+
+    pub fn new(
+        wooden_durability: u32,
+        stone_durability: u32,
+        iron_durability: u32,
+        maximum_durability: u32,
+    ) -> Result<Self, CraftError> {
+        if maximum_durability == 0
+            || wooden_durability == 0
+            || stone_durability == 0
+            || iron_durability == 0
+            || wooden_durability > maximum_durability
+            || stone_durability > maximum_durability
+            || iron_durability > maximum_durability
+        {
+            return Err(CraftError::Rules);
+        }
+        Ok(Self {
+            wooden_durability,
+            stone_durability,
+            iron_durability,
+        })
+    }
+}
+
+/// Extended survival crafting catalogue covering birch/spruce logs, torches,
+/// furnaces, chests, swords, and iron-tier tools over caller-selected item IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtendedSurvivalItems {
+    pub log: ItemId,
+    pub birch_log: ItemId,
+    pub spruce_log: ItemId,
+    pub planks: ItemId,
+    pub stick: ItemId,
+    pub table: ItemId,
+    pub cobblestone: ItemId,
+    pub coal: ItemId,
+    pub charcoal: ItemId,
+    pub iron_ingot: ItemId,
+    pub torch: ItemId,
+    pub furnace: ItemId,
+    pub chest: ItemId,
+    pub wooden_sword: ItemId,
+    pub wooden_shovel: ItemId,
+    pub wooden_pickaxe: ItemId,
+    pub wooden_axe: ItemId,
+    pub stone_sword: ItemId,
+    pub stone_shovel: ItemId,
+    pub stone_pickaxe: ItemId,
+    pub stone_axe: ItemId,
+    pub iron_sword: ItemId,
+    pub iron_shovel: ItemId,
+    pub iron_pickaxe: ItemId,
+    pub iron_axe: ItemId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtendedRecipe {
+    Planks,
+    Sticks,
+    Table,
+    Torch,
+    Furnace,
+    Chest,
+    WoodenSword,
+    WoodenShovel,
+    WoodenPickaxe,
+    WoodenAxe,
+    StoneSword,
+    StoneShovel,
+    StonePickaxe,
+    StoneAxe,
+    IronSword,
+    IronShovel,
+    IronPickaxe,
+    IronAxe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchedExtendedRecipe {
+    pub recipe: ExtendedRecipe,
+    pub output: Stack,
+    pub consumed: [bool; 9],
+    pub consumed_count: u32,
+}
+
+impl ExtendedSurvivalItems {
+    /// Verifies that all 25 extended survival catalogue item IDs are distinct.
+    pub fn validate(self) -> Result<Self, CraftError> {
+        validate_unique_ids(&[
+            self.log,
+            self.birch_log,
+            self.spruce_log,
+            self.planks,
+            self.stick,
+            self.table,
+            self.cobblestone,
+            self.coal,
+            self.charcoal,
+            self.iron_ingot,
+            self.torch,
+            self.furnace,
+            self.chest,
+            self.wooden_sword,
+            self.wooden_shovel,
+            self.wooden_pickaxe,
+            self.wooden_axe,
+            self.stone_sword,
+            self.stone_shovel,
+            self.stone_pickaxe,
+            self.stone_axe,
+            self.iron_sword,
+            self.iron_shovel,
+            self.iron_pickaxe,
+            self.iron_axe,
+        ])?;
+        Ok(self)
+    }
+
+    fn is_log(self, item: ItemId) -> bool {
+        item == self.log || item == self.birch_log || item == self.spruce_log
+    }
+
+    fn is_torch_fuel(self, item: ItemId) -> bool {
+        item == self.coal || item == self.charcoal
+    }
+
+    /// Matches a 2x2 or 3x3 crafting grid with default stock durabilities (`59/131/250`).
+    pub fn match_grid(self, grid: Grid) -> Result<MatchedExtendedRecipe, CraftError> {
+        self.match_grid_with_rules(
+            grid,
+            ExtendedRecipeRules {
+                wooden_durability: 59,
+                stone_durability: 131,
+                iron_durability: 250,
+            },
+        )
+    }
+
+    /// Matches a bounded 2x2 or 3x3 crafting grid against the extended survival recipes.
+    pub fn match_grid_with_rules(
+        self,
+        grid: Grid,
+        rules: ExtendedRecipeRules,
+    ) -> Result<MatchedExtendedRecipe, CraftError> {
+        self.validate()?;
+        let inspected = GridInspection::inspect(grid)?;
+        if inspected
+            .occupied
+            .iter()
+            .any(|&i| inspected.grid.cells[i].is_some_and(|s| s.wear().is_some()))
+        {
+            return Err(CraftError::NoRecipe);
+        }
+        let (recipe, output) = if inspected.occupied.len() == 1
+            && inspected.at(0, 0).is_some_and(|s| self.is_log(s.item()))
+        {
+            (
+                ExtendedRecipe::Planks,
+                Stack::new(self.planks, 4).map_err(CraftError::Inventory)?,
+            )
+        } else if inspected.width == 1
+            && inspected.height == 2
+            && inspected.occupied.len() == 2
+            && inspected.is_intact(0, 0, self.planks)
+            && inspected.is_intact(0, 1, self.planks)
+        {
+            (
+                ExtendedRecipe::Sticks,
+                Stack::new(self.stick, 4).map_err(CraftError::Inventory)?,
+            )
+        } else if inspected.width == 1
+            && inspected.height == 2
+            && inspected.occupied.len() == 2
+            && inspected
+                .at(0, 0)
+                .is_some_and(|s| self.is_torch_fuel(s.item()))
+            && inspected.is_intact(0, 1, self.stick)
+        {
+            (
+                ExtendedRecipe::Torch,
+                Stack::new(self.torch, 4).map_err(CraftError::Inventory)?,
+            )
+        } else if inspected.width == 2
+            && inspected.height == 2
+            && inspected.occupied.len() == 4
+            && inspected
+                .occupied
+                .iter()
+                .all(|&i| is_intact_cell(inspected.grid.cells[i], self.planks))
+        {
+            (
+                ExtendedRecipe::Table,
+                Stack::new(self.table, 1).map_err(CraftError::Inventory)?,
+            )
+        } else if inspected.width == 3
+            && inspected.height == 3
+            && inspected.occupied.len() == 8
+            && inspected.at(1, 1).is_none()
+            && inspected
+                .occupied
+                .iter()
+                .all(|&i| is_intact_cell(inspected.grid.cells[i], self.cobblestone))
+        {
+            (
+                ExtendedRecipe::Furnace,
+                Stack::new(self.furnace, 1).map_err(CraftError::Inventory)?,
+            )
+        } else if inspected.width == 3
+            && inspected.height == 3
+            && inspected.occupied.len() == 8
+            && inspected.at(1, 1).is_none()
+            && inspected
+                .occupied
+                .iter()
+                .all(|&i| is_intact_cell(inspected.grid.cells[i], self.planks))
+        {
+            (
+                ExtendedRecipe::Chest,
+                Stack::new(self.chest, 1).map_err(CraftError::Inventory)?,
+            )
+        } else if let Some((recipe, item, maximum)) = self.match_tool(&inspected, rules) {
+            (
+                recipe,
+                Stack::tool(
+                    item,
+                    ToolWear::new(0, maximum).map_err(CraftError::Inventory)?,
+                ),
+            )
+        } else {
+            return Err(CraftError::NoRecipe);
+        };
+        Ok(MatchedExtendedRecipe {
+            recipe,
+            output,
+            consumed: inspected.consumed_mask(),
+            consumed_count: inspected.occupied.len() as u32,
+        })
+    }
+
+    fn match_tool(
+        self,
+        inspected: &GridInspection,
+        rules: ExtendedRecipeRules,
+    ) -> Option<(ExtendedRecipe, ItemId, u32)> {
+        let tiers = [
+            (
+                self.planks,
+                rules.wooden_durability,
+                self.wooden_sword,
+                ExtendedRecipe::WoodenSword,
+                self.wooden_shovel,
+                ExtendedRecipe::WoodenShovel,
+                self.wooden_pickaxe,
+                ExtendedRecipe::WoodenPickaxe,
+                self.wooden_axe,
+                ExtendedRecipe::WoodenAxe,
+            ),
+            (
+                self.cobblestone,
+                rules.stone_durability,
+                self.stone_sword,
+                ExtendedRecipe::StoneSword,
+                self.stone_shovel,
+                ExtendedRecipe::StoneShovel,
+                self.stone_pickaxe,
+                ExtendedRecipe::StonePickaxe,
+                self.stone_axe,
+                ExtendedRecipe::StoneAxe,
+            ),
+            (
+                self.iron_ingot,
+                rules.iron_durability,
+                self.iron_sword,
+                ExtendedRecipe::IronSword,
+                self.iron_shovel,
+                ExtendedRecipe::IronShovel,
+                self.iron_pickaxe,
+                ExtendedRecipe::IronPickaxe,
+                self.iron_axe,
+                ExtendedRecipe::IronAxe,
+            ),
+        ];
+        if inspected.width == 1 && inspected.height == 3 && inspected.occupied.len() == 3 {
+            if inspected.is_intact(0, 1, self.stick) && inspected.is_intact(0, 2, self.stick) {
+                for (mat, dur, _, _, shovel_id, shovel_recipe, _, _, _, _) in tiers {
+                    if inspected.is_intact(0, 0, mat) {
+                        return Some((shovel_recipe, shovel_id, dur));
+                    }
+                }
+                return None;
+            }
+            if inspected.is_intact(0, 2, self.stick) {
+                for (mat, dur, sword_id, sword_recipe, _, _, _, _, _, _) in tiers {
+                    if inspected.is_intact(0, 0, mat) && inspected.is_intact(0, 1, mat) {
+                        return Some((sword_recipe, sword_id, dur));
+                    }
+                }
+                return None;
+            }
+            return None;
+        }
+        if inspected.width == 3
+            && inspected.height == 3
+            && inspected.occupied.len() == 5
+            && inspected.is_intact(1, 1, self.stick)
+            && inspected.is_intact(1, 2, self.stick)
+        {
+            for (mat, dur, _, _, _, _, pickaxe_id, pickaxe_recipe, _, _) in tiers {
+                if (0..3).all(|x| inspected.is_intact(x, 0, mat)) {
+                    return Some((pickaxe_recipe, pickaxe_id, dur));
+                }
+            }
+            return None;
+        }
+        if inspected.width == 2 && inspected.height == 3 && inspected.occupied.len() == 5 {
+            for (mat, dur, _, _, _, _, _, _, axe_id, axe_recipe) in tiers {
+                let left_facing = inspected.is_intact(0, 0, mat)
+                    && inspected.is_intact(1, 0, mat)
+                    && inspected.is_intact(0, 1, mat)
+                    && inspected.is_intact(1, 1, self.stick)
+                    && inspected.is_intact(1, 2, self.stick);
+                let right_facing = inspected.is_intact(0, 0, mat)
+                    && inspected.is_intact(1, 0, mat)
+                    && inspected.is_intact(1, 1, mat)
+                    && inspected.is_intact(0, 1, self.stick)
+                    && inspected.is_intact(0, 2, self.stick);
+                if left_facing || right_facing {
+                    return Some((axe_recipe, axe_id, dur));
+                }
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -868,6 +1224,200 @@ mod tests {
             items.match_grid_with_rules(damaged_shovel, rules),
             Err(CraftError::NoRecipe)
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod extended_tests {
+    use super::*;
+
+    fn ext_items() -> ExtendedSurvivalItems {
+        ExtendedSurvivalItems {
+            log: ItemId(201),
+            birch_log: ItemId(202),
+            spruce_log: ItemId(203),
+            planks: ItemId(204),
+            stick: ItemId(205),
+            table: ItemId(206),
+            cobblestone: ItemId(207),
+            coal: ItemId(208),
+            charcoal: ItemId(209),
+            iron_ingot: ItemId(210),
+            torch: ItemId(211),
+            furnace: ItemId(212),
+            chest: ItemId(213),
+            wooden_sword: ItemId(214),
+            wooden_shovel: ItemId(215),
+            wooden_pickaxe: ItemId(216),
+            wooden_axe: ItemId(217),
+            stone_sword: ItemId(218),
+            stone_shovel: ItemId(219),
+            stone_pickaxe: ItemId(220),
+            stone_axe: ItemId(221),
+            iron_sword: ItemId(222),
+            iron_shovel: ItemId(223),
+            iron_pickaxe: ItemId(224),
+            iron_axe: ItemId(225),
+        }
+    }
+
+    fn show(value: impl core::fmt::Debug) -> String {
+        format!("{value:?}")
+    }
+
+    fn intact(item: ItemId, count: u32) -> Result<Option<Stack>, String> {
+        Ok(Some(Stack::new(item, count).map_err(show)?))
+    }
+
+    #[test]
+    fn extended_recipes_cover_logs_torches_containers_swords_and_iron_tools() -> Result<(), String>
+    {
+        let items = ext_items();
+        assert_eq!(items.validate(), Ok(items));
+        let rules = ExtendedRecipeRules::new(59, 131, 250, 250).map_err(show)?;
+
+        // Oak, birch, and spruce logs each craft 4 planks.
+        for log in [items.log, items.birch_log, items.spruce_log] {
+            let mut g = Grid {
+                width: 2,
+                height: 2,
+                cells: [None; 9],
+            };
+            g.cells[3] = intact(log, 1)?;
+            let matched = items.match_grid_with_rules(g, rules).map_err(show)?;
+            assert_eq!(matched.recipe, ExtendedRecipe::Planks);
+            assert_eq!(matched.output, Stack::new(items.planks, 4).map_err(show)?);
+        }
+
+        // Coal or charcoal over stick -> 4 torches in 2x2 and 3x3 grids.
+        for fuel in [items.coal, items.charcoal] {
+            for col in 0..2 {
+                let mut g = Grid {
+                    width: 2,
+                    height: 2,
+                    cells: [None; 9],
+                };
+                g.cells[col] = intact(fuel, 1)?;
+                g.cells[2 + col] = intact(items.stick, 1)?;
+                let matched = items.match_grid_with_rules(g, rules).map_err(show)?;
+                assert_eq!(matched.recipe, ExtendedRecipe::Torch);
+                assert_eq!(matched.output, Stack::new(items.torch, 4).map_err(show)?);
+                assert_eq!(matched.consumed_count, 2);
+            }
+        }
+
+        // Furnace (8 cobblestone ring) and Chest (8 planks ring).
+        for (mat, recipe, out_item) in [
+            (items.cobblestone, ExtendedRecipe::Furnace, items.furnace),
+            (items.planks, ExtendedRecipe::Chest, items.chest),
+        ] {
+            let mut g = Grid {
+                width: 3,
+                height: 3,
+                cells: [None; 9],
+            };
+            for idx in 0..9 {
+                if idx != 4 {
+                    g.cells[idx] = intact(mat, 1)?;
+                }
+            }
+            let matched = items.match_grid_with_rules(g, rules).map_err(show)?;
+            assert_eq!(matched.recipe, recipe);
+            assert_eq!(matched.output, Stack::new(out_item, 1).map_err(show)?);
+            assert_eq!(matched.consumed_count, 8);
+        }
+
+        // Swords (wood/stone/iron) across all 3 columns.
+        for (mat, dur, sword_id, sword_recipe) in [
+            (
+                items.planks,
+                59,
+                items.wooden_sword,
+                ExtendedRecipe::WoodenSword,
+            ),
+            (
+                items.cobblestone,
+                131,
+                items.stone_sword,
+                ExtendedRecipe::StoneSword,
+            ),
+            (
+                items.iron_ingot,
+                250,
+                items.iron_sword,
+                ExtendedRecipe::IronSword,
+            ),
+        ] {
+            for col in 0..3 {
+                let mut g = Grid {
+                    width: 3,
+                    height: 3,
+                    cells: [None; 9],
+                };
+                g.cells[col] = intact(mat, 1)?;
+                g.cells[3 + col] = intact(mat, 1)?;
+                g.cells[6 + col] = intact(items.stick, 1)?;
+                let matched = items.match_grid_with_rules(g, rules).map_err(show)?;
+                assert_eq!(matched.recipe, sword_recipe);
+                assert_eq!(matched.output.item(), sword_id);
+                assert_eq!(matched.output.wear().map(ToolWear::maximum), Some(dur));
+            }
+        }
+
+        // Iron shovel, pickaxe, and left/right axe.
+        let mut iron_shovel = Grid {
+            width: 3,
+            height: 3,
+            cells: [None; 9],
+        };
+        iron_shovel.cells[1] = intact(items.iron_ingot, 1)?;
+        iron_shovel.cells[4] = intact(items.stick, 1)?;
+        iron_shovel.cells[7] = intact(items.stick, 1)?;
+        let m_shovel = items.match_grid(iron_shovel).map_err(show)?;
+        assert_eq!(m_shovel.recipe, ExtendedRecipe::IronShovel);
+        assert_eq!(m_shovel.output.item(), items.iron_shovel);
+        assert_eq!(m_shovel.output.wear().map(ToolWear::maximum), Some(250));
+
+        let iron_pick = Grid {
+            width: 3,
+            height: 3,
+            cells: [
+                intact(items.iron_ingot, 1)?,
+                intact(items.iron_ingot, 1)?,
+                intact(items.iron_ingot, 1)?,
+                None,
+                intact(items.stick, 1)?,
+                None,
+                None,
+                intact(items.stick, 1)?,
+                None,
+            ],
+        };
+        let m_pick = items.match_grid(iron_pick).map_err(show)?;
+        assert_eq!(m_pick.recipe, ExtendedRecipe::IronPickaxe);
+        assert_eq!(m_pick.output.item(), items.iron_pickaxe);
+        assert_eq!(m_pick.output.wear().map(ToolWear::maximum), Some(250));
+
+        let iron_axe = Grid {
+            width: 3,
+            height: 3,
+            cells: [
+                intact(items.iron_ingot, 1)?,
+                intact(items.iron_ingot, 1)?,
+                None,
+                intact(items.iron_ingot, 1)?,
+                intact(items.stick, 1)?,
+                None,
+                None,
+                intact(items.stick, 1)?,
+                None,
+            ],
+        };
+        let m_axe = items.match_grid(iron_axe).map_err(show)?;
+        assert_eq!(m_axe.recipe, ExtendedRecipe::IronAxe);
+        assert_eq!(m_axe.output.item(), items.iron_axe);
+        assert_eq!(m_axe.output.wear().map(ToolWear::maximum), Some(250));
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ pub mod mining_tools;
 pub mod movement;
 pub mod player_motion;
 mod queue;
+pub mod survival_mechanics;
 
 pub use queue::{BlockCommandQueue, QueueError};
 
