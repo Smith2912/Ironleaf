@@ -12,16 +12,17 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        AIR, APPLE_ITEM, CAVE_VINES_LIT, CAVE_VINES_PLANT_LIT, COARSE_DIRT, COOKED_BEEF_ITEM,
-        COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM, CRAFTING_TABLE_ITEM, DANDELION,
-        GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM, GRASS, LAVA, MOSS_CARPET, MUD, OAK_SAPLING_ITEM,
-        OverworldStreamer, PODZOL, POPPY, POWDER_SNOW, RAW_BEEF_ITEM, RAW_GOLD_ITEM,
-        RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, RED_SAND, ROTTEN_FLESH_ITEM, SAND, SHORT_GRASS,
-        SNOW_BLOCK, SNOW_LAYER, STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM,
-        STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH,
-        WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM,
-        WOODEN_SWORD_ITEM, is_region_breakable, is_valid_region_block_state, region_food_nutrition,
-        region_furnace_catalog,
+        ACACIA_LOG_ITEM, AIR, APPLE_ITEM, BAMBOO_ITEM, CHERRY_LOG_ITEM, COARSE_DIRT,
+        COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM, CRAFTING_TABLE_ITEM,
+        DARK_OAK_LOG_ITEM, GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM, GRASS, JUNGLE_LOG_ITEM, LAVA,
+        MANGROVE_LOG_ITEM, MANGROVE_ROOTS_ITEM, MUD, OAK_SAPLING_ITEM, OverworldStreamer,
+        PALE_OAK_LOG_ITEM, PODZOL, POWDER_SNOW, RAW_BEEF_ITEM, RAW_GOLD_ITEM, RAW_MUTTON_ITEM,
+        RAW_PORKCHOP_ITEM, RED_SAND, ROTTEN_FLESH_ITEM, SAND, SNOW_BLOCK, SNOW_LAYER,
+        STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH,
+        WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER,
+        WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM,
+        is_region_breakable, is_region_passable_flora, is_region_underwater_flora,
+        is_valid_region_block_state, region_food_nutrition, region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -243,6 +244,12 @@ impl Default for FurnaceRules {
         smelt_recipes.insert(catalog.oak_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.birch_log.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.spruce_log.0, catalog.charcoal.0);
+        smelt_recipes.insert(JUNGLE_LOG_ITEM.0, catalog.charcoal.0);
+        smelt_recipes.insert(ACACIA_LOG_ITEM.0, catalog.charcoal.0);
+        smelt_recipes.insert(CHERRY_LOG_ITEM.0, catalog.charcoal.0);
+        smelt_recipes.insert(DARK_OAK_LOG_ITEM.0, catalog.charcoal.0);
+        smelt_recipes.insert(PALE_OAK_LOG_ITEM.0, catalog.charcoal.0);
+        smelt_recipes.insert(MANGROVE_LOG_ITEM.0, catalog.charcoal.0);
         smelt_recipes.insert(catalog.cobblestone.0, catalog.stone.0);
         smelt_recipes.insert(catalog.raw_porkchop.0, catalog.cooked_porkchop.0);
         smelt_recipes.insert(catalog.raw_beef.0, catalog.cooked_beef.0);
@@ -255,6 +262,14 @@ impl Default for FurnaceRules {
         fuel_durations.insert(catalog.oak_log.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(catalog.birch_log.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(catalog.spruce_log.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(JUNGLE_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(ACACIA_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(CHERRY_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(DARK_OAK_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(PALE_OAK_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(MANGROVE_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(MANGROVE_ROOTS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(BAMBOO_ITEM.0, 50);
         fuel_durations.insert(CRAFTING_TABLE_ITEM.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(WOODEN_SWORD_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
         fuel_durations.insert(WOODEN_SHOVEL_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
@@ -2693,7 +2708,11 @@ fn step_single_shard(
                 PlayerBlockAction::Break { pos, expected } => BlockCommand {
                     position: pos,
                     expected,
-                    replacement: AIR,
+                    replacement: if is_region_underwater_flora(expected) {
+                        WATER
+                    } else {
+                        AIR
+                    },
                 },
                 PlayerBlockAction::Place {
                     pos,
@@ -2740,7 +2759,11 @@ fn step_single_shard(
             y: (player.position[1] + PLAYER_EYE_HEIGHT).floor() as i32,
             z: player.position[2].floor() as i32,
         };
-        let in_water = player.head_in_water || shard.editor.block(eye_pos) == Ok(WATER);
+        let in_water = player.head_in_water
+            || shard
+                .editor
+                .block(eye_pos)
+                .is_ok_and(|s| s == WATER || is_region_underwater_flora(s));
         if let Some(event) = tick_player_vitals(player, in_water, natural_regeneration) {
             shard.dirty = true;
             if event.dead {
@@ -2941,17 +2964,12 @@ fn is_mob_passable_state(state: BlockState) -> bool {
         || state.0 == LAVA.0
         || state.0 == SNOW_LAYER.0
         || state.0 == POWDER_SNOW.0
-        || state.0 == SHORT_GRASS.0
-        || state.0 == MOSS_CARPET.0
-        || state.0 == CAVE_VINES_LIT.0
-        || state.0 == CAVE_VINES_PLANT_LIT.0
-        || state.0 == DANDELION.0
-        || state.0 == POPPY.0
         || state.0 == TORCH.0
         || state.0 == WALL_TORCH_NORTH.0
         || state.0 == WALL_TORCH_SOUTH.0
         || state.0 == WALL_TORCH_WEST.0
         || state.0 == WALL_TORCH_EAST.0
+        || is_region_passable_flora(state)
 }
 
 fn is_mob_solid_block(editor: &ChunkEditor, pos: BlockPos) -> bool {

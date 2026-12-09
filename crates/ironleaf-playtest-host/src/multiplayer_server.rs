@@ -20,16 +20,20 @@ use ironleaf_integration::{
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
-        AIR, CAVE_VINES_LIT, CAVE_VINES_PLANT_LIT, CHEST, COARSE_DIRT, COBBLED_DEEPSLATE_ITEM,
-        COBBLESTONE_ITEM, CRAFTING_TABLE, DANDELION, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM,
-        FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, GRAVEL, LAVA,
-        MOSS_CARPET, MUD, OAK_PLANKS_ITEM, OverworldStreamer, PODZOL, POPPY, RED_SAND, SAND,
-        SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE, SURFACE, TORCH, TORCH_WIRE_ID, WALL_TORCH_EAST,
-        WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID, WALL_TORCH_SOUTH,
-        WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID, WATER,
-        is_region_breakable, is_region_replaceable, region_block_light_props,
-        region_food_nutrition, region_harvest_drop, region_melee_attack_damage,
-        region_placeable_block, region_terrain_state_id, region_tool_spec, region_wire_item_id,
+        AIR, ALLIUM, AZURE_BLUET, BLUE_ORCHID, BROWN_MUSHROOM, CAVE_VINES_LIT,
+        CAVE_VINES_PLANT_LIT, CHEST, COARSE_DIRT, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM,
+        CORNFLOWER, CRAFTING_TABLE, DANDELION, DEAD_BUSH, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM,
+        FERN, FURNACE, FURNACE_LIT, FURNACE_LIT_WIRE_ID, FURNACE_WIRE_ID, GRASS, GRAVEL, KELP,
+        KELP_PLANT, LAVA, LILY_PAD, MOSS_CARPET, MUD, OAK_PLANKS_ITEM, OXEYE_DAISY,
+        OverworldStreamer, PINK_PETALS, PODZOL, POPPY, RED_MUSHROOM, RED_SAND, RED_TULIP, SAND,
+        SEAGRASS, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE, SUGAR_CANE, SUNFLOWER_LOWER,
+        SUNFLOWER_UPPER, SURFACE, TALL_GRASS_LOWER, TALL_GRASS_UPPER, TORCH, TORCH_WIRE_ID,
+        WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID,
+        WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID,
+        WATER, WATER_WIRE_ID, is_region_breakable, is_region_passable_flora, is_region_replaceable,
+        is_region_underwater_flora, region_block_light_props, region_food_nutrition,
+        region_harvest_drop, region_melee_attack_damage, region_placeable_block,
+        region_terrain_state_id, region_tool_spec, region_wire_item_id,
         stage_single_editor_chunk_compressed_with_biomes_and_real_light,
     },
 };
@@ -352,8 +356,28 @@ fn is_instant_break_block(state: BlockState) -> bool {
     matches!(
         state,
         SHORT_GRASS
+            | FERN
+            | DEAD_BUSH
+            | SEAGRASS
+            | TALL_GRASS_LOWER
+            | TALL_GRASS_UPPER
+            | SUGAR_CANE
+            | LILY_PAD
             | DANDELION
             | POPPY
+            | BLUE_ORCHID
+            | ALLIUM
+            | AZURE_BLUET
+            | RED_TULIP
+            | OXEYE_DAISY
+            | CORNFLOWER
+            | BROWN_MUSHROOM
+            | RED_MUSHROOM
+            | PINK_PETALS
+            | SUNFLOWER_LOWER
+            | SUNFLOWER_UPPER
+            | KELP
+            | KELP_PLANT
             | SNOW_LAYER
             | MOSS_CARPET
             | CAVE_VINES_LIT
@@ -1667,12 +1691,22 @@ impl MultiplayerWorld {
         let dy = (f64::from(pos.y) + 0.5) - (ppos[1] + 1.62);
         let dz = (f64::from(pos.z) + 0.5) - ppos[2];
         let current_state = self.current_block_at(pos);
+        let replacement_state = if current_state.is_some_and(is_region_underwater_flora) {
+            WATER
+        } else {
+            AIR
+        };
+        let replacement_wire = if current_state.is_some_and(is_region_underwater_flora) {
+            WATER_WIRE_ID
+        } else {
+            0
+        };
         if !dead
             && dx * dx + dy * dy + dz * dz <= 36.0
             && let Some(current) = current_state
             && is_region_breakable(current)
             && (action.action == 3 || is_instant_break_block(current))
-            && self.apply_editor_block(pos, current, AIR)
+            && self.apply_editor_block(pos, current, replacement_state)
         {
             if matches!(current, CHEST | FURNACE | FURNACE_LIT) {
                 self.close_all_viewers_at(pos);
@@ -1691,7 +1725,7 @@ impl MultiplayerWorld {
             });
             self.broadcast_block_and_light_update(
                 action.packed_position,
-                0,
+                replacement_wire,
                 ironleaf_world::chunk_position(pos),
             );
             let held_item = self
@@ -3427,7 +3461,7 @@ fn find_surface_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
 fn find_dry_land_spawn_in_snapshot(snap: &ironleaf_world::ChunkSnapshot) -> Option<BlockPos> {
     let mut column_top: [Option<(i32, BlockState)>; 256] = [None; 256];
     for &(cell, state) in &snap.entries {
-        if state == AIR || state == SNOW_LAYER {
+        if state == AIR || state == SNOW_LAYER || is_region_passable_flora(state) {
             continue;
         }
         let idx = usize::from(cell.z) * 16 + usize::from(cell.x);
@@ -3448,8 +3482,9 @@ fn find_dry_land_spawn_in_snapshot(snap: &ironleaf_world::ChunkSnapshot) -> Opti
             let neighbor_fluid = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
                 .into_iter()
                 .any(|(nx, nz)| {
-                    column_top[nz * 16 + nx]
-                        .is_some_and(|(ny, ns)| ny >= y - 1 && (ns == WATER || ns == LAVA))
+                    column_top[nz * 16 + nx].is_some_and(|(ny, ns)| {
+                        ny >= y - 1 && (ns == WATER || ns == LAVA || is_region_underwater_flora(ns))
+                    })
                 });
             if !neighbor_fluid {
                 return Some(BlockPos {
@@ -5926,5 +5961,63 @@ mod tests {
     fn world_furnace_gold_result() -> Option<u32> {
         crate::multiplayer_host::FurnaceRules::default()
             .smelt_result(ironleaf_integration::normal_region::RAW_GOLD_ITEM.0)
+    }
+
+    #[test]
+    fn multiplayer_w3_flora_instant_break_underwater_fluid_and_fuels() {
+        use ironleaf_integration::normal_region::{
+            ACACIA_LOG_ITEM, BAMBOO, BAMBOO_ITEM, CACTUS, CHARCOAL_ITEM, CHERRY_LOG_ITEM,
+            DARK_OAK_LOG_ITEM, JUNGLE_LOG, JUNGLE_LOG_ITEM, MANGROVE_LOG_ITEM, MANGROVE_ROOTS_ITEM,
+            PALE_OAK_LOG_ITEM, VINE_NORTH,
+        };
+        use ironleaf_world::{ChunkSnapshot, LocalBlockPos};
+
+        assert!(is_instant_break_block(FERN));
+        assert!(is_instant_break_block(KELP));
+        assert!(is_instant_break_block(SUGAR_CANE));
+        assert!(is_instant_break_block(SUNFLOWER_LOWER));
+        assert!(is_instant_break_block(LILY_PAD));
+        assert!(!is_instant_break_block(CACTUS));
+        assert!(!is_instant_break_block(BAMBOO));
+        assert!(!is_instant_break_block(VINE_NORTH));
+        assert!(!is_instant_break_block(JUNGLE_LOG));
+
+        assert!(is_region_underwater_flora(KELP));
+        assert!(is_region_underwater_flora(KELP_PLANT));
+        assert!(is_region_underwater_flora(SEAGRASS));
+        assert!(!is_region_underwater_flora(LILY_PAD));
+
+        let rules = crate::multiplayer_host::FurnaceRules::default();
+        for log in [
+            JUNGLE_LOG_ITEM,
+            ACACIA_LOG_ITEM,
+            CHERRY_LOG_ITEM,
+            DARK_OAK_LOG_ITEM,
+            PALE_OAK_LOG_ITEM,
+            MANGROVE_LOG_ITEM,
+        ] {
+            assert_eq!(rules.smelt_result(log.0), Some(CHARCOAL_ITEM.0));
+            assert_eq!(rules.fuel_burn_time(log.0), 300);
+        }
+        assert_eq!(rules.fuel_burn_time(MANGROVE_ROOTS_ITEM.0), 300);
+        assert_eq!(rules.fuel_burn_time(BAMBOO_ITEM.0), 50);
+
+        // Passable flora above grass preserves dry-land spawn detection.
+        let mut entries = Vec::new();
+        for x in 0..16_u8 {
+            for z in 0..16_u8 {
+                entries.push((LocalBlockPos { x, y: 65, z }, GRASS));
+                entries.push((LocalBlockPos { x, y: 66, z }, PINK_PETALS));
+            }
+        }
+        let snap = ChunkSnapshot {
+            position: ChunkPos { x: 0, z: 0 },
+            default_state: AIR,
+            entries,
+        };
+        assert_eq!(
+            find_dry_land_spawn_in_snapshot(&snap),
+            Some(BlockPos { x: 2, y: 66, z: 2 })
+        );
     }
 }

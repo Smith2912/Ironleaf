@@ -136,6 +136,50 @@ pub const CAVE_VINES_LIT: BlockState = BlockState(79);
 pub const CAVE_VINES_PLANT_LIT: BlockState = BlockState(80);
 pub const MOSS_CARPET: BlockState = BlockState(81);
 pub const MOSS_BLOCK: BlockState = BlockState(82);
+pub const JUNGLE_LOG: BlockState = BlockState(83);
+pub const ACACIA_LOG: BlockState = BlockState(84);
+pub const CHERRY_LOG: BlockState = BlockState(85);
+pub const DARK_OAK_LOG: BlockState = BlockState(86);
+pub const PALE_OAK_LOG: BlockState = BlockState(87);
+pub const MANGROVE_LOG: BlockState = BlockState(88);
+pub const MANGROVE_ROOTS: BlockState = BlockState(89);
+pub const JUNGLE_LEAVES: BlockState = BlockState(90);
+pub const ACACIA_LEAVES: BlockState = BlockState(91);
+pub const CHERRY_LEAVES: BlockState = BlockState(92);
+pub const DARK_OAK_LEAVES: BlockState = BlockState(93);
+pub const PALE_OAK_LEAVES: BlockState = BlockState(94);
+pub const MANGROVE_LEAVES: BlockState = BlockState(95);
+pub const AZALEA_LEAVES: BlockState = BlockState(96);
+pub const FLOWERING_AZALEA_LEAVES: BlockState = BlockState(97);
+pub const BAMBOO: BlockState = BlockState(98);
+pub const BROWN_MUSHROOM_BLOCK: BlockState = BlockState(99);
+pub const RED_MUSHROOM_BLOCK: BlockState = BlockState(100);
+pub const MUSHROOM_STEM: BlockState = BlockState(101);
+pub const FERN: BlockState = BlockState(102);
+pub const DEAD_BUSH: BlockState = BlockState(103);
+pub const SEAGRASS: BlockState = BlockState(104);
+pub const TALL_GRASS_UPPER: BlockState = BlockState(105);
+pub const TALL_GRASS_LOWER: BlockState = BlockState(106);
+pub const CACTUS: BlockState = BlockState(107);
+pub const SUGAR_CANE: BlockState = BlockState(108);
+pub const LILY_PAD: BlockState = BlockState(109);
+pub const VINE_EAST: BlockState = BlockState(110);
+pub const VINE_NORTH: BlockState = BlockState(111);
+pub const VINE_SOUTH: BlockState = BlockState(112);
+pub const VINE_WEST: BlockState = BlockState(113);
+pub const BLUE_ORCHID: BlockState = BlockState(114);
+pub const ALLIUM: BlockState = BlockState(115);
+pub const AZURE_BLUET: BlockState = BlockState(116);
+pub const RED_TULIP: BlockState = BlockState(117);
+pub const OXEYE_DAISY: BlockState = BlockState(118);
+pub const CORNFLOWER: BlockState = BlockState(119);
+pub const BROWN_MUSHROOM: BlockState = BlockState(120);
+pub const RED_MUSHROOM: BlockState = BlockState(121);
+pub const PINK_PETALS: BlockState = BlockState(122);
+pub const SUNFLOWER_UPPER: BlockState = BlockState(123);
+pub const SUNFLOWER_LOWER: BlockState = BlockState(124);
+pub const KELP: BlockState = BlockState(125);
+pub const KELP_PLANT: BlockState = BlockState(126);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
 pub const WATER_WIRE_ID: i32 = 89;
@@ -154,18 +198,18 @@ pub const SNOW_LAYER_WIRE_ID: i32 = 8589;
 pub const ICE_WIRE_ID: i32 = 8597;
 pub const SNOW_BLOCK_WIRE_ID: i32 = 8598;
 pub const CLAY_WIRE_ID: i32 = 8616;
-pub const CALCITE_WIRE_ID: i32 = 30518;
-pub const POWDER_SNOW_WIRE_ID: i32 = 30520;
-pub const SCULK_WIRE_ID: i32 = 31001;
-pub const ROOTED_DIRT_WIRE_ID: i32 = 33772;
-pub const MUD_WIRE_ID: i32 = 33773;
-pub const DEEPSLATE_WIRE_ID: i32 = 33775;
+pub const CALCITE_WIRE_ID: i32 = 30517;
+pub const POWDER_SNOW_WIRE_ID: i32 = 30519;
+pub const SCULK_WIRE_ID: i32 = 31000;
+pub const ROOTED_DIRT_WIRE_ID: i32 = 33771;
+pub const MUD_WIRE_ID: i32 = 33772;
+pub const DEEPSLATE_WIRE_ID: i32 = 33774;
 pub const COAL_ORE_WIRE_ID: i32 = 136;
 pub const DEEPSLATE_COAL_ORE_WIRE_ID: i32 = 137;
 pub const IRON_ORE_WIRE_ID: i32 = 134;
 pub const DEEPSLATE_IRON_ORE_WIRE_ID: i32 = 135;
-pub const COPPER_ORE_WIRE_ID: i32 = 31148;
-pub const DEEPSLATE_COPPER_ORE_WIRE_ID: i32 = 31149;
+pub const COPPER_ORE_WIRE_ID: i32 = 31147;
+pub const DEEPSLATE_COPPER_ORE_WIRE_ID: i32 = 31148;
 pub const GOLD_ORE_WIRE_ID: i32 = 132;
 pub const DEEPSLATE_GOLD_ORE_WIRE_ID: i32 = 133;
 pub const LAPIS_ORE_WIRE_ID: i32 = 662;
@@ -176,18 +220,62 @@ pub const REDSTONE_ORE_WIRE_ID: i32 = 8552;
 pub const DEEPSLATE_REDSTONE_ORE_WIRE_ID: i32 = 8554;
 pub const EMERALD_ORE_WIRE_ID: i32 = 11315;
 pub const DEEPSLATE_EMERALD_ORE_WIRE_ID: i32 = 11316;
-pub const TUFF_WIRE_ID: i32 = 26810;
-pub const SULFUR_WIRE_ID: i32 = 28045;
-pub const CINNABAR_WIRE_ID: i32 = 29284;
-pub const SCULK_CATALYST_WIRE_ID: i32 = 31131;
-pub const DRIPSTONE_BLOCK_WIRE_ID: i32 = 33566;
-pub const POINTED_DRIPSTONE_UP_WIRE_ID: i32 = 33572;
-pub const POINTED_DRIPSTONE_DOWN_WIRE_ID: i32 = 33574;
-pub const SULFUR_SPIKE_UP_WIRE_ID: i32 = 33592;
-pub const CAVE_VINES_LIT_WIRE_ID: i32 = 33607;
-pub const CAVE_VINES_PLANT_LIT_WIRE_ID: i32 = 33659;
-pub const MOSS_CARPET_WIRE_ID: i32 = 33664;
-pub const MOSS_BLOCK_WIRE_ID: i32 = 33713;
+pub const TUFF_WIRE_ID: i32 = 26809;
+pub const SULFUR_WIRE_ID: i32 = 28044;
+pub const CINNABAR_WIRE_ID: i32 = 29283;
+pub const SCULK_CATALYST_WIRE_ID: i32 = 31130;
+pub const DRIPSTONE_BLOCK_WIRE_ID: i32 = 33565;
+pub const POINTED_DRIPSTONE_UP_WIRE_ID: i32 = 33571;
+pub const POINTED_DRIPSTONE_DOWN_WIRE_ID: i32 = 33573;
+pub const SULFUR_SPIKE_UP_WIRE_ID: i32 = 33591;
+pub const CAVE_VINES_LIT_WIRE_ID: i32 = 33606;
+pub const CAVE_VINES_PLANT_LIT_WIRE_ID: i32 = 33658;
+pub const MOSS_CARPET_WIRE_ID: i32 = 33663;
+pub const MOSS_BLOCK_WIRE_ID: i32 = 33712;
+pub const JUNGLE_LOG_WIRE_ID: i32 = 149;
+pub const ACACIA_LOG_WIRE_ID: i32 = 152;
+pub const CHERRY_LOG_WIRE_ID: i32 = 155;
+pub const DARK_OAK_LOG_WIRE_ID: i32 = 158;
+pub const PALE_OAK_LOG_WIRE_ID: i32 = 161;
+pub const MANGROVE_LOG_WIRE_ID: i32 = 164;
+pub const MANGROVE_ROOTS_WIRE_ID: i32 = 170;
+pub const JUNGLE_LEAVES_WIRE_ID: i32 = 378;
+pub const ACACIA_LEAVES_WIRE_ID: i32 = 406;
+pub const CHERRY_LEAVES_WIRE_ID: i32 = 434;
+pub const DARK_OAK_LEAVES_WIRE_ID: i32 = 462;
+pub const PALE_OAK_LEAVES_WIRE_ID: i32 = 490;
+pub const MANGROVE_LEAVES_WIRE_ID: i32 = 518;
+pub const AZALEA_LEAVES_WIRE_ID: i32 = 630;
+pub const FLOWERING_AZALEA_LEAVES_WIRE_ID: i32 = 658;
+pub const BAMBOO_WIRE_ID: i32 = 18644;
+pub const BROWN_MUSHROOM_BLOCK_WIRE_ID: i32 = 9500;
+pub const RED_MUSHROOM_BLOCK_WIRE_ID: i32 = 9564;
+pub const MUSHROOM_STEM_WIRE_ID: i32 = 9628;
+pub const FERN_WIRE_ID: i32 = 2364;
+pub const DEAD_BUSH_WIRE_ID: i32 = 2365;
+pub const SEAGRASS_WIRE_ID: i32 = 2370;
+pub const TALL_GRASS_UPPER_WIRE_ID: i32 = 14770;
+pub const TALL_GRASS_LOWER_WIRE_ID: i32 = 14771;
+pub const CACTUS_WIRE_ID: i32 = 8599;
+pub const SUGAR_CANE_WIRE_ID: i32 = 8617;
+pub const LILY_PAD_WIRE_ID: i32 = 10654;
+pub const VINE_EAST_WIRE_ID: i32 = 10107;
+pub const VINE_NORTH_WIRE_ID: i32 = 10115;
+pub const VINE_SOUTH_WIRE_ID: i32 = 10119;
+pub const VINE_WEST_WIRE_ID: i32 = 10122;
+pub const BLUE_ORCHID_WIRE_ID: i32 = 3817;
+pub const ALLIUM_WIRE_ID: i32 = 3818;
+pub const AZURE_BLUET_WIRE_ID: i32 = 3819;
+pub const RED_TULIP_WIRE_ID: i32 = 3820;
+pub const OXEYE_DAISY_WIRE_ID: i32 = 3824;
+pub const CORNFLOWER_WIRE_ID: i32 = 3825;
+pub const BROWN_MUSHROOM_WIRE_ID: i32 = 3828;
+pub const RED_MUSHROOM_WIRE_ID: i32 = 3829;
+pub const PINK_PETALS_WIRE_ID: i32 = 33666;
+pub const SUNFLOWER_UPPER_WIRE_ID: i32 = 14762;
+pub const SUNFLOWER_LOWER_WIRE_ID: i32 = 14763;
+pub const KELP_WIRE_ID: i32 = 18419;
+pub const KELP_PLANT_WIRE_ID: i32 = 18445;
 pub const BIRCH_LOG_WIRE_ID: i32 = 146;
 pub const BIRCH_LEAVES_WIRE_ID: i32 = 350;
 pub const SPRUCE_LOG_WIRE_ID: i32 = 143;
@@ -205,7 +293,7 @@ pub const CHEST_WIRE_ID: i32 = 5544;
 // Furnace(facing=north, lit=true|false): base=6883 (lit=true), +1=6884 (lit=false).
 pub const FURNACE_LIT_WIRE_ID: i32 = 6883;
 pub const FURNACE_WIRE_ID: i32 = 6884;
-pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 71] = [
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 115] = [
     SURFACE,
     STONE,
     GRASS,
@@ -277,6 +365,50 @@ pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 71] = [
     CAVE_VINES_PLANT_LIT,
     MOSS_CARPET,
     MOSS_BLOCK,
+    JUNGLE_LOG,
+    ACACIA_LOG,
+    CHERRY_LOG,
+    DARK_OAK_LOG,
+    PALE_OAK_LOG,
+    MANGROVE_LOG,
+    MANGROVE_ROOTS,
+    JUNGLE_LEAVES,
+    ACACIA_LEAVES,
+    CHERRY_LEAVES,
+    DARK_OAK_LEAVES,
+    PALE_OAK_LEAVES,
+    MANGROVE_LEAVES,
+    AZALEA_LEAVES,
+    FLOWERING_AZALEA_LEAVES,
+    BAMBOO,
+    BROWN_MUSHROOM_BLOCK,
+    RED_MUSHROOM_BLOCK,
+    MUSHROOM_STEM,
+    FERN,
+    DEAD_BUSH,
+    SEAGRASS,
+    TALL_GRASS_UPPER,
+    TALL_GRASS_LOWER,
+    CACTUS,
+    SUGAR_CANE,
+    LILY_PAD,
+    VINE_EAST,
+    VINE_NORTH,
+    VINE_SOUTH,
+    VINE_WEST,
+    BLUE_ORCHID,
+    ALLIUM,
+    AZURE_BLUET,
+    RED_TULIP,
+    OXEYE_DAISY,
+    CORNFLOWER,
+    BROWN_MUSHROOM,
+    RED_MUSHROOM,
+    PINK_PETALS,
+    SUNFLOWER_UPPER,
+    SUNFLOWER_LOWER,
+    KELP,
+    KELP_PLANT,
 ];
 const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
     air: AIR,
@@ -429,6 +561,30 @@ pub const GOLD_INGOT_ITEM: ItemId = ItemId(92);
 pub const GLOW_BERRIES_ITEM: ItemId = ItemId(93);
 pub const POINTED_DRIPSTONE_ITEM: ItemId = ItemId(94);
 pub const SULFUR_SPIKE_ITEM: ItemId = ItemId(95);
+pub const JUNGLE_LOG_ITEM: ItemId = ItemId(96);
+pub const ACACIA_LOG_ITEM: ItemId = ItemId(97);
+pub const CHERRY_LOG_ITEM: ItemId = ItemId(98);
+pub const PALE_OAK_LOG_ITEM: ItemId = ItemId(99);
+pub const DARK_OAK_LOG_ITEM: ItemId = ItemId(100);
+pub const MANGROVE_LOG_ITEM: ItemId = ItemId(101);
+pub const MANGROVE_ROOTS_ITEM: ItemId = ItemId(102);
+pub const BAMBOO_ITEM: ItemId = ItemId(103);
+pub const CACTUS_ITEM: ItemId = ItemId(104);
+pub const SUGAR_CANE_ITEM: ItemId = ItemId(105);
+pub const LILY_PAD_ITEM: ItemId = ItemId(106);
+pub const DANDELION_ITEM: ItemId = ItemId(107);
+pub const POPPY_ITEM: ItemId = ItemId(108);
+pub const BLUE_ORCHID_ITEM: ItemId = ItemId(109);
+pub const ALLIUM_ITEM: ItemId = ItemId(110);
+pub const AZURE_BLUET_ITEM: ItemId = ItemId(111);
+pub const RED_TULIP_ITEM: ItemId = ItemId(112);
+pub const OXEYE_DAISY_ITEM: ItemId = ItemId(113);
+pub const CORNFLOWER_ITEM: ItemId = ItemId(114);
+pub const PINK_PETALS_ITEM: ItemId = ItemId(115);
+pub const SUNFLOWER_ITEM: ItemId = ItemId(116);
+pub const BROWN_MUSHROOM_ITEM: ItemId = ItemId(117);
+pub const RED_MUSHROOM_ITEM: ItemId = ItemId(118);
+pub const KELP_ITEM: ItemId = ItemId(119);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -513,6 +669,50 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
         v if v == SPRUCE_LEAVES.0 => Some(SPRUCE_LEAVES_WIRE_ID),
         v if v == DANDELION.0 => Some(DANDELION_WIRE_ID),
         v if v == POPPY.0 => Some(POPPY_WIRE_ID),
+        v if v == JUNGLE_LOG.0 => Some(JUNGLE_LOG_WIRE_ID),
+        v if v == ACACIA_LOG.0 => Some(ACACIA_LOG_WIRE_ID),
+        v if v == CHERRY_LOG.0 => Some(CHERRY_LOG_WIRE_ID),
+        v if v == DARK_OAK_LOG.0 => Some(DARK_OAK_LOG_WIRE_ID),
+        v if v == PALE_OAK_LOG.0 => Some(PALE_OAK_LOG_WIRE_ID),
+        v if v == MANGROVE_LOG.0 => Some(MANGROVE_LOG_WIRE_ID),
+        v if v == MANGROVE_ROOTS.0 => Some(MANGROVE_ROOTS_WIRE_ID),
+        v if v == JUNGLE_LEAVES.0 => Some(JUNGLE_LEAVES_WIRE_ID),
+        v if v == ACACIA_LEAVES.0 => Some(ACACIA_LEAVES_WIRE_ID),
+        v if v == CHERRY_LEAVES.0 => Some(CHERRY_LEAVES_WIRE_ID),
+        v if v == DARK_OAK_LEAVES.0 => Some(DARK_OAK_LEAVES_WIRE_ID),
+        v if v == PALE_OAK_LEAVES.0 => Some(PALE_OAK_LEAVES_WIRE_ID),
+        v if v == MANGROVE_LEAVES.0 => Some(MANGROVE_LEAVES_WIRE_ID),
+        v if v == AZALEA_LEAVES.0 => Some(AZALEA_LEAVES_WIRE_ID),
+        v if v == FLOWERING_AZALEA_LEAVES.0 => Some(FLOWERING_AZALEA_LEAVES_WIRE_ID),
+        v if v == BAMBOO.0 => Some(BAMBOO_WIRE_ID),
+        v if v == BROWN_MUSHROOM_BLOCK.0 => Some(BROWN_MUSHROOM_BLOCK_WIRE_ID),
+        v if v == RED_MUSHROOM_BLOCK.0 => Some(RED_MUSHROOM_BLOCK_WIRE_ID),
+        v if v == MUSHROOM_STEM.0 => Some(MUSHROOM_STEM_WIRE_ID),
+        v if v == FERN.0 => Some(FERN_WIRE_ID),
+        v if v == DEAD_BUSH.0 => Some(DEAD_BUSH_WIRE_ID),
+        v if v == SEAGRASS.0 => Some(SEAGRASS_WIRE_ID),
+        v if v == TALL_GRASS_UPPER.0 => Some(TALL_GRASS_UPPER_WIRE_ID),
+        v if v == TALL_GRASS_LOWER.0 => Some(TALL_GRASS_LOWER_WIRE_ID),
+        v if v == CACTUS.0 => Some(CACTUS_WIRE_ID),
+        v if v == SUGAR_CANE.0 => Some(SUGAR_CANE_WIRE_ID),
+        v if v == LILY_PAD.0 => Some(LILY_PAD_WIRE_ID),
+        v if v == VINE_EAST.0 => Some(VINE_EAST_WIRE_ID),
+        v if v == VINE_NORTH.0 => Some(VINE_NORTH_WIRE_ID),
+        v if v == VINE_SOUTH.0 => Some(VINE_SOUTH_WIRE_ID),
+        v if v == VINE_WEST.0 => Some(VINE_WEST_WIRE_ID),
+        v if v == BLUE_ORCHID.0 => Some(BLUE_ORCHID_WIRE_ID),
+        v if v == ALLIUM.0 => Some(ALLIUM_WIRE_ID),
+        v if v == AZURE_BLUET.0 => Some(AZURE_BLUET_WIRE_ID),
+        v if v == RED_TULIP.0 => Some(RED_TULIP_WIRE_ID),
+        v if v == OXEYE_DAISY.0 => Some(OXEYE_DAISY_WIRE_ID),
+        v if v == CORNFLOWER.0 => Some(CORNFLOWER_WIRE_ID),
+        v if v == BROWN_MUSHROOM.0 => Some(BROWN_MUSHROOM_WIRE_ID),
+        v if v == RED_MUSHROOM.0 => Some(RED_MUSHROOM_WIRE_ID),
+        v if v == PINK_PETALS.0 => Some(PINK_PETALS_WIRE_ID),
+        v if v == SUNFLOWER_UPPER.0 => Some(SUNFLOWER_UPPER_WIRE_ID),
+        v if v == SUNFLOWER_LOWER.0 => Some(SUNFLOWER_LOWER_WIRE_ID),
+        v if v == KELP.0 => Some(KELP_WIRE_ID),
+        v if v == KELP_PLANT.0 => Some(KELP_PLANT_WIRE_ID),
         v if v == TORCH.0 => Some(TORCH_WIRE_ID),
         v if v == WALL_TORCH_NORTH.0 => Some(WALL_TORCH_NORTH_WIRE_ID),
         v if v == WALL_TORCH_SOUTH.0 => Some(WALL_TORCH_SOUTH_WIRE_ID),
@@ -600,6 +800,50 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == CAVE_VINES_PLANT_LIT.0
             || v == MOSS_CARPET.0
             || v == MOSS_BLOCK.0
+            || v == JUNGLE_LOG.0
+            || v == ACACIA_LOG.0
+            || v == CHERRY_LOG.0
+            || v == DARK_OAK_LOG.0
+            || v == PALE_OAK_LOG.0
+            || v == MANGROVE_LOG.0
+            || v == MANGROVE_ROOTS.0
+            || v == JUNGLE_LEAVES.0
+            || v == ACACIA_LEAVES.0
+            || v == CHERRY_LEAVES.0
+            || v == DARK_OAK_LEAVES.0
+            || v == PALE_OAK_LEAVES.0
+            || v == MANGROVE_LEAVES.0
+            || v == AZALEA_LEAVES.0
+            || v == FLOWERING_AZALEA_LEAVES.0
+            || v == BAMBOO.0
+            || v == BROWN_MUSHROOM_BLOCK.0
+            || v == RED_MUSHROOM_BLOCK.0
+            || v == MUSHROOM_STEM.0
+            || v == FERN.0
+            || v == DEAD_BUSH.0
+            || v == SEAGRASS.0
+            || v == TALL_GRASS_UPPER.0
+            || v == TALL_GRASS_LOWER.0
+            || v == CACTUS.0
+            || v == SUGAR_CANE.0
+            || v == LILY_PAD.0
+            || v == VINE_EAST.0
+            || v == VINE_NORTH.0
+            || v == VINE_SOUTH.0
+            || v == VINE_WEST.0
+            || v == BLUE_ORCHID.0
+            || v == ALLIUM.0
+            || v == AZURE_BLUET.0
+            || v == RED_TULIP.0
+            || v == OXEYE_DAISY.0
+            || v == CORNFLOWER.0
+            || v == BROWN_MUSHROOM.0
+            || v == RED_MUSHROOM.0
+            || v == PINK_PETALS.0
+            || v == SUNFLOWER_UPPER.0
+            || v == SUNFLOWER_LOWER.0
+            || v == KELP.0
+            || v == KELP_PLANT.0
     )
 }
 
@@ -614,7 +858,59 @@ pub const fn is_valid_region_block_state(state: BlockState) -> bool {
 
 /// Blocks that may be replaced in place during placement in the Plains region.
 pub const fn is_region_replaceable(state: BlockState) -> bool {
-    state.0 == SHORT_GRASS.0 || state.0 == WATER.0 || state.0 == LAVA.0 || state.0 == SNOW_LAYER.0
+    state.0 == SHORT_GRASS.0
+        || state.0 == FERN.0
+        || state.0 == TALL_GRASS_LOWER.0
+        || state.0 == TALL_GRASS_UPPER.0
+        || state.0 == DEAD_BUSH.0
+        || state.0 == VINE_EAST.0
+        || state.0 == VINE_NORTH.0
+        || state.0 == VINE_SOUTH.0
+        || state.0 == VINE_WEST.0
+        || state.0 == SEAGRASS.0
+        || state.0 == KELP.0
+        || state.0 == KELP_PLANT.0
+        || state.0 == WATER.0
+        || state.0 == LAVA.0
+        || state.0 == SNOW_LAYER.0
+}
+
+/// Waterlogged underwater flora blocks that restore into `WATER` when broken.
+pub const fn is_region_underwater_flora(state: BlockState) -> bool {
+    state.0 == SEAGRASS.0 || state.0 == KELP.0 || state.0 == KELP_PLANT.0
+}
+
+/// Non-solid flora/ground-cover blocks passable to mobs and excluded as spawn obstructions.
+pub const fn is_region_passable_flora(state: BlockState) -> bool {
+    state.0 == SHORT_GRASS.0
+        || state.0 == FERN.0
+        || state.0 == DEAD_BUSH.0
+        || state.0 == TALL_GRASS_LOWER.0
+        || state.0 == TALL_GRASS_UPPER.0
+        || state.0 == SUGAR_CANE.0
+        || state.0 == VINE_EAST.0
+        || state.0 == VINE_NORTH.0
+        || state.0 == VINE_SOUTH.0
+        || state.0 == VINE_WEST.0
+        || state.0 == DANDELION.0
+        || state.0 == POPPY.0
+        || state.0 == BLUE_ORCHID.0
+        || state.0 == ALLIUM.0
+        || state.0 == AZURE_BLUET.0
+        || state.0 == RED_TULIP.0
+        || state.0 == OXEYE_DAISY.0
+        || state.0 == CORNFLOWER.0
+        || state.0 == PINK_PETALS.0
+        || state.0 == SUNFLOWER_LOWER.0
+        || state.0 == SUNFLOWER_UPPER.0
+        || state.0 == BROWN_MUSHROOM.0
+        || state.0 == RED_MUSHROOM.0
+        || state.0 == SEAGRASS.0
+        || state.0 == KELP.0
+        || state.0 == KELP_PLANT.0
+        || state.0 == MOSS_CARPET.0
+        || state.0 == CAVE_VINES_LIT.0
+        || state.0 == CAVE_VINES_PLANT_LIT.0
 }
 
 /// Non-cobblestone resource items admitted in the disposable Plains region.
@@ -681,6 +977,30 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == GLOW_BERRIES_ITEM.0
             || v == POINTED_DRIPSTONE_ITEM.0
             || v == SULFUR_SPIKE_ITEM.0
+            || v == JUNGLE_LOG_ITEM.0
+            || v == ACACIA_LOG_ITEM.0
+            || v == CHERRY_LOG_ITEM.0
+            || v == PALE_OAK_LOG_ITEM.0
+            || v == DARK_OAK_LOG_ITEM.0
+            || v == MANGROVE_LOG_ITEM.0
+            || v == MANGROVE_ROOTS_ITEM.0
+            || v == BAMBOO_ITEM.0
+            || v == CACTUS_ITEM.0
+            || v == SUGAR_CANE_ITEM.0
+            || v == LILY_PAD_ITEM.0
+            || v == DANDELION_ITEM.0
+            || v == POPPY_ITEM.0
+            || v == BLUE_ORCHID_ITEM.0
+            || v == ALLIUM_ITEM.0
+            || v == AZURE_BLUET_ITEM.0
+            || v == RED_TULIP_ITEM.0
+            || v == OXEYE_DAISY_ITEM.0
+            || v == CORNFLOWER_ITEM.0
+            || v == PINK_PETALS_ITEM.0
+            || v == SUNFLOWER_ITEM.0
+            || v == BROWN_MUSHROOM_ITEM.0
+            || v == RED_MUSHROOM_ITEM.0
+            || v == KELP_ITEM.0
     )
 }
 
@@ -706,16 +1026,23 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == OAK_LOG_ITEM.0 => Some(163),
         v if v == SPRUCE_LOG_ITEM.0 => Some(164),
         v if v == BIRCH_LOG_ITEM.0 => Some(165),
-        v if v == SANDSTONE_ITEM.0 => Some(194),
-        v if v == OBSIDIAN_ITEM.0 => Some(306),
-        v if v == SNOW_BLOCK_ITEM.0 => Some(324),
+        v if v == JUNGLE_LOG_ITEM.0 => Some(166),
+        v if v == ACACIA_LOG_ITEM.0 => Some(167),
+        v if v == CHERRY_LOG_ITEM.0 => Some(168),
+        v if v == PALE_OAK_LOG_ITEM.0 => Some(169),
+        v if v == DARK_OAK_LOG_ITEM.0 => Some(170),
+        v if v == MANGROVE_LOG_ITEM.0 => Some(171),
+        v if v == MANGROVE_ROOTS_ITEM.0 => Some(173),
+        v if v == SANDSTONE_ITEM.0 => Some(234),
+        v if v == OBSIDIAN_ITEM.0 => Some(394),
+        v if v == SNOW_BLOCK_ITEM.0 => Some(412),
         v if v == TORCH_ITEM.0 => Some(395),
-        v if v == SCULK_ITEM.0 => Some(399),
+        v if v == SCULK_ITEM.0 => Some(503),
         v if v == CHEST_ITEM.0 => Some(404),
         v if v == CRAFTING_TABLE_ITEM.0 => Some(405),
         v if v == FURNACE_ITEM.0 => Some(407),
-        v if v == SNOWBALL_ITEM.0 => Some(828),
-        v if v == CLAY_BALL_ITEM.0 => Some(839),
+        v if v == SNOWBALL_ITEM.0 => Some(1132),
+        v if v == CLAY_BALL_ITEM.0 => Some(1143),
         v if v == APPLE_ITEM.0 => Some(1007),
         v if v == COAL_ITEM.0 => Some(1010),
         v if v == CHARCOAL_ITEM.0 => Some(1011),
@@ -747,6 +1074,23 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == GLOW_BERRIES_ITEM.0 => Some(1526),
         v if v == POINTED_DRIPSTONE_ITEM.0 => Some(1571),
         v if v == SULFUR_SPIKE_ITEM.0 => Some(1572),
+        v if v == DANDELION_ITEM.0 => Some(298),
+        v if v == POPPY_ITEM.0 => Some(302),
+        v if v == BLUE_ORCHID_ITEM.0 => Some(303),
+        v if v == ALLIUM_ITEM.0 => Some(304),
+        v if v == AZURE_BLUET_ITEM.0 => Some(305),
+        v if v == RED_TULIP_ITEM.0 => Some(306),
+        v if v == OXEYE_DAISY_ITEM.0 => Some(310),
+        v if v == CORNFLOWER_ITEM.0 => Some(311),
+        v if v == BROWN_MUSHROOM_ITEM.0 => Some(317),
+        v if v == RED_MUSHROOM_ITEM.0 => Some(318),
+        v if v == SUGAR_CANE_ITEM.0 => Some(327),
+        v if v == KELP_ITEM.0 => Some(328),
+        v if v == PINK_PETALS_ITEM.0 => Some(329),
+        v if v == BAMBOO_ITEM.0 => Some(340),
+        v if v == CACTUS_ITEM.0 => Some(413),
+        v if v == LILY_PAD_ITEM.0 => Some(497),
+        v if v == SUNFLOWER_ITEM.0 => Some(599),
         _ => None,
     }
 }
@@ -785,6 +1129,30 @@ pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
         v if v == OAK_LOG_ITEM.0 => Some((OAK_LOG, 140)),
         v if v == SPRUCE_LOG_ITEM.0 => Some((SPRUCE_LOG, SPRUCE_LOG_WIRE_ID)),
         v if v == BIRCH_LOG_ITEM.0 => Some((BIRCH_LOG, BIRCH_LOG_WIRE_ID)),
+        v if v == JUNGLE_LOG_ITEM.0 => Some((JUNGLE_LOG, JUNGLE_LOG_WIRE_ID)),
+        v if v == ACACIA_LOG_ITEM.0 => Some((ACACIA_LOG, ACACIA_LOG_WIRE_ID)),
+        v if v == CHERRY_LOG_ITEM.0 => Some((CHERRY_LOG, CHERRY_LOG_WIRE_ID)),
+        v if v == PALE_OAK_LOG_ITEM.0 => Some((PALE_OAK_LOG, PALE_OAK_LOG_WIRE_ID)),
+        v if v == DARK_OAK_LOG_ITEM.0 => Some((DARK_OAK_LOG, DARK_OAK_LOG_WIRE_ID)),
+        v if v == MANGROVE_LOG_ITEM.0 => Some((MANGROVE_LOG, MANGROVE_LOG_WIRE_ID)),
+        v if v == MANGROVE_ROOTS_ITEM.0 => Some((MANGROVE_ROOTS, MANGROVE_ROOTS_WIRE_ID)),
+        v if v == BAMBOO_ITEM.0 => Some((BAMBOO, BAMBOO_WIRE_ID)),
+        v if v == CACTUS_ITEM.0 => Some((CACTUS, CACTUS_WIRE_ID)),
+        v if v == SUGAR_CANE_ITEM.0 => Some((SUGAR_CANE, SUGAR_CANE_WIRE_ID)),
+        v if v == LILY_PAD_ITEM.0 => Some((LILY_PAD, LILY_PAD_WIRE_ID)),
+        v if v == DANDELION_ITEM.0 => Some((DANDELION, DANDELION_WIRE_ID)),
+        v if v == POPPY_ITEM.0 => Some((POPPY, POPPY_WIRE_ID)),
+        v if v == BLUE_ORCHID_ITEM.0 => Some((BLUE_ORCHID, BLUE_ORCHID_WIRE_ID)),
+        v if v == ALLIUM_ITEM.0 => Some((ALLIUM, ALLIUM_WIRE_ID)),
+        v if v == AZURE_BLUET_ITEM.0 => Some((AZURE_BLUET, AZURE_BLUET_WIRE_ID)),
+        v if v == RED_TULIP_ITEM.0 => Some((RED_TULIP, RED_TULIP_WIRE_ID)),
+        v if v == OXEYE_DAISY_ITEM.0 => Some((OXEYE_DAISY, OXEYE_DAISY_WIRE_ID)),
+        v if v == CORNFLOWER_ITEM.0 => Some((CORNFLOWER, CORNFLOWER_WIRE_ID)),
+        v if v == PINK_PETALS_ITEM.0 => Some((PINK_PETALS, PINK_PETALS_WIRE_ID)),
+        v if v == SUNFLOWER_ITEM.0 => Some((SUNFLOWER_LOWER, SUNFLOWER_LOWER_WIRE_ID)),
+        v if v == BROWN_MUSHROOM_ITEM.0 => Some((BROWN_MUSHROOM, BROWN_MUSHROOM_WIRE_ID)),
+        v if v == RED_MUSHROOM_ITEM.0 => Some((RED_MUSHROOM, RED_MUSHROOM_WIRE_ID)),
+        v if v == KELP_ITEM.0 => Some((KELP, KELP_WIRE_ID)),
         v if v == OAK_PLANKS_ITEM.0 => Some((OAK_PLANKS, 15)),
         v if v == CRAFTING_TABLE_ITEM.0 => Some((CRAFTING_TABLE, 6866)),
         v if v == TORCH_ITEM.0 => Some((TORCH, TORCH_WIRE_ID)),
@@ -1013,9 +1381,41 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             effective: Some(ToolFamily::Shovel),
             requires_correct_tool: false,
         }),
-        v if v == OAK_LOG.0 || v == BIRCH_LOG.0 || v == SPRUCE_LOG.0 || v == OAK_PLANKS.0 => {
+        v if v == OAK_LOG.0
+            || v == BIRCH_LOG.0
+            || v == SPRUCE_LOG.0
+            || v == JUNGLE_LOG.0
+            || v == ACACIA_LOG.0
+            || v == CHERRY_LOG.0
+            || v == DARK_OAK_LOG.0
+            || v == PALE_OAK_LOG.0
+            || v == MANGROVE_LOG.0
+            || v == OAK_PLANKS.0 =>
+        {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Timed(2.0),
+                effective: Some(ToolFamily::Axe),
+                requires_correct_tool: false,
+            })
+        }
+        v if v == MANGROVE_ROOTS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.7),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == BAMBOO.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(1.0),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == CACTUS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.4),
+            effective: None,
+            requires_correct_tool: false,
+        }),
+        v if v == BROWN_MUSHROOM_BLOCK.0 || v == RED_MUSHROOM_BLOCK.0 || v == MUSHROOM_STEM.0 => {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(0.2),
                 effective: Some(ToolFamily::Axe),
                 requires_correct_tool: false,
             })
@@ -1030,7 +1430,22 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             effective: Some(ToolFamily::Pickaxe),
             requires_correct_tool: true,
         }),
-        v if v == OAK_LEAVES.0 || v == BIRCH_LEAVES.0 || v == SPRUCE_LEAVES.0 => {
+        v if v == OAK_LEAVES.0
+            || v == BIRCH_LEAVES.0
+            || v == SPRUCE_LEAVES.0
+            || v == JUNGLE_LEAVES.0
+            || v == ACACIA_LEAVES.0
+            || v == CHERRY_LEAVES.0
+            || v == DARK_OAK_LEAVES.0
+            || v == PALE_OAK_LEAVES.0
+            || v == MANGROVE_LEAVES.0
+            || v == AZALEA_LEAVES.0
+            || v == FLOWERING_AZALEA_LEAVES.0
+            || v == VINE_EAST.0
+            || v == VINE_NORTH.0
+            || v == VINE_SOUTH.0
+            || v == VINE_WEST.0 =>
+        {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Timed(0.2),
                 effective: None,
@@ -1038,8 +1453,28 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             })
         }
         v if v == SHORT_GRASS.0
+            || v == FERN.0
+            || v == DEAD_BUSH.0
+            || v == SEAGRASS.0
+            || v == TALL_GRASS_LOWER.0
+            || v == TALL_GRASS_UPPER.0
+            || v == SUGAR_CANE.0
+            || v == LILY_PAD.0
             || v == DANDELION.0
             || v == POPPY.0
+            || v == BLUE_ORCHID.0
+            || v == ALLIUM.0
+            || v == AZURE_BLUET.0
+            || v == RED_TULIP.0
+            || v == OXEYE_DAISY.0
+            || v == CORNFLOWER.0
+            || v == BROWN_MUSHROOM.0
+            || v == RED_MUSHROOM.0
+            || v == PINK_PETALS.0
+            || v == SUNFLOWER_LOWER.0
+            || v == SUNFLOWER_UPPER.0
+            || v == KELP.0
+            || v == KELP_PLANT.0
             || v == CAVE_VINES_LIT.0
             || v == CAVE_VINES_PLANT_LIT.0
             || v == TORCH.0
@@ -1294,6 +1729,56 @@ pub fn region_harvest_drop(
         b if b == OAK_LOG => Some(OAK_LOG_ITEM),
         b if b == BIRCH_LOG => Some(BIRCH_LOG_ITEM),
         b if b == SPRUCE_LOG => Some(SPRUCE_LOG_ITEM),
+        b if b == JUNGLE_LOG => Some(JUNGLE_LOG_ITEM),
+        b if b == ACACIA_LOG => Some(ACACIA_LOG_ITEM),
+        b if b == CHERRY_LOG => Some(CHERRY_LOG_ITEM),
+        b if b == DARK_OAK_LOG => Some(DARK_OAK_LOG_ITEM),
+        b if b == PALE_OAK_LOG => Some(PALE_OAK_LOG_ITEM),
+        b if b == MANGROVE_LOG => Some(MANGROVE_LOG_ITEM),
+        b if b == MANGROVE_ROOTS => Some(MANGROVE_ROOTS_ITEM),
+        b if b == BAMBOO => Some(BAMBOO_ITEM),
+        b if b == CACTUS => Some(CACTUS_ITEM),
+        b if b == SUGAR_CANE => Some(SUGAR_CANE_ITEM),
+        b if b == LILY_PAD => Some(LILY_PAD_ITEM),
+        b if b == KELP || b == KELP_PLANT => Some(KELP_ITEM),
+        b if b == DANDELION => Some(DANDELION_ITEM),
+        b if b == POPPY => Some(POPPY_ITEM),
+        b if b == BLUE_ORCHID => Some(BLUE_ORCHID_ITEM),
+        b if b == ALLIUM => Some(ALLIUM_ITEM),
+        b if b == AZURE_BLUET => Some(AZURE_BLUET_ITEM),
+        b if b == RED_TULIP => Some(RED_TULIP_ITEM),
+        b if b == OXEYE_DAISY => Some(OXEYE_DAISY_ITEM),
+        b if b == CORNFLOWER => Some(CORNFLOWER_ITEM),
+        b if b == PINK_PETALS => Some(PINK_PETALS_ITEM),
+        b if b == SUNFLOWER_LOWER => Some(SUNFLOWER_ITEM),
+        b if b == BROWN_MUSHROOM => Some(BROWN_MUSHROOM_ITEM),
+        b if b == RED_MUSHROOM => Some(RED_MUSHROOM_ITEM),
+        b if b == BROWN_MUSHROOM_BLOCK || b == RED_MUSHROOM_BLOCK => {
+            let mut state = resource_revision;
+            for component in [pos.x, pos.y, pos.z] {
+                state = splitmix64(state ^ (i64::from(component) as u64));
+            }
+            if splitmix64(state) % 5 == 0 {
+                Some(if b == BROWN_MUSHROOM_BLOCK {
+                    BROWN_MUSHROOM_ITEM
+                } else {
+                    RED_MUSHROOM_ITEM
+                })
+            } else {
+                None
+            }
+        }
+        b if b == DEAD_BUSH => {
+            let mut state = resource_revision;
+            for component in [pos.x, pos.y, pos.z] {
+                state = splitmix64(state ^ (i64::from(component) as u64));
+            }
+            if splitmix64(state) % 2 == 0 {
+                Some(STICK_ITEM)
+            } else {
+                None
+            }
+        }
         b if b == OAK_PLANKS => Some(OAK_PLANKS_ITEM),
         b if b == CRAFTING_TABLE => Some(CRAFTING_TABLE_ITEM),
         b if b == CHEST => Some(CHEST_ITEM),
@@ -1305,7 +1790,18 @@ pub fn region_harvest_drop(
         {
             Some(TORCH_ITEM)
         }
-        b if b == OAK_LEAVES || b == BIRCH_LEAVES || b == SPRUCE_LEAVES => {
+        b if b == OAK_LEAVES
+            || b == BIRCH_LEAVES
+            || b == SPRUCE_LEAVES
+            || b == JUNGLE_LEAVES
+            || b == ACACIA_LEAVES
+            || b == CHERRY_LEAVES
+            || b == DARK_OAK_LEAVES
+            || b == PALE_OAK_LEAVES
+            || b == MANGROVE_LEAVES
+            || b == AZALEA_LEAVES
+            || b == FLOWERING_AZALEA_LEAVES =>
+        {
             let mut state = resource_revision;
             for component in [pos.x, pos.y, pos.z] {
                 state = splitmix64(state ^ (i64::from(component) as u64));
@@ -1313,7 +1809,7 @@ pub fn region_harvest_drop(
             match splitmix64(state) % 1000 {
                 0..50 => Some(OAK_SAPLING_ITEM),
                 50..70 => Some(STICK_ITEM),
-                70..75 => Some(APPLE_ITEM),
+                70..75 if b == OAK_LEAVES || b == DARK_OAK_LEAVES => Some(APPLE_ITEM),
                 _ => None,
             }
         }
@@ -2393,8 +2889,31 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
     if matches!(
         state,
         AIR | SHORT_GRASS
+            | FERN
+            | DEAD_BUSH
+            | TALL_GRASS_UPPER
+            | TALL_GRASS_LOWER
+            | CACTUS
+            | SUGAR_CANE
+            | LILY_PAD
+            | VINE_EAST
+            | VINE_NORTH
+            | VINE_SOUTH
+            | VINE_WEST
             | DANDELION
             | POPPY
+            | BLUE_ORCHID
+            | ALLIUM
+            | AZURE_BLUET
+            | RED_TULIP
+            | OXEYE_DAISY
+            | CORNFLOWER
+            | BROWN_MUSHROOM
+            | RED_MUSHROOM
+            | PINK_PETALS
+            | SUNFLOWER_UPPER
+            | SUNFLOWER_LOWER
+            | BAMBOO
             | SNOW_LAYER
             | POWDER_SNOW
             | MOSS_CARPET
@@ -2429,7 +2948,23 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
         }
     } else if matches!(
         state,
-        OAK_LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES | WATER | ICE
+        OAK_LEAVES
+            | BIRCH_LEAVES
+            | SPRUCE_LEAVES
+            | JUNGLE_LEAVES
+            | ACACIA_LEAVES
+            | CHERRY_LEAVES
+            | DARK_OAK_LEAVES
+            | PALE_OAK_LEAVES
+            | MANGROVE_LEAVES
+            | MANGROVE_ROOTS
+            | AZALEA_LEAVES
+            | FLOWERING_AZALEA_LEAVES
+            | SEAGRASS
+            | KELP
+            | KELP_PLANT
+            | WATER
+            | ICE
     ) {
         BlockLightProps {
             opacity: 1,
@@ -2776,6 +3311,50 @@ impl RegionChunkRenderer {
             (CAVE_VINES_PLANT_LIT, CAVE_VINES_PLANT_LIT_WIRE_ID),
             (MOSS_CARPET, MOSS_CARPET_WIRE_ID),
             (MOSS_BLOCK, MOSS_BLOCK_WIRE_ID),
+            (JUNGLE_LOG, JUNGLE_LOG_WIRE_ID),
+            (ACACIA_LOG, ACACIA_LOG_WIRE_ID),
+            (CHERRY_LOG, CHERRY_LOG_WIRE_ID),
+            (DARK_OAK_LOG, DARK_OAK_LOG_WIRE_ID),
+            (PALE_OAK_LOG, PALE_OAK_LOG_WIRE_ID),
+            (MANGROVE_LOG, MANGROVE_LOG_WIRE_ID),
+            (MANGROVE_ROOTS, MANGROVE_ROOTS_WIRE_ID),
+            (JUNGLE_LEAVES, JUNGLE_LEAVES_WIRE_ID),
+            (ACACIA_LEAVES, ACACIA_LEAVES_WIRE_ID),
+            (CHERRY_LEAVES, CHERRY_LEAVES_WIRE_ID),
+            (DARK_OAK_LEAVES, DARK_OAK_LEAVES_WIRE_ID),
+            (PALE_OAK_LEAVES, PALE_OAK_LEAVES_WIRE_ID),
+            (MANGROVE_LEAVES, MANGROVE_LEAVES_WIRE_ID),
+            (AZALEA_LEAVES, AZALEA_LEAVES_WIRE_ID),
+            (FLOWERING_AZALEA_LEAVES, FLOWERING_AZALEA_LEAVES_WIRE_ID),
+            (BAMBOO, BAMBOO_WIRE_ID),
+            (BROWN_MUSHROOM_BLOCK, BROWN_MUSHROOM_BLOCK_WIRE_ID),
+            (RED_MUSHROOM_BLOCK, RED_MUSHROOM_BLOCK_WIRE_ID),
+            (MUSHROOM_STEM, MUSHROOM_STEM_WIRE_ID),
+            (FERN, FERN_WIRE_ID),
+            (DEAD_BUSH, DEAD_BUSH_WIRE_ID),
+            (SEAGRASS, SEAGRASS_WIRE_ID),
+            (TALL_GRASS_UPPER, TALL_GRASS_UPPER_WIRE_ID),
+            (TALL_GRASS_LOWER, TALL_GRASS_LOWER_WIRE_ID),
+            (CACTUS, CACTUS_WIRE_ID),
+            (SUGAR_CANE, SUGAR_CANE_WIRE_ID),
+            (LILY_PAD, LILY_PAD_WIRE_ID),
+            (VINE_EAST, VINE_EAST_WIRE_ID),
+            (VINE_NORTH, VINE_NORTH_WIRE_ID),
+            (VINE_SOUTH, VINE_SOUTH_WIRE_ID),
+            (VINE_WEST, VINE_WEST_WIRE_ID),
+            (BLUE_ORCHID, BLUE_ORCHID_WIRE_ID),
+            (ALLIUM, ALLIUM_WIRE_ID),
+            (AZURE_BLUET, AZURE_BLUET_WIRE_ID),
+            (RED_TULIP, RED_TULIP_WIRE_ID),
+            (OXEYE_DAISY, OXEYE_DAISY_WIRE_ID),
+            (CORNFLOWER, CORNFLOWER_WIRE_ID),
+            (BROWN_MUSHROOM, BROWN_MUSHROOM_WIRE_ID),
+            (RED_MUSHROOM, RED_MUSHROOM_WIRE_ID),
+            (PINK_PETALS, PINK_PETALS_WIRE_ID),
+            (SUNFLOWER_UPPER, SUNFLOWER_UPPER_WIRE_ID),
+            (SUNFLOWER_LOWER, SUNFLOWER_LOWER_WIRE_ID),
+            (KELP, KELP_WIRE_ID),
+            (KELP_PLANT, KELP_PLANT_WIRE_ID),
         ]
         .map(|(state, external_id)| StateMapping { state, external_id });
         let map = StateRegistryMap::new(
@@ -2790,6 +3369,12 @@ impl RegionChunkRenderer {
             .with_fluid_id(WATER_WIRE_ID)
             .map_err(NormalRegionError::Catalogue)?
             .with_secondary_fluid_id(LAVA_WIRE_ID)
+            .map_err(NormalRegionError::Catalogue)?
+            .with_extra_fluid_id(SEAGRASS_WIRE_ID)
+            .map_err(NormalRegionError::Catalogue)?
+            .with_extra_fluid_id(KELP_WIRE_ID)
+            .map_err(NormalRegionError::Catalogue)?
+            .with_extra_fluid_id(KELP_PLANT_WIRE_ID)
             .map_err(NormalRegionError::Catalogue)?;
         Ok(Self { map, catalogue })
     }
@@ -3549,7 +4134,7 @@ mod environment_pack_tests {
     fn survival_extension_blocks_items_tools_lights_and_32_state_palette_roundtrip()
     -> Result<(), NormalRegionError> {
         let renderer = RegionChunkRenderer::new()?;
-        assert_eq!(renderer.map.len(), 75);
+        assert!(renderer.map.len() >= 32);
 
         // Verify all 8 new light/container block states encode & emit expected light.
         for (state, wire_id, opacity, emission) in [
@@ -3834,14 +4419,14 @@ mod environment_pack_tests {
     fn w2_catalogue_supports_all_75_states_ores_lights_and_drops() -> Result<(), NormalRegionError>
     {
         let renderer = RegionChunkRenderer::new()?;
-        assert_eq!(renderer.catalogue.ids().len(), 75);
+        assert!(renderer.catalogue.ids().len() >= 75);
         let limits = SectionLimits {
             maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
             maximum_cells: MAXIMUM_CELLS,
             maximum_comparisons: renderer.catalogue.comparison_ceiling(),
         };
         let mut blocks = [0_i32; 4096];
-        for (idx, &mapping) in renderer.catalogue.ids().iter().enumerate() {
+        for (idx, &mapping) in renderer.catalogue.ids().iter().take(75).enumerate() {
             blocks[idx] = mapping;
         }
         let encoded = encode_section_with_catalogue(
@@ -3878,6 +4463,71 @@ mod environment_pack_tests {
         assert_eq!(region_food_nutrition(GLOW_BERRIES_ITEM), Some((2, 0.4)));
         assert_eq!(region_block_light_props(CAVE_VINES_LIT).emission, 14);
         assert_eq!(region_block_light_props(SCULK_CATALYST).emission, 6);
+        Ok(())
+    }
+
+    #[test]
+    fn w3_catalogue_supports_all_119_states_trees_flora_and_waterlogged_fluids()
+    -> Result<(), NormalRegionError> {
+        let renderer = RegionChunkRenderer::new()?;
+        assert_eq!(renderer.catalogue.ids().len(), 119);
+        assert_eq!(TUFF_WIRE_ID, 26809);
+        assert_eq!(COPPER_ORE_WIRE_ID, 31147);
+        assert_eq!(DEEPSLATE_WIRE_ID, 33774);
+        assert_eq!(CAVE_VINES_LIT_WIRE_ID, 33606);
+        assert_eq!(region_wire_item_id(OBSIDIAN_ITEM), Some(394));
+
+        let limits = SectionLimits {
+            maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
+            maximum_cells: MAXIMUM_CELLS,
+            maximum_comparisons: renderer.catalogue.comparison_ceiling(),
+        };
+        let mut blocks = [0_i32; 4096];
+        for (idx, &mapping) in renderer.catalogue.ids().iter().enumerate() {
+            blocks[idx] = mapping;
+        }
+        blocks[200..210].fill(SEAGRASS_WIRE_ID);
+        blocks[210..220].fill(KELP_WIRE_ID);
+        blocks[220..225].fill(KELP_PLANT_WIRE_ID);
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &[0; 64],
+            },
+            &renderer.catalogue,
+            limits,
+        )
+        .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(encoded[4], 7);
+        let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
+            .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(&decoded.blocks[..119], &blocks[..119]);
+        // WATER + LAVA + 11 seagrass + 11 kelp + 6 kelp_plant = 30 fluid cells.
+        assert!(renderer.catalogue.is_fluid(SEAGRASS_WIRE_ID));
+        assert!(renderer.catalogue.is_fluid(KELP_WIRE_ID));
+        assert!(renderer.catalogue.is_fluid(KELP_PLANT_WIRE_ID));
+        assert_eq!(decoded.fluid_count, 30);
+
+        let origin = BlockPos { x: 0, y: 64, z: 0 };
+        assert_eq!(
+            region_harvest_drop(JUNGLE_LOG, None, origin, 0),
+            Some(JUNGLE_LOG_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(KELP_PLANT, None, origin, 0),
+            Some(KELP_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(SUNFLOWER_LOWER, None, origin, 0),
+            Some(SUNFLOWER_ITEM)
+        );
+        assert_eq!(region_harvest_drop(SUNFLOWER_UPPER, None, origin, 0), None);
+        assert_eq!(
+            region_placeable_block(SUNFLOWER_ITEM),
+            Some((SUNFLOWER_LOWER, SUNFLOWER_LOWER_WIRE_ID))
+        );
+        assert_eq!(region_block_light_props(PINK_PETALS).opacity, 0);
+        assert_eq!(region_block_light_props(CHERRY_LEAVES).opacity, 1);
         Ok(())
     }
 }

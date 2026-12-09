@@ -391,6 +391,8 @@ pub struct FiniteBlockCatalogue {
     air: i32,
     fluid: Option<i32>,
     secondary_fluid: Option<i32>,
+    extra_fluids: [i32; 8],
+    extra_fluid_len: usize,
 }
 impl FiniteBlockCatalogue {
     pub fn new(air: i32, ids: &[i32]) -> Result<Self, SectionError> {
@@ -414,6 +416,8 @@ impl FiniteBlockCatalogue {
             air,
             fluid: None,
             secondary_fluid: None,
+            extra_fluids: [0; 8],
+            extra_fluid_len: 0,
         };
         result.ids[..ids.len()].copy_from_slice(ids);
         Ok(result)
@@ -438,6 +442,23 @@ impl FiniteBlockCatalogue {
         self.secondary_fluid = Some(fluid_id);
         Ok(self)
     }
+    pub fn with_extra_fluid_id(mut self, fluid_id: i32) -> Result<Self, SectionError> {
+        if fluid_id < 0 {
+            return Err(SectionError::NegativeId);
+        }
+        if fluid_id == self.air || !self.ids().contains(&fluid_id) {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        if self.is_fluid(fluid_id) {
+            return Err(SectionError::DuplicateId);
+        }
+        if self.extra_fluid_len >= self.extra_fluids.len() {
+            return Err(SectionError::PaletteLimit);
+        }
+        self.extra_fluids[self.extra_fluid_len] = fluid_id;
+        self.extra_fluid_len += 1;
+        Ok(self)
+    }
     pub fn ids(&self) -> &[i32] {
         &self.ids[..self.length]
     }
@@ -450,8 +471,13 @@ impl FiniteBlockCatalogue {
     pub fn secondary_fluid_id(&self) -> Option<i32> {
         self.secondary_fluid
     }
+    pub fn has_any_fluid(&self) -> bool {
+        self.fluid.is_some() || self.secondary_fluid.is_some() || self.extra_fluid_len > 0
+    }
     pub fn is_fluid(&self, id: i32) -> bool {
-        self.fluid == Some(id) || self.secondary_fluid == Some(id)
+        self.fluid == Some(id)
+            || self.secondary_fluid == Some(id)
+            || self.extra_fluids[..self.extra_fluid_len].contains(&id)
     }
     /// Covers membership/replanning and palette searches for both directions.
     /// Constructor's at-most256 squared identity comparisons are separate.
@@ -514,9 +540,7 @@ pub fn decode_section_with_catalogue(
     let fluid = i16::from_be_bytes([bytes[2], bytes[3]]);
     if !(0..=4096).contains(&count)
         || !(0..=4096).contains(&fluid)
-        || (catalogue.fluid_id().is_none()
-            && catalogue.secondary_fluid_id().is_none()
-            && fluid != 0)
+        || (!catalogue.has_any_fluid() && fluid != 0)
     {
         return Err(SectionError::Count);
     }

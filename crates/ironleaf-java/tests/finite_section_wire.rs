@@ -238,3 +238,72 @@ fn fluid_catalogue_tracks_fluid_count_and_rejects_invalid_headers() -> Result<()
     ));
     Ok(())
 }
+
+#[test]
+fn extra_fluid_ids_count_waterlogged_flora_and_reject_invalid_extras() -> Result<(), String> {
+    let base = FiniteBlockCatalogue::new(0, &[0, 1, 89, 105, 2370, 18419, 18445])
+        .map_err(show)?
+        .with_fluid_id(89)
+        .map_err(show)?
+        .with_secondary_fluid_id(105)
+        .map_err(show)?;
+    assert!(matches!(
+        base.with_extra_fluid_id(-1),
+        Err(SectionError::NegativeId)
+    ));
+    assert!(matches!(
+        base.with_extra_fluid_id(0),
+        Err(SectionError::UnsupportedBlock)
+    ));
+    assert!(matches!(
+        base.with_extra_fluid_id(999),
+        Err(SectionError::UnsupportedBlock)
+    ));
+    assert!(matches!(
+        base.with_extra_fluid_id(89),
+        Err(SectionError::DuplicateId)
+    ));
+
+    let cat = base
+        .with_extra_fluid_id(2370)
+        .map_err(show)?
+        .with_extra_fluid_id(18419)
+        .map_err(show)?
+        .with_extra_fluid_id(18445)
+        .map_err(show)?;
+    assert!(cat.has_any_fluid());
+    assert!(cat.is_fluid(2370));
+    assert!(cat.is_fluid(18419));
+    assert!(cat.is_fluid(18445));
+
+    // Fill 8 extra-fluid capacity cleanly and reject the 9th.
+    let extra_ids: [i32; 11] = [0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+    let mut full = FiniteBlockCatalogue::new(0, &extra_ids).map_err(show)?;
+    for id in 10..=17 {
+        full = full.with_extra_fluid_id(id).map_err(show)?;
+    }
+    assert!(matches!(
+        full.with_extra_fluid_id(18),
+        Err(SectionError::PaletteLimit)
+    ));
+
+    let mut blocks = [0_i32; 4096];
+    blocks[..50].fill(89);
+    blocks[50..80].fill(2370);
+    blocks[80..100].fill(18419);
+    blocks[100..115].fill(18445);
+    blocks[115..140].fill(1);
+    let encoded = encode_section_with_catalogue(
+        SectionInput {
+            blocks: &blocks,
+            biomes: &[0; 64],
+        },
+        &cat,
+        limits(),
+    )
+    .map_err(show)?;
+    let decoded = decode_section_with_catalogue(&encoded, &cat, limits()).map_err(show)?;
+    assert_eq!(decoded.nonair_count, 140);
+    assert_eq!(decoded.fluid_count, 115);
+    Ok(())
+}
