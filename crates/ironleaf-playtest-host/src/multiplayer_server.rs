@@ -27,13 +27,14 @@ use ironleaf_integration::{
         KELP_PLANT, LAVA, LILY_PAD, MOSS_CARPET, MUD, OAK_PLANKS_ITEM, OXEYE_DAISY,
         OverworldStreamer, PINK_PETALS, PODZOL, POPPY, RED_MUSHROOM, RED_SAND, RED_TULIP, SAND,
         SEAGRASS, SHORT_GRASS, SNOW_BLOCK, SNOW_LAYER, STONE, SUGAR_CANE, SUNFLOWER_LOWER,
-        SUNFLOWER_UPPER, SURFACE, TALL_GRASS_LOWER, TALL_GRASS_UPPER, TORCH, TORCH_WIRE_ID,
+        SUNFLOWER_UPPER, SURFACE, TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH, TORCH_WIRE_ID,
         WALL_TORCH_EAST, WALL_TORCH_EAST_WIRE_ID, WALL_TORCH_NORTH, WALL_TORCH_NORTH_WIRE_ID,
         WALL_TORCH_SOUTH, WALL_TORCH_SOUTH_WIRE_ID, WALL_TORCH_WEST, WALL_TORCH_WEST_WIRE_ID,
-        WATER, WATER_WIRE_ID, is_region_breakable, is_region_passable_flora, is_region_replaceable,
+        WATER, WATER_WIRE_ID, is_region_breakable, is_region_passable, is_region_replaceable,
         is_region_underwater_flora, region_block_light_props, region_food_nutrition,
         region_harvest_drop, region_melee_attack_damage, region_placeable_block,
         region_terrain_state_id, region_tool_spec, region_wire_item_id,
+        resolve_structure_chest_loot,
         stage_single_editor_chunk_compressed_with_biomes_and_real_light,
     },
 };
@@ -387,6 +388,7 @@ fn is_instant_break_block(state: BlockState) -> bool {
             | WALL_TORCH_SOUTH
             | WALL_TORCH_WEST
             | WALL_TORCH_EAST
+            | TNT
     )
 }
 
@@ -1661,6 +1663,40 @@ impl MultiplayerWorld {
         emptied
     }
 
+    fn ensure_structure_container_hydrated(&mut self, pos: BlockPos, state: BlockState) {
+        if self.coordinator.container(pos).is_some() {
+            return;
+        }
+        if state == CHEST {
+            let chunk = ironleaf_world::chunk_position(pos);
+            let slots = self
+                .streamer
+                .sample_chunk_surface_biome(chunk)
+                .ok()
+                .and_then(|biome| resolve_structure_chest_loot(self.world_seed, pos, biome))
+                .map(|loot| {
+                    loot.map(|slot| {
+                        slot.map(|(item, count)| StoredStack {
+                            item: item.0,
+                            count: u32::from(count),
+                            wear: None,
+                        })
+                    })
+                });
+            if let Some(seeded_slots) = slots {
+                let _ = self.coordinator.place_seeded_chest(pos, seeded_slots);
+            } else {
+                let _ = self
+                    .coordinator
+                    .place_container(pos, StoredContainerKind::Chest);
+            }
+        } else if matches!(state, FURNACE | FURNACE_LIT) {
+            let _ = self
+                .coordinator
+                .place_container(pos, StoredContainerKind::Furnace);
+        }
+    }
+
     fn handle_block_action(&mut self, entity_id: i32, action: PlayerAction) {
         let packed = packed_position::unpack(action.packed_position);
         let pos = BlockPos {
@@ -1709,6 +1745,7 @@ impl MultiplayerWorld {
             && self.apply_editor_block(pos, current, replacement_state)
         {
             if matches!(current, CHEST | FURNACE | FURNACE_LIT) {
+                self.ensure_structure_container_hydrated(pos, current);
                 self.close_all_viewers_at(pos);
                 let _ = self.coordinator.break_container(pos);
             }
@@ -1809,11 +1846,10 @@ impl MultiplayerWorld {
                 return;
             }
             if in_reach
-                && matches!(
-                    clicked_state,
-                    Some(CHEST) | Some(FURNACE) | Some(FURNACE_LIT)
-                )
+                && let Some(clicked_block) = clicked_state
+                && matches!(clicked_block, CHEST | FURNACE | FURNACE_LIT)
             {
+                self.ensure_structure_container_hydrated(clicked, clicked_block);
                 let p_slots = self.coordinator.player(&uuid).map(|p| p.slots);
                 let opened = p_slots.and_then(|p_slots| {
                     let container = self.coordinator.open_container(uuid, clicked).ok()?;
@@ -3461,7 +3497,7 @@ fn find_surface_spawn(editor: &ChunkEditor) -> Option<BlockPos> {
 fn find_dry_land_spawn_in_snapshot(snap: &ironleaf_world::ChunkSnapshot) -> Option<BlockPos> {
     let mut column_top: [Option<(i32, BlockState)>; 256] = [None; 256];
     for &(cell, state) in &snap.entries {
-        if state == AIR || state == SNOW_LAYER || is_region_passable_flora(state) {
+        if state == AIR || state == SNOW_LAYER || is_region_passable(state) {
             continue;
         }
         let idx = usize::from(cell.z) * 16 + usize::from(cell.x);
@@ -6019,5 +6055,116 @@ mod tests {
             find_dry_land_spawn_in_snapshot(&snap),
             Some(BlockPos { x: 2, y: 66, z: 2 })
         );
+    }
+
+    #[test]
+    fn multiplayer_w4_structure_chest_hydrates_loot_emits_block_entity_and_spills_on_break()
+    -> Result<(), String> {
+        use ironleaf_integration::normal_region::{
+            BOOKSHELF_ITEM, BREAD_ITEM, CHEST_WIRE_ID, GOLDEN_APPLE_ITEM, OAK_FENCE_ITEM,
+            SPRUCE_PLANKS_ITEM, TNT,
+        };
+        use ironleaf_wire::primitive::decode_varint;
+
+        assert!(is_instant_break_block(TNT));
+        assert_eq!(region_food_nutrition(BREAD_ITEM), Some((5, 6.0)));
+        assert_eq!(region_food_nutrition(GOLDEN_APPLE_ITEM), Some((4, 9.6)));
+        let rules = crate::multiplayer_host::FurnaceRules::default();
+        for fuel in [SPRUCE_PLANKS_ITEM, OAK_FENCE_ITEM, BOOKSHELF_ITEM] {
+            assert_eq!(rules.fuel_burn_time(fuel.0), 300);
+        }
+
+        let uuid = "00000000-0000-4000-8000-000000000044";
+        let config = RailwayConfig::new(uuid)
+            .map_err(|_| "valid uuid")?
+            .with_world_mode(crate::railway_config::RailwayWorldMode::OverworldMultiplayer)
+            .with_world_seed(42);
+        let mut world = MultiplayerWorld::open_with_radius(&config, YardPolicy::default(), 4, 1)?;
+
+        // Find a chunk near spawn in seed 42 that generates a structure chest with valid loot.
+        let mut found_chest: Option<(ChunkPos, BlockPos)> = None;
+        'find_chest: for cx in -25..=25 {
+            for cz in -25..=25 {
+                if cx == 0 && cz == 0 {
+                    continue;
+                }
+                let cpos = ChunkPos { x: cx, z: cz };
+                let snap = world
+                    .streamer
+                    .generate_base_chunk(cpos)
+                    .map_err(|e| format!("{e:?}"))?;
+                for &(lp, st) in &snap.entries {
+                    if st == CHEST {
+                        let wpos = BlockPos {
+                            x: cpos.x * 16 + i32::from(lp.x),
+                            y: lp.y,
+                            z: cpos.z * 16 + i32::from(lp.z),
+                        };
+                        found_chest = Some((cpos, wpos));
+                        break 'find_chest;
+                    }
+                }
+            }
+        }
+        let (chest_chunk, chest_pos) = found_chest.ok_or("expected a generated structure chest")?;
+        let frame = world.stage_chunk_frame(chest_chunk)?;
+        let decoded = ironleaf_wire::frame::decode_compressed(
+            &frame,
+            COMPRESSION_THRESHOLD,
+            wire_frame_limits(),
+        )
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("incomplete frame")?;
+        let raw = decoded.payload.as_ref();
+        let (hm_count, hm_var_len) = decode_varint(&raw[8..]).map_err(|e| format!("{e:?}"))?;
+        let mut cur = 8 + hm_var_len;
+        for _ in 0..hm_count {
+            let (_, kl) = decode_varint(&raw[cur..]).map_err(|e| format!("{e:?}"))?;
+            cur += kl;
+            let (longs, ll) = decode_varint(&raw[cur..]).map_err(|e| format!("{e:?}"))?;
+            cur += ll + (longs as usize) * 8;
+        }
+        let (sec_len, sl_len) = decode_varint(&raw[cur..]).map_err(|e| format!("{e:?}"))?;
+        cur += sl_len + sec_len as usize;
+        let (be_count, be_len) = decode_varint(&raw[cur..]).map_err(|e| format!("{e:?}"))?;
+        cur += be_len;
+        assert!(be_count >= 1, "expected chunk block entities for chest");
+        let mut saw_chest_be = false;
+        let expected_xz = (((chest_pos.x.rem_euclid(16)) << 4) | chest_pos.z.rem_euclid(16)) as u8;
+        for _ in 0..be_count {
+            let pxz = raw[cur];
+            let by = i16::from_be_bytes([raw[cur + 1], raw[cur + 2]]);
+            cur += 3;
+            let (bt, btl) = decode_varint(&raw[cur..]).map_err(|e| format!("{e:?}"))?;
+            cur += btl;
+            assert_eq!(raw[cur], 0);
+            cur += 1;
+            if pxz == expected_xz && i32::from(by) == chest_pos.y && bt == 1 {
+                saw_chest_be = true;
+            }
+        }
+        assert!(
+            saw_chest_be,
+            "expected CHEST block_entity type=1 at {chest_pos:?} (wire={CHEST_WIRE_ID})"
+        );
+
+        // Before first interaction, coordinator does not waste container slots on unopened chests.
+        assert_eq!(world.coordinator.container(chest_pos), None);
+        world.ensure_structure_container_hydrated(chest_pos, CHEST);
+        let non_empty_slots = match world.coordinator.container(chest_pos) {
+            Some(WorldContainer::Chest { slots }) => slots.iter().flatten().count(),
+            other => return Err(format!("unexpected hydrated container: {other:?}")),
+        };
+        assert!(non_empty_slots >= 4);
+
+        let spilled = world
+            .coordinator
+            .break_container(chest_pos)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(spilled.len(), non_empty_slots);
+        assert_eq!(world.coordinator.container(chest_pos), None);
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
     }
 }

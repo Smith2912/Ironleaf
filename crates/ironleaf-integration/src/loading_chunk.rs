@@ -44,6 +44,7 @@ const MAX_FINITE_SECTION_BYTES_CAPACITY: usize =
     4 + (2 + MAX_SECTION_WIRE_PALETTE * 5 + 512 * 8) + (2 + 8 * 5 + 4 * 8);
 const REAL_LIGHT_CONTEXT_TAG: u128 = 0x5245_414c_4c49_4748_545f_5631_0000_0001;
 const CHUNK_WITH_LIGHT_PACKET_ID: i32 = 0x2e;
+const MAX_CHUNK_BLOCK_ENTITIES: usize = 64;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
 const MAXIMUM_SECTION_BYTES: usize = 2058;
 #[cfg(feature = "shared-snapshot-renderer")]
@@ -171,6 +172,7 @@ pub fn render_shared_snapshot_chunk(
             maximum_output_bytes: limits.maximum_output_bytes,
             ground_cover_id: None,
             leaves_id: None,
+            block_entity_types: &[],
         },
         credits,
     )
@@ -181,6 +183,14 @@ pub(crate) struct MappedChunkLimits {
     pub maximum_output_bytes: usize,
     pub ground_cover_id: Option<i32>,
     pub leaves_id: Option<i32>,
+    pub block_entity_types: &'static [(i32, i32)],
+}
+
+fn lookup_block_entity_type(wire_id: i32, mappings: &[(i32, i32)]) -> Option<i32> {
+    mappings
+        .iter()
+        .find(|&&(block_wire_id, _)| block_wire_id == wire_id)
+        .map(|&(_, entity_type)| entity_type)
 }
 
 /// Caller verifies material and scoped biome membership before rendering.
@@ -235,22 +245,35 @@ pub(crate) fn render_mapped_snapshot_chunk(
 
     let light = cached_uniform_light()?;
     let mut section_buckets: [Vec<(u16, i32)>; 24] = core::array::from_fn(|_| Vec::new());
-    let mut last_mapped: Option<(BlockState, i32)> = None;
+    let mut block_entities: Vec<(u8, i16, i32)> = Vec::new();
+    let collect_be = !limits.block_entity_types.is_empty();
+    let mut last_mapped: Option<(BlockState, i32, i32)> = None;
     for &(pos, state) in &snapshot.entries {
         let y_off = (pos.y + 64) as usize;
         let sec = y_off / 16;
         let idx = (y_off % 16) * 256 + usize::from(pos.z) * 16 + usize::from(pos.x);
-        let id = match last_mapped {
-            Some((cached_state, cached_id)) if cached_state == state => cached_id,
+        let (id, be_type) = match last_mapped {
+            Some((cached_state, cached_id, cached_be)) if cached_state == state => {
+                (cached_id, cached_be)
+            }
             _ => {
                 let id = map
                     .get(state)
                     .ok_or(CandidateChunkError::UnmappedState(state))?
                     .value();
-                last_mapped = Some((state, id));
-                id
+                let be = if collect_be {
+                    lookup_block_entity_type(id, limits.block_entity_types).unwrap_or(-1)
+                } else {
+                    -1
+                };
+                last_mapped = Some((state, id, be));
+                (id, be)
             }
         };
+        if be_type >= 0 && block_entities.len() < MAX_CHUNK_BLOCK_ENTITIES {
+            let packed_xz = ((pos.x & 15) << 4) | (pos.z & 15);
+            block_entities.push((packed_xz, pos.y as i16, be_type));
+        }
         section_buckets[sec].push((idx as u16, id));
     }
 
@@ -332,6 +355,7 @@ pub(crate) fn render_mapped_snapshot_chunk(
         limits.maximum_output_bytes,
         &sections,
         &heights,
+        &block_entities,
         light,
     )?;
     *credits = staged_credits;
@@ -617,6 +641,7 @@ fn preflight_editor_render(
         biome_sections,
         limits.ground_cover_id,
         limits.leaves_id,
+        limits.block_entity_types,
     ))
 }
 
@@ -636,6 +661,7 @@ fn render_editor_sections_and_assemble(
         ))?;
     let mut heights = [[0_u16; 256]; 3];
     let mut sections = Vec::new();
+    let mut block_entities = Vec::new();
     sections
         .try_reserve_exact(CHUNK_SECTION_COUNT * MAX_FINITE_SECTION_BYTES_CAPACITY)
         .map_err(|_| CandidateChunkError::AllocationCapacity)?;
@@ -652,6 +678,7 @@ fn render_editor_sections_and_assemble(
             limits,
             &mut heights,
             &mut sections,
+            &mut block_entities,
             &mut cached_empty_section,
             &mut cached_biomes,
         )?;
@@ -662,6 +689,7 @@ fn render_editor_sections_and_assemble(
         limits.maximum_output_bytes,
         &sections,
         &heights,
+        &block_entities,
         light,
     )?;
     Ok(Arc::from(payload))
@@ -692,6 +720,7 @@ fn editor_render_context_key(
     biome_sections: &[[i32; 64]; 24],
     ground_cover_id: Option<i32>,
     leaves_id: Option<i32>,
+    block_entity_types: &[(i32, i32)],
 ) -> u128 {
     let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
     let mix = |h: &mut u128, bytes: &[u8]| {
@@ -713,6 +742,11 @@ fn editor_render_context_key(
     }
     mix(&mut hash, &ground_cover_id.unwrap_or(-1).to_le_bytes());
     mix(&mut hash, &leaves_id.unwrap_or(-1).to_le_bytes());
+    mix(&mut hash, &(block_entity_types.len() as u64).to_le_bytes());
+    for &(wire_id, be_type) in block_entity_types {
+        mix(&mut hash, &wire_id.to_le_bytes());
+        mix(&mut hash, &be_type.to_le_bytes());
+    }
     for section in biome_sections {
         for &biome in section {
             mix(&mut hash, &biome.to_le_bytes());
@@ -830,10 +864,12 @@ fn encode_section_view_direct(
     limits: &MappedChunkLimits,
     heights: &mut [[u16; 256]; 3],
     sections: &mut Vec<u8>,
+    block_entities: &mut Vec<(u8, i16, i32)>,
     cached_empty_section: &mut Option<(i32, Vec<u8>)>,
     cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
 ) -> Result<(), CandidateChunkError> {
     let air_id = catalogue.air();
+    let collect_be = !limits.block_entity_types.is_empty();
     match view {
         ChunkSectionView::SingleValue(state) => {
             let wire_id = map
@@ -868,6 +904,7 @@ fn encode_section_view_direct(
             let mut pal_fluid = [false; 256];
             let mut pal_motion = [false; 256];
             let mut pal_no_leaves = [false; 256];
+            let mut pal_be = [-1_i32; 256];
             let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
             let mut fluid_count = 0_u16;
@@ -921,6 +958,11 @@ fn encode_section_view_direct(
                         pal_motion[pal_idx] = is_nonair && limits.ground_cover_id != Some(wire_id);
                         pal_no_leaves[pal_idx] =
                             pal_motion[pal_idx] && limits.leaves_id != Some(wire_id);
+                        if collect_be {
+                            pal_be[pal_idx] =
+                                lookup_block_entity_type(wire_id, limits.block_entity_types)
+                                    .unwrap_or(-1);
+                        }
                     }
                     if pal_fluid[pal_idx] {
                         fluid_count += 1;
@@ -936,6 +978,12 @@ fn encode_section_view_direct(
                                 heights[2][column] = heights[2][column].max(height);
                             }
                         }
+                    }
+                    if pal_be[pal_idx] >= 0 && block_entities.len() < MAX_CHUNK_BLOCK_ENTITIES {
+                        let packed_xz =
+                            (((cell_idx & 15) as u8) << 4) | (((cell_idx >> 4) & 15) as u8);
+                        let y = (section as i16) * 16 + ((cell_idx >> 8) as i16) - 64;
+                        block_entities.push((packed_xz, y, pal_be[pal_idx]));
                     }
                     indices[cell_idx] = out_idx;
                     cell_idx += 1;
@@ -957,11 +1005,11 @@ fn encode_section_view_direct(
             let mut indices = [0_u8; 4096];
             let mut nonair = 0_u16;
             let mut fluid_count = 0_u16;
-            let mut last: Option<(BlockState, u8, bool, bool, bool, bool)> = None;
+            let mut last: Option<(BlockState, u8, bool, bool, bool, bool, i32)> = None;
 
             for (cell_idx, &state) in data.iter().enumerate() {
-                let (out_idx, is_nonair, is_fluid, is_motion, is_no_leaves) = match last {
-                    Some((s, oi, na, fl, mo, nl)) if s == state => (oi, na, fl, mo, nl),
+                let (out_idx, is_nonair, is_fluid, is_motion, is_no_leaves, be_type) = match last {
+                    Some((s, oi, na, fl, mo, nl, be)) if s == state => (oi, na, fl, mo, nl, be),
                     _ => {
                         let wire_id = map
                             .get(state)
@@ -994,8 +1042,14 @@ fn encode_section_view_direct(
                         let fl = catalogue.is_fluid(wire_id);
                         let mo = na && limits.ground_cover_id != Some(wire_id);
                         let nl = mo && limits.leaves_id != Some(wire_id);
-                        last = Some((state, oi, na, fl, mo, nl));
-                        (oi, na, fl, mo, nl)
+                        let be = if collect_be {
+                            lookup_block_entity_type(wire_id, limits.block_entity_types)
+                                .unwrap_or(-1)
+                        } else {
+                            -1
+                        };
+                        last = Some((state, oi, na, fl, mo, nl, be));
+                        (oi, na, fl, mo, nl, be)
                     }
                 };
                 if is_fluid {
@@ -1012,6 +1066,11 @@ fn encode_section_view_direct(
                             heights[2][column] = heights[2][column].max(height);
                         }
                     }
+                }
+                if be_type >= 0 && block_entities.len() < MAX_CHUNK_BLOCK_ENTITIES {
+                    let packed_xz = (((cell_idx & 15) as u8) << 4) | (((cell_idx >> 4) & 15) as u8);
+                    let y = (section as i16) * 16 + ((cell_idx >> 8) as i16) - 64;
+                    block_entities.push((packed_xz, y, be_type));
                 }
                 indices[cell_idx] = out_idx;
             }
@@ -1167,6 +1226,7 @@ fn assemble_chunk_payload(
     maximum_output_bytes: usize,
     sections: &[u8],
     heights: &[[u16; 256]; 3],
+    block_entities: &[(u8, i16, i32)],
     light: &[u8],
 ) -> Result<Vec<u8>, CandidateChunkError> {
     let geometry = ChunkGeometry::new(-64, 384).map_err(CandidateChunkError::Semantic)?;
@@ -1187,8 +1247,17 @@ fn assemble_chunk_payload(
         semantic_limits,
     )
     .map_err(CandidateChunkError::Semantic)?;
-    let bytes =
-        8 + heightmaps.len() + varint_length(sections.len()) + sections.len() + 1 + light.len();
+    let be_bytes: usize = varint_length(block_entities.len())
+        + block_entities
+            .iter()
+            .map(|&(_, _, type_id)| 1 + 2 + varint_length(type_id as usize) + 1)
+            .sum::<usize>();
+    let bytes = 8
+        + heightmaps.len()
+        + varint_length(sections.len())
+        + sections.len()
+        + be_bytes
+        + light.len();
     if bytes > maximum_output_bytes {
         return Err(CandidateChunkError::OutputLimit);
     }
@@ -1201,7 +1270,13 @@ fn assemble_chunk_payload(
     payload.extend_from_slice(&heightmaps);
     append_length(&mut payload, sections.len());
     payload.extend_from_slice(sections);
-    payload.push(0); // no block entities in the restricted original air/stone model
+    append_length(&mut payload, block_entities.len());
+    for &(packed_xz, y, type_id) in block_entities {
+        payload.push(packed_xz);
+        payload.extend_from_slice(&y.to_be_bytes());
+        append_varint(&mut payload, type_id);
+        payload.push(0); // TAG_End (absent update compound)
+    }
     payload.extend_from_slice(light);
     Ok(payload)
 }
@@ -1420,6 +1495,7 @@ mod paletted_wire_tests {
             maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
             ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
             leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+            block_entity_types: &[],
         };
         let mut credits_snap = ProjectionCredits {
             cells: CHUNK_CELLS * 2,
@@ -1451,6 +1527,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             &mut credits_editor,
         )
@@ -1470,6 +1547,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             &mut credits_editor,
         )
@@ -1506,6 +1584,7 @@ mod paletted_wire_tests {
         let mut cached_empty = None;
         let mut cached_biomes = None;
         let mut heights = [[0_u16; 256]; 3];
+        let mut block_entities = Vec::new();
         let view = editor
             .chunk_section(pos, 8)
             .ok_or_else(|| "missing section 8".to_owned())?;
@@ -1520,13 +1599,16 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             &mut heights,
             &mut direct_out,
+            &mut block_entities,
             &mut cached_empty,
             &mut cached_biomes,
         )
         .map_err(show)?;
+        assert!(block_entities.is_empty());
         assert_eq!(direct_out, ref_section);
         Ok(())
     }
@@ -1596,6 +1678,7 @@ mod paletted_wire_tests {
             maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
             ground_cover_id: None,
             leaves_id: None,
+            block_entity_types: &[],
         };
 
         let p0 = render_mapped_editor_chunk(
@@ -1741,6 +1824,7 @@ mod paletted_wire_tests {
             maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
             ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
             leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+            block_entity_types: &[],
         };
         let frame_limits = FrameLimits {
             maximum_body_bytes: MAXIMUM_CHUNK_BYTES * 2,
@@ -1780,6 +1864,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             &mut credits,
         )
@@ -1798,6 +1883,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             256,
             frame_limits,
@@ -1816,6 +1902,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(TEST_OAK_LEAVES_WIRE_ID),
+                block_entity_types: &[],
             },
             256,
             frame_limits,
@@ -1995,6 +2082,7 @@ mod paletted_wire_tests {
                 maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
                 ground_cover_id: None,
                 leaves_id: None,
+                block_entity_types: &[],
             },
             &mut credits,
         )
@@ -2051,6 +2139,106 @@ mod paletted_wire_tests {
         }
         assert_eq!(sec_off, sec_slice.len());
         assert_eq!(found_fluid_counts, vec![(6, 4096, 4096), (7, 768, 512)]);
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_editor_chunk_emits_block_entities_for_chest_and_furnace() -> Result<(), String> {
+        use ironleaf_wire::primitive::decode_varint;
+
+        let states = [
+            StateMapping {
+                state: AIR,
+                external_id: 0,
+            },
+            StateMapping {
+                state: STONE,
+                external_id: 1,
+            },
+            StateMapping {
+                state: OAK_PLANKS,
+                external_id: 5544,
+            },
+            StateMapping {
+                state: BEDROCK,
+                external_id: 6884,
+            },
+        ];
+        let map = StateRegistryMap::new(
+            &states,
+            MapLimits {
+                maximum_entries: states.len(),
+            },
+        )
+        .map_err(show)?;
+        let catalogue = FiniteBlockCatalogue::new(0, &[0, 1, 5544, 6884]).map_err(show)?;
+
+        let pos = ChunkPos { x: 0, z: 0 };
+        let mut entries = vec![
+            (LocalBlockPos { x: 3, y: 64, z: 5 }, OAK_PLANKS),
+            (LocalBlockPos { x: 11, y: 70, z: 2 }, BEDROCK),
+        ];
+        entries.sort_by_key(|(p, _)| *p);
+        let editor = ChunkEditor::new_streaming_overworld(
+            pos,
+            0,
+            vec![ChunkSnapshot {
+                position: pos,
+                default_state: AIR,
+                entries,
+            }],
+        )
+        .map_err(show)?;
+        let biomes = [[0_i32; 64]; 24];
+        let mut credits = ProjectionCredits {
+            cells: CHUNK_CELLS * 4,
+            comparisons: CHUNK_CELLS * map.len() * 4,
+        };
+        let payload = render_mapped_editor_chunk(
+            &editor,
+            pos,
+            &map,
+            &catalogue,
+            &biomes,
+            MappedChunkLimits {
+                maximum_entries: FULL_DEPTH_REGION_ENTRIES,
+                maximum_output_bytes: MAXIMUM_CHUNK_BYTES,
+                ground_cover_id: None,
+                leaves_id: None,
+                block_entity_types: &[(5544, 1), (6884, 0)],
+            },
+            &mut credits,
+        )
+        .map_err(show)?;
+
+        let bytes = payload.as_ref();
+        let (hm_count, hm_varint_len) = decode_varint(&bytes[8..]).map_err(show)?;
+        let mut cursor = 8 + hm_varint_len;
+        for _ in 0..hm_count {
+            let (_, kind_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+            cursor += kind_len;
+            let (longs, len_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+            cursor += len_len + (longs as usize) * 8;
+        }
+        let (sec_byte_len, sec_len_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+        cursor += sec_len_len + sec_byte_len as usize;
+
+        let (be_count, be_len_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+        cursor += be_len_len;
+        assert_eq!(be_count, 2);
+
+        let mut parsed = Vec::new();
+        for _ in 0..be_count {
+            let packed_xz = bytes[cursor];
+            let y = i16::from_be_bytes([bytes[cursor + 1], bytes[cursor + 2]]);
+            cursor += 3;
+            let (type_id, type_len) = decode_varint(&bytes[cursor..]).map_err(show)?;
+            cursor += type_len;
+            assert_eq!(bytes[cursor], 0);
+            cursor += 1;
+            parsed.push((packed_xz, y, type_id));
+        }
+        assert_eq!(parsed, vec![((3 << 4) | 5, 64, 1), ((11 << 4) | 2, 70, 0)]);
         Ok(())
     }
 }

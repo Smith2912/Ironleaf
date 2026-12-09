@@ -12,17 +12,19 @@ use ironleaf_integration::{
     edit_owner::{ChunkEditor, EditError},
     mining_resources::{MiningResources, ResourceView},
     normal_region::{
-        ACACIA_LOG_ITEM, AIR, APPLE_ITEM, BAMBOO_ITEM, CHERRY_LOG_ITEM, COARSE_DIRT,
-        COOKED_BEEF_ITEM, COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM, CRAFTING_TABLE_ITEM,
-        DARK_OAK_LOG_ITEM, GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM, GRASS, JUNGLE_LOG_ITEM, LAVA,
-        MANGROVE_LOG_ITEM, MANGROVE_ROOTS_ITEM, MUD, OAK_SAPLING_ITEM, OverworldStreamer,
-        PALE_OAK_LOG_ITEM, PODZOL, POWDER_SNOW, RAW_BEEF_ITEM, RAW_GOLD_ITEM, RAW_MUTTON_ITEM,
-        RAW_PORKCHOP_ITEM, RED_SAND, ROTTEN_FLESH_ITEM, SAND, SNOW_BLOCK, SNOW_LAYER,
-        STONE_AXE_ITEM, STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH,
-        WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER,
-        WOODEN_AXE_ITEM, WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM,
-        is_region_breakable, is_region_passable_flora, is_region_underwater_flora,
-        is_valid_region_block_state, region_food_nutrition, region_furnace_catalog,
+        ACACIA_LOG_ITEM, ACACIA_PLANKS_ITEM, AIR, APPLE_ITEM, BAMBOO_ITEM, BOOKSHELF_ITEM,
+        BREAD_ITEM, CARROT_ITEM, CHERRY_LOG_ITEM, COARSE_DIRT, COOKED_BEEF_ITEM, COOKED_COD_ITEM,
+        COOKED_MUTTON_ITEM, COOKED_PORKCHOP_ITEM, CRAFTING_TABLE_ITEM, DARK_OAK_LOG_ITEM,
+        DARK_OAK_PLANKS_ITEM, GLOW_BERRIES_ITEM, GOLD_INGOT_ITEM, GOLDEN_APPLE_ITEM, GRASS,
+        JUNGLE_LOG_ITEM, LAVA, MANGROVE_LOG_ITEM, MANGROVE_ROOTS_ITEM, MUD, OAK_FENCE_ITEM,
+        OAK_SAPLING_ITEM, OverworldStreamer, PALE_OAK_LOG_ITEM, PODZOL, POTATO_ITEM, POWDER_SNOW,
+        RAW_BEEF_ITEM, RAW_GOLD_ITEM, RAW_MUTTON_ITEM, RAW_PORKCHOP_ITEM, RED_SAND,
+        ROTTEN_FLESH_ITEM, SAND, SNOW_BLOCK, SNOW_LAYER, SPRUCE_PLANKS_ITEM, STONE_AXE_ITEM,
+        STONE_PICKAXE_ITEM, STONE_SHOVEL_ITEM, STREAMING_OVERWORLD_RADIUS, TORCH, WALL_TORCH_EAST,
+        WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, WOODEN_AXE_ITEM,
+        WOODEN_PICKAXE_ITEM, WOODEN_SHOVEL_ITEM, WOODEN_SWORD_ITEM, is_region_breakable,
+        is_region_passable, is_region_underwater_flora, is_valid_region_block_state,
+        region_food_nutrition, region_furnace_catalog,
     },
 };
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
@@ -269,6 +271,11 @@ impl Default for FurnaceRules {
         fuel_durations.insert(PALE_OAK_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(MANGROVE_LOG_ITEM.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(MANGROVE_ROOTS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(SPRUCE_PLANKS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(ACACIA_PLANKS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(DARK_OAK_PLANKS_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(OAK_FENCE_ITEM.0, FUEL_BURN_WOOD_TICKS);
+        fuel_durations.insert(BOOKSHELF_ITEM.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(BAMBOO_ITEM.0, 50);
         fuel_durations.insert(CRAFTING_TABLE_ITEM.0, FUEL_BURN_WOOD_TICKS);
         fuel_durations.insert(WOODEN_SWORD_ITEM.0, FUEL_BURN_WOOD_TOOL_TICKS);
@@ -800,6 +807,11 @@ impl MultiplayerWorldCoordinator {
             COOKED_MUTTON_ITEM,
             ROTTEN_FLESH_ITEM,
             GLOW_BERRIES_ITEM,
+            BREAD_ITEM,
+            GOLDEN_APPLE_ITEM,
+            COOKED_COD_ITEM,
+            CARROT_ITEM,
+            POTATO_ITEM,
         ] {
             if let Some((nutrition, saturation)) = region_food_nutrition(item) {
                 food_table.insert(item.0, (i32::from(nutrition), saturation));
@@ -1260,6 +1272,23 @@ impl MultiplayerWorldCoordinator {
         self.containers.insert(pos, container);
         self.dirty_since_enqueue = true;
         Ok(())
+    }
+
+    /// Seed an unexplored structure chest once at `pos` with deterministic loot slots.
+    pub fn place_seeded_chest(
+        &mut self,
+        pos: BlockPos,
+        slots: [Option<StoredStack>; CHEST_SLOT_COUNT],
+    ) -> Result<bool, MultiplayerError> {
+        if self.containers.contains_key(&pos) {
+            return Ok(false);
+        }
+        if self.containers.len() >= MAX_REGION_V2_CONTAINERS {
+            return Err(MultiplayerError::DeltaLimitExceeded);
+        }
+        self.containers.insert(pos, WorldContainer::Chest { slots });
+        self.dirty_since_enqueue = true;
+        Ok(true)
     }
 
     pub fn break_container(&mut self, pos: BlockPos) -> Result<Vec<StoredStack>, MultiplayerError> {
@@ -2969,7 +2998,7 @@ fn is_mob_passable_state(state: BlockState) -> bool {
         || state.0 == WALL_TORCH_SOUTH.0
         || state.0 == WALL_TORCH_WEST.0
         || state.0 == WALL_TORCH_EAST.0
-        || is_region_passable_flora(state)
+        || is_region_passable(state)
 }
 
 fn is_mob_solid_block(editor: &ChunkEditor, pos: BlockPos) -> bool {

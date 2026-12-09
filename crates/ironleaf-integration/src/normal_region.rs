@@ -1,6 +1,9 @@
 //! Bounded resident Normal region and private chunk payload staging.
 //! Staging uses the qualified Plains-only configuration.
+mod structures;
 mod vegetation;
+
+pub use structures::{StructureKind, StructureLootTable, resolve_structure_chest_loot};
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -180,6 +183,33 @@ pub const SUNFLOWER_UPPER: BlockState = BlockState(1140);
 pub const SUNFLOWER_LOWER: BlockState = BlockState(1141);
 pub const KELP: BlockState = BlockState(1142);
 pub const KELP_PLANT: BlockState = BlockState(1143);
+pub const MOSSY_COBBLESTONE: BlockState = BlockState(1200);
+pub const STONE_BRICKS: BlockState = BlockState(1201);
+pub const MOSSY_STONE_BRICKS: BlockState = BlockState(1202);
+pub const CRACKED_STONE_BRICKS: BlockState = BlockState(1203);
+pub const CHISELED_STONE_BRICKS: BlockState = BlockState(1204);
+pub const CUT_SANDSTONE: BlockState = BlockState(1205);
+pub const CHISELED_SANDSTONE: BlockState = BlockState(1206);
+pub const ORANGE_TERRACOTTA: BlockState = BlockState(1207);
+pub const BLUE_TERRACOTTA: BlockState = BlockState(1208);
+pub const SPRUCE_PLANKS: BlockState = BlockState(1209);
+pub const ACACIA_PLANKS: BlockState = BlockState(1210);
+pub const DARK_OAK_PLANKS: BlockState = BlockState(1211);
+pub const GLASS: BlockState = BlockState(1212);
+pub const OAK_FENCE: BlockState = BlockState(1213);
+pub const IRON_BARS: BlockState = BlockState(1214);
+pub const HAY_BLOCK: BlockState = BlockState(1215);
+pub const NETHERRACK: BlockState = BlockState(1216);
+pub const MAGMA_BLOCK: BlockState = BlockState(1217);
+pub const CRYING_OBSIDIAN: BlockState = BlockState(1218);
+pub const GOLD_BLOCK: BlockState = BlockState(1219);
+pub const SPAWNER: BlockState = BlockState(1220);
+pub const COBWEB: BlockState = BlockState(1221);
+pub const RAIL: BlockState = BlockState(1222);
+pub const CAULDRON: BlockState = BlockState(1223);
+pub const CARVED_PUMPKIN: BlockState = BlockState(1224);
+pub const BOOKSHELF: BlockState = BlockState(1225);
+pub const TNT: BlockState = BlockState(1226);
 const OAK_LEAVES_WIRE_ID: i32 = 294;
 pub const SHORT_GRASS_WIRE_ID: i32 = 2363;
 pub const WATER_WIRE_ID: i32 = 89;
@@ -293,7 +323,42 @@ pub const CHEST_WIRE_ID: i32 = 5544;
 // Furnace(facing=north, lit=true|false): base=6883 (lit=true), +1=6884 (lit=false).
 pub const FURNACE_LIT_WIRE_ID: i32 = 6883;
 pub const FURNACE_WIRE_ID: i32 = 6884;
-pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 115] = [
+// Exact MC 26.3 (2b0e90a6:assets/blocks.json & 70d65961) Wave 4 structure wire state IDs.
+pub const MOSSY_COBBLESTONE_WIRE_ID: i32 = 4924;
+pub const STONE_BRICKS_WIRE_ID: i32 = 9488;
+pub const MOSSY_STONE_BRICKS_WIRE_ID: i32 = 9489;
+pub const CRACKED_STONE_BRICKS_WIRE_ID: i32 = 9490;
+pub const CHISELED_STONE_BRICKS_WIRE_ID: i32 = 9491;
+pub const CUT_SANDSTONE_WIRE_ID: i32 = 679;
+pub const CHISELED_SANDSTONE_WIRE_ID: i32 = 678;
+pub const ORANGE_TERRACOTTA_WIRE_ID: i32 = 13212;
+pub const BLUE_TERRACOTTA_WIRE_ID: i32 = 13222;
+pub const SPRUCE_PLANKS_WIRE_ID: i32 = 16;
+pub const ACACIA_PLANKS_WIRE_ID: i32 = 19;
+pub const DARK_OAK_PLANKS_WIRE_ID: i32 = 21;
+pub const GLASS_WIRE_ID: i32 = 661;
+pub const OAK_FENCE_WIRE_ID: i32 = 8666;
+pub const IRON_BARS_WIRE_ID: i32 = 9723;
+pub const HAY_BLOCK_WIRE_ID: i32 = 14741;
+pub const NETHERRACK_WIRE_ID: i32 = 8667;
+pub const MAGMA_BLOCK_WIRE_ID: i32 = 16826;
+pub const CRYING_OBSIDIAN_WIRE_ID: i32 = 25177;
+pub const GOLD_BLOCK_WIRE_ID: i32 = 3830;
+pub const SPAWNER_WIRE_ID: i32 = 5444;
+pub const COBWEB_WIRE_ID: i32 = 2362;
+pub const RAIL_WIRE_ID: i32 = 7316;
+pub const CAULDRON_WIRE_ID: i32 = 11194;
+pub const CARVED_PUMPKIN_WIRE_ID: i32 = 8689;
+pub const BOOKSHELF_WIRE_ID: i32 = 3835;
+pub const TNT_WIRE_ID: i32 = 3834;
+// MC 26.3 BlockEntityTypes registry indices: 0 = furnace, 1 = chest, 9 = mob_spawner.
+pub(crate) const REGION_BLOCK_ENTITY_TYPES: &[(i32, i32)] = &[
+    (FURNACE_WIRE_ID, 0),
+    (FURNACE_LIT_WIRE_ID, 0),
+    (CHEST_WIRE_ID, 1),
+    (SPAWNER_WIRE_ID, 9),
+];
+pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 142] = [
     SURFACE,
     STONE,
     GRASS,
@@ -409,6 +474,33 @@ pub(crate) const FULL_DEPTH_BREAKABLE_STATES: [BlockState; 115] = [
     SUNFLOWER_LOWER,
     KELP,
     KELP_PLANT,
+    MOSSY_COBBLESTONE,
+    STONE_BRICKS,
+    MOSSY_STONE_BRICKS,
+    CRACKED_STONE_BRICKS,
+    CHISELED_STONE_BRICKS,
+    CUT_SANDSTONE,
+    CHISELED_SANDSTONE,
+    ORANGE_TERRACOTTA,
+    BLUE_TERRACOTTA,
+    SPRUCE_PLANKS,
+    ACACIA_PLANKS,
+    DARK_OAK_PLANKS,
+    GLASS,
+    OAK_FENCE,
+    IRON_BARS,
+    HAY_BLOCK,
+    NETHERRACK,
+    MAGMA_BLOCK,
+    CRYING_OBSIDIAN,
+    GOLD_BLOCK,
+    SPAWNER,
+    COBWEB,
+    RAIL,
+    CAULDRON,
+    CARVED_PUMPKIN,
+    BOOKSHELF,
+    TNT,
 ];
 const FULL_DEPTH_MATERIALS: NormalDepthMaterials = NormalDepthMaterials {
     air: AIR,
@@ -585,6 +677,55 @@ pub const SUNFLOWER_ITEM: ItemId = ItemId(1120);
 pub const BROWN_MUSHROOM_ITEM: ItemId = ItemId(1121);
 pub const RED_MUSHROOM_ITEM: ItemId = ItemId(1122);
 pub const KELP_ITEM: ItemId = ItemId(1123);
+pub const BREAD_ITEM: ItemId = ItemId(1200);
+pub const GOLDEN_APPLE_ITEM: ItemId = ItemId(1201);
+pub const WHEAT_ITEM: ItemId = ItemId(1202);
+pub const GOLD_NUGGET_ITEM: ItemId = ItemId(1203);
+pub const IRON_NUGGET_ITEM: ItemId = ItemId(1204);
+pub const BONE_ITEM: ItemId = ItemId(1205);
+pub const STRING_ITEM: ItemId = ItemId(1206);
+pub const GUNPOWDER_ITEM: ItemId = ItemId(1207);
+pub const FLINT_AND_STEEL_ITEM: ItemId = ItemId(1208);
+pub const FIRE_CHARGE_ITEM: ItemId = ItemId(1209);
+pub const BUCKET_ITEM: ItemId = ItemId(1210);
+pub const COMPASS_ITEM: ItemId = ItemId(1211);
+pub const PAPER_ITEM: ItemId = ItemId(1212);
+pub const BOOK_ITEM: ItemId = ItemId(1213);
+pub const GLOWSTONE_DUST_ITEM: ItemId = ItemId(1214);
+pub const SPIDER_EYE_ITEM: ItemId = ItemId(1215);
+pub const SUGAR_ITEM: ItemId = ItemId(1216);
+pub const GOLDEN_SWORD_ITEM: ItemId = ItemId(1217);
+pub const GOLDEN_PICKAXE_ITEM: ItemId = ItemId(1218);
+pub const COOKED_COD_ITEM: ItemId = ItemId(1219);
+pub const CARROT_ITEM: ItemId = ItemId(1220);
+pub const POTATO_ITEM: ItemId = ItemId(1221);
+pub const SADDLE_ITEM: ItemId = ItemId(1222);
+pub const NAME_TAG_ITEM: ItemId = ItemId(1223);
+pub const MOSSY_COBBLESTONE_ITEM: ItemId = ItemId(1224);
+pub const STONE_BRICKS_ITEM: ItemId = ItemId(1225);
+pub const MOSSY_STONE_BRICKS_ITEM: ItemId = ItemId(1226);
+pub const CRACKED_STONE_BRICKS_ITEM: ItemId = ItemId(1227);
+pub const CHISELED_STONE_BRICKS_ITEM: ItemId = ItemId(1228);
+pub const CUT_SANDSTONE_ITEM: ItemId = ItemId(1229);
+pub const CHISELED_SANDSTONE_ITEM: ItemId = ItemId(1230);
+pub const ORANGE_TERRACOTTA_ITEM: ItemId = ItemId(1231);
+pub const BLUE_TERRACOTTA_ITEM: ItemId = ItemId(1232);
+pub const SPRUCE_PLANKS_ITEM: ItemId = ItemId(1233);
+pub const ACACIA_PLANKS_ITEM: ItemId = ItemId(1234);
+pub const DARK_OAK_PLANKS_ITEM: ItemId = ItemId(1235);
+pub const GLASS_ITEM: ItemId = ItemId(1236);
+pub const OAK_FENCE_ITEM: ItemId = ItemId(1237);
+pub const IRON_BARS_ITEM: ItemId = ItemId(1238);
+pub const HAY_BLOCK_ITEM: ItemId = ItemId(1239);
+pub const NETHERRACK_ITEM: ItemId = ItemId(1240);
+pub const MAGMA_BLOCK_ITEM: ItemId = ItemId(1241);
+pub const CRYING_OBSIDIAN_ITEM: ItemId = ItemId(1242);
+pub const GOLD_BLOCK_ITEM: ItemId = ItemId(1243);
+pub const RAIL_ITEM: ItemId = ItemId(1244);
+pub const CAULDRON_ITEM: ItemId = ItemId(1245);
+pub const CARVED_PUMPKIN_ITEM: ItemId = ItemId(1246);
+pub const BOOKSHELF_ITEM: ItemId = ItemId(1247);
+pub const TNT_ITEM: ItemId = ItemId(1248);
 pub const REGION_MENU_OPEN_ID: i32 = 0x3c;
 pub const REGION_MENU_CLOSE_CLIENT_ID: i32 = 0x11;
 pub const REGION_MENU_CLOSE_SERVER_ID: i32 = 0x13;
@@ -721,6 +862,33 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
         v if v == FURNACE.0 => Some(FURNACE_WIRE_ID),
         v if v == FURNACE_LIT.0 => Some(FURNACE_LIT_WIRE_ID),
         v if v == CHEST.0 => Some(CHEST_WIRE_ID),
+        v if v == MOSSY_COBBLESTONE.0 => Some(MOSSY_COBBLESTONE_WIRE_ID),
+        v if v == STONE_BRICKS.0 => Some(STONE_BRICKS_WIRE_ID),
+        v if v == MOSSY_STONE_BRICKS.0 => Some(MOSSY_STONE_BRICKS_WIRE_ID),
+        v if v == CRACKED_STONE_BRICKS.0 => Some(CRACKED_STONE_BRICKS_WIRE_ID),
+        v if v == CHISELED_STONE_BRICKS.0 => Some(CHISELED_STONE_BRICKS_WIRE_ID),
+        v if v == CUT_SANDSTONE.0 => Some(CUT_SANDSTONE_WIRE_ID),
+        v if v == CHISELED_SANDSTONE.0 => Some(CHISELED_SANDSTONE_WIRE_ID),
+        v if v == ORANGE_TERRACOTTA.0 => Some(ORANGE_TERRACOTTA_WIRE_ID),
+        v if v == BLUE_TERRACOTTA.0 => Some(BLUE_TERRACOTTA_WIRE_ID),
+        v if v == SPRUCE_PLANKS.0 => Some(SPRUCE_PLANKS_WIRE_ID),
+        v if v == ACACIA_PLANKS.0 => Some(ACACIA_PLANKS_WIRE_ID),
+        v if v == DARK_OAK_PLANKS.0 => Some(DARK_OAK_PLANKS_WIRE_ID),
+        v if v == GLASS.0 => Some(GLASS_WIRE_ID),
+        v if v == OAK_FENCE.0 => Some(OAK_FENCE_WIRE_ID),
+        v if v == IRON_BARS.0 => Some(IRON_BARS_WIRE_ID),
+        v if v == HAY_BLOCK.0 => Some(HAY_BLOCK_WIRE_ID),
+        v if v == NETHERRACK.0 => Some(NETHERRACK_WIRE_ID),
+        v if v == MAGMA_BLOCK.0 => Some(MAGMA_BLOCK_WIRE_ID),
+        v if v == CRYING_OBSIDIAN.0 => Some(CRYING_OBSIDIAN_WIRE_ID),
+        v if v == GOLD_BLOCK.0 => Some(GOLD_BLOCK_WIRE_ID),
+        v if v == SPAWNER.0 => Some(SPAWNER_WIRE_ID),
+        v if v == COBWEB.0 => Some(COBWEB_WIRE_ID),
+        v if v == RAIL.0 => Some(RAIL_WIRE_ID),
+        v if v == CAULDRON.0 => Some(CAULDRON_WIRE_ID),
+        v if v == CARVED_PUMPKIN.0 => Some(CARVED_PUMPKIN_WIRE_ID),
+        v if v == BOOKSHELF.0 => Some(BOOKSHELF_WIRE_ID),
+        v if v == TNT.0 => Some(TNT_WIRE_ID),
         _ => protected_terrain_state_id(state),
     }
 }
@@ -844,6 +1012,33 @@ pub const fn is_region_breakable(state: BlockState) -> bool {
             || v == SUNFLOWER_LOWER.0
             || v == KELP.0
             || v == KELP_PLANT.0
+            || v == MOSSY_COBBLESTONE.0
+            || v == STONE_BRICKS.0
+            || v == MOSSY_STONE_BRICKS.0
+            || v == CRACKED_STONE_BRICKS.0
+            || v == CHISELED_STONE_BRICKS.0
+            || v == CUT_SANDSTONE.0
+            || v == CHISELED_SANDSTONE.0
+            || v == ORANGE_TERRACOTTA.0
+            || v == BLUE_TERRACOTTA.0
+            || v == SPRUCE_PLANKS.0
+            || v == ACACIA_PLANKS.0
+            || v == DARK_OAK_PLANKS.0
+            || v == GLASS.0
+            || v == OAK_FENCE.0
+            || v == IRON_BARS.0
+            || v == HAY_BLOCK.0
+            || v == NETHERRACK.0
+            || v == MAGMA_BLOCK.0
+            || v == CRYING_OBSIDIAN.0
+            || v == GOLD_BLOCK.0
+            || v == SPAWNER.0
+            || v == COBWEB.0
+            || v == RAIL.0
+            || v == CAULDRON.0
+            || v == CARVED_PUMPKIN.0
+            || v == BOOKSHELF.0
+            || v == TNT.0
     )
 }
 
@@ -911,6 +1106,11 @@ pub const fn is_region_passable_flora(state: BlockState) -> bool {
         || state.0 == MOSS_CARPET.0
         || state.0 == CAVE_VINES_LIT.0
         || state.0 == CAVE_VINES_PLANT_LIT.0
+}
+
+/// Non-solid blocks (flora, cobweb, rails) passable to mobs and excluded as spawn obstructions.
+pub const fn is_region_passable(state: BlockState) -> bool {
+    is_region_passable_flora(state) || state.0 == COBWEB.0 || state.0 == RAIL.0
 }
 
 /// Non-cobblestone resource items admitted in the disposable Plains region.
@@ -1001,6 +1201,53 @@ pub const fn is_region_resource_item(item: ItemId) -> bool {
             || v == BROWN_MUSHROOM_ITEM.0
             || v == RED_MUSHROOM_ITEM.0
             || v == KELP_ITEM.0
+            || v == BREAD_ITEM.0
+            || v == GOLDEN_APPLE_ITEM.0
+            || v == WHEAT_ITEM.0
+            || v == GOLD_NUGGET_ITEM.0
+            || v == IRON_NUGGET_ITEM.0
+            || v == BONE_ITEM.0
+            || v == STRING_ITEM.0
+            || v == GUNPOWDER_ITEM.0
+            || v == FLINT_AND_STEEL_ITEM.0
+            || v == FIRE_CHARGE_ITEM.0
+            || v == BUCKET_ITEM.0
+            || v == COMPASS_ITEM.0
+            || v == PAPER_ITEM.0
+            || v == BOOK_ITEM.0
+            || v == GLOWSTONE_DUST_ITEM.0
+            || v == SPIDER_EYE_ITEM.0
+            || v == SUGAR_ITEM.0
+            || v == COOKED_COD_ITEM.0
+            || v == CARROT_ITEM.0
+            || v == POTATO_ITEM.0
+            || v == SADDLE_ITEM.0
+            || v == NAME_TAG_ITEM.0
+            || v == MOSSY_COBBLESTONE_ITEM.0
+            || v == STONE_BRICKS_ITEM.0
+            || v == MOSSY_STONE_BRICKS_ITEM.0
+            || v == CRACKED_STONE_BRICKS_ITEM.0
+            || v == CHISELED_STONE_BRICKS_ITEM.0
+            || v == CUT_SANDSTONE_ITEM.0
+            || v == CHISELED_SANDSTONE_ITEM.0
+            || v == ORANGE_TERRACOTTA_ITEM.0
+            || v == BLUE_TERRACOTTA_ITEM.0
+            || v == SPRUCE_PLANKS_ITEM.0
+            || v == ACACIA_PLANKS_ITEM.0
+            || v == DARK_OAK_PLANKS_ITEM.0
+            || v == GLASS_ITEM.0
+            || v == OAK_FENCE_ITEM.0
+            || v == IRON_BARS_ITEM.0
+            || v == HAY_BLOCK_ITEM.0
+            || v == NETHERRACK_ITEM.0
+            || v == MAGMA_BLOCK_ITEM.0
+            || v == CRYING_OBSIDIAN_ITEM.0
+            || v == GOLD_BLOCK_ITEM.0
+            || v == RAIL_ITEM.0
+            || v == CAULDRON_ITEM.0
+            || v == CARVED_PUMPKIN_ITEM.0
+            || v == BOOKSHELF_ITEM.0
+            || v == TNT_ITEM.0
     )
 }
 
@@ -1091,6 +1338,53 @@ pub const fn region_wire_item_id(item: ItemId) -> Option<i32> {
         v if v == CACTUS_ITEM.0 => Some(413),
         v if v == LILY_PAD_ITEM.0 => Some(497),
         v if v == SUNFLOWER_ITEM.0 => Some(599),
+        v if v == BREAD_ITEM.0 => Some(1067),
+        v if v == GOLDEN_APPLE_ITEM.0 => Some(1100),
+        v if v == WHEAT_ITEM.0 => Some(1066),
+        v if v == GOLD_NUGGET_ITEM.0 => Some(1268),
+        v if v == IRON_NUGGET_ITEM.0 => Some(1456),
+        v if v == BONE_ITEM.0 => Some(1216),
+        v if v == STRING_ITEM.0 => Some(1062),
+        v if v == GUNPOWDER_ITEM.0 => Some(1064),
+        v if v == FLINT_AND_STEEL_ITEM.0 => Some(1005),
+        v if v == FIRE_CHARGE_ITEM.0 => Some(1369),
+        v if v == BUCKET_ITEM.0 => Some(1128),
+        v if v == COMPASS_ITEM.0 => Some(1151),
+        v if v == PAPER_ITEM.0 => Some(1145),
+        v if v == BOOK_ITEM.0 => Some(1146),
+        v if v == GLOWSTONE_DUST_ITEM.0 => Some(1189),
+        v if v == SPIDER_EYE_ITEM.0 => Some(1272),
+        v if v == SUGAR_ITEM.0 => Some(1217),
+        v if v == COOKED_COD_ITEM.0 => Some(1194),
+        v if v == CARROT_ITEM.0 => Some(1378),
+        v if v == POTATO_ITEM.0 => Some(1379),
+        v if v == SADDLE_ITEM.0 => Some(949),
+        v if v == NAME_TAG_ITEM.0 => Some(1413),
+        v if v == MOSSY_COBBLESTONE_ITEM.0 => Some(393),
+        v if v == STONE_BRICKS_ITEM.0 => Some(449),
+        v if v == MOSSY_STONE_BRICKS_ITEM.0 => Some(450),
+        v if v == CRACKED_STONE_BRICKS_ITEM.0 => Some(451),
+        v if v == CHISELED_STONE_BRICKS_ITEM.0 => Some(452),
+        v if v == CUT_SANDSTONE_ITEM.0 => Some(236),
+        v if v == CHISELED_SANDSTONE_ITEM.0 => Some(235),
+        v if v == ORANGE_TERRACOTTA_ITEM.0 => Some(562),
+        v if v == BLUE_TERRACOTTA_ITEM.0 => Some(572),
+        v if v == SPRUCE_PLANKS_ITEM.0 => Some(64),
+        v if v == ACACIA_PLANKS_ITEM.0 => Some(67),
+        v if v == DARK_OAK_PLANKS_ITEM.0 => Some(69),
+        v if v == GLASS_ITEM.0 => Some(231),
+        v if v == OAK_FENCE_ITEM.0 => Some(417),
+        v if v == IRON_BARS_ITEM.0 => Some(464),
+        v if v == HAY_BLOCK_ITEM.0 => Some(579),
+        v if v == NETHERRACK_ITEM.0 => Some(433),
+        v if v == MAGMA_BLOCK_ITEM.0 => Some(650),
+        v if v == CRYING_OBSIDIAN_ITEM.0 => Some(1536),
+        v if v == GOLD_BLOCK_ITEM.0 => Some(128),
+        v if v == RAIL_ITEM.0 => Some(947),
+        v if v == CAULDRON_ITEM.0 => Some(1277),
+        v if v == CARVED_PUMPKIN_ITEM.0 => Some(431),
+        v if v == BOOKSHELF_ITEM.0 => Some(390),
+        v if v == TNT_ITEM.0 => Some(853),
         _ => None,
     }
 }
@@ -1158,6 +1452,39 @@ pub const fn region_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
         v if v == TORCH_ITEM.0 => Some((TORCH, TORCH_WIRE_ID)),
         v if v == FURNACE_ITEM.0 => Some((FURNACE, FURNACE_WIRE_ID)),
         v if v == CHEST_ITEM.0 => Some((CHEST, CHEST_WIRE_ID)),
+        v if v == MOSSY_COBBLESTONE_ITEM.0 => Some((MOSSY_COBBLESTONE, MOSSY_COBBLESTONE_WIRE_ID)),
+        v if v == STONE_BRICKS_ITEM.0 => Some((STONE_BRICKS, STONE_BRICKS_WIRE_ID)),
+        v if v == MOSSY_STONE_BRICKS_ITEM.0 => {
+            Some((MOSSY_STONE_BRICKS, MOSSY_STONE_BRICKS_WIRE_ID))
+        }
+        v if v == CRACKED_STONE_BRICKS_ITEM.0 => {
+            Some((CRACKED_STONE_BRICKS, CRACKED_STONE_BRICKS_WIRE_ID))
+        }
+        v if v == CHISELED_STONE_BRICKS_ITEM.0 => {
+            Some((CHISELED_STONE_BRICKS, CHISELED_STONE_BRICKS_WIRE_ID))
+        }
+        v if v == CUT_SANDSTONE_ITEM.0 => Some((CUT_SANDSTONE, CUT_SANDSTONE_WIRE_ID)),
+        v if v == CHISELED_SANDSTONE_ITEM.0 => {
+            Some((CHISELED_SANDSTONE, CHISELED_SANDSTONE_WIRE_ID))
+        }
+        v if v == ORANGE_TERRACOTTA_ITEM.0 => Some((ORANGE_TERRACOTTA, ORANGE_TERRACOTTA_WIRE_ID)),
+        v if v == BLUE_TERRACOTTA_ITEM.0 => Some((BLUE_TERRACOTTA, BLUE_TERRACOTTA_WIRE_ID)),
+        v if v == SPRUCE_PLANKS_ITEM.0 => Some((SPRUCE_PLANKS, SPRUCE_PLANKS_WIRE_ID)),
+        v if v == ACACIA_PLANKS_ITEM.0 => Some((ACACIA_PLANKS, ACACIA_PLANKS_WIRE_ID)),
+        v if v == DARK_OAK_PLANKS_ITEM.0 => Some((DARK_OAK_PLANKS, DARK_OAK_PLANKS_WIRE_ID)),
+        v if v == GLASS_ITEM.0 => Some((GLASS, GLASS_WIRE_ID)),
+        v if v == OAK_FENCE_ITEM.0 => Some((OAK_FENCE, OAK_FENCE_WIRE_ID)),
+        v if v == IRON_BARS_ITEM.0 => Some((IRON_BARS, IRON_BARS_WIRE_ID)),
+        v if v == HAY_BLOCK_ITEM.0 => Some((HAY_BLOCK, HAY_BLOCK_WIRE_ID)),
+        v if v == NETHERRACK_ITEM.0 => Some((NETHERRACK, NETHERRACK_WIRE_ID)),
+        v if v == MAGMA_BLOCK_ITEM.0 => Some((MAGMA_BLOCK, MAGMA_BLOCK_WIRE_ID)),
+        v if v == CRYING_OBSIDIAN_ITEM.0 => Some((CRYING_OBSIDIAN, CRYING_OBSIDIAN_WIRE_ID)),
+        v if v == GOLD_BLOCK_ITEM.0 => Some((GOLD_BLOCK, GOLD_BLOCK_WIRE_ID)),
+        v if v == RAIL_ITEM.0 => Some((RAIL, RAIL_WIRE_ID)),
+        v if v == CAULDRON_ITEM.0 => Some((CAULDRON, CAULDRON_WIRE_ID)),
+        v if v == CARVED_PUMPKIN_ITEM.0 => Some((CARVED_PUMPKIN, CARVED_PUMPKIN_WIRE_ID)),
+        v if v == BOOKSHELF_ITEM.0 => Some((BOOKSHELF, BOOKSHELF_WIRE_ID)),
+        v if v == TNT_ITEM.0 => Some((TNT, TNT_WIRE_ID)),
         _ => None,
     }
 }
@@ -1257,6 +1584,20 @@ pub const fn region_tool_spec(item: ItemId) -> Option<RegionToolSpec> {
             tier: ToolTier::Iron,
             durability: 250,
         }),
+        v if v == GOLDEN_SWORD_ITEM.0 => Some(RegionToolSpec {
+            item: GOLDEN_SWORD_ITEM,
+            wire_id: 1040,
+            family: ToolFamily::Sword,
+            tier: ToolTier::Gold,
+            durability: 32,
+        }),
+        v if v == GOLDEN_PICKAXE_ITEM.0 => Some(RegionToolSpec {
+            item: GOLDEN_PICKAXE_ITEM,
+            wire_id: 1042,
+            family: ToolFamily::Pickaxe,
+            tier: ToolTier::Gold,
+            durability: 32,
+        }),
         _ => None,
     }
 }
@@ -1277,15 +1618,67 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
                 requires_correct_tool: true,
             })
         }
-        v if v == SANDSTONE.0 || v == CALCITE.0 => Some(RegionBlockMiningSpec {
-            hardness: OrdinaryHardness::Timed(0.8),
-            effective: Some(ToolFamily::Pickaxe),
-            requires_correct_tool: true,
-        }),
-        v if v == OBSIDIAN.0 => Some(RegionBlockMiningSpec {
+        v if v == SANDSTONE.0
+            || v == CUT_SANDSTONE.0
+            || v == CHISELED_SANDSTONE.0
+            || v == CALCITE.0 =>
+        {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(0.8),
+                effective: Some(ToolFamily::Pickaxe),
+                requires_correct_tool: true,
+            })
+        }
+        v if v == OBSIDIAN.0 || v == CRYING_OBSIDIAN.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(50.0),
             effective: Some(ToolFamily::Pickaxe),
             requires_correct_tool: true,
+        }),
+        v if v == MOSSY_COBBLESTONE.0 || v == CAULDRON.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(2.0),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == STONE_BRICKS.0
+            || v == MOSSY_STONE_BRICKS.0
+            || v == CRACKED_STONE_BRICKS.0
+            || v == CHISELED_STONE_BRICKS.0 =>
+        {
+            Some(RegionBlockMiningSpec {
+                hardness: OrdinaryHardness::Timed(1.5),
+                effective: Some(ToolFamily::Pickaxe),
+                requires_correct_tool: true,
+            })
+        }
+        v if v == ORANGE_TERRACOTTA.0 || v == BLUE_TERRACOTTA.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(1.25),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == IRON_BARS.0 || v == SPAWNER.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(5.0),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == GOLD_BLOCK.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(3.0),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == NETHERRACK.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.4),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == MAGMA_BLOCK.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.5),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: true,
+        }),
+        v if v == RAIL.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.7),
+            effective: Some(ToolFamily::Pickaxe),
+            requires_correct_tool: false,
         }),
         v if v == DEEPSLATE.0
             || v == COAL_ORE.0
@@ -1390,7 +1783,11 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             || v == DARK_OAK_LOG.0
             || v == PALE_OAK_LOG.0
             || v == MANGROVE_LOG.0
-            || v == OAK_PLANKS.0 =>
+            || v == OAK_PLANKS.0
+            || v == SPRUCE_PLANKS.0
+            || v == ACACIA_PLANKS.0
+            || v == DARK_OAK_PLANKS.0
+            || v == OAK_FENCE.0 =>
         {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Timed(2.0),
@@ -1398,6 +1795,31 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
                 requires_correct_tool: false,
             })
         }
+        v if v == BOOKSHELF.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(1.5),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == CARVED_PUMPKIN.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(1.0),
+            effective: Some(ToolFamily::Axe),
+            requires_correct_tool: false,
+        }),
+        v if v == HAY_BLOCK.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.5),
+            effective: Some(ToolFamily::Hoe),
+            requires_correct_tool: false,
+        }),
+        v if v == GLASS.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(0.3),
+            effective: None,
+            requires_correct_tool: false,
+        }),
+        v if v == COBWEB.0 => Some(RegionBlockMiningSpec {
+            hardness: OrdinaryHardness::Timed(4.0),
+            effective: Some(ToolFamily::Sword),
+            requires_correct_tool: false,
+        }),
         v if v == MANGROVE_ROOTS.0 => Some(RegionBlockMiningSpec {
             hardness: OrdinaryHardness::Timed(0.7),
             effective: Some(ToolFamily::Axe),
@@ -1481,7 +1903,8 @@ pub const fn region_block_mining_spec(state: BlockState) -> Option<RegionBlockMi
             || v == WALL_TORCH_NORTH.0
             || v == WALL_TORCH_SOUTH.0
             || v == WALL_TORCH_WEST.0
-            || v == WALL_TORCH_EAST.0 =>
+            || v == WALL_TORCH_EAST.0
+            || v == TNT.0 =>
         {
             Some(RegionBlockMiningSpec {
                 hardness: OrdinaryHardness::Instant,
@@ -1591,6 +2014,11 @@ pub const fn region_food_nutrition(item: ItemId) -> Option<(u8, f32)> {
         v if v == COOKED_MUTTON_ITEM.0 => Some((6, 9.6)),
         v if v == ROTTEN_FLESH_ITEM.0 => Some((4, 0.8)),
         v if v == GLOW_BERRIES_ITEM.0 => Some((2, 0.4)),
+        v if v == BREAD_ITEM.0 => Some((5, 6.0)),
+        v if v == GOLDEN_APPLE_ITEM.0 => Some((4, 9.6)),
+        v if v == COOKED_COD_ITEM.0 => Some((5, 6.0)),
+        v if v == CARROT_ITEM.0 => Some((3, 3.6)),
+        v if v == POTATO_ITEM.0 => Some((1, 0.6)),
         _ => None,
     }
 }
@@ -1677,8 +2105,23 @@ pub fn region_harvest_drop(
         b if b == DIORITE => held_pickaxe_tier.map(|_| DIORITE_ITEM),
         b if b == ANDESITE => held_pickaxe_tier.map(|_| ANDESITE_ITEM),
         b if b == SANDSTONE => held_pickaxe_tier.map(|_| SANDSTONE_ITEM),
+        b if b == CUT_SANDSTONE => held_pickaxe_tier.map(|_| CUT_SANDSTONE_ITEM),
+        b if b == CHISELED_SANDSTONE => held_pickaxe_tier.map(|_| CHISELED_SANDSTONE_ITEM),
+        b if b == MOSSY_COBBLESTONE => held_pickaxe_tier.map(|_| MOSSY_COBBLESTONE_ITEM),
+        b if b == STONE_BRICKS => held_pickaxe_tier.map(|_| STONE_BRICKS_ITEM),
+        b if b == MOSSY_STONE_BRICKS => held_pickaxe_tier.map(|_| MOSSY_STONE_BRICKS_ITEM),
+        b if b == CRACKED_STONE_BRICKS => held_pickaxe_tier.map(|_| CRACKED_STONE_BRICKS_ITEM),
+        b if b == CHISELED_STONE_BRICKS => held_pickaxe_tier.map(|_| CHISELED_STONE_BRICKS_ITEM),
+        b if b == ORANGE_TERRACOTTA => held_pickaxe_tier.map(|_| ORANGE_TERRACOTTA_ITEM),
+        b if b == BLUE_TERRACOTTA => held_pickaxe_tier.map(|_| BLUE_TERRACOTTA_ITEM),
+        b if b == IRON_BARS => held_pickaxe_tier.map(|_| IRON_BARS_ITEM),
+        b if b == NETHERRACK => held_pickaxe_tier.map(|_| NETHERRACK_ITEM),
+        b if b == MAGMA_BLOCK => held_pickaxe_tier.map(|_| MAGMA_BLOCK_ITEM),
+        b if b == GOLD_BLOCK => held_pickaxe_tier.map(|_| GOLD_BLOCK_ITEM),
+        b if b == CAULDRON => held_pickaxe_tier.map(|_| CAULDRON_ITEM),
         b if b == CALCITE => held_pickaxe_tier.map(|_| CALCITE_ITEM),
         b if b == OBSIDIAN => held_pickaxe_tier.map(|_| OBSIDIAN_ITEM),
+        b if b == CRYING_OBSIDIAN => held_pickaxe_tier.map(|_| CRYING_OBSIDIAN_ITEM),
         b if b == TUFF => held_pickaxe_tier.map(|_| TUFF_ITEM),
         b if b == DRIPSTONE_BLOCK => held_pickaxe_tier.map(|_| DRIPSTONE_BLOCK_ITEM),
         b if b == POINTED_DRIPSTONE_UP || b == POINTED_DRIPSTONE_DOWN => {
@@ -1780,6 +2223,17 @@ pub fn region_harvest_drop(
             }
         }
         b if b == OAK_PLANKS => Some(OAK_PLANKS_ITEM),
+        b if b == SPRUCE_PLANKS => Some(SPRUCE_PLANKS_ITEM),
+        b if b == ACACIA_PLANKS => Some(ACACIA_PLANKS_ITEM),
+        b if b == DARK_OAK_PLANKS => Some(DARK_OAK_PLANKS_ITEM),
+        b if b == OAK_FENCE => Some(OAK_FENCE_ITEM),
+        b if b == HAY_BLOCK => Some(HAY_BLOCK_ITEM),
+        b if b == RAIL => Some(RAIL_ITEM),
+        b if b == CARVED_PUMPKIN => Some(CARVED_PUMPKIN_ITEM),
+        b if b == BOOKSHELF => Some(BOOK_ITEM),
+        b if b == COBWEB => Some(STRING_ITEM),
+        b if b == TNT => Some(TNT_ITEM),
+        b if b == GLASS || b == SPAWNER => None,
         b if b == CRAFTING_TABLE => Some(CRAFTING_TABLE_ITEM),
         b if b == CHEST => Some(CHEST_ITEM),
         b if b == TORCH
@@ -2332,6 +2786,7 @@ fn generate_streaming_chunk_with(
         apply_full_overworld_w1_to_chunk(seed, &biomes, FULL_OVERWORLD_MATERIALS, &mut snapshot)
             .map_err(NormalRegionError::Environment)?;
         vegetation::decorate_full_overworld_w1_chunk(seed, &biomes, &mut snapshot)?;
+        structures::decorate_full_overworld_w4_structures(seed, &biomes, &mut snapshot)?;
         return Ok(snapshot);
     }
     let biome = generator
@@ -2435,26 +2890,41 @@ impl OverworldStreamer {
         self.full_overworld_w1
     }
 
+    fn sample_chunk_cached(
+        &mut self,
+        position: ChunkPos,
+    ) -> Result<&ChunkBiomeGrid, NormalRegionError> {
+        if !self.biome_cache.contains_key(&position) {
+            let sampled = self
+                .biome_sampler
+                .sample_chunk(position)
+                .map_err(NormalRegionError::Generation)?;
+            if self.biome_cache.len() >= MAX_BIOME_CACHE_CHUNKS
+                && let Some(evict) = self.biome_cache.keys().next().copied()
+            {
+                self.biome_cache.remove(&evict);
+            }
+            self.biome_cache.insert(position, sampled);
+        }
+        self.biome_cache
+            .get(&position)
+            .ok_or(NormalRegionError::MissingBiomes(position))
+    }
+
     /// Sample (with bounded LRU-style eviction) the 24x64 wire-encoded biome sections for `position`.
     pub fn sample_chunk_wire_biomes(
         &mut self,
         position: ChunkPos,
     ) -> Result<[[i32; 64]; 24], NormalRegionError> {
-        if let Some(cached) = self.biome_cache.get(&position) {
-            return Ok(cached.wire_sections);
-        }
-        let sampled = self
-            .biome_sampler
-            .sample_chunk(position)
-            .map_err(NormalRegionError::Generation)?;
-        let sections = sampled.wire_sections;
-        if self.biome_cache.len() >= MAX_BIOME_CACHE_CHUNKS
-            && let Some(evict) = self.biome_cache.keys().next().copied()
-        {
-            self.biome_cache.remove(&evict);
-        }
-        self.biome_cache.insert(position, sampled);
-        Ok(sections)
+        Ok(self.sample_chunk_cached(position)?.wire_sections)
+    }
+
+    /// Sample (with bounded cache reuse) the chunk-center surface biome for `position`.
+    pub fn sample_chunk_surface_biome(
+        &mut self,
+        position: ChunkPos,
+    ) -> Result<ironleaf_world::overworld_biomes::FullOverworldBiome, NormalRegionError> {
+        Ok(self.sample_chunk_cached(position)?.surface[10])
     }
 
     pub fn seed(&self) -> i64 {
@@ -2920,6 +3390,13 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
             | POINTED_DRIPSTONE_UP
             | POINTED_DRIPSTONE_DOWN
             | SULFUR_SPIKE_UP
+            | GLASS
+            | OAK_FENCE
+            | IRON_BARS
+            | SPAWNER
+            | COBWEB
+            | RAIL
+            | CAULDRON
     ) {
         BlockLightProps::TRANSPARENT
     } else if matches!(
@@ -2975,6 +3452,16 @@ pub fn region_block_light_props(state: BlockState) -> BlockLightProps {
             opacity: 15,
             emission: 13,
         }
+    } else if state == CRYING_OBSIDIAN {
+        BlockLightProps {
+            opacity: 15,
+            emission: 10,
+        }
+    } else if state == MAGMA_BLOCK {
+        BlockLightProps {
+            opacity: 15,
+            emission: 3,
+        }
     } else {
         BlockLightProps::OPAQUE
     }
@@ -3006,6 +3493,7 @@ pub fn stage_single_editor_chunk_compressed_with_biomes_and_real_light(
             maximum_output_bytes: output_limit,
             ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
             leaves_id: Some(OAK_LEAVES_WIRE_ID),
+            block_entity_types: REGION_BLOCK_ENTITY_TYPES,
         },
         threshold,
         limits,
@@ -3355,6 +3843,33 @@ impl RegionChunkRenderer {
             (SUNFLOWER_LOWER, SUNFLOWER_LOWER_WIRE_ID),
             (KELP, KELP_WIRE_ID),
             (KELP_PLANT, KELP_PLANT_WIRE_ID),
+            (MOSSY_COBBLESTONE, MOSSY_COBBLESTONE_WIRE_ID),
+            (STONE_BRICKS, STONE_BRICKS_WIRE_ID),
+            (MOSSY_STONE_BRICKS, MOSSY_STONE_BRICKS_WIRE_ID),
+            (CRACKED_STONE_BRICKS, CRACKED_STONE_BRICKS_WIRE_ID),
+            (CHISELED_STONE_BRICKS, CHISELED_STONE_BRICKS_WIRE_ID),
+            (CUT_SANDSTONE, CUT_SANDSTONE_WIRE_ID),
+            (CHISELED_SANDSTONE, CHISELED_SANDSTONE_WIRE_ID),
+            (ORANGE_TERRACOTTA, ORANGE_TERRACOTTA_WIRE_ID),
+            (BLUE_TERRACOTTA, BLUE_TERRACOTTA_WIRE_ID),
+            (SPRUCE_PLANKS, SPRUCE_PLANKS_WIRE_ID),
+            (ACACIA_PLANKS, ACACIA_PLANKS_WIRE_ID),
+            (DARK_OAK_PLANKS, DARK_OAK_PLANKS_WIRE_ID),
+            (GLASS, GLASS_WIRE_ID),
+            (OAK_FENCE, OAK_FENCE_WIRE_ID),
+            (IRON_BARS, IRON_BARS_WIRE_ID),
+            (HAY_BLOCK, HAY_BLOCK_WIRE_ID),
+            (NETHERRACK, NETHERRACK_WIRE_ID),
+            (MAGMA_BLOCK, MAGMA_BLOCK_WIRE_ID),
+            (CRYING_OBSIDIAN, CRYING_OBSIDIAN_WIRE_ID),
+            (GOLD_BLOCK, GOLD_BLOCK_WIRE_ID),
+            (SPAWNER, SPAWNER_WIRE_ID),
+            (COBWEB, COBWEB_WIRE_ID),
+            (RAIL, RAIL_WIRE_ID),
+            (CAULDRON, CAULDRON_WIRE_ID),
+            (CARVED_PUMPKIN, CARVED_PUMPKIN_WIRE_ID),
+            (BOOKSHELF, BOOKSHELF_WIRE_ID),
+            (TNT, TNT_WIRE_ID),
         ]
         .map(|(state, external_id)| StateMapping { state, external_id });
         let map = StateRegistryMap::new(
@@ -3416,6 +3931,7 @@ impl RegionChunkRenderer {
                 maximum_output_bytes,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(OAK_LEAVES_WIRE_ID),
+                block_entity_types: REGION_BLOCK_ENTITY_TYPES,
             },
             &mut ProjectionCredits {
                 cells: CHUNK_CELLS,
@@ -3501,6 +4017,7 @@ impl RegionChunkRenderer {
                 maximum_output_bytes,
                 ground_cover_id: Some(SHORT_GRASS_WIRE_ID),
                 leaves_id: Some(OAK_LEAVES_WIRE_ID),
+                block_entity_types: REGION_BLOCK_ENTITY_TYPES,
             },
             &mut ProjectionCredits {
                 cells: CHUNK_CELLS,
@@ -4470,7 +4987,7 @@ mod environment_pack_tests {
     fn w3_catalogue_supports_all_119_states_trees_flora_and_waterlogged_fluids()
     -> Result<(), NormalRegionError> {
         let renderer = RegionChunkRenderer::new()?;
-        assert_eq!(renderer.catalogue.ids().len(), 119);
+        assert!(renderer.catalogue.ids().len() >= 119);
         assert_eq!(TUFF_WIRE_ID, 26809);
         assert_eq!(COPPER_ORE_WIRE_ID, 31147);
         assert_eq!(DEEPSLATE_WIRE_ID, 33774);
@@ -4483,7 +5000,7 @@ mod environment_pack_tests {
             maximum_comparisons: renderer.catalogue.comparison_ceiling(),
         };
         let mut blocks = [0_i32; 4096];
-        for (idx, &mapping) in renderer.catalogue.ids().iter().enumerate() {
+        for (idx, &mapping) in renderer.catalogue.ids().iter().take(119).enumerate() {
             blocks[idx] = mapping;
         }
         blocks[200..210].fill(SEAGRASS_WIRE_ID);
@@ -4528,6 +5045,72 @@ mod environment_pack_tests {
         );
         assert_eq!(region_block_light_props(PINK_PETALS).opacity, 0);
         assert_eq!(region_block_light_props(CHERRY_LEAVES).opacity, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn w4_catalogue_supports_all_146_states_structures_foods_tools_and_block_entities()
+    -> Result<(), NormalRegionError> {
+        let renderer = RegionChunkRenderer::new()?;
+        assert_eq!(renderer.catalogue.ids().len(), 146);
+        assert_eq!(STONE_BRICKS_WIRE_ID, 9488);
+        assert_eq!(SPAWNER_WIRE_ID, 5444);
+        assert_eq!(CRYING_OBSIDIAN_WIRE_ID, 25177);
+        assert_eq!(region_wire_item_id(GOLDEN_APPLE_ITEM), Some(1100));
+        assert_eq!(region_wire_item_id(BREAD_ITEM), Some(1067));
+        assert_eq!(region_food_nutrition(GOLDEN_APPLE_ITEM), Some((4, 9.6)));
+        assert_eq!(
+            region_tool_spec(GOLDEN_PICKAXE_ITEM).map(|s| (s.tier, s.wire_id, s.durability)),
+            Some((ToolTier::Gold, 1042, 32))
+        );
+        assert_eq!(
+            region_placeable_block(CRYING_OBSIDIAN_ITEM),
+            Some((CRYING_OBSIDIAN, CRYING_OBSIDIAN_WIRE_ID))
+        );
+        assert_eq!(region_block_light_props(CRYING_OBSIDIAN).emission, 10);
+        assert_eq!(region_block_light_props(MAGMA_BLOCK).emission, 3);
+        assert!(is_region_passable(COBWEB));
+        assert!(is_region_passable(RAIL));
+        assert_eq!(
+            region_harvest_drop(COBWEB, None, BlockPos { x: 0, y: 20, z: 0 }, 0),
+            Some(STRING_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(BOOKSHELF, None, BlockPos { x: 0, y: 64, z: 0 }, 0),
+            Some(BOOK_ITEM)
+        );
+        assert_eq!(
+            region_harvest_drop(
+                GLASS,
+                Some(IRON_PICKAXE_ITEM),
+                BlockPos { x: 0, y: 64, z: 0 },
+                0
+            ),
+            None
+        );
+
+        let limits = SectionLimits {
+            maximum_bytes: MAXIMUM_BYTES.min(MAXIMUM_FINITE_SECTION_BYTES),
+            maximum_cells: MAXIMUM_CELLS,
+            maximum_comparisons: renderer.catalogue.comparison_ceiling(),
+        };
+        let mut blocks = [0_i32; 4096];
+        for (idx, &mapping) in renderer.catalogue.ids().iter().enumerate() {
+            blocks[idx] = mapping;
+        }
+        let encoded = encode_section_with_catalogue(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &[0; 64],
+            },
+            &renderer.catalogue,
+            limits,
+        )
+        .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(encoded[4], 8);
+        let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
+            .map_err(NormalRegionError::Catalogue)?;
+        assert_eq!(&decoded.blocks[..146], &blocks[..146]);
         Ok(())
     }
 }
