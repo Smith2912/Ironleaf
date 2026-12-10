@@ -1108,7 +1108,15 @@ fn has_lava_fluid(state: VanillaBlockState) -> bool {
     )
 }
 
-fn eval_would_survive(
+#[inline]
+fn is_sturdy_support(state: VanillaBlockState) -> bool {
+    !blocks::is_air(state)
+        && blocks::is_solid(state)
+        && !block_in_tag(state, BlockTagId::Leaves)
+        && blocks::fluid_at(state).is_none()
+}
+
+pub(crate) fn eval_would_survive(
     state: VanillaBlockState,
     region: &dyn WorldGenRegion,
     x: i32,
@@ -1117,6 +1125,8 @@ fn eval_would_survive(
 ) -> bool {
     let below = region.get_block(x, y - 1, z);
     let below_name = state_block_name(below);
+    let above = region.get_block(x, y + 1, z);
+    let above_name = state_block_name(above);
     match state_block_name(state) {
         Some("cactus") => {
             for [dx, _, dz] in Direction::HORIZONTAL.map(Direction::step) {
@@ -1125,12 +1135,12 @@ fn eval_would_survive(
                     return false;
                 }
             }
-            let above = region.get_block(x, y + 1, z);
             if blocks::fluid_at(above).is_some() && !blocks::is_solid(above) {
                 return false;
             }
             below_name == Some("cactus") || is_supports_cactus(below)
         }
+        Some("cactus_flower") => below_name == Some("cactus") || is_sturdy_support(below),
         Some("sugar_cane") => {
             if below_name == Some("sugar_cane") {
                 return true;
@@ -1146,7 +1156,7 @@ fn eval_would_survive(
         }
         Some("mangrove_propagule") => {
             if blocks::get_property(state, "hanging") == Some("true") {
-                state_block_name(region.get_block(x, y + 1, z)) == Some("mangrove_leaves")
+                above_name == Some("mangrove_leaves")
             } else {
                 is_supports_vegetation(below) || below_name == Some("clay")
             }
@@ -1160,24 +1170,74 @@ fn eval_would_survive(
                 Some("crimson_nylium" | "warped_nylium" | "soul_soil")
             ) || is_supports_vegetation(below)
         }
-        Some("dead_bush") => {
+        Some("dead_bush" | "short_dry_grass" | "tall_dry_grass") => {
             is_supports_cactus(below)
                 || block_in_tag(below, BlockTagId::Terracotta)
-                || matches!(
-                    below_name,
-                    Some(
-                        "mud"
-                            | "muddy_mangrove_roots"
-                            | "dirt"
-                            | "coarse_dirt"
-                            | "rooted_dirt"
-                            | "podzol"
-                    )
-                )
+                || is_substrate_overworld(below)
         }
         Some("lily_pad") => {
             has_water_fluid(below) || matches!(below_name, Some("ice" | "frosted_ice"))
         }
+        Some("leaf_litter" | "brown_mushroom" | "red_mushroom") => is_sturdy_support(below),
+        Some("moss_carpet" | "pale_moss_carpet") => {
+            !blocks::is_air(below) && blocks::is_solid(below) && blocks::fluid_at(below).is_none()
+        }
+        Some("snow") => {
+            !blocks::is_air(below)
+                && blocks::is_solid(below)
+                && blocks::fluid_at(below).is_none()
+                && !matches!(
+                    below_name,
+                    Some("ice" | "packed_ice" | "barrier" | "honey_block" | "soul_sand")
+                )
+        }
+        Some("seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" | "sea_pickle") => {
+            has_water_fluid(region.get_block(x, y, z)) && is_sturdy_support(below)
+        }
+        Some("hanging_roots" | "spore_blossom") => is_sturdy_support(above),
+        Some("pale_hanging_moss") => {
+            is_sturdy_support(above)
+                || matches!(above_name, Some("pale_hanging_moss" | "pale_oak_leaves"))
+        }
+        Some("fire") => {
+            is_sturdy_support(below)
+                || Direction::HORIZONTAL.iter().any(|dir| {
+                    let [dx, _, dz] = dir.step();
+                    is_sturdy_support(region.get_block(x + dx, y, z + dz))
+                })
+        }
+        Some("soul_fire") => matches!(below_name, Some("soul_sand" | "soul_soil")),
+        Some("azalea" | "flowering_azalea") => {
+            is_supports_vegetation(below) || below_name == Some("clay")
+        }
+        Some("small_dripleaf") => {
+            is_supports_vegetation(below)
+                || below_name == Some("clay")
+                || (has_water_fluid(region.get_block(x, y, z)) && is_sturdy_support(below))
+        }
+        Some("big_dripleaf" | "big_dripleaf_stem") => {
+            is_supports_vegetation(below)
+                || matches!(
+                    below_name,
+                    Some("clay" | "big_dripleaf" | "big_dripleaf_stem")
+                )
+        }
+        Some("wither_rose") => {
+            is_supports_vegetation(below)
+                || matches!(below_name, Some("netherrack" | "soul_sand" | "soul_soil"))
+        }
+        Some("bamboo" | "bamboo_sapling") => {
+            is_supports_vegetation(below)
+                || is_supports_cactus(below)
+                || matches!(below_name, Some("gravel" | "bamboo" | "bamboo_sapling"))
+        }
+        Some("pointed_dripstone") => {
+            is_sturdy_support(below)
+                || is_sturdy_support(above)
+                || below_name == Some("pointed_dripstone")
+                || above_name == Some("pointed_dripstone")
+        }
+        _ if blocks::is_solid(state) && blocks::fluid_at(state).is_none() => true,
         _ => is_supports_vegetation(below),
     }
 }
@@ -2162,6 +2222,81 @@ mod tests {
         assert!(!eval_would_survive(sugar_cane, &reg, 12, 64, 12));
         assert!(reg.set_block(13, 63, 12, water));
         assert!(eval_would_survive(sugar_cane, &reg, 12, 64, 12));
+
+        // Short grass, flowers, firefly bush, and leaf litter cannot survive above air/water/leaves
+        let oak_leaves = blocks::default_state_by_name("oak_leaves").ok_or("missing oak_leaves")?;
+        let pumpkin = blocks::default_state_by_name("pumpkin").ok_or("missing pumpkin")?;
+        for name in [
+            "short_grass",
+            "poppy",
+            "dandelion",
+            "firefly_bush",
+            "leaf_litter",
+        ] {
+            let plant = blocks::default_state_by_name(name).ok_or("missing plant")?;
+            assert!(reg.set_block(2, 63, 2, air));
+            assert!(!eval_would_survive(plant, &reg, 2, 64, 2));
+            assert!(reg.set_block(2, 63, 2, water));
+            assert!(!eval_would_survive(plant, &reg, 2, 64, 2));
+            assert!(reg.set_block(2, 63, 2, oak_leaves));
+            assert!(!eval_would_survive(plant, &reg, 2, 64, 2));
+            assert!(reg.set_block(2, 63, 2, grass));
+            assert!(eval_would_survive(plant, &reg, 2, 64, 2));
+        }
+        assert!(reg.set_block(3, 63, 3, grass));
+        assert!(eval_would_survive(pumpkin, &reg, 3, 64, 3));
+
+        // Full Overworld chunk generation must never place surface flora on air, water, or leaves
+        let mut generator = crate::vanilla_generator::VanillaChunkGenerator::new(
+            ironleaf_model::DimensionId::Overworld,
+            42,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let flora_names = [
+            "short_grass",
+            "tall_grass",
+            "poppy",
+            "dandelion",
+            "firefly_bush",
+            "fern",
+            "large_fern",
+            "bush",
+            "wildflowers",
+            "pink_petals",
+            "leaf_litter",
+        ];
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let chunk = generator
+                    .generate_chunk(ChunkPos { x: cx, z: cz })
+                    .map_err(|e| format!("{e:?}"))?;
+                let height = chunk.geometry.height as usize;
+                for lx in 0..16_usize {
+                    for lz in 0..16_usize {
+                        let col = (lz * 16 + lx) * height;
+                        for ly in 1..height {
+                            let st = chunk.blocks_y_fast[col + ly];
+                            if let Some(name) = state_block_name(st)
+                                && flora_names.contains(&name)
+                            {
+                                let lower_half = blocks::get_property(st, "half") != Some("upper");
+                                if !lower_half {
+                                    continue;
+                                }
+                                let below_st = chunk.blocks_y_fast[col + ly - 1];
+                                assert!(
+                                    !blocks::is_air(below_st)
+                                        && blocks::fluid_at(below_st).is_none()
+                                        && !block_in_tag(below_st, BlockTagId::Leaves),
+                                    "floating {name} in ({cx},{cz}) at ({lx},{ly},{lz}) over {:?}",
+                                    state_block_name(below_st)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

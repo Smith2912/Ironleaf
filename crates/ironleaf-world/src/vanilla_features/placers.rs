@@ -24,7 +24,7 @@ use super::tags_and_bsps::{BlockTagId, FloatDist, block_in_tag, tag_block_ids};
 use super::{
     Direction, FeatureEvalContext, HeightmapType, LootTableId, PlacedEntityMeta, SpawnerEntity,
     WorldGenRegion, WorldgenRandom, block_id_list_slice, eval_block_predicate, eval_bsp,
-    eval_float_dist, eval_int_dist, eval_rule_test, place_placed_ref,
+    eval_float_dist, eval_int_dist, eval_rule_test, eval_would_survive, place_placed_ref,
 };
 
 #[inline]
@@ -743,6 +743,9 @@ fn place_simple_block(
 ) -> bool {
     let state = eval_bsp(to_place, region, rng, eval, origin);
     if blocks::is_air(state) {
+        return false;
+    }
+    if !eval_would_survive(state, region, origin[0], origin[1], origin[2]) {
         return false;
     }
     let placed = if blocks::get_property(state, "half").is_some()
@@ -3025,7 +3028,9 @@ fn place_projected_patch(
                 && blocks::is_solid(region.get_block(target[0], target[1] - 1, target[2]))
             {
                 let st = eval_bsp(block, region, rng, eval, target);
-                if region.set_block(target[0], target[1], target[2], st) {
+                if eval_would_survive(st, region, target[0], target[1], target[2])
+                    && region.set_block(target[0], target[1], target[2], st)
+                {
                     placed = true;
                 }
             }
@@ -5502,7 +5507,9 @@ fn run_decorators(
                             for d in Direction::HORIZONTAL {
                                 let s = d.step();
                                 let p = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                                if blocks::is_air(region.get_block(p[0], p[1], p[2])) {
+                                if blocks::is_air(region.get_block(p[0], p[1], p[2]))
+                                    && eval_would_survive(m, region, p[0], p[1], p[2])
+                                {
                                     let _ = region.set_block(p[0], p[1], p[2], m);
                                     break;
                                 }
@@ -5558,11 +5565,16 @@ fn run_decorators(
                     if (blocks::is_air(above)
                         || blocks::state_to_block(above)
                             == def_state("vine").and_then(blocks::state_to_block))
+                        && !blocks::is_air(cur)
                         && blocks::is_solid(cur)
+                        && !block_in_tag(cur, BlockTagId::Leaves)
+                        && blocks::fluid_at(cur).is_none()
                         && region.get_height(HeightmapType::MotionBlockingNoLeaves, x, z) <= y + 1
                     {
                         let st = eval_bsp(provider, region, rng, eval, [x, y + 1, z]);
-                        let _ = region.set_block(x, y + 1, z, st);
+                        if eval_would_survive(st, region, x, y + 1, z) {
+                            let _ = region.set_block(x, y + 1, z, st);
+                        }
                     }
                 }
             }
