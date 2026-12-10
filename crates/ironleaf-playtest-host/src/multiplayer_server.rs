@@ -6748,12 +6748,11 @@ mod runtime_server {
         let shutdown_marker = config
             .region_save_dir()
             .map(|dir| dir.join(SHUTDOWN_MARKER_FILE));
-        if let Some(ref marker) = shutdown_marker {
-            if let Err(err) = std::fs::remove_file(marker)
-                && err.kind() != ErrorKind::NotFound
-            {
-                return Err(RailwayError::Setup("stale shutdown marker cleanup failed"));
-            }
+        if let Some(ref marker) = shutdown_marker
+            && let Err(err) = std::fs::remove_file(marker)
+            && err.kind() != ErrorKind::NotFound
+        {
+            return Err(RailwayError::Setup("stale shutdown marker cleanup failed"));
         }
 
         let world_inner =
@@ -6858,13 +6857,15 @@ mod runtime_server {
         match Rc::try_unwrap(world) {
             Ok(world_owned) => {
                 let mut inner = world_owned.into_inner();
+                inner.coordinator.mark_dirty();
                 let _ = inner.coordinator.flush_persistence();
                 let _ = inner.coordinator.shutdown();
             }
             Err(shared_world) => {
                 let mut inner = shared_world.borrow_mut();
+                inner.coordinator.mark_dirty();
                 let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown();
+                let _ = inner.coordinator.shutdown_in_place();
             }
         }
         run_result?;

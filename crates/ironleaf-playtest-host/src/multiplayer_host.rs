@@ -2686,8 +2686,8 @@ impl MultiplayerWorldCoordinator {
         Ok(Some(flushed))
     }
 
-    /// Flush persistence and stop the background `AsyncRegionWriter` thread cleanly.
-    pub fn shutdown(mut self) -> Result<Option<u64>, MultiplayerError> {
+    /// Flush persistence and stop the background `AsyncRegionWriter` thread cleanly via `&mut self`.
+    pub fn shutdown_in_place(&mut self) -> Result<Option<u64>, MultiplayerError> {
         if self.dirty_since_enqueue && self.async_writer.is_some() {
             let _ = self.enqueue_checkpoint()?;
         }
@@ -2696,6 +2696,11 @@ impl MultiplayerWorldCoordinator {
         };
         let committed = writer.shutdown()?;
         Ok(Some(committed))
+    }
+
+    /// Flush persistence and stop the background `AsyncRegionWriter` thread cleanly.
+    pub fn shutdown(mut self) -> Result<Option<u64>, MultiplayerError> {
+        self.shutdown_in_place()
     }
 
     fn stored_record_from_player(&self, player: &MultiplayerPlayerState) -> StoredPlayerRecord {
