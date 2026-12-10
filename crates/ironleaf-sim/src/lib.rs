@@ -1,16 +1,26 @@
 //! Original bounded mutation contracts. No Minecraft gameplay compatibility claim.
 
+pub mod combat_effects;
 pub mod crafting;
 pub mod crafting_grid;
+pub mod ender_dragon;
+pub mod entities;
+pub mod fluids;
 pub mod ground_items;
 pub mod ground_locomotion;
 pub mod inventory;
+pub mod loot_tables;
 pub mod mining_tools;
 pub mod mob_ai;
+pub mod mob_behaviors;
 pub mod movement;
 pub mod player_motion;
+pub mod portals;
 mod queue;
+pub mod redstone;
 pub mod survival_mechanics;
+pub mod vanilla_recipes;
+pub mod world_ticks;
 
 pub use queue::{BlockCommandQueue, QueueError};
 

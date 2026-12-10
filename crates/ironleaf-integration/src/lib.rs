@@ -66,6 +66,7 @@ pub mod survival_projection;
 pub mod survival_slice;
 pub mod teleport_pending;
 pub mod world_checkpoint;
+pub mod world_runtime;
 
 use ironleaf_model::{BlockPos, BlockState, BlockWorld};
 use ironleaf_nbt::views::{RootView, view_exact};

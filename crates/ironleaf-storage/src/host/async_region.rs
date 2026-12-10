@@ -4,7 +4,8 @@
 //! durable completion of the newest pending generation on `flush()` or `Drop`.
 
 use super::region::{RegionStore, RegionStoreError};
-use crate::region_checkpoint::{RegionCheckpointV1, RegionCheckpointV2};
+use crate::region_checkpoint::{RegionCheckpointV1, RegionCheckpointV2, RegionCheckpointV3};
+use ironleaf_model::BlockState;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -46,6 +47,7 @@ pub struct AsyncRegionStatus {
 enum PendingCheckpoint {
     V1(RegionCheckpointV1),
     V2(RegionCheckpointV2),
+    V3(RegionCheckpointV3),
 }
 
 impl PendingCheckpoint {
@@ -53,6 +55,7 @@ impl PendingCheckpoint {
         match self {
             Self::V1(cp) => cp.generation,
             Self::V2(cp) => cp.generation,
+            Self::V3(cp) => cp.generation,
         }
     }
 }
@@ -65,6 +68,7 @@ struct SharedState {
     committed_count: u64,
     collapsed_count: u64,
     last_error: Option<AsyncRegionError>,
+    last_validation_error: Option<AsyncRegionError>,
     closing: bool,
     worker_exited: bool,
     #[cfg(test)]
@@ -144,6 +148,18 @@ impl AsyncRegionWriter {
         Ok((writer, loaded))
     }
 
+    /// Open `root` via [`RegionStore::load_v3_or_upgrade`], auto-detecting
+    /// `ILRG\x01` / `ILRG\x02` / `ILRG\x03` and losslessly upgrading into V3.
+    pub fn open_v3(
+        root: &Path,
+        remap_block: impl Fn(BlockState) -> u32,
+        remap_item: impl Fn(u32) -> u32,
+    ) -> Result<(Self, Option<RegionCheckpointV3>), AsyncRegionError> {
+        let (store, loaded) = RegionStore::load_v3_or_upgrade(root, remap_block, remap_item)?;
+        let writer = Self::from_store(store)?;
+        Ok((writer, loaded))
+    }
+
     /// Wrap an already-opened [`RegionStore`] in a background writer thread.
     pub fn from_store(store: RegionStore) -> Result<Self, AsyncRegionError> {
         let root = store.root().to_path_buf();
@@ -156,6 +172,7 @@ impl AsyncRegionWriter {
             committed_count: 0,
             collapsed_count: 0,
             last_error: None,
+            last_validation_error: None,
             closing: false,
             worker_exited: false,
             #[cfg(test)]
@@ -218,6 +235,11 @@ impl AsyncRegionWriter {
         self.enqueue_pending(PendingCheckpoint::V2(checkpoint))
     }
 
+    /// Enqueue an `ILRG v3` checkpoint snapshot without blocking on disk I/O.
+    pub fn enqueue_v3(&self, checkpoint: RegionCheckpointV3) -> Result<(), AsyncRegionError> {
+        self.enqueue_pending(PendingCheckpoint::V3(checkpoint))
+    }
+
     fn enqueue_pending(&self, checkpoint: PendingCheckpoint) -> Result<(), AsyncRegionError> {
         let generation = checkpoint.generation();
         let replaced = {
@@ -242,6 +264,7 @@ impl AsyncRegionWriter {
                 });
             }
             state.last_enqueued_generation = generation;
+            state.last_validation_error = None;
             let previous = state.pending.replace(checkpoint);
             if previous.is_some() {
                 state.collapsed_count = state.collapsed_count.saturating_add(1);
@@ -286,6 +309,15 @@ impl AsyncRegionWriter {
         })
     }
 
+    /// Return the most recent transient validation error, if any, without halting the writer.
+    pub fn last_validation_error(&self) -> Result<Option<AsyncRegionError>, AsyncRegionError> {
+        let state = self
+            .shared
+            .lock()
+            .map_err(|_| AsyncRegionError::WorkerPanicked)?;
+        Ok(state.last_validation_error.clone())
+    }
+
     /// Wait until all currently queued and in-flight checkpoints are durably synced.
     pub fn flush(&self) -> Result<u64, AsyncRegionError> {
         let mut state = self
@@ -300,7 +332,7 @@ impl AsyncRegionWriter {
                 .wait(state)
                 .map_err(|_| AsyncRegionError::WorkerPanicked)?;
         }
-        Self::finish_result(&state)
+        Self::finish_result(&mut state)
     }
 
     /// Flush the newest pending checkpoint, stop the background thread cleanly,
@@ -309,13 +341,16 @@ impl AsyncRegionWriter {
         self.shutdown_inner()
     }
 
-    fn finish_result(state: &SharedState) -> Result<u64, AsyncRegionError> {
+    fn finish_result(state: &mut SharedState) -> Result<u64, AsyncRegionError> {
         if let Some(err) = &state.last_error {
             return Err(err.clone());
         }
         if state.worker_exited && (state.pending.is_some() || state.in_flight_generation.is_some())
         {
             return Err(AsyncRegionError::WorkerPanicked);
+        }
+        if let Some(validation_err) = state.last_validation_error.take() {
+            return Err(validation_err);
         }
         Ok(state.last_committed_generation)
     }
@@ -334,11 +369,11 @@ impl AsyncRegionWriter {
         {
             return Err(AsyncRegionError::WorkerPanicked);
         }
-        let state = self
+        let mut state = self
             .shared
             .lock()
             .map_err(|_| AsyncRegionError::WorkerPanicked)?;
-        Self::finish_result(&state)
+        Self::finish_result(&mut state)
     }
 
     #[cfg(test)]
@@ -414,6 +449,7 @@ fn worker_loop(
         let commit_result = match &checkpoint {
             PendingCheckpoint::V1(cp1) => store.commit_monotonic(cp1),
             PendingCheckpoint::V2(cp2) => store.commit_v2_monotonic(cp2),
+            PendingCheckpoint::V3(cp3) => store.commit_v3_monotonic(cp3),
         };
 
         let Ok(mut state) = shared.lock() else {
@@ -424,10 +460,20 @@ fn worker_loop(
             Ok(committed_gen) => {
                 state.last_committed_generation = committed_gen;
                 state.committed_count = state.committed_count.saturating_add(1);
+                state.last_validation_error = None;
+                idle_cv.notify_all();
+            }
+            Err(RegionStoreError::Codec(codec_err)) => {
+                // Transient validation/codec error on this snapshot: never latch or halt
+                // the background worker, and preserve any newer pending snapshot.
+                state.last_validation_error = Some(AsyncRegionError::Store(Arc::new(
+                    RegionStoreError::Codec(codec_err),
+                )));
                 idle_cv.notify_all();
             }
             Err(err) => {
-                // Fail-closed: discard any pending snapshot and halt further commits.
+                // Fail-closed for I/O, lock, corruption, or generation errors:
+                // discard any pending snapshot and halt further commits.
                 state.pending = None;
                 state.last_error = Some(AsyncRegionError::Store(Arc::new(err)));
                 state.worker_exited = true;
@@ -756,8 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn invalid_checkpoint_latches_error_and_preserves_prior_committed_ilrg() -> Result<(), String> {
-        let base = TempDir::new("fail-closed")?;
+    fn transient_validation_error_does_not_latch_or_halt_future_saves() -> Result<(), String> {
+        let base = TempDir::new("transient-codec")?;
         let (writer, _) = AsyncRegionWriter::open_or_init(&base.0).map_err(show)?;
         let cp1 = sample_checkpoint(1);
         writer.enqueue(cp1.clone()).map_err(show)?;
@@ -778,6 +824,36 @@ mod tests {
                     **err,
                     RegionStoreError::Codec(RegionCheckpointError::UnsortedBlockDeltas)
                 )
+        ));
+        // Prior committed checkpoint stays intact on disk, while poll_error and future saves stay unblocked.
+        writer.poll_error().map_err(show)?;
+        let cp3 = sample_checkpoint(3);
+        writer.enqueue(cp3.clone()).map_err(show)?;
+        assert_eq!(writer.flush().map_err(show)?, 3);
+        writer.poll_error().map_err(show)?;
+        drop(writer);
+
+        let (_, loaded) = RegionStore::open_or_init(&base.0).map_err(show)?;
+        assert_eq!(loaded.as_ref(), Some(&cp3));
+        Ok(())
+    }
+
+    #[test]
+    fn fatal_io_error_latches_error_and_preserves_prior_committed_ilrg() -> Result<(), String> {
+        let base = TempDir::new("fail-closed")?;
+        let (writer, _) = AsyncRegionWriter::open_or_init(&base.0).map_err(show)?;
+        let cp1 = sample_checkpoint(1);
+        writer.enqueue(cp1.clone()).map_err(show)?;
+        assert_eq!(writer.flush().map_err(show)?, 1);
+
+        // Simulate an external temp file collision (non-Codec store error).
+        fs::write(base.0.join("region.ilrg.tmp"), b"stale").map_err(|e| e.to_string())?;
+        writer.enqueue(sample_checkpoint(2)).map_err(show)?;
+
+        let flush_err = writer.flush();
+        assert!(matches!(
+            flush_err,
+            Err(AsyncRegionError::Store(ref err)) if matches!(**err, RegionStoreError::TempExists)
         ));
         assert!(writer.poll_error().is_err());
         assert!(writer.enqueue(sample_checkpoint(3)).is_err());

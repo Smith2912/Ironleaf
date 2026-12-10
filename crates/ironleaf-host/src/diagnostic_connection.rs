@@ -508,6 +508,7 @@ struct ConnectionCore<T: CandidateTransport> {
     quiesce_drained: bool,
     control: crate::keepalive::KeepAlive,
     clock_origin: Instant,
+    control_clock_offset_ns: u64,
     #[cfg(test)]
     clock_override: Option<u64>,
     transport: Option<T>,
@@ -822,6 +823,7 @@ fn prepare_configuration_core<T: BoundedTransport>(
         quiesce_drained: false,
         control,
         clock_origin: now,
+        control_clock_offset_ns: 0,
         #[cfg(test)]
         clock_override: None,
         transport: Some(transport),
@@ -1564,7 +1566,9 @@ impl<T: CandidateTransport> ConnectionCore<T> {
         if let Some(now) = self.clock_override {
             return now;
         }
-        u64::try_from(self.clock_origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        u64::try_from(self.clock_origin.elapsed().as_nanos())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.control_clock_offset_ns)
     }
     /// `ready` is computed privately from the actual facade/model for this poll.
     fn poll_control(&mut self, ready: bool) -> Result<(), DiagnosticError> {
@@ -1836,6 +1840,16 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
     }
     pub fn transport(&self) -> Option<&T> {
         self.inner.core.transport.as_ref()
+    }
+    /// Advances the local keepalive control clock offset for deterministic tests without sleeping.
+    #[doc(hidden)]
+    pub fn advance_control_clock_for_test(&mut self, delta: Duration) {
+        let delta_ns = u64::try_from(delta.as_nanos()).unwrap_or(u64::MAX);
+        self.inner.core.control_clock_offset_ns = self
+            .inner
+            .core
+            .control_clock_offset_ns
+            .saturating_add(delta_ns);
     }
     /// Caller must supply a separately reviewed Play final-frame contract. This
     /// validates byte custody/framing only, never meaning, peer receipt or save.
@@ -2223,6 +2237,7 @@ impl<T: BoundedTransport, A: SessionAuthority> BoundedConnection<T, A> {
                 quiesce_drained: false,
                 control,
                 clock_origin: now,
+                control_clock_offset_ns: 0,
                 #[cfg(test)]
                 clock_override: None,
                 transport: Some(transport),
@@ -2570,6 +2585,7 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                 control: crate::keepalive::KeepAlive::with_policy(policy)
                     .map_err(DiagnosticError::Control)?,
                 clock_origin: now,
+                control_clock_offset_ns: 0,
                 #[cfg(test)]
                 clock_override: None,
                 configuration,

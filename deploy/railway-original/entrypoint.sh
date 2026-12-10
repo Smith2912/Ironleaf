@@ -95,6 +95,9 @@ exec_clean() {
     elif [ "${IRONLEAF_ALLOWED_UUIDS+x}" = x ]; then
         set -- IRONLEAF_ALLOWED_UUIDS="$IRONLEAF_ALLOWED_UUIDS" "$@"
     fi
+    if [ "${IRONLEAF_WORLD_SEED+x}" = x ]; then
+        set -- IRONLEAF_WORLD_SEED="$IRONLEAF_WORLD_SEED" "$@"
+    fi
     if [ "$persistence" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_WORLD_MODE="$world_mode" \
@@ -120,6 +123,14 @@ worker=''
 stop() {
     trap - TERM INT
     if [ -n "$worker" ]; then
+        if [ "$has_region_save" -eq 1 ]; then
+            : > "$region_save_dir/.ironleaf-shutdown" 2>/dev/null || :
+            i=0
+            while [ "$i" -lt 20 ] && kill -0 "$worker" 2>/dev/null; do
+                sleep 0.1
+                i=$((i + 1))
+            done
+        fi
         kill -TERM "$worker" 2>/dev/null || :
         wait "$worker" 2>/dev/null || :
     fi

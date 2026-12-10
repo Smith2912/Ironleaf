@@ -6,11 +6,13 @@
 pub mod admitted_snapshot_export;
 pub mod amplitude_plan;
 pub mod blended_noise;
+pub mod block_updates;
 pub mod chunk_light;
 pub mod chunk_output;
 pub mod chunk_output_envelope;
 pub mod compensated_sum;
 pub mod density_program;
+pub mod dimensions;
 pub mod flat;
 pub mod generation;
 pub mod java_numeric;
@@ -51,12 +53,21 @@ pub mod unadjusted_normal_construction;
 pub mod unadjusted_normal_sampler;
 pub mod unadjusted_normalization;
 pub mod unadjusted_parameters;
+pub mod vanilla_biomes;
+pub mod vanilla_carvers;
+pub mod vanilla_density;
+pub mod vanilla_features;
+pub mod vanilla_generator;
+pub mod vanilla_noise_defs;
+pub mod vanilla_router;
+pub mod vanilla_structures;
+pub mod vanilla_surface_rules;
 pub mod world_random_state;
 pub mod xoroshiro;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
+use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, DimensionGeometry, WorldError};
 
 pub const CHUNK_WIDTH: i32 = 16;
 pub const CHUNK_SECTION_COUNT: usize = 24;
@@ -565,18 +576,9 @@ impl PalettedSection {
 
 #[derive(Debug, Clone)]
 struct ChunkData {
-    sections: [Arc<PalettedSection>; CHUNK_SECTION_COUNT],
+    sections: Vec<Arc<PalettedSection>>,
     extra: Option<Arc<BTreeMap<LocalBlockPos, BlockState>>>,
     entry_count: usize,
-}
-
-#[inline]
-fn section_coords(y: i32) -> Option<(usize, usize)> {
-    if !(CHUNK_MIN_Y..CHUNK_MAX_Y).contains(&y) {
-        return None;
-    }
-    let y_off = (y - CHUNK_MIN_Y) as usize;
-    Some((y_off >> 4, y_off & 15))
 }
 
 #[inline]
@@ -586,6 +588,7 @@ fn section_cell_index(x: u8, local_y: usize, z: u8) -> usize {
 
 fn collect_sorted_entries(
     chunk: &ChunkData,
+    geometry: DimensionGeometry,
     default_state: BlockState,
     out: &mut Vec<(LocalBlockPos, BlockState)>,
 ) {
@@ -593,9 +596,13 @@ fn collect_sorted_entries(
         return;
     }
     let extra = chunk.extra.as_deref();
-    let mut active_sections = [false; CHUNK_SECTION_COUNT];
+    let min_y = geometry.min_y;
+    let max_y = geometry.max_y();
+    let mut active_mask = 0_u32;
     for (sec_idx, sec) in chunk.sections.iter().enumerate() {
-        active_sections[sec_idx] = sec.non_default(default_state) != 0;
+        if sec.non_default(default_state) != 0 && sec_idx < 32 {
+            active_mask |= 1_u32 << sec_idx;
+        }
     }
     for x in 0..16_u8 {
         if let Some(extra_map) = extra {
@@ -604,28 +611,26 @@ fn collect_sorted_entries(
                 y: i32::MIN,
                 z: 0,
             };
-            let mid = LocalBlockPos {
-                x,
-                y: CHUNK_MIN_Y,
-                z: 0,
-            };
+            let mid = LocalBlockPos { x, y: min_y, z: 0 };
             for (&pos, &state) in extra_map.range(start..mid) {
                 out.push((pos, state));
             }
         }
         let x_usize = usize::from(x);
-        for (sec_idx, &active) in active_sections.iter().enumerate() {
-            if !active {
+        for (sec_idx, sec) in chunk.sections.iter().enumerate() {
+            if sec_idx < 32 && (active_mask & (1_u32 << sec_idx)) == 0 {
                 continue;
             }
-            let base_y = CHUNK_MIN_Y + (sec_idx as i32) * SECTION_HEIGHT;
-            match chunk.sections[sec_idx].as_ref() {
+            let base_y = min_y + (sec_idx as i32) * SECTION_HEIGHT;
+            match sec.as_ref() {
                 PalettedSection::SingleValue(state) => {
                     let state = *state;
-                    for ly in 0..16_i32 {
-                        let y = base_y + ly;
-                        for z in 0..16_u8 {
-                            out.push((LocalBlockPos { x, y, z }, state));
+                    if state != default_state {
+                        for ly in 0..16_i32 {
+                            let y = base_y + ly;
+                            for z in 0..16_u8 {
+                                out.push((LocalBlockPos { x, y, z }, state));
+                            }
                         }
                     }
                 }
@@ -668,11 +673,7 @@ fn collect_sorted_entries(
             }
         }
         if let Some(extra_map) = extra {
-            let mid_end = LocalBlockPos {
-                x,
-                y: CHUNK_MAX_Y,
-                z: 0,
-            };
+            let mid_end = LocalBlockPos { x, y: max_y, z: 0 };
             let end = LocalBlockPos {
                 x,
                 y: i32::MAX,
@@ -687,6 +688,7 @@ fn collect_sorted_entries(
 
 #[derive(Debug, Clone)]
 pub struct ChunkStore {
+    geometry: DimensionGeometry,
     default_state: BlockState,
     max_chunks: usize,
     max_entries_per_chunk: usize,
@@ -698,14 +700,30 @@ pub struct ChunkStore {
 impl ChunkStore {
     /// Limits include empty loaded chunks and non-default entries respectively.
     /// Zero limits are valid. Loading and writing never perform disk I/O.
+    /// Defaults to Overworld vertical geometry (`min_y = -64, height = 384, 24 sections`).
     pub fn new(default_state: BlockState, max_chunks: usize, max_entries_per_chunk: usize) -> Self {
+        Self::new_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            default_state,
+            max_chunks,
+            max_entries_per_chunk,
+        )
+    }
+
+    pub fn new_with_geometry(
+        geometry: DimensionGeometry,
+        default_state: BlockState,
+        max_chunks: usize,
+        max_entries_per_chunk: usize,
+    ) -> Self {
         let empty_section = Arc::new(PalettedSection::SingleValue(default_state));
         let empty_chunk = Arc::new(ChunkData {
-            sections: core::array::from_fn(|_| Arc::clone(&empty_section)),
+            sections: vec![Arc::clone(&empty_section); geometry.section_count],
             extra: None,
             entry_count: 0,
         });
         Self {
+            geometry,
             default_state,
             max_chunks,
             max_entries_per_chunk,
@@ -713,6 +731,11 @@ impl ChunkStore {
             empty_chunk,
             chunks: BTreeMap::new(),
         }
+    }
+
+    #[inline]
+    pub fn geometry(&self) -> DimensionGeometry {
+        self.geometry
     }
 
     pub fn default_state(&self) -> BlockState {
@@ -745,7 +768,7 @@ impl ChunkStore {
         self.chunks.remove(&position).is_some()
     }
 
-    /// Zero-allocation borrow of one 16x16x16 section (`0..24`, covering `y = -64..320`).
+    /// Zero-allocation borrow of one 16x16x16 section inside `0..geometry.section_count`.
     pub fn chunk_section(
         &self,
         position: ChunkPos,
@@ -755,16 +778,29 @@ impl ChunkStore {
         chunk.sections.get(section_index).map(|sec| sec.as_view())
     }
 
-    /// Zero-allocation borrow of all 24 standard sections (`y = -64..320`).
+    /// Zero-allocation borrow of all 24 standard Overworld sections (`y = -64..320`).
+    /// Returns `None` if chunk is not loaded or `geometry.section_count != CHUNK_SECTION_COUNT`.
     pub fn chunk_sections(
         &self,
         position: ChunkPos,
     ) -> Option<[ChunkSectionView<'_>; CHUNK_SECTION_COUNT]> {
+        if self.geometry.section_count != CHUNK_SECTION_COUNT {
+            return None;
+        }
         let chunk = self.chunks.get(&position)?;
+        if chunk.sections.len() != CHUNK_SECTION_COUNT {
+            return None;
+        }
         Some(core::array::from_fn(|idx| chunk.sections[idx].as_view()))
     }
 
-    /// Returns whether the loaded chunk contains any non-default entries outside `-64..320`.
+    /// Borrow all sections for any dimension geometry (`16` or `24` sections).
+    pub fn chunk_section_views(&self, position: ChunkPos) -> Option<Vec<ChunkSectionView<'_>>> {
+        let chunk = self.chunks.get(&position)?;
+        Some(chunk.sections.iter().map(|sec| sec.as_view()).collect())
+    }
+
+    /// Returns whether the loaded chunk contains any non-default entries outside `geometry`.
     pub fn chunk_has_extra_entries(&self, position: ChunkPos) -> Option<bool> {
         let chunk = self.chunks.get(&position)?;
         Some(chunk.extra.as_ref().is_some_and(|extra| !extra.is_empty()))
@@ -773,7 +809,7 @@ impl ChunkStore {
     pub fn snapshot_chunk(&self, position: ChunkPos) -> Option<ChunkSnapshot> {
         self.chunks.get(&position).map(|chunk| {
             let mut entries = Vec::with_capacity(chunk.entry_count);
-            collect_sorted_entries(chunk, self.default_state, &mut entries);
+            collect_sorted_entries(chunk, self.geometry, self.default_state, &mut entries);
             ChunkSnapshot {
                 position,
                 default_state: self.default_state,
@@ -795,7 +831,8 @@ impl ChunkStore {
         let mut total = ARC_HEADER_BYTES
             + core::mem::size_of::<PalettedSection>()
             + ARC_HEADER_BYTES
-            + core::mem::size_of::<ChunkData>();
+            + core::mem::size_of::<ChunkData>()
+            + self.empty_chunk.sections.capacity() * core::mem::size_of::<Arc<PalettedSection>>();
 
         if self.chunks.is_empty() {
             return total;
@@ -809,7 +846,9 @@ impl ChunkStore {
             if Arc::ptr_eq(chunk_arc, &self.empty_chunk) {
                 continue;
             }
-            total += ARC_HEADER_BYTES + core::mem::size_of::<ChunkData>();
+            total += ARC_HEADER_BYTES
+                + core::mem::size_of::<ChunkData>()
+                + chunk_arc.sections.capacity() * core::mem::size_of::<Arc<PalettedSection>>();
             for sec_arc in &chunk_arc.sections {
                 if Arc::ptr_eq(sec_arc, &self.empty_section) {
                     continue;
@@ -892,7 +931,7 @@ impl ChunkStore {
         copied
             .try_reserve_exact(chunk.entry_count)
             .map_err(|_| SnapshotCaptureError::AllocationCapacity)?;
-        collect_sorted_entries(chunk, self.default_state, &mut copied);
+        collect_sorted_entries(chunk, self.geometry, self.default_state, &mut copied);
         Ok(ChunkSnapshot {
             position,
             default_state: self.default_state,
@@ -923,8 +962,8 @@ impl ChunkStore {
             return Ok(());
         }
         let is_sorted = snapshot.entries.windows(2).all(|w| w[0].0 < w[1].0);
-        let mut sections: [PalettedSection; CHUNK_SECTION_COUNT] =
-            core::array::from_fn(|_| PalettedSection::SingleValue(self.default_state));
+        let mut sections =
+            vec![PalettedSection::SingleValue(self.default_state); self.geometry.section_count];
         let mut extra: Option<BTreeMap<LocalBlockPos, BlockState>> = None;
 
         for &(position, state) in &snapshot.entries {
@@ -934,7 +973,7 @@ impl ChunkStore {
             if state == self.default_state {
                 return Err(SnapshotError::RedundantDefaultEntry { position });
             }
-            if let Some((sec_idx, ly)) = section_coords(position.y) {
+            if let Some((sec_idx, ly)) = self.geometry.section_coords(position.y) {
                 let cell_idx = section_cell_index(position.x, ly, position.z);
                 let prev = sections[sec_idx].set(cell_idx, state, self.default_state);
                 if !is_sorted && prev != self.default_state {
@@ -951,13 +990,14 @@ impl ChunkStore {
         for section in &mut sections {
             section.collapse_if_uniform();
         }
-        let arc_sections = sections.map(|section| {
+        let mut arc_sections = Vec::with_capacity(sections.len());
+        for section in sections {
             if section == PalettedSection::SingleValue(self.default_state) {
-                Arc::clone(&self.empty_section)
+                arc_sections.push(Arc::clone(&self.empty_section));
             } else {
-                Arc::new(section)
+                arc_sections.push(Arc::new(section));
             }
-        });
+        }
         // The live store is touched only after validation of the entire snapshot.
         self.chunks.insert(
             snapshot.position,
@@ -978,7 +1018,7 @@ impl BlockWorld for ChunkStore {
             .get(&chunk_position(position))
             .ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        if let Some((sec_idx, ly)) = section_coords(local.y) {
+        if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
             let cell_idx = section_cell_index(local.x, ly, local.z);
             Ok(chunk.sections[sec_idx].get(cell_idx, self.default_state))
         } else {
@@ -998,7 +1038,7 @@ impl BlockWorld for ChunkStore {
         let chunk_pos = chunk_position(position);
         let chunk = self.chunks.get(&chunk_pos).ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        let previous = if let Some((sec_idx, ly)) = section_coords(local.y) {
+        let previous = if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
             let cell_idx = section_cell_index(local.x, ly, local.z);
             chunk.sections[sec_idx].get(cell_idx, self.default_state)
         } else {
@@ -1020,7 +1060,7 @@ impl BlockWorld for ChunkStore {
             return Err(WorldError::Unavailable);
         };
         let chunk_mut = Arc::make_mut(chunk_arc);
-        if let Some((sec_idx, ly)) = section_coords(local.y) {
+        if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
             let cell_idx = section_cell_index(local.x, ly, local.z);
             let section_mut = Arc::make_mut(&mut chunk_mut.sections[sec_idx]);
             section_mut.set(cell_idx, state, self.default_state);
@@ -1345,6 +1385,29 @@ mod restore_chunk_tests {
             .map_err(|_| SnapshotError::World(WorldError::Capacity))?;
         assert_eq!(snapped.entries, entries);
         assert_eq!(store.snapshot_chunk(pos), Some(snapped));
+        Ok(())
+    }
+
+    #[test]
+    fn nether_and_end_16_section_chunk_store_geometry() -> Result<(), WorldError> {
+        let air = BlockState(0);
+        let netherrack = BlockState(87);
+        let pos = ChunkPos { x: 0, z: 0 };
+        let mut store = ChunkStore::new_with_geometry(DimensionGeometry::NETHER, air, 2, 10_000);
+        assert_eq!(store.geometry(), DimensionGeometry::NETHER);
+        assert_eq!(store.geometry().section_count, 16);
+        store.load_chunk(pos)?;
+        assert!(store.chunk_sections(pos).is_none());
+        assert_eq!(store.chunk_section_views(pos).map(|v| v.len()), Some(16));
+
+        store.set_block(BlockPos { x: 3, y: 0, z: 4 }, netherrack)?;
+        store.set_block(BlockPos { x: 5, y: 255, z: 6 }, netherrack)?;
+        // Out of 0..256 goes to extra without error.
+        store.set_block(BlockPos { x: 1, y: -10, z: 1 }, netherrack)?;
+        assert_eq!(store.chunk_has_extra_entries(pos), Some(true));
+        assert_eq!(store.entry_count(pos), Some(3));
+        assert_eq!(store.block(BlockPos { x: 3, y: 0, z: 4 }), Ok(netherrack));
+        assert_eq!(store.block(BlockPos { x: 5, y: 255, z: 6 }), Ok(netherrack));
         Ok(())
     }
 }

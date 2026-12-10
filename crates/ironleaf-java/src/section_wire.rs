@@ -570,3 +570,407 @@ pub fn decode_section_with_catalogue(
         biomes,
     })
 }
+
+/// Highest valid MC 26.3 block state ID (`35,723` states total: `0..=35_722`).
+pub const MAX_VANILLA_STATE_ID: i32 = 35_722;
+/// Highest valid MC 26.3 biome ID (`67` biomes total: `0..=66`).
+pub const MAX_VANILLA_BIOME_ID: i32 = 66;
+/// `PalettedContainer.Strategy.createForBlockStates` direct width (`Mth.ceillog2(35723)`).
+pub const DIRECT_BLOCK_BITS: u8 = 16;
+/// `PalettedContainer.Strategy.createForBiomes` direct width (`Mth.ceillog2(67)`).
+pub const DIRECT_BIOME_BITS: u8 = 7;
+/// Maximum serialized MC 26.3 `LevelChunkSection` bytes:
+/// `4` (non-empty + fluid `i16` counts) + `1 + 1024*8` (16-bit direct blocks) + `1 + 8*8` (7-bit direct biomes).
+pub const MAXIMUM_VANILLA_SECTION_BYTES: usize = 4
+    + (1 + BLOCK_CELLS.div_ceil(64 / DIRECT_BLOCK_BITS as usize) * 8)
+    + (1 + BIOME_CELLS.div_ceil(64 / DIRECT_BIOME_BITS as usize) * 8);
+
+const _: () = assert!(MAXIMUM_VANILLA_SECTION_BYTES == 8262);
+
+enum VanillaPlan<const N: usize> {
+    Indirect(Box<Palette<N>>),
+    Direct { bits: u8, bytes: usize },
+}
+
+fn stage_vanilla<const N: usize>(
+    cells: &[i32; N],
+    max_id: i32,
+    indirect_capacity: usize,
+    indirect_min_bits: u8,
+    direct_bits: u8,
+) -> Result<VanillaPlan<N>, SectionError> {
+    let mut ids = [0_i32; 256];
+    let mut indices = [0_u8; N];
+    let mut length = 0_usize;
+    // Open-addressed lookup table (512 slots, power of two >= 2 * 256); stores `palette_index + 1` (0 = empty).
+    let mut table = [0_u16; 512];
+    let mut use_direct = false;
+
+    for (offset, &raw_id) in cells.iter().enumerate() {
+        if raw_id < 0 {
+            return Err(SectionError::NegativeId);
+        }
+        if raw_id > max_id {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        if use_direct {
+            continue;
+        }
+        let mut slot = ((raw_id as u32).wrapping_mul(0x9E37_79B1) as usize) & 511;
+        let found = loop {
+            let entry = table[slot];
+            if entry == 0 {
+                break None;
+            }
+            let idx = usize::from(entry - 1);
+            if ids[idx] == raw_id {
+                break Some(idx);
+            }
+            slot = (slot + 1) & 511;
+        };
+        let index = match found {
+            Some(idx) => idx,
+            None => {
+                if length == indirect_capacity {
+                    use_direct = true;
+                    continue;
+                }
+                let idx = length;
+                ids[idx] = raw_id;
+                table[slot] = (idx + 1) as u16;
+                length += 1;
+                idx
+            }
+        };
+        indices[offset] = index as u8;
+    }
+
+    if use_direct {
+        let lanes = 64 / usize::from(direct_bits);
+        let words = N.div_ceil(lanes);
+        return Ok(VanillaPlan::Direct {
+            bits: direct_bits,
+            bytes: 1 + words * 8,
+        });
+    }
+
+    if length == 1 {
+        let bytes = 1 + encode_varint(ids[0]).1;
+        return Ok(VanillaPlan::Indirect(Box::new(Palette {
+            ids,
+            indices,
+            length,
+            bits: 0,
+            bytes,
+        })));
+    }
+
+    let mut bits = indirect_min_bits;
+    while (1_usize << bits) < length {
+        bits += 1;
+    }
+    let mut bytes = 1 + encode_varint(length as i32).1;
+    for &id in &ids[..length] {
+        bytes += encode_varint(id).1;
+    }
+    bytes += N.div_ceil(64 / usize::from(bits)) * 8;
+
+    Ok(VanillaPlan::Indirect(Box::new(Palette {
+        ids,
+        indices,
+        length,
+        bits,
+        bytes,
+    })))
+}
+
+fn render_vanilla<const N: usize>(plan: &VanillaPlan<N>, cells: &[i32; N], output: &mut Vec<u8>) {
+    match plan {
+        VanillaPlan::Indirect(palette) => render(palette, output),
+        VanillaPlan::Direct { bits, .. } => {
+            output.push(*bits);
+            let lanes = 64 / usize::from(*bits);
+            for chunk in cells.chunks(lanes) {
+                let mut word = 0_u64;
+                for (lane, &id) in chunk.iter().enumerate() {
+                    word |= (id as u64) << (lane * usize::from(*bits));
+                }
+                output.extend_from_slice(&word.to_be_bytes());
+            }
+        }
+    }
+}
+
+fn decode_vanilla_container<const N: usize>(
+    input: &mut &[u8],
+    max_id: i32,
+    indirect_capacity: usize,
+    indirect_min_bits: u8,
+    indirect_max_bits: u8,
+    direct_bits: u8,
+) -> Result<[i32; N], SectionError> {
+    let bits = take(input, 1)?[0];
+    if bits == 0 {
+        let value = id(input)?;
+        if value > max_id {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        return Ok([value; N]);
+    }
+    if bits == direct_bits {
+        let mut cells = [0_i32; N];
+        let lanes = 64 / usize::from(direct_bits);
+        let mask = (1_u64 << direct_bits) - 1;
+        for chunk in cells.chunks_mut(lanes) {
+            let raw = take(input, 8)?;
+            let mut bytes = [0_u8; 8];
+            bytes.copy_from_slice(raw);
+            let word = u64::from_be_bytes(bytes);
+            let used = chunk.len() * usize::from(direct_bits);
+            if used < 64 && (word >> used) != 0 {
+                return Err(SectionError::Padding);
+            }
+            for (lane, cell) in chunk.iter_mut().enumerate() {
+                let raw_id = ((word >> (lane * usize::from(direct_bits))) & mask) as i32;
+                if raw_id > max_id {
+                    return Err(SectionError::UnsupportedBlock);
+                }
+                *cell = raw_id;
+            }
+        }
+        return Ok(cells);
+    }
+    if !(indirect_min_bits..=indirect_max_bits).contains(&bits) {
+        return Err(SectionError::UnsupportedBits);
+    }
+    let length = integer(input)?;
+    if length <= 0 || length as usize > indirect_capacity || length as usize > (1_usize << bits) {
+        return Err(SectionError::PaletteLimit);
+    }
+    let length = length as usize;
+    let mut ids = [0_i32; 256];
+    for index in 0..length {
+        let value = id(input)?;
+        if value > max_id {
+            return Err(SectionError::UnsupportedBlock);
+        }
+        if ids[..index].contains(&value) {
+            return Err(SectionError::DuplicateId);
+        }
+        ids[index] = value;
+    }
+    let mut cells = [0_i32; N];
+    let lanes = 64 / usize::from(bits);
+    let mask = (1_u64 << bits) - 1;
+    for chunk in cells.chunks_mut(lanes) {
+        let raw = take(input, 8)?;
+        let mut bytes = [0_u8; 8];
+        bytes.copy_from_slice(raw);
+        let word = u64::from_be_bytes(bytes);
+        let used = chunk.len() * usize::from(bits);
+        if used < 64 && (word >> used) != 0 {
+            return Err(SectionError::Padding);
+        }
+        for (lane, cell) in chunk.iter_mut().enumerate() {
+            let index = ((word >> (lane * usize::from(bits))) & mask) as usize;
+            if index >= length {
+                return Err(SectionError::PaletteIndex);
+            }
+            *cell = ids[index];
+        }
+    }
+    Ok(cells)
+}
+
+/// Encodes an unrestricted Minecraft Java 26.3 `LevelChunkSection` supporting
+/// 0-bit single-value, 4..=8-bit indirect, and 16-bit direct (`GlobalPalette`,
+/// zero palette bytes) block containers (`0..=35_722`), plus 0-bit, 1..=3-bit
+/// indirect, and 7-bit direct biome containers (`0..=66`).
+pub fn encode_vanilla_section(
+    input: SectionInput<'_>,
+    nonair_count: u16,
+    fluid_count: u16,
+) -> Result<Vec<u8>, SectionError> {
+    if usize::from(nonair_count) > BLOCK_CELLS || usize::from(fluid_count) > BLOCK_CELLS {
+        return Err(SectionError::Count);
+    }
+    let blocks = stage_vanilla(
+        input.blocks,
+        MAX_VANILLA_STATE_ID,
+        256,
+        4,
+        DIRECT_BLOCK_BITS,
+    )?;
+    let biomes = stage_vanilla(input.biomes, MAX_VANILLA_BIOME_ID, 8, 1, DIRECT_BIOME_BITS)?;
+    let block_bytes = match &blocks {
+        VanillaPlan::Indirect(p) => p.bytes,
+        VanillaPlan::Direct { bytes, .. } => *bytes,
+    };
+    let biome_bytes = match &biomes {
+        VanillaPlan::Indirect(p) => p.bytes,
+        VanillaPlan::Direct { bytes, .. } => *bytes,
+    };
+    let total = 4 + block_bytes + biome_bytes;
+    if total > MAXIMUM_VANILLA_SECTION_BYTES {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(total)
+        .map_err(|_| SectionError::AllocationCapacity)?;
+    output.extend_from_slice(&(nonair_count as i16).to_be_bytes());
+    output.extend_from_slice(&(fluid_count as i16).to_be_bytes());
+    render_vanilla(&blocks, input.blocks, &mut output);
+    render_vanilla(&biomes, input.biomes, &mut output);
+    Ok(output)
+}
+
+/// Decodes an unrestricted Minecraft Java 26.3 `LevelChunkSection` payload.
+pub fn decode_vanilla_section(payload: &[u8]) -> Result<SectionData, SectionError> {
+    if payload.len() > MAXIMUM_VANILLA_SECTION_BYTES {
+        return Err(SectionError::ByteLimit);
+    }
+    let mut input = payload;
+    let header = take(&mut input, 4)?;
+    let nonair_count = i16::from_be_bytes([header[0], header[1]]);
+    let fluid_count = i16::from_be_bytes([header[2], header[3]]);
+    if !(0..=BLOCK_CELLS as i16).contains(&nonair_count)
+        || !(0..=BLOCK_CELLS as i16).contains(&fluid_count)
+    {
+        return Err(SectionError::Count);
+    }
+    let blocks = decode_vanilla_container(
+        &mut input,
+        MAX_VANILLA_STATE_ID,
+        256,
+        4,
+        8,
+        DIRECT_BLOCK_BITS,
+    )?;
+    let biomes =
+        decode_vanilla_container(&mut input, MAX_VANILLA_BIOME_ID, 8, 1, 3, DIRECT_BIOME_BITS)?;
+    if !input.is_empty() {
+        return Err(SectionError::TrailingPayload);
+    }
+    Ok(SectionData {
+        nonair_count: nonair_count as u16,
+        fluid_count: fluid_count as u16,
+        blocks,
+        biomes,
+    })
+}
+
+#[cfg(test)]
+mod vanilla_tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_single_value_and_indirect_roundtrip() -> Result<(), SectionError> {
+        let blocks = [0_i32; BLOCK_CELLS];
+        let biomes = [0_i32; BIOME_CELLS];
+        let encoded = encode_vanilla_section(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes,
+            },
+            0,
+            0,
+        )?;
+        assert_eq!(encoded, [0, 0, 0, 0, 0, 0, 0, 0]);
+        let decoded = decode_vanilla_section(&encoded)?;
+        assert_eq!(decoded.blocks, blocks);
+        assert_eq!(decoded.biomes, biomes);
+
+        // Indirect 5-bit blocks (20 distinct states) + 3-bit biomes (8 distinct biomes).
+        let blocks5 = core::array::from_fn(|i| (i % 20) as i32);
+        let biomes3 = core::array::from_fn(|i| (i % 8) as i32);
+        let enc5 = encode_vanilla_section(
+            SectionInput {
+                blocks: &blocks5,
+                biomes: &biomes3,
+            },
+            3891,
+            0,
+        )?;
+        assert_eq!(enc5[4], 5);
+        let dec5 = decode_vanilla_section(&enc5)?;
+        assert_eq!(dec5.blocks, blocks5);
+        assert_eq!(dec5.biomes, biomes3);
+        assert_eq!(dec5.nonair_count, 3891);
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_direct_16bit_blocks_and_7bit_biomes_max_bytes() -> Result<(), SectionError> {
+        // 300 distinct states (> 256) triggers 16-bit Direct mode (0 palette bytes + 1024 u64s),
+        // and 12 distinct biomes (> 8) triggers 7-bit Direct mode (0 palette bytes + 8 u64s).
+        let blocks = core::array::from_fn(|i| ((i * 17) % 35_723) as i32);
+        let biomes = core::array::from_fn(|i| (i % 67) as i32);
+        let encoded = encode_vanilla_section(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes,
+            },
+            4096,
+            12,
+        )?;
+        assert_eq!(encoded.len(), MAXIMUM_VANILLA_SECTION_BYTES);
+        assert_eq!(encoded[4], DIRECT_BLOCK_BITS);
+        // No palette bytes: 4 (header) + 1 (bits) + 8192 (1024 u64s) = 8197 -> biome starts at 8197.
+        assert_eq!(encoded[8197], DIRECT_BIOME_BITS);
+        let decoded = decode_vanilla_section(&encoded)?;
+        assert_eq!(decoded.nonair_count, 4096);
+        assert_eq!(decoded.fluid_count, 12);
+        assert_eq!(decoded.blocks, blocks);
+        assert_eq!(decoded.biomes, biomes);
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_rejects_out_of_range_ids_bad_bits_and_nonzero_padding() {
+        let mut bad_blocks = [0_i32; BLOCK_CELLS];
+        bad_blocks[0] = MAX_VANILLA_STATE_ID + 1;
+        assert_eq!(
+            encode_vanilla_section(
+                SectionInput {
+                    blocks: &bad_blocks,
+                    biomes: &[0; BIOME_CELLS],
+                },
+                1,
+                0,
+            ),
+            Err(SectionError::UnsupportedBlock)
+        );
+
+        let mut bad_biomes = [0_i32; BIOME_CELLS];
+        bad_biomes[0] = MAX_VANILLA_BIOME_ID + 1;
+        assert_eq!(
+            encode_vanilla_section(
+                SectionInput {
+                    blocks: &[0; BLOCK_CELLS],
+                    biomes: &bad_biomes,
+                },
+                0,
+                0,
+            ),
+            Err(SectionError::UnsupportedBlock)
+        );
+
+        // Non-zero padding in 7-bit direct biome final word must be rejected.
+        let blocks = core::array::from_fn(|i| (i % 300) as i32);
+        let biomes = core::array::from_fn(|i| (i % 67) as i32);
+        let mut encoded = encode_vanilla_section(
+            SectionInput {
+                blocks: &blocks,
+                biomes: &biomes,
+            },
+            4096,
+            0,
+        )
+        .unwrap_or_default();
+        assert_eq!(encoded.len(), MAXIMUM_VANILLA_SECTION_BYTES);
+        let last_word_high_byte = encoded.len() - 8;
+        encoded[last_word_high_byte] |= 0x80;
+        assert_eq!(decode_vanilla_section(&encoded), Err(SectionError::Padding));
+    }
+}

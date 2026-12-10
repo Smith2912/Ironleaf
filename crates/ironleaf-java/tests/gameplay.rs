@@ -427,15 +427,35 @@ fn all_scalar_axes_reject_nonfinite_and_hit_outside_original_unit_policy() -> Re
             );
         }
     }
+    for valid in [
+        -0.5f32,
+        -0.25,
+        0.0,
+        0.5,
+        1.0,
+        1.25,
+        1.5,
+        -f32::from_bits(1),
+        f32::from_bits(1.0f32.to_bits() + 1),
+    ] {
+        for axis in 0..3 {
+            let mut packet = use_packet();
+            if let ServerboundGameplay::UseItemOn(ref mut inner) = packet {
+                inner.relative_hit[axis] = valid;
+            }
+            let encoded = encode_serverbound(&packet, limits()).map_err(show)?;
+            assert_eq!(
+                decode_serverbound(0x42, encoded.as_bytes(), limits()),
+                Ok(packet)
+            );
+        }
+    }
     for (bad, expected) in [
         (f32::NAN, GameplayError::NonFiniteHit),
         (f32::INFINITY, GameplayError::NonFiniteHit),
         (f32::NEG_INFINITY, GameplayError::NonFiniteHit),
-        (-f32::from_bits(1), GameplayError::HitOutsideUnit),
-        (
-            f32::from_bits(1.0f32.to_bits() + 1),
-            GameplayError::HitOutsideUnit,
-        ),
+        (-0.500001f32, GameplayError::HitOutsideUnit),
+        (1.500001f32, GameplayError::HitOutsideUnit),
     ] {
         for axis in 0..3 {
             let mut raw = encode_serverbound(&use_packet(), limits())

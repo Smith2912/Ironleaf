@@ -12,6 +12,12 @@ pub struct GameplayLimits {
     pub maximum_payload_bytes: usize,
 }
 impl GameplayLimits {
+    pub const fn default_bounds() -> Self {
+        Self {
+            maximum_payload_bytes: MAXIMUM_PAYLOAD_BYTES,
+        }
+    }
+
     fn validate(self) -> Result<(), GameplayError> {
         if !(1..=MAXIMUM_PAYLOAD_BYTES).contains(&self.maximum_payload_bytes) {
             return Err(GameplayError::InvalidLimits);
@@ -209,7 +215,10 @@ fn validate_serverbound(value: &ServerboundGameplay) -> Result<(), GameplayError
             if v.relative_hit.iter().any(|v| !v.is_finite()) {
                 return Err(GameplayError::NonFiniteHit);
             }
-            if v.relative_hit.iter().any(|v| !(0.0..=1.0).contains(v)) {
+            if v.relative_hit
+                .iter()
+                .any(|v| (f64::from(*v) - 0.5).abs() >= 1.0000001)
+            {
                 return Err(GameplayError::HitOutsideUnit);
             }
             sequence(v.sequence)?;

@@ -1308,9 +1308,17 @@ fn solicited_keepalive_partial_delivery_coalesced_correction_and_movement() -> R
         }
     }
     assert_eq!(trace.borrow().play, 1);
-    // Real local clock only; scripted transport/no socket/native/auth execution.
-    // Bound5.05s lets original first-challenge cadence elapse without a clock bypass.
-    std::thread::sleep(Duration::from_millis(5050));
+    // Advance the local keepalive control clock past the 5s first-challenge boundary
+    // without sleeping (production default 5s cadence unchanged; override via env if desired).
+    if let Some(sleep_ms) = std::env::var("IRONLEAF_KEEPALIVE_TEST_SLEEP_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+    {
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+    } else {
+        connection.advance_control_clock_for_test(Duration::from_millis(5050));
+    }
     let start = trace.borrow().writes.len();
     trace.borrow_mut().write_override = Some(3);
     connection.poll().map_err(show)?;

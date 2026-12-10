@@ -1,0 +1,1462 @@
+//! Clean-room MC 26.3 (`70d65961` / `2b0e90a6`) full chunk generation pipeline:
+//! `Empty -> StructureStarts -> StructureReferences -> Biomes -> Noise -> Surface -> Carvers -> Features -> Light -> Full`
+//! supporting Overworld (`-64..320`), Nether (`0..256`, terrain `0..128` + air-padded `128..256`),
+//! and End (`0..256`, terrain `0..128` + air-padded `128..256`), with bounded `8`-chunk structure/carver
+//! read horizon and `3x3` staged decoration window (zero cascading chunkgen).
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, VecDeque};
+
+use ironleaf_model::{
+    BiomeId, BlockEntityRecord, BlockEntityTypeId, BlockPos, BlockState, ChunkPos,
+    DimensionGeometry, DimensionId, VanillaBlockState, blocks,
+};
+
+use crate::chunk_light::{BlockLightProps, ChunkLightData};
+use crate::vanilla_biomes::{
+    BIOME_COLD_OCEAN, BIOME_DEEP_COLD_OCEAN, BIOME_DEEP_FROZEN_OCEAN, BIOME_DEEP_LUKEWARM_OCEAN,
+    BIOME_DEEP_OCEAN, BIOME_FROZEN_OCEAN, BIOME_FROZEN_RIVER, BIOME_LUKEWARM_OCEAN, BIOME_OCEAN,
+    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, VanillaBiomeSource,
+};
+use crate::vanilla_carvers::{
+    CarvingContext, CarvingMask, apply_carving_mask, biome_carvers, populate_carving_mask,
+};
+use crate::vanilla_density::{DensityError, DensityGraphId, SamplerContext};
+use crate::vanilla_features::{
+    ConfiguredFeatureId, FeatureError, FeatureEvalContext, HeightmapType, PlacedEntityMeta,
+    StagedChunkRegion, WorldGenRegion, WorldgenRandom, apply_biome_decoration_for_chunk_with_eval,
+    place_named_configured_feature,
+};
+use crate::vanilla_noise_defs::NoiseBuildError;
+use crate::vanilla_router::{
+    BLOCK_AIR, BLOCK_END_STONE, BLOCK_NETHERRACK, BLOCK_STONE, NoiseSettingsPreset,
+    VanillaNoiseRouter, quart_from_block, quart_to_block,
+};
+use crate::vanilla_structures::{
+    Beardifier, BoundingBox, PlacedBlockEntityMeta, PlacedLootChestMeta, PlacedSpawnerMeta,
+    RegionStructureSink, StructurePlanner, StructureStart, place_structure_start,
+};
+use crate::vanilla_surface_rules::{
+    NamedMaterialRuleId, SurfaceGenerationContext, SurfaceRuleError, SurfaceSystem,
+};
+use crate::{ChunkSnapshot, LocalBlockPos};
+
+const MAX_PROTO_CACHE_CHUNKS: usize = 128;
+
+// ---------------------------------------------------------------------------
+// ChunkStatus & Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ChunkStatus {
+    Empty = 0,
+    StructureStarts = 1,
+    StructureReferences = 2,
+    Biomes = 3,
+    Noise = 4,
+    Surface = 5,
+    Carvers = 6,
+    Features = 7,
+    Light = 8,
+    Full = 9,
+}
+
+impl ChunkStatus {
+    pub const ALL: [Self; 10] = [
+        Self::Empty,
+        Self::StructureStarts,
+        Self::StructureReferences,
+        Self::Biomes,
+        Self::Noise,
+        Self::Surface,
+        Self::Carvers,
+        Self::Features,
+        Self::Light,
+        Self::Full,
+    ];
+
+    #[inline]
+    pub const fn next(self) -> Option<Self> {
+        match self {
+            Self::Empty => Some(Self::StructureStarts),
+            Self::StructureStarts => Some(Self::StructureReferences),
+            Self::StructureReferences => Some(Self::Biomes),
+            Self::Biomes => Some(Self::Noise),
+            Self::Noise => Some(Self::Surface),
+            Self::Surface => Some(Self::Carvers),
+            Self::Carvers => Some(Self::Features),
+            Self::Features => Some(Self::Light),
+            Self::Light => Some(Self::Full),
+            Self::Full => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GeneratorError {
+    Density(DensityError),
+    NoiseBuild(NoiseBuildError),
+    Surface(SurfaceRuleError),
+    Feature(FeatureError),
+    UnsupportedBiomeConfig,
+}
+
+impl From<DensityError> for GeneratorError {
+    fn from(v: DensityError) -> Self {
+        Self::Density(v)
+    }
+}
+
+impl From<NoiseBuildError> for GeneratorError {
+    fn from(v: NoiseBuildError) -> Self {
+        Self::NoiseBuild(v)
+    }
+}
+
+impl From<SurfaceRuleError> for GeneratorError {
+    fn from(v: SurfaceRuleError) -> Self {
+        Self::Surface(v)
+    }
+}
+
+impl From<FeatureError> for GeneratorError {
+    fn from(v: FeatureError) -> Self {
+        Self::Feature(v)
+    }
+}
+
+impl std::fmt::Display for GeneratorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for GeneratorError {}
+
+// ---------------------------------------------------------------------------
+// Generated Chunk Output Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct ProtoChunkData {
+    blocks_y_fast: Vec<VanillaBlockState>,
+    biomes_quart: Vec<BiomeId>,
+    biome_sections: Vec<[i32; 64]>,
+    surface_biome: BiomeId,
+    structure_starts: Vec<StructureStart>,
+    fluid_updates: Vec<[i32; 3]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedChunk {
+    pub position: ChunkPos,
+    pub dimension: DimensionId,
+    pub geometry: DimensionGeometry,
+    pub status: ChunkStatus,
+    /// Full-height Y-fast blocks (`16 * 16 * geometry.height`, air-padded above `128` for Nether/End).
+    pub blocks_y_fast: Vec<VanillaBlockState>,
+    /// 4x4x4 biome IDs per section (`[i32; 64]` x `geometry.section_count`) ready for wire encoding.
+    pub biome_sections: Vec<[i32; 64]>,
+    /// `ChunkSnapshot` with canonical `VanillaBlockState` IDs wrapped in `BlockState`.
+    pub snapshot: ChunkSnapshot,
+    pub block_entities: Vec<BlockEntityRecord>,
+    pub loot_chests: Vec<PlacedLootChestMeta>,
+    pub spawners: Vec<PlacedSpawnerMeta>,
+    pub entities: Vec<PlacedEntityMeta>,
+    pub fluid_updates: Vec<[i32; 3]>,
+    pub light: Option<ChunkLightData>,
+}
+
+// ---------------------------------------------------------------------------
+// VanillaChunkGenerator
+// ---------------------------------------------------------------------------
+
+pub struct VanillaChunkGenerator {
+    dimension: DimensionId,
+    preset: NoiseSettingsPreset,
+    seed: i64,
+    geometry: DimensionGeometry,
+    gen_min_y: i32,
+    gen_height: usize,
+    sea_level: i32,
+    surface_rule: NamedMaterialRuleId,
+    preliminary_surface_graph: DensityGraphId,
+    router: VanillaNoiseRouter,
+    biome_source: VanillaBiomeSource,
+    surface_system: SurfaceSystem,
+    structure_planner: StructurePlanner,
+    feature_eval: FeatureEvalContext,
+    proto_cache: BTreeMap<ChunkPos, ProtoChunkData>,
+    proto_order: VecDeque<ChunkPos>,
+}
+
+impl VanillaChunkGenerator {
+    pub fn new(dimension: DimensionId, seed: i64) -> Result<Self, GeneratorError> {
+        let (preset, geometry, surface_rule, prelim_graph, default_block) = match dimension {
+            DimensionId::Overworld => (
+                NoiseSettingsPreset::Overworld,
+                DimensionGeometry::OVERWORLD,
+                NamedMaterialRuleId::Overworld,
+                DensityGraphId::OverworldPreliminarySurfaceLevel,
+                BLOCK_STONE,
+            ),
+            DimensionId::Nether => (
+                NoiseSettingsPreset::Nether,
+                DimensionGeometry::NETHER,
+                NamedMaterialRuleId::Nether,
+                DensityGraphId::Zero,
+                BLOCK_NETHERRACK,
+            ),
+            DimensionId::End => (
+                NoiseSettingsPreset::End,
+                DimensionGeometry::END,
+                NamedMaterialRuleId::End,
+                DensityGraphId::Zero,
+                BLOCK_END_STONE,
+            ),
+        };
+        let router = VanillaNoiseRouter::from_preset(preset, seed)?;
+        let biome_source = match dimension {
+            DimensionId::Overworld => VanillaBiomeSource::overworld()
+                .map_err(|_| GeneratorError::UnsupportedBiomeConfig)?,
+            DimensionId::Nether => {
+                VanillaBiomeSource::nether().map_err(|_| GeneratorError::UnsupportedBiomeConfig)?
+            }
+            DimensionId::End => VanillaBiomeSource::end(),
+        };
+        let mut rs = router.random_state().clone();
+        let sea_level = preset.sea_level();
+        let surface_system = SurfaceSystem::new(&mut rs, default_block, sea_level, prelim_graph)?;
+        let structure_planner =
+            StructurePlanner::new(dimension, seed, Some((&biome_source, &router)));
+        let ns = preset.noise_settings();
+
+        Ok(Self {
+            dimension,
+            preset,
+            seed,
+            geometry,
+            gen_min_y: ns.min_y,
+            gen_height: ns.height.max(1) as usize,
+            sea_level,
+            surface_rule,
+            preliminary_surface_graph: prelim_graph,
+            router,
+            biome_source,
+            surface_system,
+            structure_planner,
+            feature_eval: FeatureEvalContext::new(),
+            proto_cache: BTreeMap::new(),
+            proto_order: VecDeque::new(),
+        })
+    }
+
+    #[inline]
+    pub const fn dimension(&self) -> DimensionId {
+        self.dimension
+    }
+
+    #[inline]
+    pub const fn preset(&self) -> NoiseSettingsPreset {
+        self.preset
+    }
+
+    #[inline]
+    pub const fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    #[inline]
+    pub const fn geometry(&self) -> DimensionGeometry {
+        self.geometry
+    }
+
+    #[inline]
+    pub const fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+
+    #[inline]
+    pub fn router(&self) -> &VanillaNoiseRouter {
+        &self.router
+    }
+
+    #[inline]
+    pub fn biome_source(&self) -> &VanillaBiomeSource {
+        &self.biome_source
+    }
+
+    #[inline]
+    pub fn structure_planner(&self) -> &StructurePlanner {
+        &self.structure_planner
+    }
+
+    #[inline]
+    pub fn biome_at_quart(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
+        let mut ctx = SamplerContext::cached();
+        self.biome_source
+            .biome_at_quart(&self.router, &mut ctx, qx, qy, qz)
+    }
+
+    #[inline]
+    pub fn preliminary_surface_y(&self, block_x: i32, block_z: i32) -> i32 {
+        match self.dimension {
+            DimensionId::Overworld => {
+                let qx = quart_to_block(quart_from_block(block_x));
+                let qz = quart_to_block(quart_from_block(block_z));
+                let mut ctx = SamplerContext::cached();
+                self.router
+                    .sample_value(&mut ctx, self.router.chunk_surface_level, qx, 0, qz)
+                    .floor() as i32
+            }
+            DimensionId::Nether => 64,
+            DimensionId::End => {
+                let mut ctx = SamplerContext::cached();
+                let d = self
+                    .router
+                    .sample_final_density(&mut ctx, block_x, 60, block_z);
+                if d > 0.0 { 62 } else { 0 }
+            }
+        }
+    }
+
+    fn insert_proto_cache(&mut self, chunk: ChunkPos, data: ProtoChunkData) {
+        if let std::collections::btree_map::Entry::Occupied(mut e) = self.proto_cache.entry(chunk) {
+            e.insert(data);
+            return;
+        }
+        while self.proto_order.len() >= MAX_PROTO_CACHE_CHUNKS {
+            if let Some(old) = self.proto_order.pop_front() {
+                self.proto_cache.remove(&old);
+            }
+        }
+        self.proto_cache.insert(chunk, data);
+        self.proto_order.push_back(chunk);
+    }
+
+    /// Generates chunk through `Carvers` (`StructureStarts -> StructureReferences -> Biomes -> Noise -> Surface -> Carvers`)
+    /// using only bounded `8`-chunk deterministic read-only lookups (zero cascading chunkgen).
+    fn ensure_proto_carved(&mut self, chunk: ChunkPos) -> Result<(), GeneratorError> {
+        if self.proto_cache.contains_key(&chunk) {
+            return Ok(());
+        }
+        let router = &self.router;
+        let biome_source = &self.biome_source;
+        let dimension = self.dimension;
+
+        // 1. StructureStarts & StructureReferences (bounded 8-chunk read horizon)
+        let mut sctx = SamplerContext::cached();
+        let mut hctx = SamplerContext::cached();
+        let structure_starts = {
+            let mut biome_fn = |bx: i32, by: i32, bz: i32| {
+                biome_source.biome_at_quart(
+                    router,
+                    &mut sctx,
+                    quart_from_block(bx),
+                    quart_from_block(by),
+                    quart_from_block(bz),
+                )
+            };
+            let mut height_fn = |bx: i32, bz: i32, _hm: HeightmapType| match dimension {
+                DimensionId::Overworld => {
+                    let qx = quart_to_block(quart_from_block(bx));
+                    let qz = quart_to_block(quart_from_block(bz));
+                    router
+                        .sample_value(&mut hctx, router.chunk_surface_level, qx, 0, qz)
+                        .floor() as i32
+                }
+                DimensionId::Nether => 64,
+                DimensionId::End => {
+                    let d = router.sample_final_density(&mut hctx, bx, 60, bz);
+                    if d > 0.0 { 62 } else { 0 }
+                }
+            };
+            self.structure_planner
+                .starts_affecting_chunk(chunk, &mut biome_fn, &mut height_fn)
+        };
+
+        // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections)
+        let sec_count = self.geometry.section_count;
+        let q_min_x = quart_from_block(chunk.x << 4);
+        let q_min_z = quart_from_block(chunk.z << 4);
+        let q_min_y = quart_from_block(self.geometry.min_y);
+        let q_height = sec_count * 4;
+        let mut biomes_quart = vec![BIOME_PLAINS; 4 * 4 * q_height];
+        let mut biome_sections = vec![[0_i32; 64]; sec_count];
+        for (sec, biome_sec) in biome_sections.iter_mut().enumerate().take(sec_count) {
+            for ly in 0..4 {
+                let qy = q_min_y + (sec * 4 + ly) as i32;
+                for lz in 0..4 {
+                    for lx in 0..4 {
+                        let b = biome_source.biome_at_quart(
+                            router,
+                            &mut sctx,
+                            q_min_x + lx as i32,
+                            qy,
+                            q_min_z + lz as i32,
+                        );
+                        let q_idx = (lx + lz * 4) * q_height + sec * 4 + ly;
+                        biomes_quart[q_idx] = b;
+                        let cell_idx = (ly << 4) | (lz << 2) | lx;
+                        biome_sec[cell_idx] = i32::from(b.0);
+                    }
+                }
+            }
+        }
+        let surf_qy = quart_from_block(
+            self.sea_level
+                .clamp(self.geometry.min_y, self.geometry.max_y() - 1),
+        );
+        let surface_biome =
+            biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
+
+        let biome_at_block = |bx: i32, by: i32, bz: i32| -> BiomeId {
+            let qx = (quart_from_block(bx) - q_min_x).clamp(0, 3) as usize;
+            let qz = (quart_from_block(bz) - q_min_z).clamp(0, 3) as usize;
+            let qy = (quart_from_block(by) - q_min_y).clamp(0, q_height as i32 - 1) as usize;
+            biomes_quart[(qx + qz * 4) * q_height + qy]
+        };
+
+        // 3. Noise (with Beardifier hook attached to SamplerContext)
+        let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
+        let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
+        let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
+        let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
+        let mut fluid_updates = noise_chunk.compute(router, &mut noise_ctx, &mut blocks_y_fast)?;
+
+        // 4. Surface
+        let mut rs = router.random_state().clone();
+        let surf_ctx = SurfaceGenerationContext {
+            min_gen_y: self.gen_min_y,
+            gen_depth: self.gen_height as i32,
+            sea_level: self.sea_level,
+        };
+        self.surface_system.build_surface(
+            chunk,
+            surf_ctx,
+            &mut rs,
+            router.arena(),
+            &mut noise_ctx,
+            self.surface_rule,
+            biome_at_block,
+            &mut blocks_y_fast,
+        )?;
+
+        // 5. Carvers (Overworld + Nether; End has no carvers)
+        if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
+            let carv_ctx = if dimension == DimensionId::Overworld {
+                CarvingContext::OVERWORLD
+            } else {
+                CarvingContext::NETHER
+            };
+            let (mask_min_y, mask_max_y) = carv_ctx.default_mask_bounds(7);
+            let mut mask = CarvingMask::new(mask_min_y, mask_max_y);
+            let mut carv_sctx = SamplerContext::cached();
+            populate_carving_mask(
+                self.seed,
+                carv_ctx,
+                chunk,
+                |src_chunk| {
+                    let qx = quart_from_block(src_chunk.x << 4);
+                    let qz = quart_from_block(src_chunk.z << 4);
+                    let b = biome_source.biome_at_quart(router, &mut carv_sctx, qx, 0, qz);
+                    biome_carvers(b)
+                },
+                &mut mask,
+            );
+            if !mask.is_empty() {
+                let mut carv_surf_ctx = SamplerContext::cached();
+                let mut carv_updates = apply_carving_mask(
+                    chunk,
+                    self.gen_min_y,
+                    self.gen_height,
+                    &mask,
+                    noise_chunk.aquifer_mut(),
+                    router.arena(),
+                    &mut noise_ctx,
+                    &mut blocks_y_fast,
+                    |wx, wy, wz, under_fluid| {
+                        let b = biome_at_block(wx, wy, wz);
+                        self.surface_system
+                            .top_material(
+                                surf_ctx,
+                                &mut rs,
+                                router.arena(),
+                                &mut carv_surf_ctx,
+                                self.surface_rule,
+                                b,
+                                wx,
+                                wy,
+                                wz,
+                                under_fluid,
+                            )
+                            .ok()
+                            .flatten()
+                    },
+                );
+                fluid_updates.append(&mut carv_updates);
+            }
+        }
+
+        // Enforce Nether bedrock floor (0..=4) and ceiling (123..=127)
+        if dimension == DimensionId::Nether
+            && let Some(bedrock) = blocks::default_state_by_name("bedrock")
+        {
+            for x in 0..16_usize {
+                for z in 0..16_usize {
+                    let base = (x + (z << 4)) * self.gen_height;
+                    blocks_y_fast[base] = bedrock;
+                    blocks_y_fast[base + 127] = bedrock;
+                }
+            }
+        }
+
+        let _ = self.preliminary_surface_graph;
+        self.insert_proto_cache(
+            chunk,
+            ProtoChunkData {
+                blocks_y_fast,
+                biomes_quart,
+                biome_sections,
+                surface_biome,
+                structure_starts,
+                fluid_updates,
+            },
+        );
+        Ok(())
+    }
+
+    /// Generates a complete MC 26.3 chunk up to `target_status` (`Full` includes
+    /// bounded `3x3` structure/feature decoration, air-padding for Nether/End `128..256`,
+    /// `BlockEntityRecord`s, `ChunkSnapshot`, and standalone `ChunkLightData`).
+    pub fn generate_chunk_to_status(
+        &mut self,
+        chunk: ChunkPos,
+        target_status: ChunkStatus,
+    ) -> Result<GeneratedChunk, GeneratorError> {
+        self.ensure_proto_carved(chunk)?;
+
+        if target_status < ChunkStatus::Features {
+            let proto = self
+                .proto_cache
+                .get(&chunk)
+                .cloned()
+                .ok_or(GeneratorError::Feature(FeatureError::EmptyChunkStorage))?;
+            let full_blocks = self.pad_to_dimension_height(&proto.blocks_y_fast);
+            let snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
+            return Ok(GeneratedChunk {
+                position: chunk,
+                dimension: self.dimension,
+                geometry: self.geometry,
+                status: target_status,
+                blocks_y_fast: full_blocks,
+                biome_sections: proto.biome_sections,
+                snapshot,
+                block_entities: Vec::new(),
+                loot_chests: Vec::new(),
+                spawners: Vec::new(),
+                entities: Vec::new(),
+                fluid_updates: proto.fluid_updates,
+                light: None,
+            });
+        }
+
+        // Populate bounded 3x3 staged window up to Carvers (never cascading into Features!)
+        let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut window_biomes = [BIOME_PLAINS; 9];
+        let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut window_starts: Vec<StructureStart> = Vec::new();
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let npos = ChunkPos {
+                    x: chunk.x + dx,
+                    z: chunk.z + dz,
+                };
+                self.ensure_proto_carved(npos)?;
+                let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+                if let Some(proto) = self.proto_cache.get(&npos) {
+                    window_chunks[slot] = proto.blocks_y_fast.clone();
+                    window_biomes[slot] = proto.surface_biome;
+                    window_biomes_quart[slot] = proto.biomes_quart.clone();
+                    for start in &proto.structure_starts {
+                        if !window_starts.iter().any(|existing| {
+                            existing.structure_id == start.structure_id
+                                && existing.chunk_pos == start.chunk_pos
+                        }) {
+                            window_starts.push(start.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let center_proto = self
+            .proto_cache
+            .get(&chunk)
+            .cloned()
+            .ok_or(GeneratorError::Feature(FeatureError::EmptyChunkStorage))?;
+
+        let mut region = StagedChunkRegion::from_chunks(
+            self.seed,
+            chunk,
+            self.gen_min_y,
+            self.gen_height,
+            self.sea_level,
+            window_chunks,
+            window_biomes,
+        )?;
+        for (slot, bq) in window_biomes_quart.into_iter().enumerate() {
+            region.set_chunk_biomes_quart(slot, bq);
+        }
+
+        // Features stage step 1: place structures intersecting the 3x3 staged region
+        let center_clip = BoundingBox::from_chunk(
+            chunk,
+            self.gen_min_y,
+            self.gen_min_y + (self.gen_height as i32) - 1,
+        )
+        .inflated_by(16);
+        let mut loot_chests = Vec::new();
+        let mut spawners = Vec::new();
+        let mut structure_bes = Vec::new();
+        let mut entities = Vec::new();
+        {
+            let mut sink = RegionStructureSink::new(&mut region);
+            for start in &window_starts {
+                place_structure_start(start, self.seed, center_clip, &mut sink);
+            }
+            loot_chests.extend(sink.meta.loot_chests);
+            spawners.extend(sink.meta.spawners);
+            structure_bes.extend(sink.meta.block_entities);
+            entities.extend(sink.meta.entities);
+        }
+
+        // Features stage step 2: apply all 11 Decoration steps across all 9 chunks of the 3x3 window
+        // so neighbor-originating trees, lakes, geodes, etc. seamlessly write into the center chunk.
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let deco_chunk = ChunkPos {
+                    x: chunk.x + dx,
+                    z: chunk.z + dz,
+                };
+                apply_biome_decoration_for_chunk_with_eval(
+                    self.seed,
+                    &mut region,
+                    deco_chunk,
+                    &mut self.feature_eval,
+                );
+            }
+        }
+
+        // End central island exit podium hook at (0, y, 0) (spans chunks (-1..=0, -1..=0))
+        if self.dimension == DimensionId::End
+            && (-1..=0).contains(&chunk.x)
+            && (-1..=0).contains(&chunk.z)
+        {
+            let mut rng = WorldgenRandom::new_xoroshiro(self.seed);
+            let top_y = region.get_height(HeightmapType::MotionBlockingNoLeaves, 0, 0);
+            let podium_y = if top_y > 10 { top_y - 1 } else { 64 };
+            let _ = place_named_configured_feature(
+                ConfiguredFeatureId::EndPodiumInactive,
+                &mut region,
+                &mut rng,
+                [0, podium_y, 0],
+            );
+        }
+
+        for sp in region.spawners() {
+            spawners.push(PlacedSpawnerMeta {
+                pos: sp.pos,
+                entity_id: match sp.entity {
+                    crate::vanilla_features::SpawnerEntity::Skeleton => "minecraft:skeleton",
+                    crate::vanilla_features::SpawnerEntity::Zombie => "minecraft:zombie",
+                    crate::vanilla_features::SpawnerEntity::Spider => "minecraft:spider",
+                    crate::vanilla_features::SpawnerEntity::CaveSpider => "minecraft:cave_spider",
+                    crate::vanilla_features::SpawnerEntity::Silverfish => "minecraft:silverfish",
+                    crate::vanilla_features::SpawnerEntity::Blaze => "minecraft:blaze",
+                    crate::vanilla_features::SpawnerEntity::MagmaCube => "minecraft:magma_cube",
+                },
+            });
+        }
+        for lc in region.loot_chests() {
+            loot_chests.push(PlacedLootChestMeta {
+                pos: lc.pos,
+                loot_table: match lc.loot_table {
+                    crate::vanilla_features::LootTableId::SimpleDungeon => {
+                        "minecraft:chests/simple_dungeon"
+                    }
+                    crate::vanilla_features::LootTableId::SpawnBonusChest => {
+                        "minecraft:chests/spawn_bonus_chest"
+                    }
+                },
+                seed: lc.seed,
+            });
+        }
+        entities.extend_from_slice(region.entities());
+
+        // Keep only center chunk blocks & metadata inside `chunk`
+        Ok(self.finalize_decorated_chunk_with_extras(
+            chunk,
+            target_status,
+            center_proto.biome_sections,
+            center_proto.fluid_updates,
+            &region,
+            loot_chests,
+            spawners,
+            structure_bes,
+            entities,
+        ))
+    }
+
+    #[allow(dead_code, clippy::too_many_arguments)]
+    fn finalize_decorated_chunk(
+        &self,
+        chunk: ChunkPos,
+        target_status: ChunkStatus,
+        biome_sections: Vec<[i32; 64]>,
+        fluid_updates: Vec<[i32; 3]>,
+        region: &StagedChunkRegion,
+        loot_chests: Vec<PlacedLootChestMeta>,
+        spawners: Vec<PlacedSpawnerMeta>,
+    ) -> GeneratedChunk {
+        self.finalize_decorated_chunk_with_extras(
+            chunk,
+            target_status,
+            biome_sections,
+            fluid_updates,
+            region,
+            loot_chests,
+            spawners,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_decorated_chunk_with_extras(
+        &self,
+        chunk: ChunkPos,
+        target_status: ChunkStatus,
+        biome_sections: Vec<[i32; 64]>,
+        fluid_updates: Vec<[i32; 3]>,
+        region: &StagedChunkRegion,
+        mut loot_chests: Vec<PlacedLootChestMeta>,
+        mut spawners: Vec<PlacedSpawnerMeta>,
+        mut structure_bes: Vec<PlacedBlockEntityMeta>,
+        mut entities: Vec<PlacedEntityMeta>,
+    ) -> GeneratedChunk {
+        let in_chunk = |p: [i32; 3]| (p[0] >> 4) == chunk.x && (p[2] >> 4) == chunk.z;
+        let min_y = self.geometry.min_y;
+        let max_y = min_y + i32::from(self.geometry.height);
+        loot_chests.retain(|c| in_chunk(c.pos));
+        spawners.retain(|s| in_chunk(s.pos));
+        structure_bes.retain(|m| in_chunk(m.pos));
+        entities.retain(|e| {
+            let ex = e.pos[0].floor() as i32;
+            let ey = e.pos[1].floor() as i32;
+            let ez = e.pos[2].floor() as i32;
+            (ex >> 4) == chunk.x && (ez >> 4) == chunk.z && (min_y..max_y).contains(&ey)
+        });
+
+        let center_blocks = region.center_blocks();
+        let full_blocks = self.pad_to_dimension_height(center_blocks);
+        let snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
+        let mut block_entities = build_block_entities_for_chunk(
+            chunk,
+            self.gen_min_y,
+            self.gen_height,
+            center_blocks,
+            &loot_chests,
+            &spawners,
+            &structure_bes,
+        );
+        let min_x = chunk.x << 4;
+        let max_x = min_x + 16;
+        let min_z = chunk.z << 4;
+        let max_z = min_z + 16;
+        for rec in region.block_entities() {
+            let p = rec.pos;
+            if (min_x..max_x).contains(&p.x)
+                && (min_z..max_z).contains(&p.z)
+                && (min_y..max_y).contains(&p.y)
+                && !block_entities.iter().any(|existing| existing.pos == p)
+            {
+                block_entities.push(rec.clone());
+            }
+        }
+
+        let light = if target_status >= ChunkStatus::Light {
+            let mut store = crate::ChunkStore::new_with_geometry(
+                self.geometry,
+                BlockState(0),
+                1,
+                snapshot.entries.len().max(1),
+            );
+            let _ = store.restore_chunk(&snapshot);
+            ChunkLightData::compute_from_chunk(&store, chunk, vanilla_light_props)
+        } else {
+            None
+        };
+
+        GeneratedChunk {
+            position: chunk,
+            dimension: self.dimension,
+            geometry: self.geometry,
+            status: target_status,
+            blocks_y_fast: full_blocks,
+            biome_sections,
+            snapshot,
+            block_entities,
+            loot_chests,
+            spawners,
+            entities,
+            fluid_updates,
+            light,
+        }
+    }
+
+    pub fn generate_chunk(&mut self, chunk: ChunkPos) -> Result<GeneratedChunk, GeneratorError> {
+        self.generate_chunk_to_status(chunk, ChunkStatus::Full)
+    }
+
+    fn pad_to_dimension_height(&self, gen_blocks: &[VanillaBlockState]) -> Vec<VanillaBlockState> {
+        let dim_h = usize::from(self.geometry.height);
+        if dim_h == self.gen_height {
+            return gen_blocks.to_vec();
+        }
+        let mut out = vec![BLOCK_AIR; 16 * 16 * dim_h];
+        let copy_h = self.gen_height.min(dim_h);
+        for xz in 0..256_usize {
+            let src_start = xz * self.gen_height;
+            let dst_start = xz * dim_h;
+            out[dst_start..dst_start + copy_h]
+                .copy_from_slice(&gen_blocks[src_start..src_start + copy_h]);
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot, Light Props, BlockEntity & Dry Spawn Column Helpers
+// ---------------------------------------------------------------------------
+
+#[inline]
+pub fn vanilla_light_props(state: BlockState) -> BlockLightProps {
+    let vs = VanillaBlockState(state.0);
+    BlockLightProps {
+        opacity: blocks::opacity(vs),
+        emission: blocks::luminance(vs),
+    }
+}
+
+fn build_snapshot(
+    chunk: ChunkPos,
+    geometry: DimensionGeometry,
+    blocks_y_fast: &[VanillaBlockState],
+) -> ChunkSnapshot {
+    let dim_h = usize::from(geometry.height);
+    let min_y = geometry.min_y;
+    let mut entries = Vec::new();
+    for x in 0..16_u8 {
+        for y_off in 0..dim_h {
+            let y = min_y + y_off as i32;
+            for z in 0..16_u8 {
+                let idx = (usize::from(x) + (usize::from(z) << 4)) * dim_h + y_off;
+                let st = blocks_y_fast.get(idx).copied().unwrap_or(BLOCK_AIR);
+                if st != BLOCK_AIR {
+                    entries.push((LocalBlockPos { x, y, z }, BlockState(st.0)));
+                }
+            }
+        }
+    }
+    ChunkSnapshot {
+        position: chunk,
+        default_state: BlockState(0),
+        entries,
+    }
+}
+
+fn push_nbt_str_bytes(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(u16::MAX as usize) as u16;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&bytes[..usize::from(len)]);
+}
+
+fn nbt_int(out: &mut Vec<u8>, name: &str, v: i32) {
+    out.push(3);
+    push_nbt_str_bytes(out, name);
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn nbt_long(out: &mut Vec<u8>, name: &str, v: i64) {
+    out.push(4);
+    push_nbt_str_bytes(out, name);
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn nbt_string(out: &mut Vec<u8>, name: &str, v: &str) {
+    out.push(8);
+    push_nbt_str_bytes(out, name);
+    push_nbt_str_bytes(out, v);
+}
+
+#[inline]
+fn chunk_block_at(
+    chunk: ChunkPos,
+    min_y: i32,
+    gen_height: usize,
+    center_blocks: &[VanillaBlockState],
+    pos: [i32; 3],
+) -> Option<VanillaBlockState> {
+    if (pos[0] >> 4) != chunk.x || (pos[2] >> 4) != chunk.z {
+        return None;
+    }
+    let y_off = usize::try_from(pos[1] - min_y).ok()?;
+    if y_off >= gen_height {
+        return None;
+    }
+    let lx = (pos[0] & 15) as usize;
+    let lz = (pos[2] & 15) as usize;
+    center_blocks
+        .get((lx + (lz << 4)) * gen_height + y_off)
+        .copied()
+}
+
+fn resolve_block_entity_id(state: VanillaBlockState) -> Option<(BlockEntityTypeId, &'static str)> {
+    let block_id = blocks::state_to_block(state)?;
+    let name = blocks::block_meta(block_id)?.name;
+    let (be_key, full_id) = match name {
+        "barrel" => ("barrel", "minecraft:barrel"),
+        "dispenser" => ("dispenser", "minecraft:dispenser"),
+        "dropper" => ("dropper", "minecraft:dropper"),
+        "decorated_pot" => ("decorated_pot", "minecraft:decorated_pot"),
+        "trapped_chest" => ("trapped_chest", "minecraft:trapped_chest"),
+        "furnace" => ("furnace", "minecraft:furnace"),
+        "blast_furnace" => ("blast_furnace", "minecraft:blast_furnace"),
+        "smoker" => ("smoker", "minecraft:smoker"),
+        "hopper" => ("hopper", "minecraft:hopper"),
+        "campfire" | "soul_campfire" => ("campfire", "minecraft:campfire"),
+        "chiseled_bookshelf" => ("chiseled_bookshelf", "minecraft:chiseled_bookshelf"),
+        "suspicious_sand" | "suspicious_gravel" | "brushable_block" => {
+            ("brushable_block", "minecraft:brushable_block")
+        }
+        "trial_spawner" => ("trial_spawner", "minecraft:trial_spawner"),
+        "vault" => ("vault", "minecraft:vault"),
+        "spawner" => ("mob_spawner", "minecraft:mob_spawner"),
+        "ender_chest" => ("ender_chest", "minecraft:ender_chest"),
+        "lectern" => ("lectern", "minecraft:lectern"),
+        "brewing_stand" => ("brewing_stand", "minecraft:brewing_stand"),
+        "jukebox" => ("jukebox", "minecraft:jukebox"),
+        "chest" => ("chest", "minecraft:chest"),
+        other if other == "shulker_box" || other.ends_with("_shulker_box") => {
+            ("shulker_box", "minecraft:shulker_box")
+        }
+        _ => return None,
+    };
+    let be_type = blocks::block_entity_type_from_name(be_key)?;
+    Some((be_type, full_id))
+}
+
+fn build_block_entities_for_chunk(
+    chunk: ChunkPos,
+    min_y: i32,
+    gen_height: usize,
+    center_blocks: &[VanillaBlockState],
+    loot_chests: &[PlacedLootChestMeta],
+    spawners: &[PlacedSpawnerMeta],
+    structure_bes: &[PlacedBlockEntityMeta],
+) -> Vec<BlockEntityRecord> {
+    let mut out = Vec::new();
+    let chest_be = blocks::block_entity_type_from_name("chest").unwrap_or(BlockEntityTypeId(1));
+    let spawner_be =
+        blocks::block_entity_type_from_name("mob_spawner").unwrap_or(BlockEntityTypeId(9));
+
+    for lc in loot_chests {
+        let actual_st = chunk_block_at(chunk, min_y, gen_height, center_blocks, lc.pos)
+            .unwrap_or(VanillaBlockState::AIR);
+        let (be_type, be_id) =
+            resolve_block_entity_id(actual_st).unwrap_or((chest_be, "minecraft:chest"));
+        let mut nbt = Vec::with_capacity(96);
+        nbt.push(0x0a);
+        nbt_string(&mut nbt, "id", be_id);
+        nbt_int(&mut nbt, "x", lc.pos[0]);
+        nbt_int(&mut nbt, "y", lc.pos[1]);
+        nbt_int(&mut nbt, "z", lc.pos[2]);
+        nbt_string(&mut nbt, "LootTable", lc.loot_table);
+        nbt_long(&mut nbt, "LootTableSeed", lc.seed);
+        nbt.push(0x00);
+        out.push(BlockEntityRecord {
+            pos: BlockPos {
+                x: lc.pos[0],
+                y: lc.pos[1],
+                z: lc.pos[2],
+            },
+            be_type,
+            nbt_payload: nbt,
+        });
+    }
+    for sp in spawners {
+        let mut nbt = Vec::with_capacity(96);
+        nbt.push(0x0a);
+        nbt_string(&mut nbt, "id", "minecraft:mob_spawner");
+        nbt_int(&mut nbt, "x", sp.pos[0]);
+        nbt_int(&mut nbt, "y", sp.pos[1]);
+        nbt_int(&mut nbt, "z", sp.pos[2]);
+        nbt.push(0x0a);
+        push_nbt_str_bytes(&mut nbt, "SpawnData");
+        nbt.push(0x0a);
+        push_nbt_str_bytes(&mut nbt, "entity");
+        nbt_string(&mut nbt, "id", sp.entity_id);
+        nbt.push(0x00);
+        nbt.push(0x00);
+        nbt.push(0x00);
+        out.push(BlockEntityRecord {
+            pos: BlockPos {
+                x: sp.pos[0],
+                y: sp.pos[1],
+                z: sp.pos[2],
+            },
+            be_type: spawner_be,
+            nbt_payload: nbt,
+        });
+    }
+    for meta in structure_bes {
+        let pos = BlockPos {
+            x: meta.pos[0],
+            y: meta.pos[1],
+            z: meta.pos[2],
+        };
+        if out.iter().any(|existing| existing.pos == pos) {
+            continue;
+        }
+        let actual_st = chunk_block_at(chunk, min_y, gen_height, center_blocks, meta.pos)
+            .filter(|&st| !blocks::is_air(st))
+            .unwrap_or(meta.block_state);
+        let resolved = match meta.data_marker {
+            "minecraft:trial_spawner" => blocks::block_entity_type_from_name("trial_spawner")
+                .map(|id| (id, "minecraft:trial_spawner")),
+            "minecraft:vault" => {
+                blocks::block_entity_type_from_name("vault").map(|id| (id, "minecraft:vault"))
+            }
+            _ => resolve_block_entity_id(actual_st),
+        };
+        let Some((be_type, be_id)) = resolved else {
+            continue;
+        };
+        let mut nbt = Vec::with_capacity(64);
+        nbt.push(0x0a);
+        nbt_string(&mut nbt, "id", be_id);
+        nbt_int(&mut nbt, "x", meta.pos[0]);
+        nbt_int(&mut nbt, "y", meta.pos[1]);
+        nbt_int(&mut nbt, "z", meta.pos[2]);
+        nbt.push(0x00);
+        out.push(BlockEntityRecord {
+            pos,
+            be_type,
+            nbt_payload: nbt,
+        });
+    }
+    out
+}
+
+#[inline]
+fn is_water_or_river_biome(b: BiomeId) -> bool {
+    matches!(
+        b,
+        BIOME_OCEAN
+            | BIOME_DEEP_OCEAN
+            | BIOME_WARM_OCEAN
+            | BIOME_LUKEWARM_OCEAN
+            | BIOME_DEEP_LUKEWARM_OCEAN
+            | BIOME_COLD_OCEAN
+            | BIOME_DEEP_COLD_OCEAN
+            | BIOME_FROZEN_OCEAN
+            | BIOME_DEEP_FROZEN_OCEAN
+            | BIOME_RIVER
+            | BIOME_FROZEN_RIVER
+    )
+}
+
+/// Deterministic safe Overworld spawn finder (`find_dry_spawn_column(seed)`):
+/// searches spirally from `(0, 0)` for a dry solid surface column above sea level (`y >= 63`)
+/// in a non-ocean/non-river biome, returning the feet `BlockPos` (`y` of the air block above ground).
+pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
+    let Ok(mut chunk_gen) = VanillaChunkGenerator::new(DimensionId::Overworld, seed) else {
+        return BlockPos { x: 0, y: 64, z: 0 };
+    };
+    let mut ctx = SamplerContext::cached();
+
+    // Check spiral of chunks around origin
+    for ring in 0_i32..=16 {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs().max(dz.abs()) != ring {
+                    continue;
+                }
+                let bx = (dx << 4) + 8;
+                let bz = (dz << 4) + 8;
+                let surf = chunk_gen.preliminary_surface_y(bx, bz);
+                if surf < 62 {
+                    continue;
+                }
+                let qx = quart_from_block(bx);
+                let qz = quart_from_block(bz);
+                let qy = quart_from_block(surf);
+                let biome =
+                    chunk_gen
+                        .biome_source
+                        .biome_at_quart(&chunk_gen.router, &mut ctx, qx, qy, qz);
+                if is_water_or_river_biome(biome) {
+                    continue;
+                }
+                // Generate chunk and verify exact dry solid column
+                if let Ok(chunk) = chunk_gen
+                    .generate_chunk_to_status(ChunkPos { x: dx, z: dz }, ChunkStatus::Carvers)
+                {
+                    let dim_h = usize::from(chunk.geometry.height);
+                    let min_y = chunk.geometry.min_y;
+                    for lx in [8_usize, 4, 12] {
+                        for lz in [8_usize, 4, 12] {
+                            let col = (lx + (lz << 4)) * dim_h;
+                            for y in (63..250).rev() {
+                                let idx = col + (y - min_y) as usize;
+                                let st = chunk.blocks_y_fast[idx];
+                                if !blocks::is_air(st) {
+                                    if blocks::fluid_at(st).is_none()
+                                        && blocks::blocks_motion(st)
+                                        && blocks::is_air(chunk.blocks_y_fast[idx + 1])
+                                        && blocks::is_air(chunk.blocks_y_fast[idx + 2])
+                                    {
+                                        return BlockPos {
+                                            x: (dx << 4) + lx as i32,
+                                            y: y + 1,
+                                            z: (dz << 4) + lz as i32,
+                                        };
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    BlockPos { x: 8, y: 64, z: 8 }
+}
+
+// ---------------------------------------------------------------------------
+// Unit Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vanilla_biomes::{BIOME_THE_END, BIOME_THE_VOID, BiomeDimension, biome_meta};
+
+    #[test]
+    fn overworld_nether_end_chunk_generators_produce_valid_deterministic_chunks()
+    -> Result<(), GeneratorError> {
+        for dim in [
+            DimensionId::Overworld,
+            DimensionId::Nether,
+            DimensionId::End,
+        ] {
+            let mut gen_a = VanillaChunkGenerator::new(dim, 12345)?;
+            let mut gen_b = VanillaChunkGenerator::new(dim, 12345)?;
+            let c_a = gen_a.generate_chunk(ChunkPos { x: 0, z: 0 })?;
+            let c_b = gen_b.generate_chunk(ChunkPos { x: 0, z: 0 })?;
+            assert_eq!(c_a.geometry, dim.geometry());
+            assert_eq!(c_a.status, ChunkStatus::Full);
+            assert_eq!(c_a.biome_sections.len(), dim.geometry().section_count);
+            assert_eq!(c_a.blocks_y_fast, c_b.blocks_y_fast);
+            assert_eq!(c_a.biome_sections, c_b.biome_sections);
+            assert!(c_a.light.is_some());
+
+            let dim_h = usize::from(dim.geometry().height);
+            assert_eq!(c_a.blocks_y_fast.len(), 16 * 16 * dim_h);
+            for &st in &c_a.blocks_y_fast {
+                assert!(st.is_valid());
+            }
+            // Nether & End terrain 0..128 and air-padded 128..256
+            if matches!(dim, DimensionId::Nether | DimensionId::End) {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let base = (x + z * 16) * dim_h;
+                        for y in 128..256 {
+                            assert_eq!(c_a.blocks_y_fast[base + y], BLOCK_AIR);
+                        }
+                    }
+                }
+            }
+            if dim == DimensionId::Nether {
+                let bedrock =
+                    blocks::default_state_by_name("bedrock").unwrap_or(VanillaBlockState::AIR);
+                assert_eq!(c_a.blocks_y_fast[0], bedrock);
+                assert_eq!(c_a.blocks_y_fast[127], bedrock);
+            }
+            if dim == DimensionId::End {
+                // End central island podium at (0, y, 0)
+                let bedrock =
+                    blocks::default_state_by_name("bedrock").unwrap_or(VanillaBlockState::AIR);
+                let has_bedrock_podium = (40..100).any(|y| c_a.blocks_y_fast[y] == bedrock);
+                assert!(has_bedrock_podium);
+            }
+            // Check biome IDs match dimension
+            for sec in &c_a.biome_sections {
+                for &bid in sec {
+                    let meta = biome_meta(BiomeId(bid as u16))
+                        .ok_or(GeneratorError::UnsupportedBiomeConfig)?;
+                    let expected_dim = match dim {
+                        DimensionId::Overworld => BiomeDimension::Overworld,
+                        DimensionId::Nether => BiomeDimension::Nether,
+                        DimensionId::End => BiomeDimension::End,
+                    };
+                    assert_eq!(meta.dimension, expected_dim);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn end_outer_islands_generate_terrain_past_1000_blocks() -> Result<(), GeneratorError> {
+        let mut end_gen = VanillaChunkGenerator::new(DimensionId::End, 2026)?;
+        let outer = end_gen.generate_chunk(ChunkPos { x: 70, z: 0 })?;
+        assert!(
+            outer
+                .biome_sections
+                .iter()
+                .flatten()
+                .any(|&b| BiomeId(b as u16) != BIOME_THE_END && BiomeId(b as u16) != BIOME_THE_VOID)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn find_dry_spawn_column_is_deterministic_and_dry() {
+        let s1 = find_dry_spawn_column(7777);
+        let s2 = find_dry_spawn_column(7777);
+        assert_eq!(s1, s2);
+        assert!(s1.y >= 63);
+    }
+
+    #[test]
+    fn generated_chunk_retains_brushable_block_entities_from_region() -> Result<(), GeneratorError>
+    {
+        use crate::vanilla_biomes::BIOME_DESERT;
+        use crate::vanilla_features::WorldGenRegion;
+
+        let generator = VanillaChunkGenerator::new(DimensionId::Overworld, 5150)?;
+        let chunk = ChunkPos { x: 0, z: 0 };
+        let mut region = StagedChunkRegion::new_filled(
+            5150,
+            chunk,
+            generator.gen_min_y,
+            generator.gen_height,
+            generator.sea_level,
+            BLOCK_AIR,
+            BIOME_DESERT,
+        )?;
+        let stone = blocks::default_state_by_name("minecraft:stone").unwrap_or(BLOCK_STONE);
+        let sand = blocks::default_state_by_name("minecraft:sand").unwrap_or(BLOCK_STONE);
+        for x in -16..32 {
+            for z in -16..32 {
+                for y in -64..=62 {
+                    let _ = region.set_block(x, y, z, stone);
+                }
+                let _ = region.set_block(x, 63, z, sand);
+            }
+        }
+        let mut rng = WorldgenRandom::new_xoroshiro(5150);
+        assert!(place_named_configured_feature(
+            ConfiguredFeatureId::DesertWell,
+            &mut region,
+            &mut rng,
+            [8, 64, 8]
+        ));
+        let brushable_be = blocks::block_entity_type_from_name("minecraft:brushable_block")
+            .ok_or(GeneratorError::UnsupportedBiomeConfig)?;
+
+        // Inject an out-of-chunk record and a duplicate-position record to verify center filtering & dedup.
+        let expected_in_chunk: Vec<BlockPos> = region
+            .block_entities()
+            .iter()
+            .filter(|r| (0..16).contains(&r.pos.x) && (0..16).contains(&r.pos.z))
+            .map(|r| r.pos)
+            .collect();
+        assert!(!expected_in_chunk.is_empty());
+        region.set_block_entity(BlockEntityRecord {
+            pos: expected_in_chunk[0],
+            be_type: brushable_be,
+            nbt_payload: vec![0x0a, 0x00],
+        });
+        region.set_block_entity(BlockEntityRecord {
+            pos: BlockPos { x: -1, y: 63, z: 8 },
+            be_type: brushable_be,
+            nbt_payload: vec![0x0a, 0x00],
+        });
+
+        let generated = generator.finalize_decorated_chunk(
+            chunk,
+            ChunkStatus::Full,
+            vec![[BIOME_DESERT.0 as i32; 64]; generator.geometry.section_count],
+            Vec::new(),
+            &region,
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(
+            generated
+                .block_entities
+                .iter()
+                .any(|be| be.be_type == brushable_be),
+            "GeneratedChunk::block_entities must retain brushable_block entities"
+        );
+        assert!(
+            generated
+                .block_entities
+                .iter()
+                .all(|be| (0..16).contains(&be.pos.x) && (0..16).contains(&be.pos.z))
+        );
+        assert_eq!(
+            generated
+                .block_entities
+                .iter()
+                .filter(|be| be.pos == expected_in_chunk[0])
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn block_entities_match_underlying_container_and_marker_types() -> Result<(), GeneratorError> {
+        let chunk = ChunkPos { x: 0, z: 0 };
+        let min_y = -64_i32;
+        let gen_height = 384_usize;
+        let mut center_blocks = vec![BLOCK_AIR; 16 * 16 * gen_height];
+
+        let set_at = |buf: &mut [VanillaBlockState], x: i32, y: i32, z: i32, name: &str| {
+            let st = blocks::default_state_by_name(name).unwrap_or(BLOCK_AIR);
+            let idx = ((x as usize) + ((z as usize) << 4)) * gen_height + ((y - min_y) as usize);
+            buf[idx] = st;
+            st
+        };
+
+        set_at(&mut center_blocks, 1, 64, 1, "barrel");
+        set_at(&mut center_blocks, 2, 64, 2, "dispenser");
+        set_at(&mut center_blocks, 3, 64, 3, "decorated_pot");
+        set_at(&mut center_blocks, 4, 64, 4, "trapped_chest");
+        let furnace_st = set_at(&mut center_blocks, 5, 64, 5, "furnace");
+        let trial_st = set_at(&mut center_blocks, 6, 64, 6, "trial_spawner");
+        let vault_st = set_at(&mut center_blocks, 7, 64, 7, "vault");
+
+        let loot = vec![
+            PlacedLootChestMeta {
+                pos: [1, 64, 1],
+                loot_table: "minecraft:chests/village/village_armorer",
+                seed: 1,
+            },
+            PlacedLootChestMeta {
+                pos: [2, 64, 2],
+                loot_table: "minecraft:chests/jungle_temple_dispenser",
+                seed: 2,
+            },
+            PlacedLootChestMeta {
+                pos: [3, 64, 3],
+                loot_table: "minecraft:pots/trial_chambers/corridor",
+                seed: 3,
+            },
+            PlacedLootChestMeta {
+                pos: [4, 64, 4],
+                loot_table: "minecraft:chests/ancient_city",
+                seed: 4,
+            },
+        ];
+        let extra_bes = vec![
+            PlacedBlockEntityMeta {
+                pos: [5, 64, 5],
+                block_state: furnace_st,
+                data_marker: "",
+            },
+            PlacedBlockEntityMeta {
+                pos: [6, 64, 6],
+                block_state: trial_st,
+                data_marker: "minecraft:trial_spawner",
+            },
+            PlacedBlockEntityMeta {
+                pos: [7, 64, 7],
+                block_state: vault_st,
+                data_marker: "minecraft:vault",
+            },
+        ];
+
+        let bes = build_block_entities_for_chunk(
+            chunk,
+            min_y,
+            gen_height,
+            &center_blocks,
+            &loot,
+            &[],
+            &extra_bes,
+        );
+        assert_eq!(bes.len(), 7);
+        let expect_types = [
+            "barrel",
+            "dispenser",
+            "decorated_pot",
+            "trapped_chest",
+            "furnace",
+            "trial_spawner",
+            "vault",
+        ];
+        for (rec, expected) in bes.iter().zip(expect_types) {
+            let expected_id = blocks::block_entity_type_from_name(expected)
+                .ok_or(GeneratorError::UnsupportedBiomeConfig)?;
+            assert_eq!(rec.be_type, expected_id);
+            let expected_str = format!("minecraft:{expected}");
+            assert!(
+                rec.nbt_payload
+                    .windows(expected_str.len())
+                    .any(|w| w == expected_str.as_bytes()),
+                "NBT missing {expected_str}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cross_chunk_decoration_propagates_neighbor_features_into_center()
+    -> Result<(), GeneratorError> {
+        let mut overworld_gen = VanillaChunkGenerator::new(DimensionId::Overworld, 12345)?;
+        let c0 = overworld_gen
+            .generate_chunk_to_status(ChunkPos { x: 0, z: 0 }, ChunkStatus::Features)?;
+        let c1 = overworld_gen
+            .generate_chunk_to_status(ChunkPos { x: 1, z: 0 }, ChunkStatus::Features)?;
+        assert_eq!(c0.blocks_y_fast.len(), 16 * 16 * 384);
+        assert_eq!(c1.blocks_y_fast.len(), 16 * 16 * 384);
+
+        // Also test End central exit podium across (-1, 0) / (0, 0) boundary
+        let mut end_gen = VanillaChunkGenerator::new(DimensionId::End, 999)?;
+        let end_c0 =
+            end_gen.generate_chunk_to_status(ChunkPos { x: 0, z: 0 }, ChunkStatus::Features)?;
+        let end_cm1 =
+            end_gen.generate_chunk_to_status(ChunkPos { x: -1, z: 0 }, ChunkStatus::Features)?;
+        let bedrock = blocks::default_state_by_name("bedrock").unwrap_or(BLOCK_AIR);
+        let has_bedrock_in_cm1 = (0..128_usize).any(|y| {
+            // Local x=15 (world x=-1), z=0 (world z=0) lies within podium radius
+            let idx = 15 * usize::from(end_cm1.geometry.height) + y;
+            end_cm1.blocks_y_fast.get(idx).copied() == Some(bedrock)
+        });
+        assert!(!end_c0.blocks_y_fast.is_empty());
+        assert!(
+            has_bedrock_in_cm1,
+            "End exit podium bedrock rim must span across x=0 into chunk (-1, 0)"
+        );
+        Ok(())
+    }
+}

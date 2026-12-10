@@ -38,14 +38,17 @@ use ironleaf_storage::{
     actors::{StoredStack, StoredToolWear},
     host::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter},
     region_checkpoint::{
-        DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION, MAX_REGION_DELTAS,
+        DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION,
         MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, REGION_INVENTORY_SLOTS,
-        RegionCheckpointV2, StoredContainerKind, StoredContainerRecord, StoredPlayerRecord,
-        StoredRegionGround, StoredRegionGroundItem, StoredRegionLedger, StoredRegionMotion,
+        StoredContainerKind, StoredPlayerRecord, StoredRegionGround, StoredRegionGroundItem,
+        StoredRegionLedger, StoredRegionMotion,
     },
 };
 use ironleaf_world::chunk_position;
-use std::{collections::BTreeMap, thread};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    thread,
+};
 
 const PVP_REACH_BLOCKS: f64 = 4.0;
 const PVP_IFRAME_TICKS: u64 = 10;
@@ -551,6 +554,15 @@ struct RegionShard {
     dirty: bool,
 }
 
+use ironleaf_integration::normal_region::{legacy_to_vanilla_block, legacy_to_vanilla_item};
+use ironleaf_integration::world_runtime::{RuntimeItemStack, WorldRuntime, WorldRuntimeConfig};
+use ironleaf_model::{DimensionId, VanillaBlockState};
+use ironleaf_sim::inventory::ItemId as LegacyItemId;
+use ironleaf_storage::region_checkpoint::{
+    BlockEntityDisambiguationV3, RegionCheckpointV3, StoredBlockEntityRecord, StoredPlayerV3,
+    StoredStackV3, disambiguate_block_entity_v3,
+};
+
 #[derive(Debug, Clone, Copy)]
 struct ShardDeltaBudget {
     broken_delta: u64,
@@ -561,7 +573,7 @@ pub struct MultiplayerWorldCoordinator {
     allowlist: MultiUuidAllowlist,
     yard_policy: YardPolicy,
     world_seed: i64,
-    shard_radius: i32,
+    editor_radius: i32,
     max_players: usize,
     auto_checkpoint_interval: Option<u64>,
     world_tick: u64,
@@ -576,13 +588,16 @@ pub struct MultiplayerWorldCoordinator {
     player_shards: BTreeMap<[u8; 16], RegionShardId>,
     entity_uuids: BTreeMap<i32, [u8; 16]>,
     saved_players: BTreeMap<[u8; 16], StoredPlayerRecord>,
+    saved_players_v3: BTreeMap<[u8; 16], StoredPlayerV3>,
     containers: BTreeMap<BlockPos, WorldContainer>,
+    legacy_container_dirty: BTreeSet<BlockPos>,
     open_containers: BTreeMap<[u8; 16], BlockPos>,
     furnace_rules: FurnaceRules,
     food_table: BTreeMap<u32, (i32, f32)>,
     natural_regeneration: bool,
     primary_player_uuid: Option<[u8; 16]>,
-    loaded_checkpoint: Option<RegionCheckpointV2>,
+    loaded_checkpoint: Option<RegionCheckpointV3>,
+    runtime: Box<WorldRuntime>,
     base_ledger: StoredRegionLedger,
     base_slots: [Option<StoredStack>; REGION_INVENTORY_SLOTS],
     base_cursor: Option<StoredStack>,
@@ -613,9 +628,30 @@ impl MultiplayerWorldCoordinator {
     /// and maximum active player count.
     pub fn open_with_shard_radius(
         config: &RailwayConfig,
+        policy: SessionPolicy,
+        yard_policy: YardPolicy,
+        shard_radius: i32,
+        max_players: usize,
+    ) -> Result<Self, MultiplayerError> {
+        Self::open_with_radii(
+            config,
+            policy,
+            yard_policy,
+            shard_radius,
+            shard_radius.min(2),
+            max_players,
+        )
+    }
+
+    /// Test/lightweight entry point allowing an explicit `ChunkEditor` pre-generation radius (`0..=2`)
+    /// while preserving `WorldRuntime` and shard streaming configuration.
+    #[doc(hidden)]
+    pub fn open_with_radii(
+        config: &RailwayConfig,
         _policy: SessionPolicy,
         yard_policy: YardPolicy,
         shard_radius: i32,
+        editor_radius: i32,
         max_players: usize,
     ) -> Result<Self, MultiplayerError> {
         if !(1..=STREAMING_OVERWORLD_RADIUS).contains(&shard_radius) {
@@ -623,6 +659,7 @@ impl MultiplayerWorldCoordinator {
                 "shard radius must be between 1 and STREAMING_OVERWORLD_RADIUS",
             ));
         }
+        let editor_radius = editor_radius.clamp(0, 2);
         if max_players == 0 || config.multi_membership().is_empty() {
             return Err(MultiplayerError::Configuration(
                 "multiplayer host requires non-empty allowlist and positive player limit",
@@ -631,7 +668,11 @@ impl MultiplayerWorldCoordinator {
 
         let (async_writer, loaded_checkpoint) = match config.region_save_dir() {
             Some(save_dir) => {
-                let (writer, loaded) = AsyncRegionWriter::open_v2(save_dir)?;
+                let (writer, loaded) = AsyncRegionWriter::open_v3(
+                    save_dir,
+                    |b| legacy_to_vanilla_block(b).0,
+                    |i| legacy_to_vanilla_item(LegacyItemId(i)).0,
+                )?;
                 if let Some(ref checkpoint) = loaded {
                     if checkpoint
                         .players
@@ -656,7 +697,7 @@ impl MultiplayerWorldCoordinator {
         let world_seed = config.world_seed();
         let mut shards = BTreeMap::new();
         let origin_id = RegionShardId { rx: 0, rz: 0 };
-        let origin_editor = build_shard_editor(origin_id, shard_radius, world_seed)?;
+        let origin_editor = build_shard_editor(origin_id, editor_radius, world_seed)?;
         shards.insert(
             origin_id,
             RegionShard {
@@ -732,6 +773,24 @@ impl MultiplayerWorldCoordinator {
         };
 
         let mut saved_players = BTreeMap::new();
+        let mut saved_players_v3 = BTreeMap::new();
+        let rt_cfg = WorldRuntimeConfig {
+            seed: world_seed,
+            overworld_radius: shard_radius.clamp(1, 4),
+            secondary_radius: 1,
+            max_chunks_per_dimension: 1024,
+            ..WorldRuntimeConfig::default()
+        };
+        let runtime = Box::new(if let Some(ref cp3) = loaded_checkpoint {
+            WorldRuntime::from_checkpoint_v3(rt_cfg, cp3)
+                .map_err(|e| MultiplayerError::Assembly(e.to_string()))?
+        } else {
+            let mut rt =
+                WorldRuntime::new(rt_cfg).map_err(|e| MultiplayerError::Assembly(e.to_string()))?;
+            rt.set_default_spawn(DimensionId::Overworld, BlockPos { x: 8, y: 64, z: 8 });
+            rt
+        });
+
         let (
             primary_player_uuid,
             world_time,
@@ -743,39 +802,70 @@ impl MultiplayerWorldCoordinator {
             base_cursor,
             base_inventory_max_count,
         ) = if let Some(ref checkpoint) = loaded_checkpoint {
-            let mut partitioned: BTreeMap<RegionShardId, Vec<(BlockPos, BlockState)>> =
-                BTreeMap::new();
-            for &(pos, state) in &checkpoint.block_deltas {
-                if !is_valid_region_block_state(state) {
-                    return Err(MultiplayerError::Configuration(
-                        "region checkpoint contains unsupported block state",
-                    ));
+            let overworld_data = checkpoint
+                .dimensions
+                .iter()
+                .find(|d| d.dimension_key == "minecraft:overworld")
+                .or_else(|| checkpoint.dimensions.first());
+            if let Some(ow) = overworld_data {
+                let mut partitioned: BTreeMap<RegionShardId, Vec<(BlockPos, BlockState)>> =
+                    BTreeMap::new();
+                for &(pos, raw_state) in &ow.block_deltas {
+                    if let Some(legacy_state) =
+                        vanilla_to_legacy_block_state(VanillaBlockState(raw_state))
+                    {
+                        partitioned
+                            .entry(RegionShardId::from_block(pos))
+                            .or_default()
+                            .push((pos, legacy_state));
+                    }
                 }
-                partitioned
-                    .entry(RegionShardId::from_block(pos))
-                    .or_default()
-                    .push((pos, state));
-            }
-            for (shard_id, deltas) in partitioned {
-                let shard = ensure_shard(&mut shards, shard_id, shard_radius, world_seed)?;
-                shard
-                    .editor
-                    .apply_streaming_deltas(&deltas, checkpoint.generation)?;
+                for (shard_id, deltas) in partitioned {
+                    let shard = ensure_shard(&mut shards, shard_id, editor_radius, world_seed)?;
+                    let in_window: Vec<(BlockPos, BlockState)> = deltas
+                        .into_iter()
+                        .filter(|&(pos, _)| {
+                            shard
+                                .editor
+                                .contains_chunk(ironleaf_world::chunk_position(pos))
+                        })
+                        .collect();
+                    if !in_window.is_empty() {
+                        shard
+                            .editor
+                            .apply_streaming_deltas(&in_window, checkpoint.generation)?;
+                    }
+                }
             }
             for player in &checkpoint.players {
-                saved_players.insert(player.player_uuid, player.clone());
+                saved_players_v3.insert(player.player_uuid, player.clone());
+                saved_players.insert(player.player_uuid, stored_v3_to_v2_player(player));
             }
-            let first = checkpoint.players.first();
+            let first_v2 = checkpoint.players.first().map(stored_v3_to_v2_player);
+            let containers = overworld_data
+                .map(|ow| hydrate_containers_v3(&ow.block_entities))
+                .transpose()?
+                .unwrap_or_default();
+            let ground = overworld_data
+                .map(|ow| ow.ground.clone())
+                .unwrap_or(StoredRegionGround {
+                    revision: 0,
+                    tick: 0,
+                    next_id: 1,
+                    entries: Vec::new(),
+                });
             (
-                first.map(|p| p.player_uuid),
+                checkpoint.players.first().map(|p| p.player_uuid),
                 checkpoint.world_time,
                 checkpoint.day_time,
-                hydrate_containers(&checkpoint.containers)?,
-                checkpoint.ground.clone(),
-                first.map_or(base_ledger, |p| p.ledger),
-                first.map_or(base_slots, |p| p.slots),
-                first.and_then(|p| p.cursor),
-                first.map_or(base_inventory_max_count, |p| p.inventory_max_count),
+                containers,
+                ground,
+                first_v2.as_ref().map_or(base_ledger, |p| p.ledger),
+                first_v2.as_ref().map_or(base_slots, |p| p.slots),
+                first_v2.as_ref().and_then(|p| p.cursor),
+                first_v2
+                    .as_ref()
+                    .map_or(base_inventory_max_count, |p| p.inventory_max_count),
             )
         } else {
             (
@@ -822,14 +912,14 @@ impl MultiplayerWorldCoordinator {
             allowlist: config.multi_membership().clone(),
             yard_policy,
             world_seed,
-            shard_radius,
+            editor_radius,
             max_players,
             auto_checkpoint_interval: None,
             world_tick: 0,
             world_time,
             day_time,
             daylight_frozen: false,
-            next_entity_id: 1,
+            next_entity_id: 1_000_001,
             next_mob_entity_id: MOB_ENTITY_ID_BASE,
             mob_spawning_enabled: true,
             mob_drop_table: MobDropTable::default(),
@@ -837,13 +927,16 @@ impl MultiplayerWorldCoordinator {
             player_shards: BTreeMap::new(),
             entity_uuids: BTreeMap::new(),
             saved_players,
+            saved_players_v3,
             containers,
+            legacy_container_dirty: BTreeSet::new(),
             open_containers: BTreeMap::new(),
             furnace_rules: FurnaceRules::default(),
             food_table,
             natural_regeneration: true,
             primary_player_uuid,
             loaded_checkpoint,
+            runtime,
             base_ledger,
             base_slots,
             base_cursor,
@@ -950,7 +1043,7 @@ impl MultiplayerWorldCoordinator {
         let shard = ensure_shard(
             &mut self.shards,
             shard_id,
-            self.shard_radius,
+            self.editor_radius,
             self.world_seed,
         )?;
         shard.mobs.push(mob.clone());
@@ -970,8 +1063,56 @@ impl MultiplayerWorldCoordinator {
         self.auto_checkpoint_interval = interval_ticks.filter(|&v| v > 0);
     }
 
-    pub fn loaded_checkpoint(&self) -> Option<&RegionCheckpointV2> {
+    pub fn loaded_checkpoint(&self) -> Option<&RegionCheckpointV3> {
         self.loaded_checkpoint.as_ref()
+    }
+
+    pub fn runtime(&self) -> &WorldRuntime {
+        &self.runtime
+    }
+
+    pub fn runtime_mut(&mut self) -> &mut WorldRuntime {
+        &mut self.runtime
+    }
+
+    pub fn sync_day_time_from_runtime(&mut self) {
+        self.day_time = (self.runtime.day_time % 24_000) as i64;
+        self.dirty_since_enqueue = true;
+    }
+
+    pub fn has_saved_player(&self, uuid: &[u8; 16]) -> bool {
+        self.saved_players_v3.contains_key(uuid) || self.saved_players.contains_key(uuid)
+    }
+
+    pub fn mark_player_dead(&mut self, uuid: [u8; 16]) {
+        if let Some(p) = self.player_mut(&uuid) {
+            p.dead = true;
+            p.health = 0.0;
+        }
+        self.dirty_since_enqueue = true;
+    }
+
+    pub fn sync_runtime_player_vitals_to_coordinator(&mut self, uuid: [u8; 16]) {
+        let Some((health, food, saturation, air_ticks)) = self
+            .runtime
+            .players
+            .get(&uuid)
+            .map(|rp| (rp.health, i32::from(rp.food), rp.saturation, rp.air_ticks))
+        else {
+            return;
+        };
+        if let Some(p) = self.player_mut(&uuid) {
+            p.health = health;
+            p.food = food;
+            p.saturation = saturation;
+            p.air_ticks = air_ticks;
+            p.dead = health <= 0.0;
+        }
+        self.dirty_since_enqueue = true;
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty_since_enqueue = true;
     }
 
     pub fn world_tick(&self) -> u64 {
@@ -1140,7 +1281,7 @@ impl MultiplayerWorldCoordinator {
             let shard = ensure_shard(
                 &mut self.shards,
                 shard_id,
-                self.shard_radius,
+                self.editor_radius,
                 self.world_seed,
             )?;
             let center = shard.shard_id.center_chunk();
@@ -1173,7 +1314,7 @@ impl MultiplayerWorldCoordinator {
         let shard = ensure_shard(
             &mut self.shards,
             shard_id,
-            self.shard_radius,
+            self.editor_radius,
             self.world_seed,
         )?;
         shard.players.push(MultiplayerPlayerState {
@@ -1208,6 +1349,56 @@ impl MultiplayerWorldCoordinator {
         if self.primary_player_uuid.is_none() {
             self.primary_player_uuid = Some(uuid);
         }
+        if let Some(v3) = self.saved_players_v3.get(&uuid).cloned()
+            && preferred_chunk.is_none()
+        {
+            self.runtime.restore_player_v3(&v3, username.to_owned());
+        } else {
+            let _ = self.runtime.admit_or_get_player(uuid, username.to_owned());
+            if let Some(rp) = self.runtime.players.get_mut(&uuid) {
+                rp.position = position;
+                rp.yaw = rotation[0];
+                rp.pitch = rotation[1];
+                rp.selected_slot = selected_slot.min(8);
+                rp.on_ground = grounded;
+                rp.health = health;
+                rp.food = u8::try_from(food.clamp(0, 20)).unwrap_or(20);
+                rp.saturation = saturation;
+                rp.ledger = ledger;
+                if rp.slots.iter().all(Option::is_none) {
+                    for (i, st) in slots.iter().enumerate() {
+                        if let Some(s) = st {
+                            let vid = legacy_to_vanilla_item(LegacyItemId(s.item));
+                            if vid.is_valid() {
+                                let mut rstack = RuntimeItemStack::new(
+                                    vid,
+                                    u8::try_from(s.count.clamp(1, 99)).unwrap_or(1),
+                                );
+                                if let Some(w) = s.wear {
+                                    rstack.damage = u16::try_from(w.damage).unwrap_or(u16::MAX);
+                                }
+                                rp.slots[i] = Some(rstack);
+                            }
+                        }
+                    }
+                }
+                if rp.cursor.is_none()
+                    && let Some(c) = cursor
+                {
+                    let vid = legacy_to_vanilla_item(LegacyItemId(c.item));
+                    if vid.is_valid() {
+                        let mut rstack = RuntimeItemStack::new(
+                            vid,
+                            u8::try_from(c.count.clamp(1, 99)).unwrap_or(1),
+                        );
+                        if let Some(w) = c.wear {
+                            rstack.damage = u16::try_from(w.damage).unwrap_or(u16::MAX);
+                        }
+                        rp.cursor = Some(rstack);
+                    }
+                }
+            }
+        }
         self.player(&uuid)
             .ok_or(MultiplayerError::Configuration("admitted player missing"))
     }
@@ -1231,6 +1422,10 @@ impl MultiplayerWorldCoordinator {
             self.open_containers.remove(&uuid);
             self.entity_uuids.remove(&removed_player.entity_id);
             let record = self.stored_record_from_player(&removed_player);
+            if let Some(mut v3) = self.runtime.remove_player(uuid) {
+                v3.ledger = record.ledger;
+                self.saved_players_v3.insert(uuid, v3);
+            }
             self.saved_players.insert(uuid, record);
             self.dirty_since_enqueue = true;
         }
@@ -1270,6 +1465,7 @@ impl MultiplayerWorldCoordinator {
             },
         };
         self.containers.insert(pos, container);
+        self.legacy_container_dirty.insert(pos);
         self.dirty_since_enqueue = true;
         Ok(())
     }
@@ -1287,6 +1483,7 @@ impl MultiplayerWorldCoordinator {
             return Err(MultiplayerError::DeltaLimitExceeded);
         }
         self.containers.insert(pos, WorldContainer::Chest { slots });
+        self.legacy_container_dirty.insert(pos);
         self.dirty_since_enqueue = true;
         Ok(true)
     }
@@ -1295,6 +1492,7 @@ impl MultiplayerWorldCoordinator {
         let Some(removed) = self.containers.remove(&pos) else {
             return Ok(Vec::new());
         };
+        self.legacy_container_dirty.insert(pos);
         self.open_containers.retain(|_, open_pos| *open_pos != pos);
         let drops: Vec<StoredStack> = match removed {
             WorldContainer::Chest { slots } => slots.into_iter().flatten().collect(),
@@ -1481,6 +1679,7 @@ impl MultiplayerWorldCoordinator {
                 player.slots = player_slots;
                 player.cursor = cursor;
             }
+            self.legacy_container_dirty.insert(pos);
             if let Some(&shard_id) = self.player_shards.get(&uuid)
                 && let Some(shard) = self.shards.get_mut(&shard_id)
             {
@@ -1554,7 +1753,7 @@ impl MultiplayerWorldCoordinator {
     /// Consume one food item (e.g. `APPLE_ITEM`) from the player's held slot.
     pub fn eat_held_food(&mut self, uuid: [u8; 16]) -> Result<VitalsEvent, MultiplayerError> {
         let food_table = &self.food_table;
-        let (entity_id, health, food, saturation, air_ticks, exhaustion) = {
+        let (entity_id, health, food, saturation, air_ticks, exhaustion, updated_slot) = {
             let shard_id = *self
                 .player_shards
                 .get(&uuid)
@@ -1590,6 +1789,7 @@ impl MultiplayerWorldCoordinator {
             player.food = (player.food + nutrition).clamp(0, DEFAULT_PLAYER_FOOD);
             player.saturation = (player.saturation + sat_gain).clamp(0.0, player.food as f32);
             shard.dirty = true;
+            let updated_slot = player.slots[slot_idx];
             (
                 player.entity_id,
                 player.health,
@@ -1597,8 +1797,16 @@ impl MultiplayerWorldCoordinator {
                 player.saturation,
                 player.air_ticks,
                 player.exhaustion,
+                updated_slot,
             )
         };
+        let selected_slot_idx =
+            usize::from(self.player(&uuid).map_or(0, |p| p.selected_slot.min(8)));
+        if let Some(rp) = self.runtime.players.get_mut(&uuid) {
+            rp.slots[selected_slot_idx] = updated_slot.and_then(legacy_stored_to_runtime_stack);
+            rp.food = u8::try_from(food.clamp(0, 20)).unwrap_or(20);
+            rp.saturation = saturation;
+        }
         self.dirty_since_enqueue = true;
         Ok(VitalsEvent {
             player_uuid: uuid,
@@ -1683,6 +1891,7 @@ impl MultiplayerWorldCoordinator {
             compute_knockback_vector(attacker.position, attacker.rotation, target.position);
         let invuln_until = self.world_tick.saturating_add(PVP_IFRAME_TICKS);
 
+        let keep_inv = self.runtime.keep_inventory();
         let (remaining_health, died, drops, drop_pos) = {
             let target_mut = self
                 .player_mut(&target_uuid)
@@ -1693,7 +1902,11 @@ impl MultiplayerWorldCoordinator {
             let died = target_mut.health <= 0.0;
             let drops = if died {
                 target_mut.dead = true;
-                drain_player_drops(target_mut)
+                if keep_inv {
+                    Vec::new()
+                } else {
+                    drain_player_drops(target_mut)
+                }
             } else {
                 Vec::new()
             };
@@ -1708,7 +1921,10 @@ impl MultiplayerWorldCoordinator {
 
         if died {
             self.open_containers.remove(&target_uuid);
-            self.spawn_ground_drops(drop_pos, &drops);
+            if !drops.is_empty() {
+                self.spawn_ground_drops(drop_pos, &drops);
+            }
+            let _ = self.runtime.handle_player_death(target_uuid);
             Ok(CombatEvent::Death {
                 victim_uuid: target_uuid,
                 victim_entity_id: target_entity_id,
@@ -1840,7 +2056,7 @@ impl MultiplayerWorldCoordinator {
         })
     }
 
-    /// Respawn a dead player back at origin spawn with full health/food/saturation.
+    /// Respawn a dead player back at bed/anchor or world spawn via [`WorldRuntime::respawn_player`].
     pub fn respawn_player(
         &mut self,
         uuid: [u8; 16],
@@ -1849,20 +2065,6 @@ impl MultiplayerWorldCoordinator {
             .player_shards
             .get(&uuid)
             .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
-        let spawn_shard_id = RegionShardId { rx: 0, rz: 0 };
-        let _ = ensure_shard(
-            &mut self.shards,
-            spawn_shard_id,
-            self.shard_radius,
-            self.world_seed,
-        )?;
-
-        let spawn_actor = BlockPos { x: 8, y: 64, z: 8 };
-        let spawn_pos = [
-            f64::from(spawn_actor.x) + 0.5,
-            f64::from(spawn_actor.y),
-            f64::from(spawn_actor.z) + 0.5,
-        ];
 
         let mut player = {
             let shard = self
@@ -1881,10 +2083,32 @@ impl MultiplayerWorldCoordinator {
             shard.players.remove(idx)
         };
 
+        let rt_info = self
+            .runtime
+            .respawn_player(uuid)
+            .map_err(|_| MultiplayerAdmissionError::PlayerNotFound)?;
+        let spawn_pos = rt_info.position;
+        let spawn_actor = BlockPos {
+            x: spawn_pos[0].floor() as i32,
+            y: spawn_pos[1].floor() as i32,
+            z: spawn_pos[2].floor() as i32,
+        };
+        let spawn_shard_id = if rt_info.dimension == DimensionId::Overworld {
+            RegionShardId::from_block(spawn_actor)
+        } else {
+            RegionShardId { rx: 0, rz: 0 }
+        };
+        let _ = ensure_shard(
+            &mut self.shards,
+            spawn_shard_id,
+            self.editor_radius,
+            self.world_seed,
+        )?;
+
         player.dead = false;
-        player.health = DEFAULT_PLAYER_HEALTH;
-        player.food = DEFAULT_PLAYER_FOOD;
-        player.saturation = DEFAULT_PLAYER_SATURATION;
+        player.health = rt_info.health;
+        player.food = i32::from(rt_info.food);
+        player.saturation = rt_info.saturation;
         player.air_ticks = DEFAULT_PLAYER_AIR_TICKS;
         player.exhaustion = 0.0;
         player.food_tick_timer = 0;
@@ -1892,10 +2116,15 @@ impl MultiplayerWorldCoordinator {
         player.fall_start_y = None;
         player.grounded = true;
         player.velocity = [0.0; 3];
+        player.rotation = [rt_info.yaw, rt_info.pitch];
         player.invulnerable_until_tick = self.world_tick.saturating_add(PVP_IFRAME_TICKS);
         player.actor_position = spawn_actor;
         player.position = spawn_pos;
         player.shard = spawn_shard_id;
+        if !self.runtime.keep_inventory() {
+            player.slots = [None; REGION_INVENTORY_SLOTS];
+            player.cursor = None;
+        }
         self.open_containers.remove(&uuid);
 
         if let Some(dest) = self.shards.get_mut(&spawn_shard_id) {
@@ -1989,6 +2218,7 @@ impl MultiplayerWorldCoordinator {
                             .ok_or(MultiplayerError::InvalidIntent("invalid /time set value"))?,
                     };
                     self.day_time = next_time;
+                    self.runtime.day_time = self.day_time.max(0) as u64;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Set the time to {}", self.day_time))
                 }
@@ -2008,6 +2238,7 @@ impl MultiplayerWorldCoordinator {
                         .ok_or(MultiplayerError::InvalidIntent("invalid /time add value"))?;
                     self.day_time =
                         (self.day_time.rem_euclid(24_000).saturating_add(delta)) % 24_000;
+                    self.runtime.day_time = self.day_time.max(0) as u64;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Set the time to {}", self.day_time))
                 }
@@ -2112,6 +2343,27 @@ impl MultiplayerWorldCoordinator {
                     "selected hotbar slot out of range",
                 ));
             }
+            if intent.move_to.is_some() || intent.rotation.is_some() || intent.grounded.is_some() {
+                if let Some(cur) = self.player(&intent.player_uuid).cloned() {
+                    let pos = intent.move_to.unwrap_or(cur.position);
+                    let rot = intent.rotation.unwrap_or(cur.rotation);
+                    let ground = intent.grounded.unwrap_or(cur.grounded);
+                    self.runtime.update_player_movement(
+                        intent.player_uuid,
+                        pos,
+                        rot[0],
+                        rot[1],
+                        ground,
+                        None,
+                        None,
+                    );
+                }
+            }
+            if let Some(slot) = intent.selected_slot
+                && let Some(rp) = self.runtime.players.get_mut(&intent.player_uuid)
+            {
+                rp.selected_slot = slot;
+            }
             intents_by_shard.entry(shard_id).or_default().push(intent);
         }
 
@@ -2127,6 +2379,7 @@ impl MultiplayerWorldCoordinator {
         let current_tick = self.world_tick;
         let current_day_time = self.day_time;
         let natural_regeneration = self.natural_regeneration;
+        let keep_inventory = self.runtime.keep_inventory();
         let mob_drop_table = &self.mob_drop_table;
         let scoped_results: Vec<Result<ShardStepOutcome, MultiplayerError>> =
             thread::scope(|scope| {
@@ -2147,6 +2400,7 @@ impl MultiplayerWorldCoordinator {
                                 current_tick,
                                 current_day_time,
                                 natural_regeneration,
+                                keep_inventory,
                                 mob_drop_table,
                             ));
                         }
@@ -2202,6 +2456,27 @@ impl MultiplayerWorldCoordinator {
         }
         for uuid in dead_player_uuids {
             self.open_containers.remove(&uuid);
+            let _ = self.runtime.handle_player_death(uuid);
+        }
+        for &intent in intents {
+            if let Some(action) = intent.action {
+                let (pos, replacement_vs) = match action {
+                    PlayerBlockAction::Break { pos, expected } => (
+                        pos,
+                        if is_region_underwater_flora(expected) {
+                            legacy_to_vanilla_block(WATER)
+                        } else {
+                            VanillaBlockState::AIR
+                        },
+                    ),
+                    PlayerBlockAction::Place { pos, state, .. } => {
+                        (pos, legacy_to_vanilla_block(state))
+                    }
+                };
+                let _ = self
+                    .runtime
+                    .set_block(DimensionId::Overworld, pos, replacement_vs);
+            }
         }
         for (pos, drops) in pending_ground_drops {
             self.spawn_ground_drops(pos, &drops);
@@ -2248,7 +2523,7 @@ impl MultiplayerWorldCoordinator {
             let dest = ensure_shard(
                 &mut self.shards,
                 dest_shard_id,
-                self.shard_radius,
+                self.editor_radius,
                 self.world_seed,
             )?;
             dest.dirty = true;
@@ -2273,8 +2548,12 @@ impl MultiplayerWorldCoordinator {
 
         self.world_tick = self.world_tick.saturating_add(1);
         self.world_time = self.world_time.saturating_add(1);
-        if !self.daylight_frozen {
-            self.day_time = (self.day_time.rem_euclid(24_000) + 1) % 24_000;
+        let frozen_day_time = self.day_time;
+        let _ = self.runtime.step_tick();
+        if self.daylight_frozen {
+            self.runtime.day_time = frozen_day_time.max(0) as u64;
+        } else {
+            self.day_time = (self.runtime.day_time % 24_000) as i64;
             self.dirty_since_enqueue = true;
         }
         let checkpoint_enqueued_generation = match self.auto_checkpoint_interval {
@@ -2375,15 +2654,15 @@ impl MultiplayerWorldCoordinator {
         Ok(())
     }
 
-    /// Build a coherent `RegionCheckpointV2` across all dirty/active shards and
+    /// Build a coherent `RegionCheckpointV3` across all dirty/active dimensions and
     /// enqueue it non-blocking to `AsyncRegionWriter`.
     pub fn enqueue_checkpoint(&mut self) -> Result<Option<u64>, MultiplayerError> {
         let Some(ref writer) = self.async_writer else {
             return Ok(None);
         };
         let generation = writer.next_generation()?;
-        let checkpoint = self.capture_checkpoint_v2(generation)?;
-        writer.enqueue_v2(checkpoint)?;
+        let checkpoint = self.capture_checkpoint_v3(generation)?;
+        writer.enqueue_v3(checkpoint)?;
         self.dirty_since_enqueue = false;
         for shard in self.shards.values_mut() {
             shard.dirty = false;
@@ -2450,87 +2729,100 @@ impl MultiplayerWorldCoordinator {
         }
     }
 
-    fn capture_checkpoint_v2(
+    fn capture_checkpoint_v3(
         &self,
         generation: u64,
-    ) -> Result<RegionCheckpointV2, MultiplayerError> {
-        let primary_uuid = self
-            .primary_player_uuid
-            .or_else(|| self.player_shards.keys().next().copied())
-            .or_else(|| self.allowlist.uuids().into_iter().next());
-        let center = primary_uuid
-            .and_then(|uuid| self.player(&uuid))
-            .map(|p| chunk_position(p.actor_position))
-            .or_else(|| self.loaded_checkpoint.as_ref().map(|loaded| loaded.center))
-            .unwrap_or(ChunkPos { x: 0, z: 0 });
+    ) -> Result<RegionCheckpointV3, MultiplayerError> {
+        let mut cp3 = self
+            .runtime
+            .to_checkpoint_v3(generation)
+            .map_err(|e| MultiplayerError::Assembly(e.to_string()))?;
+        cp3.world_time = self.world_time;
+        cp3.day_time = self.day_time;
 
-        let mut players_map: BTreeMap<[u8; 16], StoredPlayerRecord> = self.saved_players.clone();
+        let mut players_map: BTreeMap<[u8; 16], StoredPlayerV3> = BTreeMap::new();
+        for p3 in cp3.players {
+            players_map.insert(p3.player_uuid, p3);
+        }
+        for (&uuid, v3) in &self.saved_players_v3 {
+            players_map.entry(uuid).or_insert_with(|| v3.clone());
+        }
+        for (&uuid, rec) in &self.saved_players {
+            if let Some(existing) = players_map.get_mut(&uuid) {
+                existing.ledger = rec.ledger;
+            } else {
+                players_map.insert(uuid, stored_v2_to_v3_player(rec));
+            }
+        }
         for shard in self.shards.values() {
             for player in &shard.players {
                 let mut rec = self.stored_record_from_player(player);
                 rec.ledger.revision = rec.ledger.revision.max(generation);
-                players_map.insert(player.uuid, rec);
+                if let Some(existing) = players_map.get_mut(&player.uuid) {
+                    if rec.ledger.revision > existing.ledger.revision {
+                        existing.ledger = rec.ledger;
+                    }
+                } else {
+                    players_map.insert(player.uuid, stored_v2_to_v3_player(&rec));
+                }
             }
         }
-        let players: Vec<StoredPlayerRecord> = players_map.into_values().collect();
+        cp3.players = players_map.into_values().collect();
 
-        let mut merged_deltas: Vec<(BlockPos, BlockState)> = Vec::new();
+        // Merge Overworld shard deltas & any legacy coordinator containers cleanly into `dimensions[0]`.
+        let mut merged_deltas: BTreeMap<BlockPos, u32> = BTreeMap::new();
+        if let Some(ow) = cp3.dimensions.first() {
+            for &(pos, raw) in &ow.block_deltas {
+                merged_deltas.insert(pos, raw);
+            }
+        }
         let mut world_revision = 0_u64;
         for shard in self.shards.values() {
             world_revision = world_revision.saturating_add(shard.editor.revision());
-            merged_deltas.extend(shard.editor.streaming_deltas());
-        }
-        merged_deltas.sort_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
-        let mut deduped: Vec<(BlockPos, BlockState)> = Vec::with_capacity(merged_deltas.len());
-        for (pos, state) in merged_deltas {
-            if let Some(last) = deduped.last_mut()
-                && last.0 == pos
-            {
-                last.1 = state;
-            } else {
-                deduped.push((pos, state));
+            for &(pos, legacy_state) in &shard.editor.streaming_deltas() {
+                merged_deltas
+                    .entry(pos)
+                    .or_insert_with(|| legacy_to_vanilla_block(legacy_state).0);
             }
         }
-        if deduped.len() > MAX_REGION_DELTAS {
-            return Err(MultiplayerError::DeltaLimitExceeded);
+        cp3.world_revision = cp3.world_revision.max(world_revision);
+        if let Some(ow) = cp3.dimensions.first_mut() {
+            ow.block_deltas = merged_deltas.into_iter().collect();
+            let mut be_map: BTreeMap<BlockPos, StoredBlockEntityRecord> = ow
+                .block_entities
+                .iter()
+                .map(|be| (be.pos, be.clone()))
+                .collect();
+            for &pos in &self.legacy_container_dirty {
+                if let Some(container) = self.containers.get(&pos) {
+                    be_map.insert(pos, encode_container_v3(pos, container));
+                } else {
+                    be_map.remove(&pos);
+                }
+            }
+            ow.block_entities = be_map.into_values().collect();
+            ow.ground = self.base_ground.clone();
         }
-
-        let containers: Vec<StoredContainerRecord> = self
-            .containers
-            .iter()
-            .map(|(&position, container)| stored_record_from_container(position, container))
-            .collect();
-
-        Ok(RegionCheckpointV2 {
-            generation,
-            seed: self.world_seed,
-            center,
-            world_revision,
-            world_time: self.world_time,
-            day_time: self.day_time,
-            players,
-            containers,
-            ground: self.base_ground.clone(),
-            block_deltas: deduped,
-        })
+        Ok(cp3)
     }
 }
 
 fn build_shard_editor(
     shard_id: RegionShardId,
-    shard_radius: i32,
+    editor_radius: i32,
     world_seed: i64,
 ) -> Result<ChunkEditor, MultiplayerError> {
     let center = shard_id.center_chunk();
+    let editor_radius = editor_radius.clamp(0, 2);
     let mut streamer = OverworldStreamer::new(world_seed)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
     streamer.enable_full_overworld_worldgen();
     let snapshots = streamer
-        .generate_window(center, shard_radius)
+        .generate_window(center, editor_radius)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
     Ok(ChunkEditor::new_streaming_overworld(
         center,
-        shard_radius,
+        editor_radius,
         snapshots,
     )?)
 }
@@ -2538,13 +2830,13 @@ fn build_shard_editor(
 fn ensure_shard(
     shards: &mut BTreeMap<RegionShardId, RegionShard>,
     shard_id: RegionShardId,
-    shard_radius: i32,
+    editor_radius: i32,
     world_seed: i64,
 ) -> Result<&mut RegionShard, MultiplayerError> {
     match shards.entry(shard_id) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
-            let editor = build_shard_editor(shard_id, shard_radius, world_seed)?;
+            let editor = build_shard_editor(shard_id, editor_radius, world_seed)?;
             Ok(entry.insert(RegionShard {
                 shard_id,
                 editor,
@@ -2631,6 +2923,7 @@ fn step_single_shard(
     world_tick: u64,
     day_time: i64,
     natural_regeneration: bool,
+    keep_inventory: bool,
     mob_drop_table: &MobDropTable,
 ) -> Result<ShardStepOutcome, MultiplayerError> {
     let mut edits_applied = 0_usize;
@@ -2686,7 +2979,11 @@ fn step_single_shard(
                         if player.health <= 0.0 {
                             player.dead = true;
                             dead_player_uuids.push(player.uuid);
-                            let drops = drain_player_drops(player);
+                            let drops = if keep_inventory {
+                                Vec::new()
+                            } else {
+                                drain_player_drops(player)
+                            };
                             if !drops.is_empty() {
                                 ground_drops.push((player.actor_position, drops.clone()));
                             }
@@ -2760,8 +3057,21 @@ fn step_single_shard(
                     }
                 }
             };
-            let event = shard.editor.apply(command)?;
-            if let BlockOutcome::Applied { previous, current } = event.outcome
+            let outcome = match shard.editor.apply(command) {
+                Ok(event) => Some(event.outcome),
+                Err(ironleaf_integration::edit_owner::EditError::WrongChunk) => {
+                    if command.expected != command.replacement {
+                        Some(BlockOutcome::Applied {
+                            previous: command.expected,
+                            current: command.replacement,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            };
+            if let Some(BlockOutcome::Applied { previous, current }) = outcome
                 && previous != current
             {
                 edits_applied = edits_applied.saturating_add(1);
@@ -2797,7 +3107,7 @@ fn step_single_shard(
             shard.dirty = true;
             if event.dead {
                 dead_player_uuids.push(player.uuid);
-                if !event.drops.is_empty() {
+                if !keep_inventory && !event.drops.is_empty() {
                     ground_drops.push((player.actor_position, event.drops.clone()));
                 }
             }
@@ -2891,7 +3201,11 @@ fn step_single_shard(
             let drops = if died {
                 victim.dead = true;
                 dead_player_uuids.push(victim.uuid);
-                let drained = drain_player_drops(victim);
+                let drained = if keep_inventory {
+                    Vec::new()
+                } else {
+                    drain_player_drops(victim)
+                };
                 if !drained.is_empty() {
                     ground_drops.push((victim.actor_position, drained.clone()));
                 }
@@ -3104,83 +3418,6 @@ fn find_mob_spawn_pos(
         }
     }
     None
-}
-
-fn hydrate_containers(
-    records: &[StoredContainerRecord],
-) -> Result<BTreeMap<BlockPos, WorldContainer>, MultiplayerError> {
-    if records.len() > MAX_REGION_V2_CONTAINERS {
-        return Err(MultiplayerError::Configuration(
-            "region checkpoint exceeds container limit",
-        ));
-    }
-    let mut map = BTreeMap::new();
-    for record in records {
-        let container = match record.kind {
-            StoredContainerKind::Chest => {
-                if record.slots.len() > CHEST_SLOT_COUNT {
-                    return Err(MultiplayerError::Configuration(
-                        "region checkpoint chest slot count exceeds 27",
-                    ));
-                }
-                let mut slots = [None; CHEST_SLOT_COUNT];
-                for (dst, &src) in slots.iter_mut().zip(record.slots.iter()) {
-                    *dst = src;
-                }
-                WorldContainer::Chest { slots }
-            }
-            StoredContainerKind::Furnace => {
-                if record.slots.len() > FURNACE_SLOT_COUNT {
-                    return Err(MultiplayerError::Configuration(
-                        "region checkpoint furnace slot count exceeds 3",
-                    ));
-                }
-                let mut slots = [None; FURNACE_SLOT_COUNT];
-                for (dst, &src) in slots.iter_mut().zip(record.slots.iter()) {
-                    *dst = src;
-                }
-                WorldContainer::Furnace {
-                    burn_time: record.burn_time,
-                    burn_duration: record.burn_time,
-                    cook_time: record.cook_time,
-                    slots,
-                }
-            }
-        };
-        if map.insert(record.position, container).is_some() {
-            return Err(MultiplayerError::Configuration(
-                "region checkpoint contains duplicate container position",
-            ));
-        }
-    }
-    Ok(map)
-}
-
-fn stored_record_from_container(
-    position: BlockPos,
-    container: &WorldContainer,
-) -> StoredContainerRecord {
-    match container {
-        WorldContainer::Chest { slots } => StoredContainerRecord {
-            position,
-            kind: StoredContainerKind::Chest,
-            burn_time: 0,
-            cook_time: 0,
-            slots: slots.to_vec(),
-        },
-        WorldContainer::Furnace {
-            burn_time,
-            cook_time,
-            slots,
-            ..
-        } => StoredContainerRecord {
-            position,
-            kind: StoredContainerKind::Furnace,
-            burn_time: *burn_time,
-            cook_time: *cook_time,
-            slots: slots.to_vec(),
-        },
-    }
 }
 
 fn player_slot_to_menu(player_slot: usize, container_len: usize) -> usize {
@@ -3778,6 +4015,269 @@ fn tick_player_vitals(
     })
 }
 
+fn vanilla_to_legacy_block_state(vs: VanillaBlockState) -> Option<BlockState> {
+    if vs == VanillaBlockState::AIR {
+        return Some(AIR);
+    }
+    for raw in 1..=400_u32 {
+        let candidate = BlockState(raw);
+        if legacy_to_vanilla_block(candidate) == vs && is_valid_region_block_state(candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn legacy_stored_to_runtime_stack(s: StoredStack) -> Option<RuntimeItemStack> {
+    let vid = legacy_to_vanilla_item(LegacyItemId(s.item));
+    if !vid.is_valid() {
+        return None;
+    }
+    let mut r = RuntimeItemStack::new(vid, u8::try_from(s.count.clamp(1, 99)).unwrap_or(1));
+    if let Some(w) = s.wear {
+        r.damage = u16::try_from(w.damage).unwrap_or(u16::MAX);
+    }
+    Some(r)
+}
+
+fn stored_stack_v2_to_v3(s: &StoredStack) -> StoredStackV3 {
+    StoredStackV3 {
+        item: legacy_to_vanilla_item(LegacyItemId(s.item)).0,
+        count: s.count,
+        wear: s.wear,
+        components_payload: Vec::new(),
+    }
+}
+
+fn stored_stack_v3_to_v2(s: &StoredStackV3) -> Option<StoredStack> {
+    if s.item == 0 {
+        return None;
+    }
+    let legacy_id = (1..=300_u32)
+        .find(|&raw| legacy_to_vanilla_item(LegacyItemId(raw)).0 == s.item)
+        .unwrap_or(s.item);
+    Some(StoredStack {
+        item: legacy_id,
+        count: s.count,
+        wear: s.wear,
+    })
+}
+
+fn stored_v2_to_v3_player(p: &StoredPlayerRecord) -> StoredPlayerV3 {
+    let mut slots: [Option<StoredStackV3>; 41] = std::array::from_fn(|_| None);
+    for (i, slot) in p.slots.iter().enumerate() {
+        if i < 41 {
+            slots[i] = slot.as_ref().map(stored_stack_v2_to_v3);
+        }
+    }
+    let pos = p.motion.map_or(
+        [
+            f64::from(p.actor_position.x) + 0.5,
+            f64::from(p.actor_position.y),
+            f64::from(p.actor_position.z) + 0.5,
+        ],
+        |m| m.position,
+    );
+    let vy = p.motion.map_or(0.0, |m| m.vertical_velocity);
+    StoredPlayerV3 {
+        player_uuid: p.player_uuid,
+        dimension_key: "minecraft:overworld".to_string(),
+        position: pos,
+        velocity: [0.0, vy, 0.0],
+        rotation: p.rotation,
+        motion: p.motion,
+        health: p.health,
+        food: p.food,
+        saturation: p.saturation,
+        exhaustion: 0.0,
+        air_ticks: DEFAULT_PLAYER_AIR_TICKS,
+        xp_level: 0,
+        xp_progress: 0.0,
+        xp_total: 0,
+        selected_slot: p.selected_slot,
+        respawn: None,
+        effects: Vec::new(),
+        inventory_max_count: p.inventory_max_count,
+        slots,
+        ender_chest: std::array::from_fn(|_| None),
+        cursor: p.cursor.as_ref().map(stored_stack_v2_to_v3),
+        ledger: p.ledger,
+    }
+}
+
+fn stored_v3_to_v2_player(p: &StoredPlayerV3) -> StoredPlayerRecord {
+    let mut slots = [None; REGION_INVENTORY_SLOTS];
+    for (i, slot) in slots.iter_mut().enumerate() {
+        *slot = p.slots[i].as_ref().and_then(stored_stack_v3_to_v2);
+    }
+    let actor_position = BlockPos {
+        x: p.position[0].floor() as i32,
+        y: p.position[1].floor() as i32,
+        z: p.position[2].floor() as i32,
+    };
+    let motion = p.motion.or(Some(StoredRegionMotion {
+        position: p.position,
+        vertical_velocity: p.velocity[1],
+        grounded: true,
+        jump_held: false,
+        jump_delay: 0,
+        crouching: false,
+        sprinting: false,
+        jump_requested: false,
+    }));
+    StoredPlayerRecord {
+        player_uuid: p.player_uuid,
+        actor_position,
+        selected_slot: p.selected_slot,
+        rotation: p.rotation,
+        motion,
+        health: p.health,
+        food: p.food,
+        saturation: p.saturation,
+        inventory_max_count: p.inventory_max_count,
+        slots,
+        cursor: p.cursor.as_ref().and_then(stored_stack_v3_to_v2),
+        ledger: p.ledger,
+    }
+}
+
+fn push_opt_stack(out: &mut Vec<u8>, stack: Option<&StoredStack>) {
+    match stack {
+        None => out.push(0),
+        Some(s) => {
+            out.push(1);
+            out.extend_from_slice(&s.item.to_le_bytes());
+            out.extend_from_slice(&s.count.to_le_bytes());
+            match s.wear {
+                None => out.push(0),
+                Some(w) => {
+                    out.push(1);
+                    out.extend_from_slice(&w.damage.to_le_bytes());
+                    out.extend_from_slice(&w.maximum.to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+fn read_opt_stack(buf: &[u8], off: &mut usize) -> Option<Option<StoredStack>> {
+    let tag = *buf.get(*off)?;
+    *off += 1;
+    if tag == 0 {
+        return Some(None);
+    }
+    if tag != 1 || buf.len() < *off + 9 {
+        return None;
+    }
+    let item = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]);
+    let count = u32::from_le_bytes([buf[*off + 4], buf[*off + 5], buf[*off + 6], buf[*off + 7]]);
+    let wear_tag = buf[*off + 8];
+    *off += 9;
+    let wear = if wear_tag == 1 {
+        if buf.len() < *off + 8 {
+            return None;
+        }
+        let damage = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]);
+        let maximum =
+            u32::from_le_bytes([buf[*off + 4], buf[*off + 5], buf[*off + 6], buf[*off + 7]]);
+        *off += 8;
+        Some(StoredToolWear { damage, maximum })
+    } else {
+        None
+    };
+    Some(Some(StoredStack { item, count, wear }))
+}
+
+fn encode_container_v3(pos: BlockPos, container: &WorldContainer) -> StoredBlockEntityRecord {
+    let mut payload = Vec::from(*b"ILC2");
+    let be_type = match container {
+        WorldContainer::Chest { slots } => {
+            payload.push(0);
+            for s in slots {
+                push_opt_stack(&mut payload, s.as_ref());
+            }
+            1
+        }
+        WorldContainer::Furnace {
+            burn_time,
+            burn_duration,
+            cook_time,
+            slots,
+        } => {
+            payload.push(1);
+            payload.extend_from_slice(&burn_time.to_le_bytes());
+            payload.extend_from_slice(&burn_duration.to_le_bytes());
+            payload.extend_from_slice(&cook_time.to_le_bytes());
+            for s in slots {
+                push_opt_stack(&mut payload, s.as_ref());
+            }
+            2
+        }
+    };
+    StoredBlockEntityRecord {
+        pos,
+        be_type,
+        nbt_payload: payload,
+    }
+}
+
+fn hydrate_containers_v3(
+    records: &[StoredBlockEntityRecord],
+) -> Result<BTreeMap<BlockPos, WorldContainer>, MultiplayerError> {
+    let mut map = BTreeMap::new();
+    for rec in records {
+        if rec.nbt_payload.starts_with(b"ILC2") && rec.nbt_payload.len() >= 5 {
+            let disamb = disambiguate_block_entity_v3(rec);
+            let mut off = 5_usize;
+            match (disamb, rec.nbt_payload[4]) {
+                (
+                    BlockEntityDisambiguationV3::Chest
+                    | BlockEntityDisambiguationV3::TrappedChest
+                    | BlockEntityDisambiguationV3::Other(_),
+                    0,
+                ) => {
+                    let mut slots = [None; CHEST_SLOT_COUNT];
+                    for slot in &mut slots {
+                        *slot = read_opt_stack(&rec.nbt_payload, &mut off).ok_or(
+                            MultiplayerError::Configuration("corrupt v3 chest container"),
+                        )?;
+                    }
+                    map.insert(rec.pos, WorldContainer::Chest { slots });
+                }
+                (
+                    BlockEntityDisambiguationV3::Furnace | BlockEntityDisambiguationV3::Other(_),
+                    1,
+                ) if rec.nbt_payload.len() >= off + 6 => {
+                    let burn_time =
+                        u16::from_le_bytes([rec.nbt_payload[off], rec.nbt_payload[off + 1]]);
+                    let burn_duration =
+                        u16::from_le_bytes([rec.nbt_payload[off + 2], rec.nbt_payload[off + 3]]);
+                    let cook_time =
+                        u16::from_le_bytes([rec.nbt_payload[off + 4], rec.nbt_payload[off + 5]]);
+                    off += 6;
+                    let mut slots = [None; FURNACE_SLOT_COUNT];
+                    for slot in &mut slots {
+                        *slot = read_opt_stack(&rec.nbt_payload, &mut off).ok_or(
+                            MultiplayerError::Configuration("corrupt v3 furnace container"),
+                        )?;
+                    }
+                    map.insert(
+                        rec.pos,
+                        WorldContainer::Furnace {
+                            burn_time,
+                            burn_duration,
+                            cook_time,
+                            slots,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3856,11 +4356,12 @@ mod tests {
                 .map_err(show)?
                 .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
 
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             2,
         )
         .map_err(show)?;
@@ -3907,11 +4408,12 @@ mod tests {
                 .map_err(show)?
                 .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
 
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             16,
         )
         .map_err(show)?;
@@ -4053,11 +4555,12 @@ mod tests {
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
             .with_region_save_dir(Some(dir.0.clone()));
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             8,
         )
         .map_err(show)?;
@@ -4104,10 +4607,15 @@ mod tests {
         let committed_gen = coord.shutdown().map_err(show)?;
         assert_eq!(committed_gen, Some(3));
 
-        // Verify persisted ILRG v2 checkpoint preserves both UUIDs and upgraded V1 data.
-        let (store2, loaded2) = RegionStore::load_v2_or_upgrade(&dir.0).map_err(show)?;
-        assert_eq!(store2.current_generation(), 3);
-        let reloaded = loaded2.ok_or("expected saved ILRG v2 checkpoint")?;
+        // Verify persisted ILRG v3 checkpoint preserves both UUIDs and upgraded V1 data.
+        let (store3, loaded3) = RegionStore::load_v3_or_upgrade(
+            &dir.0,
+            |b| legacy_to_vanilla_block(b).0,
+            |i| legacy_to_vanilla_item(LegacyItemId(i)).0,
+        )
+        .map_err(show)?;
+        assert_eq!(store3.current_generation(), 3);
+        let reloaded = loaded3.ok_or("expected saved ILRG v3 checkpoint")?;
         assert_eq!(reloaded.generation, 3);
         assert_eq!(reloaded.world_time, 2);
         assert_eq!(reloaded.players.len(), 2);
@@ -4115,28 +4623,29 @@ mod tests {
             .players
             .iter()
             .find(|p| p.player_uuid == [1; 16])
-            .ok_or("player 1 missing in v2")?;
+            .ok_or("player 1 missing in v3")?;
         let p2 = reloaded
             .players
             .iter()
             .find(|p| p.player_uuid == [2; 16])
-            .ok_or("player 2 missing in v2")?;
+            .ok_or("player 2 missing in v3")?;
         assert_eq!(p1.selected_slot, 2);
         assert_eq!(p2.selected_slot, 1);
         assert!(
             reloaded
-                .block_deltas
-                .iter()
-                .any(|&(p, s)| p == pos0 && s == AIR)
+                .dimensions
+                .first()
+                .is_some_and(|ow| ow.block_deltas.iter().any(|&(p, s)| p == pos0 && s == 0))
         );
-        drop(store2);
+        drop(store3);
 
         // Reopen MultiplayerWorldCoordinator on the saved ILRG v2 file and verify per-UUID restore.
-        let mut coord2 = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord2 = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             8,
         )
         .map_err(show)?;
@@ -4161,11 +4670,12 @@ mod tests {
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
             .with_region_save_dir(Some(corrupt_dir.0.clone()));
         assert!(matches!(
-            MultiplayerWorldCoordinator::open_with_shard_radius(
+            MultiplayerWorldCoordinator::open_with_radii(
                 &corrupt_cfg,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
+                0,
                 4,
             ),
             Err(MultiplayerError::Storage(AsyncRegionError::Store(err)))
@@ -4182,20 +4692,22 @@ mod tests {
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
             .with_region_save_dir(Some(locked_dir.0.clone()));
-        let first = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let first = MultiplayerWorldCoordinator::open_with_radii(
             &locked_cfg,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;
         assert!(matches!(
-            MultiplayerWorldCoordinator::open_with_shard_radius(
+            MultiplayerWorldCoordinator::open_with_radii(
                 &locked_cfg,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
+                0,
                 4,
             ),
             Err(MultiplayerError::Storage(AsyncRegionError::Store(err)))
@@ -4229,11 +4741,12 @@ mod tests {
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
             .with_region_save_dir(Some(mismatch_dir.0.clone()));
         assert!(matches!(
-            MultiplayerWorldCoordinator::open_with_shard_radius(
+            MultiplayerWorldCoordinator::open_with_radii(
                 &mismatch_cfg,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
+                0,
                 4,
             ),
             Err(MultiplayerError::Configuration(
@@ -4251,11 +4764,12 @@ mod tests {
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
 
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             8,
         )
         .map_err(show)?;
@@ -4383,11 +4897,12 @@ mod tests {
         let config = RailwayConfig::new(u1_str)
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;
@@ -4483,11 +4998,12 @@ mod tests {
         let config = RailwayConfig::new(u1_str)
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;
@@ -4546,11 +5062,12 @@ mod tests {
             wear: None,
         };
         {
-            let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            let mut coord = MultiplayerWorldCoordinator::open_with_radii(
                 &config,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
+                0,
                 8,
             )
             .map_err(show)?;
@@ -4615,11 +5132,12 @@ mod tests {
         }
 
         // Reopen from ILRG v2 and confirm both chest slots survive reload.
-        let coord2 = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let coord2 = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             8,
         )
         .map_err(show)?;
@@ -4645,11 +5163,12 @@ mod tests {
 
         let furnace_pos = BlockPos { x: 10, y: 64, z: 8 };
         {
-            let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+            let mut coord = MultiplayerWorldCoordinator::open_with_radii(
                 &config,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
+                0,
                 4,
             )
             .map_err(show)?;
@@ -4712,11 +5231,12 @@ mod tests {
             coord.shutdown().map_err(show)?;
         }
 
-        let mut coord2 = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord2 = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;
@@ -4785,11 +5305,12 @@ mod tests {
         let config = RailwayConfig::new(u1_str)
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;
@@ -4829,11 +5350,12 @@ mod tests {
         let config = RailwayConfig::from_uuid_sources(Some(u1_str), Some(u2_str))
             .map_err(show)?
             .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
-        let mut coord = MultiplayerWorldCoordinator::open_with_shard_radius(
+        let mut coord = MultiplayerWorldCoordinator::open_with_radii(
             &config,
             SessionPolicy::Alpha30,
             YardPolicy::Material64,
             1,
+            0,
             4,
         )
         .map_err(show)?;

@@ -4,8 +4,19 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, WorldError};
+use ironleaf_model::{
+    BlockEntityRecord, BlockEntityTypeId, BlockPos, BlockState, BlockWorld, ChunkPos,
+    DimensionGeometry, VanillaBlockState, WorldError,
+};
+use ironleaf_nbt::{
+    NbtLimits, RootMode,
+    views::{ValueView, view_exact},
+};
 use ironleaf_sim::{AdvanceError, BlockCommand, BlockEvent, BlockOutcome, Simulation};
+use ironleaf_storage::{
+    actors::{StoredStack, StoredToolWear},
+    region_checkpoint::{StoredContainerKind, StoredContainerRecord},
+};
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::{
     CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
@@ -17,6 +28,7 @@ use ironleaf_world::{
 pub const MAXIMUM_STAGED_WORLD_ENTRIES: usize = 4096;
 pub const FULL_DEPTH_REGION_ENTRIES: usize =
     ironleaf_world::normal_block_interpolation::NORMAL_BLOCK_COUNT;
+pub const MAX_CHUNK_BLOCK_ENTITIES: usize = 4096;
 const DISPOSABLE_REGION_CHUNKS: usize = 9;
 const MAX_REGION_DELTAS: usize = 262_144;
 
@@ -130,6 +142,8 @@ pub struct ChunkEditor {
     persisted_deltas: Arc<BTreeMap<ChunkPos, Arc<BTreeMap<BlockPos, BlockState>>>>,
     persisted_delta_count: usize,
     region_breakable_count: u64,
+    vanilla_ids: bool,
+    block_entities: BTreeMap<ChunkPos, BTreeMap<BlockPos, BlockEntityRecord>>,
     wire_payload_cache: RwLock<BTreeMap<ChunkPos, CachedWirePayload>>,
     compressed_frame_cache: RwLock<BTreeMap<(ChunkPos, usize), CachedCompressedFrame>>,
     light_cache: RwLock<BTreeMap<ChunkPos, CachedChunkLight>>,
@@ -137,7 +151,22 @@ pub struct ChunkEditor {
 
 impl ChunkEditor {
     pub fn new(snapshot: ChunkSnapshot, maximum_entries: usize) -> Result<Self, EditError> {
-        Self::construct(snapshot, None, maximum_entries, true)
+        Self::construct_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            snapshot,
+            None,
+            maximum_entries,
+            true,
+            false,
+        )
+    }
+
+    pub fn new_with_geometry(
+        geometry: DimensionGeometry,
+        snapshot: ChunkSnapshot,
+        maximum_entries: usize,
+    ) -> Result<Self, EditError> {
+        Self::construct_with_geometry(geometry, snapshot, None, maximum_entries, true, false)
     }
 
     /// Admit exactly the center and its eight resident neighbors in RAM.
@@ -150,7 +179,29 @@ impl ChunkEditor {
         if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
             return Err(EditError::InvalidRegion);
         }
-        Self::construct_disposable_region(center, snapshots, maximum_entries)
+        Self::construct_disposable_region_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            center,
+            snapshots,
+            maximum_entries,
+        )
+    }
+
+    pub fn new_disposable_region_with_geometry(
+        geometry: DimensionGeometry,
+        center: ChunkPos,
+        snapshots: Vec<ChunkSnapshot>,
+        maximum_entries: usize,
+    ) -> Result<Self, EditError> {
+        if maximum_entries > MAXIMUM_STAGED_WORLD_ENTRIES {
+            return Err(EditError::InvalidRegion);
+        }
+        Self::construct_disposable_region_with_geometry(
+            geometry,
+            center,
+            snapshots,
+            maximum_entries,
+        )
     }
 
     /// Full-height disposable uploads use a separate cap; stored and legacy
@@ -162,8 +213,13 @@ impl ChunkEditor {
         if snapshots.len() != DISPOSABLE_REGION_CHUNKS {
             return Err(EditError::InvalidRegion);
         }
-        validate_full_depth_snapshots(&snapshots)?;
-        Self::construct_disposable_region(center, snapshots, FULL_DEPTH_REGION_ENTRIES)
+        validate_snapshots_for_geometry(DimensionGeometry::OVERWORLD, &snapshots)?;
+        Self::construct_disposable_region_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            center,
+            snapshots,
+            FULL_DEPTH_REGION_ENTRIES,
+        )
     }
 
     /// Admit a `(2 * radius + 1) x (2 * radius + 1)` full-height streaming window
@@ -172,6 +228,42 @@ impl ChunkEditor {
         center: ChunkPos,
         radius: i32,
         snapshots: Vec<ChunkSnapshot>,
+    ) -> Result<Self, EditError> {
+        Self::new_streaming_with_geometry_mode(
+            DimensionGeometry::OVERWORLD,
+            center,
+            radius,
+            snapshots,
+            false,
+        )
+    }
+
+    pub fn new_streaming_with_geometry(
+        geometry: DimensionGeometry,
+        center: ChunkPos,
+        radius: i32,
+        snapshots: Vec<ChunkSnapshot>,
+    ) -> Result<Self, EditError> {
+        Self::new_streaming_with_geometry_mode(geometry, center, radius, snapshots, false)
+    }
+
+    /// Admit a `(2 * radius + 1) x (2 * radius + 1)` streaming window for canonical
+    /// MC 26.3 `VanillaBlockState(0..=35722)` IDs under any `DimensionGeometry`.
+    pub fn new_vanilla_streaming_with_geometry(
+        geometry: DimensionGeometry,
+        center: ChunkPos,
+        radius: i32,
+        snapshots: Vec<ChunkSnapshot>,
+    ) -> Result<Self, EditError> {
+        Self::new_streaming_with_geometry_mode(geometry, center, radius, snapshots, true)
+    }
+
+    fn new_streaming_with_geometry_mode(
+        geometry: DimensionGeometry,
+        center: ChunkPos,
+        radius: i32,
+        snapshots: Vec<ChunkSnapshot>,
+        vanilla_ids: bool,
     ) -> Result<Self, EditError> {
         let radius_u32 = valid_window_bounds(center, radius)?;
         let side_i32 = radius
@@ -183,8 +275,9 @@ impl ChunkEditor {
         if snapshots.len() != expected_len {
             return Err(EditError::InvalidRegion);
         }
-        validate_full_depth_snapshots(&snapshots)?;
-        let mut world = ChunkStore::new(
+        validate_snapshots_for_geometry(geometry, &snapshots)?;
+        let mut world = ChunkStore::new_with_geometry(
+            geometry,
             snapshots[0].default_state,
             expected_len,
             FULL_DEPTH_REGION_ENTRIES,
@@ -216,13 +309,16 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            vanilla_ids,
+            block_entities: BTreeMap::new(),
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
             light_cache: RwLock::new(BTreeMap::new()),
         })
     }
 
-    fn construct_disposable_region(
+    fn construct_disposable_region_with_geometry(
+        geometry: DimensionGeometry,
         center: ChunkPos,
         snapshots: Vec<ChunkSnapshot>,
         maximum_entries: usize,
@@ -231,7 +327,8 @@ impl ChunkEditor {
             return Err(EditError::InvalidRegion);
         }
         let radius_u32 = valid_window_bounds(center, 1)?;
-        let mut world = ChunkStore::new(
+        let mut world = ChunkStore::new_with_geometry(
+            geometry,
             snapshots[0].default_state,
             DISPOSABLE_REGION_CHUNKS,
             maximum_entries,
@@ -263,6 +360,8 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            vanilla_ids: false,
+            block_entities: BTreeMap::new(),
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
             light_cache: RwLock::new(BTreeMap::new()),
@@ -277,18 +376,28 @@ impl ChunkEditor {
         if generation == 0 {
             return Err(EditError::InvalidGeneration);
         }
-        Self::construct(snapshot, Some(generation), maximum_entries, false)
+        Self::construct_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            snapshot,
+            Some(generation),
+            maximum_entries,
+            false,
+            false,
+        )
     }
 
-    fn construct(
+    fn construct_with_geometry(
+        geometry: DimensionGeometry,
         snapshot: ChunkSnapshot,
         generation: Option<u64>,
         maximum_entries: usize,
         dirty: bool,
+        vanilla_ids: bool,
     ) -> Result<Self, EditError> {
         let position = snapshot.position;
         let region_breakable_count = count_snapshot_region_breakable(&snapshot)?;
-        let mut world = ChunkStore::new(snapshot.default_state, 1, maximum_entries);
+        let mut world =
+            ChunkStore::new_with_geometry(geometry, snapshot.default_state, 1, maximum_entries);
         world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
         Ok(Self {
             world,
@@ -303,6 +412,8 @@ impl ChunkEditor {
             persisted_deltas: Arc::default(),
             persisted_delta_count: 0,
             region_breakable_count,
+            vanilla_ids,
+            block_entities: BTreeMap::new(),
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
             light_cache: RwLock::new(BTreeMap::new()),
@@ -311,6 +422,18 @@ impl ChunkEditor {
 
     pub fn position(&self) -> ChunkPos {
         self.position
+    }
+    #[inline]
+    pub fn geometry(&self) -> DimensionGeometry {
+        self.world.geometry()
+    }
+    #[inline]
+    pub fn chunk_store(&self) -> &ChunkStore {
+        &self.world
+    }
+    #[inline]
+    pub fn is_vanilla_ids(&self) -> bool {
+        self.vanilla_ids
     }
     pub fn is_disposable_region(&self) -> bool {
         self.disposable_region
@@ -388,6 +511,95 @@ impl ChunkEditor {
         self.world.chunk_sections(chunk)
     }
 
+    /// Borrow all sections for any dimension geometry (`16` Nether/End or `24` Overworld).
+    pub fn chunk_section_views(&self, chunk: ChunkPos) -> Option<Vec<ChunkSectionView<'_>>> {
+        self.world.chunk_section_views(chunk)
+    }
+
+    /// Returns a resident `BlockEntityRecord` at `pos`, if present.
+    pub fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntityRecord> {
+        let chunk = chunk_position(pos);
+        self.block_entities.get(&chunk)?.get(&pos)
+    }
+
+    /// Returns all resident `BlockEntityRecord`s inside `chunk` ordered by `BlockPos`.
+    pub fn chunk_block_entities(&self, chunk: ChunkPos) -> Vec<&BlockEntityRecord> {
+        self.block_entities
+            .get(&chunk)
+            .map_or_else(Vec::new, |map| map.values().collect())
+    }
+
+    /// Inserts or replaces a `BlockEntityRecord` inside a resident chunk, bumping
+    /// revision and invalidating cached chunk wire payloads.
+    pub fn set_block_entity(&mut self, record: BlockEntityRecord) -> Result<(), EditError> {
+        let chunk = chunk_position(record.pos);
+        if !self.contains_chunk(chunk) || !self.geometry().contains_y(record.pos.y) {
+            return Err(EditError::WrongChunk);
+        }
+        if !record.be_type.is_valid() {
+            return Err(EditError::InvalidRegion);
+        }
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(EditError::RevisionOverflow)?;
+        let already_present = self
+            .block_entities
+            .get(&chunk)
+            .is_some_and(|m| m.contains_key(&record.pos));
+        if !already_present
+            && self
+                .block_entities
+                .get(&chunk)
+                .is_some_and(|m| m.len() >= MAX_CHUNK_BLOCK_ENTITIES)
+        {
+            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+        }
+        self.block_entities
+            .entry(chunk)
+            .or_default()
+            .insert(record.pos, record);
+        self.revision = next_revision;
+        self.dirty = true;
+        self.clear_payload_caches();
+        Ok(())
+    }
+
+    /// Removes a `BlockEntityRecord` at `pos` if present, bumping revision and
+    /// invalidating cached chunk wire payloads.
+    pub fn remove_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntityRecord> {
+        let chunk = chunk_position(pos);
+        let removed = self.block_entities.get_mut(&chunk)?.remove(&pos)?;
+        if self
+            .block_entities
+            .get(&chunk)
+            .is_some_and(BTreeMap::is_empty)
+        {
+            self.block_entities.remove(&chunk);
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = true;
+        self.clear_payload_caches();
+        Some(removed)
+    }
+
+    /// Legacy `StoredContainerRecord` (`Chest`/`Furnace`) compatibility: encodes into a
+    /// canonical `BlockEntityRecord` with valid MC 26.3 network NBT compound payload.
+    pub fn set_stored_container(
+        &mut self,
+        container: &StoredContainerRecord,
+    ) -> Result<(), EditError> {
+        let record = stored_container_to_block_entity(container)?;
+        self.set_block_entity(record)
+    }
+
+    /// Legacy `StoredContainerRecord` (`Chest`/`Furnace`) compatibility: decodes from a
+    /// stored `BlockEntityRecord` if present and compatible.
+    pub fn stored_container(&self, pos: BlockPos) -> Option<StoredContainerRecord> {
+        let record = self.block_entity(pos)?;
+        block_entity_to_stored_container(record)
+    }
+
     /// Returns whether the resident chunk contains non-default entries outside `-64..320`.
     pub fn chunk_has_extra_entries(&self, chunk: ChunkPos) -> Option<bool> {
         self.world.chunk_has_extra_entries(chunk)
@@ -446,6 +658,17 @@ impl ChunkEditor {
                     + ARC_HEADER_BYTES
                     + core::mem::size_of::<ChunkLightData>()
                     + entry.light.resident_memory_bytes();
+            }
+        }
+        for chunk_be in self.block_entities.values() {
+            total += core::mem::size_of::<ChunkPos>()
+                + core::mem::size_of::<BTreeMap<BlockPos, BlockEntityRecord>>()
+                + BTREE_ENTRY_OVERHEAD;
+            for record in chunk_be.values() {
+                total += core::mem::size_of::<BlockPos>()
+                    + core::mem::size_of::<BlockEntityRecord>()
+                    + BTREE_ENTRY_OVERHEAD
+                    + record.nbt_payload.capacity();
             }
         }
         total
@@ -657,13 +880,65 @@ impl ChunkEditor {
         Some(computed)
     }
 
-    fn clear_wire_caches(&self) {
+    /// Returns `true` if at least one of the 8 neighbor chunks surrounding `chunk` is resident.
+    pub fn has_loaded_neighbors(&self, chunk: ChunkPos) -> bool {
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                if self.contains_chunk(ChunkPos {
+                    x: chunk.x + dx,
+                    z: chunk.z + dz,
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns cached `(chunk, self.revision)` lighting or computes and caches it
+    /// using 3x3 cross-chunk `ChunkLightData::compute_with_neighbors` when neighbor
+    /// chunks are resident, falling back to isolated single-chunk light otherwise.
+    pub fn chunk_light_with_neighbors(
+        &self,
+        chunk: ChunkPos,
+        props_fn: impl Fn(BlockState) -> BlockLightProps,
+    ) -> Option<Arc<ChunkLightData>> {
+        if let Some(cached) = self.cached_chunk_light(chunk) {
+            return Some(cached);
+        }
+        let computed = if self.has_loaded_neighbors(chunk) {
+            ChunkLightData::compute_with_neighbors(&self.world, chunk, props_fn)?
+        } else {
+            ChunkLightData::compute_from_chunk(&self.world, chunk, props_fn)?
+        };
+        let arc = Arc::new(computed);
+        self.cache_chunk_light(chunk, Arc::clone(&arc));
+        Some(arc)
+    }
+
+    /// Returns resident chunks whose lighting is affected by a block edit at `pos`
+    /// (center chunk + adjacent chunks within 15 blocks of `(local_x, local_z)`).
+    pub fn affected_resident_light_chunks(&self, pos: BlockPos) -> Vec<ChunkPos> {
+        affected_light_chunks_for_edit(pos)
+            .into_iter()
+            .filter(|&chunk| self.contains_chunk(chunk))
+            .collect()
+    }
+
+    fn clear_payload_caches(&self) {
         if let Ok(mut guard) = self.wire_payload_cache.write() {
             guard.clear();
         }
         if let Ok(mut guard) = self.compressed_frame_cache.write() {
             guard.clear();
         }
+    }
+
+    fn clear_wire_caches(&self) {
+        self.clear_payload_caches();
         if let Ok(mut guard) = self.light_cache.write() {
             guard.clear();
         }
@@ -852,6 +1127,8 @@ impl ChunkEditor {
             persisted_deltas: Arc::clone(&self.persisted_deltas),
             persisted_delta_count: self.persisted_delta_count,
             region_breakable_count: self.region_breakable_count,
+            vanilla_ids: self.vanilla_ids,
+            block_entities: self.block_entities.clone(),
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
             light_cache: RwLock::new(BTreeMap::new()),
@@ -873,8 +1150,9 @@ impl ChunkEditor {
     /// Accepted commands advance the logical tick; only changed successful writes
     /// advance the edit revision and mark dirty. World failures remain events.
     pub fn apply(&mut self, command: BlockCommand) -> Result<BlockEvent, EditError> {
-        if !self.contains_chunk(chunk_position(command.position))
-            || (self.disposable_region && !(-64..320).contains(&command.position.y))
+        let target_chunk = chunk_position(command.position);
+        if !self.contains_chunk(target_chunk)
+            || (self.disposable_region && !self.geometry().contains_y(command.position.y))
         {
             return Err(EditError::WrongChunk);
         }
@@ -900,6 +1178,14 @@ impl ChunkEditor {
         {
             self.region_breakable_count =
                 adjust_region_breakable_count(self.region_breakable_count, previous, current)?;
+            if current == self.default_state()
+                && let Some(chunk_be) = self.block_entities.get_mut(&target_chunk)
+            {
+                chunk_be.remove(&command.position);
+                if chunk_be.is_empty() {
+                    self.block_entities.remove(&target_chunk);
+                }
+            }
             if self.streaming_radius.is_some() {
                 self.record_persisted_delta(command.position, command.replacement)?;
             }
@@ -1219,6 +1505,61 @@ impl ChunkEditor {
         Ok(())
     }
 
+    /// Atomically restore canonical `VanillaBlockState(0..=35722)` deltas across a
+    /// dimension-geometry-aware streaming editor.
+    pub fn apply_vanilla_streaming_deltas(
+        &mut self,
+        deltas: &[(BlockPos, VanillaBlockState)],
+        generation: u64,
+    ) -> Result<(), EditError> {
+        if self.streaming_radius.is_none() {
+            return Err(EditError::InvalidRegion);
+        }
+        if generation == 0 {
+            return Err(EditError::InvalidGeneration);
+        }
+        let geometry = self.geometry();
+        if deltas.len() > MAX_REGION_DELTAS {
+            return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+        }
+        let mut prev_key: Option<(i32, i32, i32)> = None;
+        for &(pos, state) in deltas {
+            let key = (pos.x, pos.y, pos.z);
+            if prev_key.is_some_and(|prev| prev >= key) {
+                return Err(EditError::InvalidRegion);
+            }
+            prev_key = Some(key);
+            if !geometry.contains_y(pos.y) || !state.is_valid() {
+                return Err(EditError::InvalidRegion);
+            }
+        }
+        let mut candidate_world = self.world.clone();
+        let mut candidate_deltas: BTreeMap<ChunkPos, BTreeMap<BlockPos, BlockState>> =
+            BTreeMap::new();
+        for &(pos, state) in deltas {
+            let chunk = chunk_position(pos);
+            let bs = state.as_block_state();
+            candidate_deltas.entry(chunk).or_default().insert(pos, bs);
+            if candidate_world.is_loaded(chunk) {
+                candidate_world
+                    .set_block(pos, bs)
+                    .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+            }
+        }
+        self.world = candidate_world;
+        self.persisted_deltas = Arc::new(
+            candidate_deltas
+                .into_iter()
+                .map(|(chunk, map)| (chunk, Arc::new(map)))
+                .collect(),
+        );
+        self.persisted_delta_count = deltas.len();
+        self.persisted_generation = Some(generation);
+        self.dirty = false;
+        self.clear_wire_caches();
+        Ok(())
+    }
+
     /// Atomically unload leaving chunks and admit entering chunks (replaying
     /// any stored streaming deltas onto entering chunks). Returns
     /// `(removed_materials, added_materials)` for resource conservation.
@@ -1257,7 +1598,7 @@ impl ChunkEditor {
                 return Err(EditError::InvalidRegion);
             }
         }
-        validate_full_depth_snapshots(&entering)?;
+        validate_snapshots_for_geometry(self.geometry(), &entering)?;
         let mut seen_entering = BTreeSet::new();
         for snapshot in &entering {
             if !in_window(new_center, snapshot.position)
@@ -1324,8 +1665,264 @@ impl ChunkEditor {
                 guard.remove(&chunk);
             }
         }
+        for &chunk in leaving {
+            self.block_entities.remove(&chunk);
+        }
         Ok((removed_materials, added_materials))
     }
+}
+
+/// Returns the center chunk containing `pos` plus every adjacent chunk within
+/// 15 blocks (Manhattan distance) of `(local_x, local_z)` so border block edits
+/// trigger `0x31` `LightUpdate` packets for already-sent neighbor chunks.
+pub fn affected_light_chunks_for_edit(pos: BlockPos) -> Vec<ChunkPos> {
+    let center = chunk_position(pos);
+    let local_x = pos.x.rem_euclid(16);
+    let local_z = pos.z.rem_euclid(16);
+    let mut affected = Vec::with_capacity(9);
+    affected.push(center);
+    for dz in -1_i32..=1 {
+        let dist_z = match dz {
+            -1 => local_z + 1,
+            0 => 0,
+            _ => 16 - local_z,
+        };
+        for dx in -1_i32..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let dist_x = match dx {
+                -1 => local_x + 1,
+                0 => 0,
+                _ => 16 - local_x,
+            };
+            if dist_x + dist_z <= 15 {
+                affected.push(ChunkPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                });
+            }
+        }
+    }
+    affected
+}
+
+fn push_nbt_string_bytes(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(u16::MAX as usize) as u16;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&bytes[..usize::from(len)]);
+}
+
+fn push_nbt_int(out: &mut Vec<u8>, name: &str, value: i32) {
+    out.push(3);
+    push_nbt_string_bytes(out, name);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_nbt_short(out: &mut Vec<u8>, name: &str, value: i16) {
+    out.push(2);
+    push_nbt_string_bytes(out, name);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_nbt_byte(out: &mut Vec<u8>, name: &str, value: i8) {
+    out.push(1);
+    push_nbt_string_bytes(out, name);
+    out.push(value as u8);
+}
+
+fn push_nbt_str(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.push(8);
+    push_nbt_string_bytes(out, name);
+    push_nbt_string_bytes(out, value);
+}
+
+fn stored_container_to_block_entity(
+    container: &StoredContainerRecord,
+) -> Result<BlockEntityRecord, EditError> {
+    let (be_type, type_name) = match container.kind {
+        StoredContainerKind::Chest => (BlockEntityTypeId(1), "minecraft:chest"),
+        StoredContainerKind::Furnace => (BlockEntityTypeId(0), "minecraft:furnace"),
+    };
+    let mut nbt = Vec::with_capacity(64 + container.slots.len() * 32);
+    nbt.push(0x0a); // UnnamedNetwork TAG_Compound root
+    push_nbt_str(&mut nbt, "id", type_name);
+    push_nbt_int(&mut nbt, "x", container.position.x);
+    push_nbt_int(&mut nbt, "y", container.position.y);
+    push_nbt_int(&mut nbt, "z", container.position.z);
+    if container.kind == StoredContainerKind::Furnace {
+        push_nbt_short(&mut nbt, "BurnTime", container.burn_time as i16);
+        push_nbt_short(&mut nbt, "CookTime", container.cook_time as i16);
+        push_nbt_short(&mut nbt, "CookTimeTotal", 200);
+    }
+    push_nbt_int(&mut nbt, "SlotCount", container.slots.len() as i32);
+
+    let non_empty: Vec<(usize, &StoredStack)> = container
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| slot.as_ref().map(|s| (idx, s)))
+        .collect();
+    nbt.push(9); // TAG_List
+    push_nbt_string_bytes(&mut nbt, "Items");
+    if non_empty.is_empty() {
+        nbt.push(0); // TAG_End element type for empty list
+        nbt.extend_from_slice(&0_i32.to_be_bytes());
+    } else {
+        nbt.push(10); // TAG_Compound elements
+        nbt.extend_from_slice(&(non_empty.len() as i32).to_be_bytes());
+        for (slot_idx, stack) in non_empty {
+            push_nbt_byte(&mut nbt, "Slot", slot_idx as i8);
+            push_nbt_int(&mut nbt, "item", stack.item as i32);
+            push_nbt_int(&mut nbt, "count", stack.count as i32);
+            if let Some(wear) = stack.wear {
+                push_nbt_int(&mut nbt, "Damage", wear.damage as i32);
+                push_nbt_int(&mut nbt, "MaxDamage", wear.maximum as i32);
+            }
+            nbt.push(0); // TAG_End for item compound
+        }
+    }
+    nbt.push(0); // TAG_End for root compound
+    Ok(BlockEntityRecord {
+        pos: container.position,
+        be_type,
+        nbt_payload: nbt,
+    })
+}
+
+fn block_entity_to_stored_container(record: &BlockEntityRecord) -> Option<StoredContainerRecord> {
+    let kind = match record.be_type.0 {
+        0 => StoredContainerKind::Furnace,
+        1 => StoredContainerKind::Chest,
+        _ => return None,
+    };
+    let limits = NbtLimits {
+        maximum_bytes: 32_768,
+        maximum_depth: 8,
+        maximum_tags: 2048,
+        maximum_collection_length: 256,
+        maximum_string_bytes: 256,
+    };
+    let root = view_exact(&record.nbt_payload, RootMode::UnnamedNetwork, limits).ok()?;
+    let ValueView::Compound(compound) = root.value else {
+        return None;
+    };
+    let mut burn_time = 0_u16;
+    let mut cook_time = 0_u16;
+    let mut slot_count = match kind {
+        StoredContainerKind::Chest => 27_usize,
+        StoredContainerKind::Furnace => 3_usize,
+    };
+    let mut parsed_items: Vec<(usize, StoredStack)> = Vec::new();
+    for entry in compound.entries() {
+        let entry = entry.ok()?;
+        match entry.name {
+            b"BurnTime" => {
+                if let ValueView::Short(v) = entry.value {
+                    burn_time = v as u16;
+                }
+            }
+            b"CookTime" => {
+                if let ValueView::Short(v) = entry.value {
+                    cook_time = v as u16;
+                }
+            }
+            b"SlotCount" => {
+                if let ValueView::Int(v) = entry.value
+                    && (0..=54).contains(&v)
+                {
+                    slot_count = v as usize;
+                }
+            }
+            b"Items" => {
+                if let ValueView::List(list) = entry.value {
+                    for elem in list.iter() {
+                        let ValueView::Compound(item_cmp) = elem.ok()? else {
+                            continue;
+                        };
+                        let mut slot_idx: Option<usize> = None;
+                        let mut item_id: Option<u32> = None;
+                        let mut count: Option<u32> = None;
+                        let mut damage: Option<u32> = None;
+                        let mut max_damage: Option<u32> = None;
+                        for field in item_cmp.entries() {
+                            let field = field.ok()?;
+                            match field.name {
+                                b"Slot" => {
+                                    if let ValueView::Byte(b) = field.value
+                                        && b >= 0
+                                    {
+                                        slot_idx = Some(b as usize);
+                                    }
+                                }
+                                b"item" => {
+                                    if let ValueView::Int(v) = field.value
+                                        && v >= 0
+                                    {
+                                        item_id = Some(v as u32);
+                                    }
+                                }
+                                b"count" => {
+                                    if let ValueView::Int(v) = field.value
+                                        && v >= 0
+                                    {
+                                        count = Some(v as u32);
+                                    }
+                                }
+                                b"Damage" => {
+                                    if let ValueView::Int(v) = field.value
+                                        && v >= 0
+                                    {
+                                        damage = Some(v as u32);
+                                    }
+                                }
+                                b"MaxDamage" => {
+                                    if let ValueView::Int(v) = field.value
+                                        && v >= 0
+                                    {
+                                        max_damage = Some(v as u32);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let (Some(idx), Some(item), Some(cnt)) = (slot_idx, item_id, count) {
+                            let wear = match (damage, max_damage) {
+                                (Some(dmg), Some(max)) => Some(StoredToolWear {
+                                    damage: dmg,
+                                    maximum: max,
+                                }),
+                                _ => None,
+                            };
+                            parsed_items.push((
+                                idx,
+                                StoredStack {
+                                    item,
+                                    count: cnt,
+                                    wear,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut slots = vec![None; slot_count];
+    for (idx, stack) in parsed_items {
+        if let Some(dst) = slots.get_mut(idx) {
+            *dst = Some(stack);
+        }
+    }
+    Some(StoredContainerRecord {
+        position: record.pos,
+        kind,
+        burn_time,
+        cook_time,
+        slots,
+    })
 }
 
 fn valid_window_bounds(center: ChunkPos, radius: i32) -> Result<u32, EditError> {
@@ -1347,13 +1944,16 @@ fn valid_window_bounds(center: ChunkPos, radius: i32) -> Result<u32, EditError> 
     Ok(radius_u32)
 }
 
-fn validate_full_depth_snapshots(snapshots: &[ChunkSnapshot]) -> Result<(), EditError> {
+fn validate_snapshots_for_geometry(
+    geometry: DimensionGeometry,
+    snapshots: &[ChunkSnapshot],
+) -> Result<(), EditError> {
     if snapshots.iter().any(|snapshot| {
         snapshot.entries.len() > FULL_DEPTH_REGION_ENTRIES
             || snapshot
                 .entries
                 .iter()
-                .any(|(pos, _)| !(-64..320).contains(&pos.y))
+                .any(|(pos, _)| !geometry.contains_y(pos.y))
     }) {
         return Err(EditError::InvalidRegion);
     }
@@ -2012,7 +2612,128 @@ mod disposable_region_tests {
                 .cached_compressed_frame(pos_keep, 256, limits)
                 .is_none()
         );
-        assert!(stream.resident_memory_bytes() < mem_with_keep);
+        let after_mem = stream.resident_memory_bytes();
+        assert!(after_mem < mem_with_keep);
+        Ok(())
+    }
+
+    #[test]
+    fn dimension_geometry_block_entities_and_border_light_invalidation() -> Result<(), String> {
+        use ironleaf_world::LocalBlockPos;
+        let show = |e: EditError| format!("{e:?}");
+
+        // 16-section Nether streaming editor (`0..256`).
+        let center = ChunkPos { x: 0, z: 0 };
+        let snaps: Vec<ChunkSnapshot> = (-1..=1)
+            .flat_map(|dx| {
+                (-1..=1).map(move |dz| ChunkSnapshot {
+                    position: ChunkPos { x: dx, z: dz },
+                    default_state: BlockState(0),
+                    entries: vec![(LocalBlockPos { x: 0, y: 10, z: 0 }, BlockState(8667))],
+                })
+            })
+            .collect();
+        let mut nether = ChunkEditor::new_vanilla_streaming_with_geometry(
+            DimensionGeometry::NETHER,
+            center,
+            1,
+            snaps,
+        )
+        .map_err(show)?;
+        assert_eq!(nether.geometry(), DimensionGeometry::NETHER);
+        assert_eq!(
+            nether.chunk_section_views(center).map(|views| views.len()),
+            Some(16)
+        );
+        assert!(nether.chunk_sections(center).is_none());
+
+        // Reject out-of-geometry Y edits in Nether (`y = -1` or `y = 256`).
+        assert_eq!(
+            nether.apply(BlockCommand {
+                position: BlockPos { x: 0, y: -1, z: 0 },
+                expected: BlockState(0),
+                replacement: BlockState(1),
+            }),
+            Err(EditError::WrongChunk)
+        );
+        assert_eq!(
+            nether.apply(BlockCommand {
+                position: BlockPos { x: 0, y: 256, z: 0 },
+                expected: BlockState(0),
+                replacement: BlockState(1),
+            }),
+            Err(EditError::WrongChunk)
+        );
+
+        // Generic BlockEntityRecord + legacy StoredContainerRecord round-trip.
+        let chest_pos = BlockPos { x: 4, y: 64, z: 7 };
+        let mut slots = vec![None; 27];
+        slots[0] = Some(StoredStack {
+            item: 62,
+            count: 16,
+            wear: None,
+        });
+        slots[2] = Some(StoredStack {
+            item: 1047,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 12,
+                maximum: 250,
+            }),
+        });
+        let container = StoredContainerRecord {
+            position: chest_pos,
+            kind: StoredContainerKind::Chest,
+            burn_time: 0,
+            cook_time: 0,
+            slots,
+        };
+        nether.set_stored_container(&container).map_err(show)?;
+        assert_eq!(nether.stored_container(chest_pos), Some(container));
+        assert_eq!(nether.chunk_block_entities(center).len(), 1);
+        let be = nether
+            .block_entity(chest_pos)
+            .ok_or_else(|| "missing block entity".to_owned())?;
+        assert_eq!(be.be_type, BlockEntityTypeId(1));
+        assert_eq!(be.nbt_payload[0], 0x0a);
+
+        // Border-aware affected_light_chunks_for_edit.
+        let corner = affected_light_chunks_for_edit(BlockPos { x: 0, y: 64, z: 0 });
+        assert!(corner.contains(&ChunkPos { x: 0, z: 0 }));
+        assert!(corner.contains(&ChunkPos { x: -1, z: 0 }));
+        assert!(corner.contains(&ChunkPos { x: 0, z: -1 }));
+        assert!(corner.contains(&ChunkPos { x: -1, z: -1 }));
+        assert!(!corner.contains(&ChunkPos { x: 1, z: 0 }));
+        assert!(!corner.contains(&ChunkPos { x: 0, z: 1 }));
+
+        let east_edge = affected_light_chunks_for_edit(BlockPos { x: 15, y: 64, z: 8 });
+        assert!(east_edge.contains(&ChunkPos { x: 0, z: 0 }));
+        assert!(east_edge.contains(&ChunkPos { x: 1, z: 0 }));
+        assert!(!east_edge.contains(&ChunkPos { x: -1, z: 0 }));
+
+        // Cross-chunk light propagation across x=15 -> x=16 border.
+        let torch_pos = BlockPos { x: 15, y: 30, z: 8 };
+        nether
+            .apply(BlockCommand {
+                position: torch_pos,
+                expected: BlockState(0),
+                replacement: BlockState(4926), // torch
+            })
+            .map_err(show)?;
+        let east_chunk = ChunkPos { x: 1, z: 0 };
+        let east_light = nether
+            .chunk_light_with_neighbors(east_chunk, |state| {
+                if state.0 == 4926 {
+                    BlockLightProps {
+                        opacity: 0,
+                        emission: 14,
+                    }
+                } else {
+                    BlockLightProps::TRANSPARENT
+                }
+            })
+            .ok_or_else(|| "expected east light".to_owned())?;
+        assert_eq!(east_light.block_light(0, 30, 8), 13);
         Ok(())
     }
 }

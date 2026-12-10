@@ -11,27 +11,38 @@ use crate::{
 use ironleaf_java::core_profile::CandidateCoreProfile;
 use ironleaf_java::{
     chunk_semantics::{
-        ChunkGeometry, LightInput, SemanticError, SemanticLimits, encode_heightmaps, encode_light,
-        encode_uniform_light, pack_heightmap,
+        ChunkGeometry, LightInput, MAXIMUM_SEMANTIC_BYTES, SemanticError, SemanticLimits,
+        encode_heightmaps, encode_light, encode_uniform_light, pack_heightmap,
     },
     core_profile::{CoreProfileError, ScopedId},
     section_wire::{
-        FiniteBlockCatalogue, MAXIMUM_FINITE_SECTION_BYTES, MAXIMUM_FINITE_STATES, SectionError,
-        SectionInput, SectionLimits, encode_biome_palette, encode_section,
+        DIRECT_BIOME_BITS, DIRECT_BLOCK_BITS, FiniteBlockCatalogue, MAXIMUM_FINITE_SECTION_BYTES,
+        MAXIMUM_FINITE_STATES, SectionData, SectionError, SectionInput, SectionLimits,
+        decode_vanilla_section, encode_biome_palette, encode_section, encode_vanilla_section,
     },
 };
-use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_model::{
+    BlockEntityRecord, BlockEntityTypeId, BlockPos, BlockState, ChunkPos, DimensionGeometry,
+    VanillaBlockState,
+    blocks::{
+        self, block_entity_type_name, block_meta, is_air, luminance, opacity, state_to_block,
+    },
+};
+use ironleaf_nbt::{NbtLimits, RootMode, parse_exact};
 use ironleaf_wire::{
     WireError,
     frame::{FrameLimits, encode_compressed},
-    primitive::encode_varint,
+    primitive::{decode_varint, encode_varint},
 };
 use ironleaf_world::{
-    CHUNK_SECTION_COUNT, ChunkSectionView, SnapshotCaptureError,
+    CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
     chunk_light::{BlockLightProps, ChunkLightData},
+    chunk_position,
 };
 
 pub const MAXIMUM_CHUNK_BYTES: usize = 131_072;
+pub const MAXIMUM_VANILLA_CHUNK_BYTES: usize = 524_288;
+pub const MAX_VANILLA_CHUNK_BLOCK_ENTITIES: usize = 4096;
 pub const CHUNK_CELLS: usize = 98_304;
 pub const CHUNK_COMPARISONS: usize = 196_608;
 pub const FINITE_CHUNK_COMPARISONS: usize = CHUNK_CELLS * MAXIMUM_FINITE_STATES;
@@ -43,6 +54,7 @@ const MAX_SECTION_WIRE_PALETTE: usize = if MAXIMUM_FINITE_STATES > 64 {
 const MAX_FINITE_SECTION_BYTES_CAPACITY: usize =
     4 + (2 + MAX_SECTION_WIRE_PALETTE * 5 + 512 * 8) + (2 + 8 * 5 + 4 * 8);
 const REAL_LIGHT_CONTEXT_TAG: u128 = 0x5245_414c_4c49_4748_545f_5631_0000_0001;
+const VANILLA_REAL_LIGHT_CONTEXT_TAG: u128 = 0x5641_4e49_4c4c_415f_4c49_4748_5431_0001;
 const CHUNK_WITH_LIGHT_PACKET_ID: i32 = 0x2e;
 const MAX_CHUNK_BLOCK_ENTITIES: usize = 64;
 // Air/one finite solid indirect4 plus singleton biome0; all24 sections present.
@@ -1391,6 +1403,986 @@ fn render_display_ring(
     Ok(neighbors)
 }
 
+/// Canonical O(1) optical light properties for any MC 26.3 `VanillaBlockState(0..=35722)`.
+pub fn vanilla_block_light_props(state: BlockState) -> BlockLightProps {
+    let vs = VanillaBlockState(state.0);
+    BlockLightProps {
+        opacity: opacity(vs),
+        emission: luminance(vs),
+    }
+}
+
+/// Maps any canonical MC 26.3 `VanillaBlockState` to its `BlockEntityTypeId` (`0..=48`),
+/// if the block owns a block entity.
+pub fn vanilla_block_entity_type(state: VanillaBlockState) -> Option<BlockEntityTypeId> {
+    let block_id = state_to_block(state)?;
+    let name = block_meta(block_id)?.name;
+    vanilla_block_entity_type_for_name(name)
+}
+
+fn vanilla_block_entity_type_for_name(name: &str) -> Option<BlockEntityTypeId> {
+    let id = match name {
+        "furnace" => 0,
+        "chest"
+        | "copper_chest"
+        | "exposed_copper_chest"
+        | "weathered_copper_chest"
+        | "oxidized_copper_chest"
+        | "waxed_copper_chest"
+        | "waxed_exposed_copper_chest"
+        | "waxed_weathered_copper_chest"
+        | "waxed_oxidized_copper_chest" => 1,
+        "trapped_chest" => 2,
+        "ender_chest" => 3,
+        "jukebox" => 4,
+        "dispenser" => 5,
+        "dropper" => 6,
+        _ if (name.ends_with("_sign") || name.ends_with("_wall_sign"))
+            && !name.ends_with("_hanging_sign") =>
+        {
+            7
+        }
+        _ if name.ends_with("_hanging_sign") => 8,
+        "spawner" => 9,
+        "creaking_heart" => 10,
+        "moving_piston" => 11,
+        "brewing_stand" => 12,
+        "enchanting_table" => 13,
+        "end_portal" => 14,
+        "beacon" => 15,
+        _ if name != "piston_head" && (name.ends_with("_head") || name.ends_with("_skull")) => 16,
+        "daylight_detector" => 17,
+        "hopper" => 18,
+        "comparator" => 19,
+        _ if name.ends_with("_banner") => 20,
+        "structure_block" => 21,
+        "end_gateway" => 22,
+        "command_block" | "repeating_command_block" | "chain_command_block" => 23,
+        "shulker_box" => 24,
+        _ if name.ends_with("_shulker_box") => 24,
+        "conduit" => 25,
+        "barrel" => 26,
+        "smoker" => 27,
+        "blast_furnace" => 28,
+        "lectern" => 29,
+        "bell" => 30,
+        "jigsaw" => 31,
+        "campfire" | "soul_campfire" => 32,
+        "beehive" | "bee_nest" => 33,
+        "sculk_sensor" => 34,
+        "calibrated_sculk_sensor" => 35,
+        "sculk_catalyst" => 36,
+        "sculk_shrieker" => 37,
+        "chiseled_bookshelf" => 38,
+        _ if name.ends_with("_shelf") && name != "bookshelf" => 39,
+        "suspicious_sand" | "suspicious_gravel" => 40,
+        "decorated_pot" => 41,
+        "crafter" => 42,
+        "trial_spawner" => 43,
+        "vault" => 44,
+        "test_block" => 45,
+        "test_instance_block" => 46,
+        "copper_golem_statue" => 47,
+        _ if name.ends_with("_copper_golem_statue") => 47,
+        "potent_sulfur" => 48,
+        _ => return None,
+    };
+    Some(BlockEntityTypeId(id))
+}
+
+#[inline]
+fn is_vanilla_leaves(state: VanillaBlockState) -> bool {
+    state_to_block(state)
+        .and_then(block_meta)
+        .is_some_and(|m| m.name.ends_with("_leaves"))
+}
+
+fn push_nbt_str_bytes(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(u16::MAX as usize) as u16;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&bytes[..usize::from(len)]);
+}
+
+fn nbt_byte(out: &mut Vec<u8>, name: &str, value: i8) {
+    out.push(1);
+    push_nbt_str_bytes(out, name);
+    out.push(value as u8);
+}
+
+fn nbt_short(out: &mut Vec<u8>, name: &str, value: i16) {
+    out.push(2);
+    push_nbt_str_bytes(out, name);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn nbt_int(out: &mut Vec<u8>, name: &str, value: i32) {
+    out.push(3);
+    push_nbt_str_bytes(out, name);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn nbt_long(out: &mut Vec<u8>, name: &str, value: i64) {
+    out.push(4);
+    push_nbt_str_bytes(out, name);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn nbt_string(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.push(8);
+    push_nbt_str_bytes(out, name);
+    push_nbt_str_bytes(out, value);
+}
+
+fn nbt_empty_list(out: &mut Vec<u8>, name: &str) {
+    out.push(9);
+    push_nbt_str_bytes(out, name);
+    out.push(0); // TAG_End element type for empty list
+    out.extend_from_slice(&0_i32.to_be_bytes());
+}
+
+fn nbt_sign_text(out: &mut Vec<u8>, name: &str) {
+    out.push(10); // TAG_Compound
+    push_nbt_str_bytes(out, name);
+    nbt_string(out, "color", "black");
+    nbt_byte(out, "has_glowing_text", 0);
+    out.push(9); // TAG_List of TAG_String (4 empty lines)
+    push_nbt_str_bytes(out, "messages");
+    out.push(8);
+    out.extend_from_slice(&4_i32.to_be_bytes());
+    for _ in 0..4 {
+        push_nbt_str_bytes(out, "");
+    }
+    out.push(0); // TAG_End
+}
+
+fn is_valid_unnamed_compound(bytes: &[u8]) -> bool {
+    if bytes.first().copied() != Some(0x0a) {
+        return false;
+    }
+    let limits = NbtLimits {
+        maximum_bytes: 65_536,
+        maximum_depth: 16,
+        maximum_tags: 4096,
+        maximum_collection_length: 1024,
+        maximum_string_bytes: 4096,
+    };
+    parse_exact(bytes, RootMode::UnnamedNetwork, limits).is_ok_and(|root| root.tag_id == 0x0a)
+}
+
+/// Builds a valid MC 26.3 network `TAG_Compound` (`RootMode::UnnamedNetwork`, `0x0a ... 0x00`)
+/// for any of the 49 `BlockEntityTypeId`s. Never emits a bare `TAG_End` (`0x00`) stub.
+pub fn build_vanilla_block_entity_nbt(
+    pos: BlockPos,
+    be_type: BlockEntityTypeId,
+    record: Option<&BlockEntityRecord>,
+) -> Vec<u8> {
+    if let Some(rec) = record
+        && is_valid_unnamed_compound(&rec.nbt_payload)
+    {
+        return rec.nbt_payload.clone();
+    }
+    let type_name = block_entity_type_name(be_type).unwrap_or("chest");
+    let full_id = format!("minecraft:{type_name}");
+    let mut out = Vec::with_capacity(96);
+    out.push(0x0a); // TAG_Compound (unnamed network root)
+    nbt_string(&mut out, "id", &full_id);
+    nbt_int(&mut out, "x", pos.x);
+    nbt_int(&mut out, "y", pos.y);
+    nbt_int(&mut out, "z", pos.z);
+    nbt_byte(&mut out, "keepPacked", 0);
+
+    match be_type.0 {
+        0 | 27 | 28 => {
+            // furnace, smoker, blast_furnace
+            nbt_short(&mut out, "BurnTime", 0);
+            nbt_short(&mut out, "CookTime", 0);
+            nbt_short(&mut out, "CookTimeTotal", 200);
+            nbt_empty_list(&mut out, "Items");
+        }
+        1 | 2 | 5 | 6 | 24 | 26 => {
+            // chest, trapped_chest, dispenser, dropper, shulker_box, barrel
+            nbt_empty_list(&mut out, "Items");
+        }
+        4 => {
+            // jukebox
+            nbt_long(&mut out, "ticks_since_song_started", 0);
+        }
+        7 | 8 => {
+            // sign, hanging_sign
+            nbt_byte(&mut out, "is_waxed", 0);
+            nbt_sign_text(&mut out, "front_text");
+            nbt_sign_text(&mut out, "back_text");
+        }
+        9 => {
+            // mob_spawner
+            nbt_short(&mut out, "Delay", 20);
+            nbt_short(&mut out, "MinSpawnDelay", 200);
+            nbt_short(&mut out, "MaxSpawnDelay", 800);
+            nbt_short(&mut out, "SpawnCount", 4);
+            nbt_short(&mut out, "MaxNearbyEntities", 6);
+            nbt_short(&mut out, "RequiredPlayerRange", 16);
+            nbt_short(&mut out, "SpawnRange", 4);
+        }
+        12 => {
+            // brewing_stand
+            nbt_short(&mut out, "BrewTime", 0);
+            nbt_byte(&mut out, "Fuel", 0);
+            nbt_empty_list(&mut out, "Items");
+        }
+        15 => {
+            // beacon
+            nbt_int(&mut out, "Levels", 0);
+        }
+        18 => {
+            // hopper
+            nbt_int(&mut out, "TransferCooldown", 0);
+            nbt_empty_list(&mut out, "Items");
+        }
+        19 => {
+            // comparator
+            nbt_int(&mut out, "OutputSignal", 0);
+        }
+        20 => {
+            // banner
+            nbt_empty_list(&mut out, "patterns");
+        }
+        22 => {
+            // end_gateway
+            nbt_long(&mut out, "Age", 0);
+            nbt_byte(&mut out, "ExactTeleport", 0);
+        }
+        29 => {
+            // lectern
+            nbt_int(&mut out, "Page", 0);
+        }
+        32 => {
+            // campfire
+            nbt_empty_list(&mut out, "Items");
+        }
+        33 => {
+            // beehive
+            nbt_empty_list(&mut out, "bees");
+        }
+        38 => {
+            // chiseled_bookshelf
+            nbt_empty_list(&mut out, "Items");
+            nbt_int(&mut out, "last_interacted_slot", -1);
+        }
+        41 => {
+            // decorated_pot
+            nbt_empty_list(&mut out, "sherds");
+        }
+        42 => {
+            // crafter
+            nbt_int(&mut out, "crafting_ticks_remaining", 0);
+            nbt_int(&mut out, "triggered", 0);
+            nbt_empty_list(&mut out, "Items");
+        }
+        43 => {
+            // trial_spawner
+            nbt_long(&mut out, "cooldown_ends_at", 0);
+            nbt_long(&mut out, "next_mob_spawns_at", 0);
+        }
+        44 => {
+            // vault
+            nbt_string(&mut out, "state", "inactive");
+        }
+        _ => {}
+    }
+
+    out.push(0x00); // TAG_End
+    out
+}
+
+/// Output of `encode_vanilla_chunk_sections`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VanillaEncodedSections {
+    pub sections_bytes: Vec<u8>,
+    pub heights: [[u16; 256]; 3],
+    pub detected_block_entities: Vec<(BlockPos, BlockEntityTypeId)>,
+}
+
+#[derive(Clone, Copy)]
+struct VanillaCellMeta {
+    wire_id: i32,
+    is_nonair: bool,
+    is_fluid: bool,
+    is_motion: bool,
+    is_no_leaves: bool,
+    be_type: Option<BlockEntityTypeId>,
+}
+
+fn classify_vanilla_cell(state: BlockState) -> Result<VanillaCellMeta, CandidateChunkError> {
+    let vs = VanillaBlockState(state.0);
+    if !vs.is_valid() {
+        return Err(CandidateChunkError::UnmappedState(state));
+    }
+    let wire_id = vs.0 as i32;
+    let air = is_air(vs);
+    let fluid = blocks::fluid_at(vs).is_some();
+    let motion = blocks::blocks_motion(vs) || fluid;
+    let no_leaves = motion && !is_vanilla_leaves(vs);
+    let be_type = if air {
+        None
+    } else {
+        vanilla_block_entity_type(vs)
+    };
+    Ok(VanillaCellMeta {
+        wire_id,
+        is_nonair: !air,
+        is_fluid: fluid,
+        is_motion: motion,
+        is_no_leaves: no_leaves,
+        be_type,
+    })
+}
+
+/// Encodes all sections (`24` Overworld `-64..320`, `16` Nether/End `0..256`) using
+/// unrestricted MC 26.3 `encode_vanilla_section` (0-bit SingleValue, 4..=8-bit Indirect,
+/// 16-bit Direct blocks for >256 states, and 7-bit Direct biomes for 0..=66).
+pub fn encode_vanilla_chunk_sections(
+    chunk: ChunkPos,
+    sections: &[ChunkSectionView<'_>],
+    biome_sections: &[[i32; 64]],
+    geometry: DimensionGeometry,
+) -> Result<VanillaEncodedSections, CandidateChunkError> {
+    if sections.len() != geometry.section_count || biome_sections.len() != geometry.section_count {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    for axis in [chunk.x, chunk.z] {
+        axis.checked_mul(16)
+            .and_then(|base| base.checked_add(15))
+            .ok_or(CandidateChunkError::CoordinateOverflow)?;
+    }
+
+    let mut heights = [[0_u16; 256]; 3];
+    let mut detected_block_entities = Vec::new();
+    let mut sections_bytes = Vec::new();
+    let mut cached_air_section: Option<([i32; 64], Vec<u8>)> = None;
+
+    for (sec_idx, (&view, biomes)) in sections.iter().zip(biome_sections.iter()).enumerate() {
+        let base_y = geometry.min_y + (sec_idx as i32) * 16;
+        match view {
+            ChunkSectionView::SingleValue(state) => {
+                let meta = classify_vanilla_cell(state)?;
+                if meta.is_nonair {
+                    let height = ((sec_idx + 1) * 16) as u16;
+                    for slot in &mut heights[0] {
+                        *slot = (*slot).max(height);
+                    }
+                    if meta.is_motion {
+                        for slot in &mut heights[1] {
+                            *slot = (*slot).max(height);
+                        }
+                        if meta.is_no_leaves {
+                            for slot in &mut heights[2] {
+                                *slot = (*slot).max(height);
+                            }
+                        }
+                    }
+                }
+                if let Some(be_type) = meta.be_type {
+                    for ly in 0..16_i32 {
+                        for lz in 0..16_i32 {
+                            for lx in 0..16_i32 {
+                                if detected_block_entities.len() >= MAX_VANILLA_CHUNK_BLOCK_ENTITIES
+                                {
+                                    break;
+                                }
+                                detected_block_entities.push((
+                                    BlockPos {
+                                        x: chunk.x * 16 + lx,
+                                        y: base_y + ly,
+                                        z: chunk.z * 16 + lz,
+                                    },
+                                    be_type,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if !meta.is_nonair
+                    && !meta.is_fluid
+                    && let Some((cached_b, cached_bytes)) = &cached_air_section
+                    && cached_b == biomes
+                {
+                    sections_bytes.extend_from_slice(cached_bytes);
+                    continue;
+                }
+                let blocks = [meta.wire_id; 4096];
+                let nonair = if meta.is_nonair { 4096 } else { 0 };
+                let fluid = if meta.is_fluid { 4096 } else { 0 };
+                let encoded = encode_vanilla_section(
+                    SectionInput {
+                        blocks: &blocks,
+                        biomes,
+                    },
+                    nonair,
+                    fluid,
+                )
+                .map_err(CandidateChunkError::Section)?;
+                if !meta.is_nonair && !meta.is_fluid {
+                    cached_air_section = Some((*biomes, encoded.clone()));
+                }
+                sections_bytes.extend_from_slice(&encoded);
+            }
+            ChunkSectionView::Indirect {
+                palette,
+                bits_per_entry,
+                data,
+                ..
+            } => {
+                if palette.len() > 256 || bits_per_entry == 0 || bits_per_entry > 8 {
+                    return Err(CandidateChunkError::Section(SectionError::UnsupportedBits));
+                }
+                let mut pal_meta = [VanillaCellMeta {
+                    wire_id: 0,
+                    is_nonair: false,
+                    is_fluid: false,
+                    is_motion: false,
+                    is_no_leaves: false,
+                    be_type: None,
+                }; 256];
+                for (i, &state) in palette.iter().enumerate() {
+                    pal_meta[i] = classify_vanilla_cell(state)?;
+                }
+                let bits = usize::from(bits_per_entry);
+                let lanes = 64 / bits;
+                let mask = (1_u64 << bits) - 1;
+                let mut blocks = [0_i32; 4096];
+                let mut nonair = 0_u16;
+                let mut fluid = 0_u16;
+                let mut cell_idx = 0_usize;
+                for &word in data {
+                    if cell_idx >= 4096 {
+                        break;
+                    }
+                    let mut w = word;
+                    let count = (4096 - cell_idx).min(lanes);
+                    for _ in 0..count {
+                        let pi = (w & mask) as usize;
+                        w >>= bits;
+                        if pi >= palette.len() {
+                            return Err(CandidateChunkError::Section(SectionError::PaletteIndex));
+                        }
+                        let meta = pal_meta[pi];
+                        blocks[cell_idx] = meta.wire_id;
+                        if meta.is_fluid {
+                            fluid += 1;
+                        }
+                        if meta.is_nonair {
+                            nonair += 1;
+                            let height = (sec_idx * 16 + (cell_idx >> 8) + 1) as u16;
+                            let col = cell_idx & 255;
+                            heights[0][col] = heights[0][col].max(height);
+                            if meta.is_motion {
+                                heights[1][col] = heights[1][col].max(height);
+                                if meta.is_no_leaves {
+                                    heights[2][col] = heights[2][col].max(height);
+                                }
+                            }
+                        }
+                        if let Some(be_type) = meta.be_type
+                            && detected_block_entities.len() < MAX_VANILLA_CHUNK_BLOCK_ENTITIES
+                        {
+                            let lx = (cell_idx & 15) as i32;
+                            let lz = ((cell_idx >> 4) & 15) as i32;
+                            let ly = (cell_idx >> 8) as i32;
+                            detected_block_entities.push((
+                                BlockPos {
+                                    x: chunk.x * 16 + lx,
+                                    y: base_y + ly,
+                                    z: chunk.z * 16 + lz,
+                                },
+                                be_type,
+                            ));
+                        }
+                        cell_idx += 1;
+                    }
+                }
+                let encoded = encode_vanilla_section(
+                    SectionInput {
+                        blocks: &blocks,
+                        biomes,
+                    },
+                    nonair,
+                    fluid,
+                )
+                .map_err(CandidateChunkError::Section)?;
+                sections_bytes.extend_from_slice(&encoded);
+            }
+            ChunkSectionView::Direct { data, .. } => {
+                let mut blocks = [0_i32; 4096];
+                let mut nonair = 0_u16;
+                let mut fluid = 0_u16;
+                let mut last: Option<(BlockState, VanillaCellMeta)> = None;
+                for (cell_idx, &state) in data.iter().enumerate() {
+                    let meta = match last {
+                        Some((prev, prev_meta)) if prev == state => prev_meta,
+                        _ => {
+                            let m = classify_vanilla_cell(state)?;
+                            last = Some((state, m));
+                            m
+                        }
+                    };
+                    blocks[cell_idx] = meta.wire_id;
+                    if meta.is_fluid {
+                        fluid += 1;
+                    }
+                    if meta.is_nonair {
+                        nonair += 1;
+                        let height = (sec_idx * 16 + (cell_idx >> 8) + 1) as u16;
+                        let col = cell_idx & 255;
+                        heights[0][col] = heights[0][col].max(height);
+                        if meta.is_motion {
+                            heights[1][col] = heights[1][col].max(height);
+                            if meta.is_no_leaves {
+                                heights[2][col] = heights[2][col].max(height);
+                            }
+                        }
+                    }
+                    if let Some(be_type) = meta.be_type
+                        && detected_block_entities.len() < MAX_VANILLA_CHUNK_BLOCK_ENTITIES
+                    {
+                        let lx = (cell_idx & 15) as i32;
+                        let lz = ((cell_idx >> 4) & 15) as i32;
+                        let ly = (cell_idx >> 8) as i32;
+                        detected_block_entities.push((
+                            BlockPos {
+                                x: chunk.x * 16 + lx,
+                                y: base_y + ly,
+                                z: chunk.z * 16 + lz,
+                            },
+                            be_type,
+                        ));
+                    }
+                }
+                let encoded = encode_vanilla_section(
+                    SectionInput {
+                        blocks: &blocks,
+                        biomes,
+                    },
+                    nonair,
+                    fluid,
+                )
+                .map_err(CandidateChunkError::Section)?;
+                sections_bytes.extend_from_slice(&encoded);
+            }
+        }
+    }
+
+    Ok(VanillaEncodedSections {
+        sections_bytes,
+        heights,
+        detected_block_entities,
+    })
+}
+
+fn scan_container_len(
+    input: &[u8],
+    cells: usize,
+    direct_bits: u8,
+) -> Result<usize, CandidateChunkError> {
+    let bits = *input
+        .first()
+        .ok_or(CandidateChunkError::Wire(WireError::Incomplete))?;
+    let mut cur = 1_usize;
+    if bits == 0 {
+        let (_, len) = decode_varint(&input[cur..]).map_err(CandidateChunkError::Wire)?;
+        cur += len;
+        return Ok(cur);
+    }
+    if bits == direct_bits {
+        let lanes = 64 / usize::from(direct_bits);
+        let words = cells.div_ceil(lanes);
+        cur += words * 8;
+        if cur > input.len() {
+            return Err(CandidateChunkError::Wire(WireError::Incomplete));
+        }
+        return Ok(cur);
+    }
+    let (pal_len, pal_var_len) = decode_varint(&input[cur..]).map_err(CandidateChunkError::Wire)?;
+    if pal_len < 0 {
+        return Err(CandidateChunkError::Section(SectionError::NegativeId));
+    }
+    cur += pal_var_len;
+    for _ in 0..pal_len {
+        let (_, id_len) = decode_varint(&input[cur..]).map_err(CandidateChunkError::Wire)?;
+        cur += id_len;
+    }
+    let lanes = 64 / usize::from(bits);
+    if lanes == 0 {
+        return Err(CandidateChunkError::Section(SectionError::UnsupportedBits));
+    }
+    let words = cells.div_ceil(lanes);
+    cur += words * 8;
+    if cur > input.len() {
+        return Err(CandidateChunkError::Wire(WireError::Incomplete));
+    }
+    Ok(cur)
+}
+
+/// Decodes `geometry.section_count` concatenated MC 26.3 `LevelChunkSection` records
+/// using `decode_vanilla_section`.
+pub fn decode_vanilla_chunk_sections(
+    payload: &[u8],
+    geometry: DimensionGeometry,
+) -> Result<Vec<SectionData>, CandidateChunkError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(geometry.section_count)
+        .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+    let mut cur = 0_usize;
+    for _ in 0..geometry.section_count {
+        if cur + 4 > payload.len() {
+            return Err(CandidateChunkError::Wire(WireError::Incomplete));
+        }
+        let sec_start = cur;
+        cur += 4;
+        cur += scan_container_len(&payload[cur..], 4096, DIRECT_BLOCK_BITS)?;
+        cur += scan_container_len(&payload[cur..], 64, DIRECT_BIOME_BITS)?;
+        let decoded = decode_vanilla_section(&payload[sec_start..cur])
+            .map_err(CandidateChunkError::Section)?;
+        out.push(decoded);
+    }
+    if cur != payload.len() {
+        return Err(CandidateChunkError::Section(SectionError::TrailingPayload));
+    }
+    Ok(out)
+}
+
+/// Encodes `ChunkLightData` parameterized by `DimensionGeometry` (`26` layers Overworld,
+/// `18` layers Nether/End).
+pub fn encode_chunk_light_bytes_with_geometry(
+    light: &ChunkLightData,
+    geometry: DimensionGeometry,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, CandidateChunkError> {
+    let chunk_geo = ChunkGeometry::new(geometry.min_y, geometry.height)
+        .map_err(CandidateChunkError::Semantic)?;
+    encode_light(
+        LightInput {
+            masks: light.masks(),
+            sky: light.sky_arrays(),
+            block: light.block_arrays(),
+        },
+        chunk_geo,
+        SemanticLimits {
+            maximum_bytes: maximum_bytes.min(MAXIMUM_SEMANTIC_BYTES),
+        },
+    )
+    .map_err(CandidateChunkError::Semantic)
+}
+
+fn collect_merged_vanilla_block_entities(
+    detected: &[(BlockPos, BlockEntityTypeId)],
+    explicit: &[&BlockEntityRecord],
+) -> Vec<(u8, i16, i32, Vec<u8>)> {
+    use std::collections::BTreeMap;
+
+    let mut explicit_map: BTreeMap<BlockPos, &BlockEntityRecord> = BTreeMap::new();
+    for &rec in explicit {
+        explicit_map.insert(rec.pos, rec);
+    }
+    let mut merged: BTreeMap<BlockPos, (BlockEntityTypeId, Option<&BlockEntityRecord>)> =
+        BTreeMap::new();
+    for &(pos, be_type) in detected {
+        let rec = explicit_map.remove(&pos);
+        merged.insert(pos, (be_type, rec));
+    }
+    for (pos, rec) in explicit_map {
+        if merged.len() >= MAX_VANILLA_CHUNK_BLOCK_ENTITIES {
+            break;
+        }
+        merged.insert(pos, (rec.be_type, Some(rec)));
+    }
+    let mut out = Vec::with_capacity(merged.len().min(MAX_VANILLA_CHUNK_BLOCK_ENTITIES));
+    for (pos, (be_type, rec)) in merged.into_iter().take(MAX_VANILLA_CHUNK_BLOCK_ENTITIES) {
+        let packed_xz = (((pos.x.rem_euclid(16)) as u8) << 4) | ((pos.z.rem_euclid(16)) as u8);
+        let y = pos.y as i16;
+        let nbt = build_vanilla_block_entity_nbt(pos, be_type, rec);
+        out.push((packed_xz, y, i32::from(be_type.0), nbt));
+    }
+    out
+}
+
+fn assemble_vanilla_chunk_payload(
+    chunk: ChunkPos,
+    geometry: DimensionGeometry,
+    maximum_output_bytes: usize,
+    sections: &[u8],
+    heights: &[[u16; 256]; 3],
+    block_entities: &[(u8, i16, i32, Vec<u8>)],
+    light: &[u8],
+) -> Result<Vec<u8>, CandidateChunkError> {
+    if maximum_output_bytes > MAXIMUM_VANILLA_CHUNK_BYTES {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let chunk_geo = ChunkGeometry::new(geometry.min_y, geometry.height)
+        .map_err(CandidateChunkError::Semantic)?;
+    let semantic_limits = SemanticLimits {
+        maximum_bytes: MAXIMUM_SEMANTIC_BYTES,
+    };
+    let [surface, motion, motion_without_leaves] = heights;
+    let maps = [(1, surface), (4, motion), (5, motion_without_leaves)]
+        .map(|(kind, columns)| pack_heightmap(kind, columns, chunk_geo));
+    let [a, b, c] = maps;
+    let heightmaps = encode_heightmaps(
+        &[
+            a.map_err(CandidateChunkError::Semantic)?,
+            b.map_err(CandidateChunkError::Semantic)?,
+            c.map_err(CandidateChunkError::Semantic)?,
+        ],
+        chunk_geo,
+        semantic_limits,
+    )
+    .map_err(CandidateChunkError::Semantic)?;
+
+    let be_bytes: usize = varint_length(block_entities.len())
+        + block_entities
+            .iter()
+            .map(|(_, _, type_id, nbt)| 1 + 2 + varint_length(*type_id as usize) + nbt.len())
+            .sum::<usize>();
+    let bytes = 8
+        + heightmaps.len()
+        + varint_length(sections.len())
+        + sections.len()
+        + be_bytes
+        + light.len();
+    if bytes > maximum_output_bytes {
+        return Err(CandidateChunkError::OutputLimit);
+    }
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(bytes)
+        .map_err(|_| CandidateChunkError::AllocationCapacity)?;
+    payload.extend_from_slice(&chunk.x.to_be_bytes());
+    payload.extend_from_slice(&chunk.z.to_be_bytes());
+    payload.extend_from_slice(&heightmaps);
+    append_length(&mut payload, sections.len());
+    payload.extend_from_slice(sections);
+    append_length(&mut payload, block_entities.len());
+    for (packed_xz, y, type_id, nbt) in block_entities {
+        payload.push(*packed_xz);
+        payload.extend_from_slice(&y.to_be_bytes());
+        append_varint(&mut payload, *type_id);
+        payload.extend_from_slice(nbt);
+    }
+    payload.extend_from_slice(light);
+    Ok(payload)
+}
+
+fn vanilla_chunk_context_key(
+    geometry: DimensionGeometry,
+    biome_sections: &[[i32; 64]],
+    block_entities: &[&BlockEntityRecord],
+) -> u128 {
+    let mut hash = VANILLA_REAL_LIGHT_CONTEXT_TAG;
+    let mix = |h: &mut u128, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u128::from(b);
+            *h = h.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+    };
+    mix(&mut hash, &geometry.min_y.to_le_bytes());
+    mix(&mut hash, &geometry.height.to_le_bytes());
+    for section in biome_sections {
+        for &b in section {
+            mix(&mut hash, &b.to_le_bytes());
+        }
+    }
+    mix(&mut hash, &(block_entities.len() as u64).to_le_bytes());
+    for rec in block_entities {
+        mix(&mut hash, &rec.pos.x.to_le_bytes());
+        mix(&mut hash, &rec.pos.y.to_le_bytes());
+        mix(&mut hash, &rec.pos.z.to_le_bytes());
+        mix(&mut hash, &rec.be_type.0.to_le_bytes());
+        mix(&mut hash, &(rec.nbt_payload.len() as u64).to_le_bytes());
+    }
+    hash
+}
+
+/// Renders an unrestricted MC 26.3 chunk payload (`0x2e` body) from a `ChunkEditor`,
+/// using `ChunkLightData::compute_with_neighbors` when neighbor chunks are resident
+/// (falling back to single-chunk light when no neighbors are present), 16-bit Direct
+/// block sections when `>256` states appear, 7-bit Direct biomes, `DimensionGeometry`,
+/// and full MC 26.3 NBT compound payloads for up to `4096` block entities.
+pub fn render_vanilla_editor_chunk(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    biome_sections: &[[i32; 64]],
+    maximum_output_bytes: usize,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    if maximum_output_bytes > MAXIMUM_VANILLA_CHUNK_BYTES {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let geometry = editor.geometry();
+    let explicit_bes = editor.chunk_block_entities(position);
+    let context_key = vanilla_chunk_context_key(geometry, biome_sections, &explicit_bes);
+    if let Some(cached) = editor.cached_wire_payload_for_context(position, context_key) {
+        if cached.len() > maximum_output_bytes {
+            return Err(CandidateChunkError::OutputLimit);
+        }
+        return Ok(cached);
+    }
+    let section_views = editor
+        .chunk_section_views(position)
+        .ok_or(CandidateChunkError::Source(
+            SnapshotCaptureError::Unavailable,
+        ))?;
+    let encoded_sections =
+        encode_vanilla_chunk_sections(position, &section_views, biome_sections, geometry)?;
+    let light_data = editor
+        .chunk_light_with_neighbors(position, vanilla_block_light_props)
+        .ok_or(CandidateChunkError::Source(
+            SnapshotCaptureError::Unavailable,
+        ))?;
+    let light_bytes =
+        encode_chunk_light_bytes_with_geometry(&light_data, geometry, maximum_output_bytes)?;
+    let block_entities = collect_merged_vanilla_block_entities(
+        &encoded_sections.detected_block_entities,
+        &explicit_bes,
+    );
+    let payload = assemble_vanilla_chunk_payload(
+        position,
+        geometry,
+        maximum_output_bytes,
+        &encoded_sections.sections_bytes,
+        &encoded_sections.heights,
+        &block_entities,
+        &light_bytes,
+    )?;
+    let arc_payload: Arc<[u8]> = Arc::from(payload);
+    editor.cache_wire_payload_for_context(position, context_key, Arc::clone(&arc_payload));
+    Ok(arc_payload)
+}
+
+/// Renders, cross-chunk lights, and zlib-compresses an unrestricted MC 26.3 `0x2e`
+/// chunk frame (`[PacketLength][DataLength][body]`), caching by `(position, revision, threshold)`.
+pub fn stage_vanilla_chunk_compressed(
+    editor: &ChunkEditor,
+    position: ChunkPos,
+    biome_sections: &[[i32; 64]],
+    maximum_output_bytes: usize,
+    threshold: usize,
+    frame_limits: FrameLimits,
+) -> Result<Arc<[u8]>, CandidateChunkError> {
+    if maximum_output_bytes > MAXIMUM_VANILLA_CHUNK_BYTES {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let geometry = editor.geometry();
+    let explicit_bes = editor.chunk_block_entities(position);
+    let context_key = vanilla_chunk_context_key(geometry, biome_sections, &explicit_bes);
+    if let Some(cached) = editor.cached_compressed_frame_for_context(
+        position,
+        threshold,
+        context_key,
+        maximum_output_bytes,
+        frame_limits,
+    ) {
+        return Ok(cached);
+    }
+    let raw_payload =
+        render_vanilla_editor_chunk(editor, position, biome_sections, maximum_output_bytes)?;
+    let framed = encode_compressed(
+        CHUNK_WITH_LIGHT_PACKET_ID,
+        &raw_payload,
+        threshold,
+        frame_limits,
+    )
+    .map_err(CandidateChunkError::Wire)?;
+    let arc_frame: Arc<[u8]> = Arc::from(framed);
+    editor.cache_compressed_frame_for_context(
+        position,
+        threshold,
+        context_key,
+        raw_payload.len(),
+        frame_limits,
+        Arc::clone(&arc_frame),
+    );
+    Ok(arc_frame)
+}
+
+/// Renders and compresses an unrestricted MC 26.3 `0x2e` chunk frame directly from a
+/// `ChunkSnapshot` and optional neighbor `ChunkSnapshot`s. Uses `ChunkLightData::compute_with_neighbors`
+/// when `neighbors` is non-empty, falling back to single-chunk light when `neighbors` is empty.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_vanilla_snapshot_chunk_compressed(
+    center: &ChunkSnapshot,
+    neighbors: &[&ChunkSnapshot],
+    geometry: DimensionGeometry,
+    biome_sections: &[[i32; 64]],
+    block_entities: &[BlockEntityRecord],
+    maximum_output_bytes: usize,
+    threshold: usize,
+    frame_limits: FrameLimits,
+) -> Result<Vec<u8>, CandidateChunkError> {
+    if maximum_output_bytes > MAXIMUM_VANILLA_CHUNK_BYTES {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let mut store = ChunkStore::new_with_geometry(
+        geometry,
+        center.default_state,
+        1 + neighbors.len(),
+        crate::edit_owner::FULL_DEPTH_REGION_ENTRIES,
+    );
+    if store.restore_chunk(center).is_err() {
+        return Err(CandidateChunkError::Mapping);
+    }
+    let mut has_neighbor = false;
+    for &neighbor in neighbors {
+        if neighbor.position != center.position
+            && center.position.x.abs_diff(neighbor.position.x) <= 1
+            && center.position.z.abs_diff(neighbor.position.z) <= 1
+            && !store.is_loaded(neighbor.position)
+        {
+            if store.restore_chunk(neighbor).is_err() {
+                return Err(CandidateChunkError::Mapping);
+            }
+            has_neighbor = true;
+        }
+    }
+    let views = store
+        .chunk_section_views(center.position)
+        .ok_or(CandidateChunkError::Source(
+            SnapshotCaptureError::Unavailable,
+        ))?;
+    let encoded_sections =
+        encode_vanilla_chunk_sections(center.position, &views, biome_sections, geometry)?;
+    let light_data = if has_neighbor {
+        ChunkLightData::compute_with_neighbors(&store, center.position, vanilla_block_light_props)
+    } else {
+        ChunkLightData::compute_from_chunk(&store, center.position, vanilla_block_light_props)
+    }
+    .ok_or(CandidateChunkError::Source(
+        SnapshotCaptureError::Unavailable,
+    ))?;
+    let light_bytes =
+        encode_chunk_light_bytes_with_geometry(&light_data, geometry, maximum_output_bytes)?;
+    let be_refs: Vec<&BlockEntityRecord> = block_entities
+        .iter()
+        .filter(|rec| chunk_position(rec.pos) == center.position && geometry.contains_y(rec.pos.y))
+        .collect();
+    let merged_bes =
+        collect_merged_vanilla_block_entities(&encoded_sections.detected_block_entities, &be_refs);
+    let raw_payload = assemble_vanilla_chunk_payload(
+        center.position,
+        geometry,
+        maximum_output_bytes,
+        &encoded_sections.sections_bytes,
+        &encoded_sections.heights,
+        &merged_bes,
+        &light_bytes,
+    )?;
+    encode_compressed(
+        CHUNK_WITH_LIGHT_PACKET_ID,
+        &raw_payload,
+        threshold,
+        frame_limits,
+    )
+    .map_err(CandidateChunkError::Wire)
+}
+
 #[cfg(test)]
 mod paletted_wire_tests {
     use super::*;
@@ -2239,6 +3231,415 @@ mod paletted_wire_tests {
             parsed.push((packed_xz, y, type_id));
         }
         assert_eq!(parsed, vec![((3 << 4) | 5, 64, 1), ((11 << 4) | 2, 70, 0)]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod vanilla_chunk_tests {
+    use super::*;
+    use crate::edit_owner::FULL_DEPTH_REGION_ENTRIES;
+    use ironleaf_java::chunk_semantics::{decode_heightmaps, decode_light};
+    use ironleaf_model::{MAX_BIOME_ID, MAX_VANILLA_BLOCK_STATE, blocks::default_state_by_name};
+    use ironleaf_nbt::views::{ValueView, view_exact};
+    use ironleaf_wire::frame::decode_compressed;
+    use ironleaf_world::LocalBlockPos;
+
+    fn show<E: core::fmt::Debug>(err: E) -> String {
+        format!("{err:?}")
+    }
+
+    #[test]
+    fn vanilla_sections_support_over_256_states_and_67_biomes_across_geometries()
+    -> Result<(), String> {
+        // 1. Overworld 24-section chunk with >300 unique states (16-bit Direct) & 67 biomes (7-bit Direct).
+        let pos = ChunkPos { x: -2, z: 3 };
+        let mut entries = Vec::new();
+        for i in 0..320_u32 {
+            let x = (i % 16) as u8;
+            let z = ((i / 16) % 16) as u8;
+            let y = (i / 256) as i32; // section 4 (y = 0..16)
+            let state = BlockState(((i * 97) % (MAX_VANILLA_BLOCK_STATE + 1)).max(1));
+            entries.push((LocalBlockPos { x, y, z }, state));
+        }
+        entries.sort_by_key(|(p, _)| *p);
+        let editor = ChunkEditor::new_vanilla_streaming_with_geometry(
+            DimensionGeometry::OVERWORLD,
+            pos,
+            0,
+            vec![ChunkSnapshot {
+                position: pos,
+                default_state: BlockState(0),
+                entries,
+            }],
+        )
+        .map_err(show)?;
+
+        let mut biomes = vec![[0_i32; 64]; 24];
+        for (i, slot) in biomes[4].iter_mut().enumerate() {
+            *slot = (i as i32) % (i32::from(MAX_BIOME_ID) + 1);
+        }
+        let views = editor
+            .chunk_section_views(pos)
+            .ok_or_else(|| "missing views".to_owned())?;
+        let encoded =
+            encode_vanilla_chunk_sections(pos, &views, &biomes, DimensionGeometry::OVERWORLD)
+                .map_err(show)?;
+        let decoded =
+            decode_vanilla_chunk_sections(&encoded.sections_bytes, DimensionGeometry::OVERWORLD)
+                .map_err(show)?;
+        assert_eq!(decoded.len(), 24);
+        assert_eq!(decoded[4].biomes[63], 63);
+        assert_ne!(decoded[4].blocks[319], 0);
+
+        // 2. Nether 16-section chunk (`0..256`).
+        let nether_pos = ChunkPos { x: 0, z: 0 };
+        let netherrack = default_state_by_name("netherrack")
+            .ok_or_else(|| "missing netherrack".to_owned())?
+            .0;
+        let nether_editor = ChunkEditor::new_vanilla_streaming_with_geometry(
+            DimensionGeometry::NETHER,
+            nether_pos,
+            0,
+            vec![ChunkSnapshot {
+                position: nether_pos,
+                default_state: BlockState(0),
+                entries: vec![(LocalBlockPos { x: 1, y: 120, z: 2 }, BlockState(netherrack))],
+            }],
+        )
+        .map_err(show)?;
+        let nether_biomes = vec![[56_i32; 64]; 16];
+        let frame_limits = FrameLimits {
+            maximum_body_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
+            maximum_length_prefix_bytes: 5,
+        };
+        let compressed = stage_vanilla_chunk_compressed(
+            &nether_editor,
+            nether_pos,
+            &nether_biomes,
+            MAXIMUM_VANILLA_CHUNK_BYTES,
+            256,
+            frame_limits,
+        )
+        .map_err(show)?;
+        let decoded_frame = decode_compressed(&compressed, 256, frame_limits)
+            .map_err(show)?
+            .ok_or_else(|| "incomplete frame".to_owned())?;
+        assert_eq!(decoded_frame.id, CHUNK_WITH_LIGHT_PACKET_ID);
+
+        let raw = decoded_frame.payload.as_ref();
+        let nether_geo = ChunkGeometry::new(0, 256).map_err(show)?;
+        let (hm_count, hm_len) = decode_varint(&raw[8..]).map_err(show)?;
+        let mut cur = 8 + hm_len;
+        for _ in 0..hm_count {
+            let (_, kl) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += kl;
+            let (longs, ll) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += ll + (longs as usize) * 8;
+        }
+        let hm_set = decode_heightmaps(
+            &raw[8..cur],
+            nether_geo,
+            SemanticLimits {
+                maximum_bytes: MAXIMUM_SEMANTIC_BYTES,
+            },
+        )
+        .map_err(show)?;
+        assert_eq!(hm_set.maps().len(), 3);
+        let vals = hm_set.maps()[0].values(nether_geo).map_err(show)?;
+        assert_eq!(vals[2 * 16 + 1], 121);
+
+        let (sec_len, sec_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        cur += sec_var_len;
+        let dec_nether_secs = decode_vanilla_chunk_sections(
+            &raw[cur..cur + sec_len as usize],
+            DimensionGeometry::NETHER,
+        )
+        .map_err(show)?;
+        assert_eq!(dec_nether_secs.len(), 16);
+        assert_eq!(
+            dec_nether_secs[7].blocks[8 * 256 + 2 * 16 + 1],
+            netherrack as i32
+        );
+        cur += sec_len as usize;
+        let (be_count, be_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        assert_eq!(be_count, 0);
+        cur += be_var_len;
+        let light = decode_light(
+            &raw[cur..],
+            nether_geo,
+            SemanticLimits {
+                maximum_bytes: MAXIMUM_SEMANTIC_BYTES,
+            },
+        )
+        .map_err(show)?;
+        assert_eq!(light.masks()[0].count_ones() as usize, light.sky_count());
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_chunk_serializes_over_64_block_entities_with_full_nbt_and_all_types()
+    -> Result<(), String> {
+        // Test >64 block entities (100 chests + diverse MC 26.3 BE types) never emit TAG_End 0x00 stub.
+        let pos = ChunkPos { x: 0, z: 0 };
+        let chest_state = default_state_by_name("chest")
+            .ok_or_else(|| "chest".to_owned())?
+            .0;
+        let sample_blocks = [
+            "chest",
+            "furnace",
+            "blast_furnace",
+            "smoker",
+            "oak_sign",
+            "oak_hanging_sign",
+            "spawner",
+            "white_banner",
+            "skeleton_skull",
+            "beehive",
+            "campfire",
+            "brewing_stand",
+            "hopper",
+            "dispenser",
+            "dropper",
+            "lectern",
+            "jukebox",
+            "enchanting_table",
+            "ender_chest",
+            "shulker_box",
+            "beacon",
+            "conduit",
+            "decorated_pot",
+            "chiseled_bookshelf",
+            "crafter",
+            "trial_spawner",
+            "vault",
+            "end_gateway",
+        ];
+        let mut entries = Vec::new();
+        for (idx, name) in sample_blocks.iter().enumerate() {
+            let st = default_state_by_name(name)
+                .ok_or_else(|| format!("missing {name}"))?
+                .0;
+            entries.push((
+                LocalBlockPos {
+                    x: (idx % 16) as u8,
+                    y: 64,
+                    z: (idx / 16) as u8,
+                },
+                BlockState(st),
+            ));
+        }
+        // Add 80 extra chests at y=65 so total > 64 (108 total, verifying >64 cap raised to 4096).
+        for idx in 0..80_usize {
+            entries.push((
+                LocalBlockPos {
+                    x: (idx % 16) as u8,
+                    y: 65,
+                    z: (idx / 16) as u8,
+                },
+                BlockState(chest_state),
+            ));
+        }
+        entries.sort_by_key(|(p, _)| *p);
+
+        let snap = ChunkSnapshot {
+            position: pos,
+            default_state: BlockState(0),
+            entries,
+        };
+        let biomes = vec![[0_i32; 64]; 24];
+        let frame_limits = FrameLimits {
+            maximum_body_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
+            maximum_length_prefix_bytes: 5,
+        };
+        let compressed = stage_vanilla_snapshot_chunk_compressed(
+            &snap,
+            &[],
+            DimensionGeometry::OVERWORLD,
+            &biomes,
+            &[],
+            MAXIMUM_VANILLA_CHUNK_BYTES,
+            256,
+            frame_limits,
+        )
+        .map_err(show)?;
+        let decoded = decode_compressed(&compressed, 256, frame_limits)
+            .map_err(show)?
+            .ok_or_else(|| "incomplete".to_owned())?;
+        let raw = decoded.payload.as_ref();
+        let (hm_count, hm_len) = decode_varint(&raw[8..]).map_err(show)?;
+        let mut cur = 8 + hm_len;
+        for _ in 0..hm_count {
+            let (_, kl) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += kl;
+            let (longs, ll) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += ll + (longs as usize) * 8;
+        }
+        let (sec_len, sec_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        cur += sec_var_len + sec_len as usize;
+        let (be_count, be_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        cur += be_var_len;
+        assert_eq!(be_count as usize, sample_blocks.len() + 80);
+
+        let nbt_limits = NbtLimits {
+            maximum_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
+            maximum_depth: 8,
+            maximum_tags: 256,
+            maximum_collection_length: 64,
+            maximum_string_bytes: 256,
+        };
+        for _ in 0..be_count {
+            cur += 3; // packed_xz + y
+            let (_type_id, type_len) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += type_len;
+            assert_ne!(raw[cur], 0, "vanilla BE must never emit bare TAG_End");
+            assert_eq!(raw[cur], 0x0a, "vanilla BE must start with TAG_Compound");
+            let parsed =
+                ironleaf_nbt::parse_prefix(&raw[cur..], RootMode::UnnamedNetwork, nbt_limits)
+                    .map_err(show)?;
+            let exact_view = view_exact(
+                &raw[cur..cur + parsed.consumed],
+                RootMode::UnnamedNetwork,
+                nbt_limits,
+            )
+            .map_err(show)?;
+            let ValueView::Compound(cmp) = exact_view.value else {
+                return Err("expected compound".to_owned());
+            };
+            let mut has_id = false;
+            for entry in cmp.entries() {
+                if entry.map_err(show)?.name == b"id" {
+                    has_id = true;
+                }
+            }
+            assert!(has_id);
+            cur += parsed.consumed;
+        }
+        assert_eq!(MAX_VANILLA_CHUNK_BLOCK_ENTITIES, 4096);
+        assert_eq!(MAXIMUM_VANILLA_CHUNK_BYTES, 524_288);
+        let _ = FULL_DEPTH_REGION_ENTRIES;
+        Ok(())
+    }
+
+    #[test]
+    fn vanilla_chunk_cross_chunk_lighting_has_zero_edge_seams_with_neighbors() -> Result<(), String>
+    {
+        let torch = default_state_by_name("torch")
+            .ok_or_else(|| "missing torch".to_owned())?
+            .0;
+        let stone = default_state_by_name("stone")
+            .ok_or_else(|| "missing stone".to_owned())?
+            .0;
+
+        let west = ChunkPos { x: 0, z: 0 };
+        let east = ChunkPos { x: 1, z: 0 };
+
+        // Enclosed dark stone room spanning x=15 (west chunk) and x=16..18 (east chunk),
+        // with a torch at (15, 10, 8) in the west chunk.
+        let mut west_entries = Vec::new();
+        let mut east_entries = Vec::new();
+        for y in 8..=12 {
+            for z in 6..=10 {
+                for x in 12..=15_u8 {
+                    if y == 8 || y == 12 || z == 6 || z == 10 || x == 12 {
+                        west_entries.push((LocalBlockPos { x, y, z }, BlockState(stone)));
+                    }
+                }
+                for x in 0..=3_u8 {
+                    if y == 8 || y == 12 || z == 6 || z == 10 || x == 3 {
+                        east_entries.push((LocalBlockPos { x, y, z }, BlockState(stone)));
+                    }
+                }
+            }
+        }
+        west_entries.push((LocalBlockPos { x: 15, y: 10, z: 8 }, BlockState(torch)));
+        west_entries.sort_by_key(|(p, _)| *p);
+        east_entries.sort_by_key(|(p, _)| *p);
+
+        let west_snap = ChunkSnapshot {
+            position: west,
+            default_state: BlockState(0),
+            entries: west_entries,
+        };
+        let east_snap = ChunkSnapshot {
+            position: east,
+            default_state: BlockState(0),
+            entries: east_entries,
+        };
+
+        let biomes = vec![[0_i32; 64]; 24];
+        let frame_limits = FrameLimits {
+            maximum_body_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
+            maximum_length_prefix_bytes: 5,
+        };
+
+        // Without neighbors, east chunk block light at (0, 10, 8) is 0.
+        let isolated = stage_vanilla_snapshot_chunk_compressed(
+            &east_snap,
+            &[],
+            DimensionGeometry::OVERWORLD,
+            &biomes,
+            &[],
+            MAXIMUM_VANILLA_CHUNK_BYTES,
+            256,
+            frame_limits,
+        )
+        .map_err(show)?;
+
+        // With west neighbor supplied, east chunk block light at (0, 10, 8) is 13 (torch 14 - 1).
+        let with_neighbors = stage_vanilla_snapshot_chunk_compressed(
+            &east_snap,
+            &[&west_snap],
+            DimensionGeometry::OVERWORLD,
+            &biomes,
+            &[],
+            MAXIMUM_VANILLA_CHUNK_BYTES,
+            256,
+            frame_limits,
+        )
+        .map_err(show)?;
+
+        assert_ne!(isolated, with_neighbors);
+
+        let dec = decode_compressed(&with_neighbors, 256, frame_limits)
+            .map_err(show)?
+            .ok_or_else(|| "incomplete".to_owned())?;
+        let raw = dec.payload.as_ref();
+        let (hm_count, hm_len) = decode_varint(&raw[8..]).map_err(show)?;
+        let mut cur = 8 + hm_len;
+        for _ in 0..hm_count {
+            let (_, kl) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += kl;
+            let (longs, ll) = decode_varint(&raw[cur..]).map_err(show)?;
+            cur += ll + (longs as usize) * 8;
+        }
+        let (sec_len, sec_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        cur += sec_var_len + sec_len as usize;
+        let (be_count, be_var_len) = decode_varint(&raw[cur..]).map_err(show)?;
+        assert_eq!(be_count, 0);
+        cur += be_var_len;
+
+        let geo = ChunkGeometry::new(-64, 384).map_err(show)?;
+        let light = decode_light(
+            &raw[cur..],
+            geo,
+            SemanticLimits {
+                maximum_bytes: MAXIMUM_SEMANTIC_BYTES,
+            },
+        )
+        .map_err(show)?;
+        // Section 4 covers y=0..15 -> light layer 5 (since layer 0 is below -64).
+        let set_layers = light.masks()[1];
+        let layer_5_bit = 1_u32 << 5;
+        assert_ne!(set_layers & layer_5_bit, 0);
+        let array_idx = (set_layers & (layer_5_bit - 1)).count_ones() as usize;
+        let block_layer = light
+            .block_arrays()
+            .nth(array_idx)
+            .ok_or_else(|| "missing layer 5".to_owned())?;
+        // Local (x=0, ly=10, z=8) -> cell = 10*256 + 8*16 + 0 = 2688 -> byte 1344, low nibble.
+        let nibble = block_layer[2688 / 2] & 0x0f;
+        assert_eq!(nibble, 13);
         Ok(())
     }
 }

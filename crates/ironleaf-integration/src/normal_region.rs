@@ -1,6 +1,7 @@
 //! Bounded resident Normal region and private chunk payload staging.
 //! Staging uses the qualified Plains-only configuration.
 mod structures;
+pub mod vanilla_adapter;
 mod vegetation;
 
 pub use structures::{StructureKind, StructureLootTable, resolve_structure_chest_loot};
@@ -890,6 +891,47 @@ pub fn region_terrain_state_id(state: BlockState) -> Option<i32> {
         v if v == BOOKSHELF.0 => Some(BOOKSHELF_WIRE_ID),
         v if v == TNT.0 => Some(TNT_WIRE_ID),
         _ => protected_terrain_state_id(state),
+    }
+}
+
+/// Explicit legacy-to-canonical MC 26.3 block state translation (`ILRG v1/v2 -> v3`).
+/// Resolves legacy ID collisions (`AIR=2`, `SURFACE=9`, `STONE=10`, `GRASS=11`, `DIRT=12`)
+/// into canonical `VanillaBlockState(0..=35722)`.
+pub fn legacy_to_vanilla_block(state: BlockState) -> ironleaf_model::VanillaBlockState {
+    if state.0 == AIR.0 {
+        return ironleaf_model::VanillaBlockState::AIR;
+    }
+    if state.0 == SURFACE.0 {
+        return ironleaf_model::VanillaBlockState(14);
+    }
+    if let Some(wire_id) = region_terrain_state_id(state) {
+        return ironleaf_model::VanillaBlockState(wire_id as u32);
+    }
+    match ironleaf_model::VanillaBlockState::from_raw(state.0) {
+        Some(canonical) => canonical,
+        None => ironleaf_model::VanillaBlockState::AIR,
+    }
+}
+
+/// Canonical MC 26.3 `minecraft:cobblestone` item ID (`items.json` / `Items.java`).
+const COBBLESTONE_VANILLA_ITEM_ID: u32 = 62;
+
+/// Explicit legacy-to-canonical MC 26.3 item ID translation (`ILRG v1/v2 -> v3`).
+/// Resolves legacy `ItemId` values (e.g. `COBBLESTONE_ITEM=23`, tools, resources)
+/// into canonical `VanillaItemId(0..=1657)`.
+pub const fn legacy_to_vanilla_item(item: ItemId) -> ironleaf_model::VanillaItemId {
+    if item.0 == COBBLESTONE_ITEM.0 {
+        return ironleaf_model::VanillaItemId(COBBLESTONE_VANILLA_ITEM_ID);
+    }
+    if let Some(spec) = region_tool_spec(item) {
+        return ironleaf_model::VanillaItemId(spec.wire_id as u32);
+    }
+    if let Some(wire_id) = region_wire_item_id(item) {
+        return ironleaf_model::VanillaItemId(wire_id as u32);
+    }
+    match ironleaf_model::VanillaItemId::from_raw(item.0) {
+        Some(canonical) => canonical,
+        None => ironleaf_model::VanillaItemId::AIR,
     }
 }
 
@@ -5111,6 +5153,80 @@ mod environment_pack_tests {
         let decoded = decode_section_with_catalogue(&encoded, &renderer.catalogue, limits)
             .map_err(NormalRegionError::Catalogue)?;
         assert_eq!(&decoded.blocks[..146], &blocks[..146]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod legacy_migration_tests {
+    use super::*;
+    use ironleaf_model::{VanillaBlockState, VanillaItemId, blocks, items};
+
+    #[test]
+    fn legacy_to_vanilla_block_resolves_all_146_states_and_collisions() -> Result<(), String> {
+        assert_eq!(legacy_to_vanilla_block(AIR), VanillaBlockState(0));
+        assert_eq!(legacy_to_vanilla_block(STONE), VanillaBlockState(1));
+        assert_eq!(legacy_to_vanilla_block(GRASS), VanillaBlockState(9));
+        assert_eq!(legacy_to_vanilla_block(DIRT), VanillaBlockState(10));
+        assert_eq!(legacy_to_vanilla_block(SURFACE), VanillaBlockState(14));
+
+        for state in FULL_DEPTH_BREAKABLE_STATES {
+            let vanilla = legacy_to_vanilla_block(state);
+            assert!(
+                vanilla.is_valid(),
+                "invalid vanilla state for {state:?}: {vanilla:?}"
+            );
+            assert!(
+                blocks::state_to_block(vanilla).is_some(),
+                "unmapped block for {vanilla:?}"
+            );
+        }
+        for state in [AIR, BEDROCK, WATER, LAVA] {
+            let vanilla = legacy_to_vanilla_block(state);
+            assert!(vanilla.is_valid());
+            assert!(blocks::state_to_block(vanilla).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_to_vanilla_item_resolves_cobblestone_tools_and_resources() -> Result<(), String> {
+        assert_eq!(legacy_to_vanilla_item(COBBLESTONE_ITEM), VanillaItemId(62));
+        assert_eq!(
+            items::item_name(legacy_to_vanilla_item(COBBLESTONE_ITEM)),
+            Some("cobblestone")
+        );
+        assert_eq!(
+            items::item_name(legacy_to_vanilla_item(STONE_PICKAXE_ITEM)),
+            Some("stone_pickaxe")
+        );
+        assert_eq!(
+            items::item_name(legacy_to_vanilla_item(GOLDEN_APPLE_ITEM)),
+            Some("golden_apple")
+        );
+        assert_eq!(
+            items::item_name(legacy_to_vanilla_item(CHEST_ITEM)),
+            Some("chest")
+        );
+        assert_eq!(
+            items::item_name(legacy_to_vanilla_item(FURNACE_ITEM)),
+            Some("furnace")
+        );
+        for raw_id in 23..=95_u32 {
+            let vanilla = legacy_to_vanilla_item(ItemId(raw_id));
+            assert!(vanilla.is_valid(), "invalid item for {raw_id}");
+            assert!(items::item_meta(vanilla).is_some());
+        }
+        for raw_id in 1100..=1123_u32 {
+            let vanilla = legacy_to_vanilla_item(ItemId(raw_id));
+            assert!(vanilla.is_valid(), "invalid item for {raw_id}");
+            assert!(items::item_meta(vanilla).is_some());
+        }
+        for raw_id in 1200..=1248_u32 {
+            let vanilla = legacy_to_vanilla_item(ItemId(raw_id));
+            assert!(vanilla.is_valid(), "invalid item for {raw_id}");
+            assert!(items::item_meta(vanilla).is_some());
+        }
         Ok(())
     }
 }

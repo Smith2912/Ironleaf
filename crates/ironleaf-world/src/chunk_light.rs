@@ -1,9 +1,11 @@
 //! Nibble-packed 16x16x16 BFS sky + block lighting engine matching Minecraft 26.3
-//! `DataLayer` (YZX nibble layout, low nibble even, high nibble odd) and 26-layer layout.
+//! `DataLayer` (YZX nibble layout, low nibble even, high nibble odd) across 18-layer
+//! (16-section Nether/End) or 26-layer (24-section Overworld) chunk columns, with
+//! 3x3 cross-chunk neighborhood propagation for seamless chunk borders.
 
 use std::collections::VecDeque;
 
-use ironleaf_model::{BlockState, ChunkPos};
+use ironleaf_model::{BlockState, ChunkPos, DimensionGeometry};
 
 use crate::{CHUNK_MIN_Y, CHUNK_SECTION_COUNT, ChunkSectionView, ChunkStore, SECTION_CELLS};
 
@@ -14,6 +16,10 @@ pub const CHUNK_HEIGHT_CELLS: usize = CHUNK_SECTION_COUNT * 16;
 pub const CHUNK_TOTAL_CELLS: usize = 16 * CHUNK_HEIGHT_CELLS * 16;
 pub const MAX_LIGHT_LEVEL: u8 = 15;
 pub const ALL_LIGHT_LAYERS_MASK: u32 = (1_u32 << LIGHT_LAYER_COUNT) - 1;
+
+const PAD_WIDTH: usize = 48;
+const PAD_COL_STRIDE: usize = PAD_WIDTH;
+const PAD_LAYER_CELLS: usize = PAD_WIDTH * PAD_WIDTH;
 
 /// Per-block optical properties for lighting propagation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,11 +49,13 @@ impl BlockLightProps {
     }
 }
 
-/// 26-layer nibble-packed sky and block lighting for one 16x384x16 chunk column
-/// (layer `0` = bottom padding below `y = -64`, layers `1..=24` = chunk sections,
-/// layer `25` = top padding above `y = 319`).
+/// Nibble-packed sky and block lighting for one `16 x (section_count * 16) x 16` chunk column
+/// (layer `0` = bottom padding below `min_y`, layers `1..=section_count` = chunk sections,
+/// layer `section_count + 1` = top padding above `min_y + section_count * 16 - 1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkLightData {
+    min_y: i32,
+    section_count: usize,
     sky_y_mask: u32,
     block_y_mask: u32,
     empty_sky_y_mask: u32,
@@ -57,6 +65,26 @@ pub struct ChunkLightData {
 }
 
 impl ChunkLightData {
+    #[inline]
+    pub fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    #[inline]
+    pub fn section_count(&self) -> usize {
+        self.section_count
+    }
+
+    #[inline]
+    pub fn layer_count(&self) -> usize {
+        self.section_count + 2
+    }
+
+    #[inline]
+    pub fn all_layers_mask(&self) -> u32 {
+        all_layers_mask_for(self.section_count)
+    }
+
     pub fn sky_y_mask(&self) -> u32 {
         self.sky_y_mask
     }
@@ -92,24 +120,45 @@ impl ChunkLightData {
         &self.block_arrays
     }
 
-    /// Returns the 2048-byte `DataLayer` for `layer` in `0..26`, or `None` if all-zero/empty.
+    /// Returns the 2048-byte `DataLayer` for `layer` in `0..self.layer_count()`, or `None` if empty.
     pub fn sky_layer(&self, layer: usize) -> Option<&[u8; LIGHT_LAYER_BYTES]> {
-        lookup_layer(self.sky_y_mask, &self.sky_arrays, layer)
+        lookup_layer(self.sky_y_mask, &self.sky_arrays, layer, self.layer_count())
     }
 
-    /// Returns the 2048-byte `DataLayer` for `layer` in `0..26`, or `None` if all-zero/empty.
+    /// Returns the 2048-byte `DataLayer` for `layer` in `0..self.layer_count()`, or `None` if empty.
     pub fn block_layer(&self, layer: usize) -> Option<&[u8; LIGHT_LAYER_BYTES]> {
-        lookup_layer(self.block_y_mask, &self.block_arrays, layer)
+        lookup_layer(
+            self.block_y_mask,
+            &self.block_arrays,
+            layer,
+            self.layer_count(),
+        )
     }
 
-    /// Reads the sky light level `[0, 15]` at chunk-local `(x, y, z)` (`x, z` in `0..16`, `y` in `-64..320`).
+    /// Reads the sky light level `[0, 15]` at chunk-local `(x, y, z)`.
     pub fn sky_light(&self, x: u8, y: i32, z: u8) -> u8 {
-        read_chunk_nibble(self.sky_y_mask, &self.sky_arrays, x, y, z)
+        read_chunk_nibble(
+            self.sky_y_mask,
+            &self.sky_arrays,
+            self.min_y,
+            self.section_count,
+            x,
+            y,
+            z,
+        )
     }
 
-    /// Reads the block light level `[0, 15]` at chunk-local `(x, y, z)` (`x, z` in `0..16`, `y` in `-64..320`).
+    /// Reads the block light level `[0, 15]` at chunk-local `(x, y, z)`.
     pub fn block_light(&self, x: u8, y: i32, z: u8) -> u8 {
-        read_chunk_nibble(self.block_y_mask, &self.block_arrays, x, y, z)
+        read_chunk_nibble(
+            self.block_y_mask,
+            &self.block_arrays,
+            self.min_y,
+            self.section_count,
+            x,
+            y,
+            z,
+        )
     }
 
     /// Exact heap byte footprint of the stored non-empty light arrays.
@@ -117,98 +166,205 @@ impl ChunkLightData {
         (self.sky_arrays.capacity() + self.block_arrays.capacity()) * LIGHT_LAYER_BYTES
     }
 
-    /// Compute full sky and block lighting from a loaded chunk in `ChunkStore`.
+    /// Compute full sky and block lighting for one isolated chunk in `ChunkStore`
+    /// (supports any dimension geometry: 24-section Overworld or 16-section Nether/End).
     pub fn compute_from_chunk(
         store: &ChunkStore,
         position: ChunkPos,
         props_fn: impl Fn(BlockState) -> BlockLightProps,
     ) -> Option<Self> {
-        let sections = store.chunk_sections(position)?;
-        Some(Self::compute_from_sections(&sections, props_fn))
+        let geometry = store.geometry();
+        Self::compute_from_chunk_for_sky(
+            store,
+            position,
+            default_has_sky_light(geometry.min_y, geometry.section_count),
+            props_fn,
+        )
     }
 
-    /// Compute full sky and block lighting directly from 24 paletted `ChunkSectionView`s.
-    pub fn compute_from_sections(
-        sections: &[ChunkSectionView<'_>; CHUNK_SECTION_COUNT],
+    /// Compute full sky and block lighting for one isolated chunk with an explicit
+    /// `has_sky_light` flag (`false` for Nether and End so `sky_light` stays `0` everywhere).
+    pub fn compute_from_chunk_for_sky(
+        store: &ChunkStore,
+        position: ChunkPos,
+        has_sky_light: bool,
         props_fn: impl Fn(BlockState) -> BlockLightProps,
-    ) -> Self {
-        let mut packed_props = vec![0_u8; CHUNK_TOTAL_CELLS];
+    ) -> Option<Self> {
+        let sections = store.chunk_section_views(position)?;
+        Some(Self::compute_from_section_slice_for_sky(
+            store.geometry().min_y,
+            &sections,
+            has_sky_light,
+            &props_fn,
+        ))
+    }
+
+    /// Compute full sky and block lighting across a 3x3 chunk neighborhood in `ChunkStore`
+    /// (`48 x height x 48` padded buffer, 16-block halo covers full max light level `15`),
+    /// eliminating chunk-edge seams for both sky and block light.
+    pub fn compute_with_neighbors(
+        store: &ChunkStore,
+        center: ChunkPos,
+        props_fn: impl Fn(BlockState) -> BlockLightProps,
+    ) -> Option<Self> {
+        let geometry = store.geometry();
+        Self::compute_with_neighbors_for_sky(
+            store,
+            center,
+            default_has_sky_light(geometry.min_y, geometry.section_count),
+            props_fn,
+        )
+    }
+
+    /// Compute full sky and block lighting across a 3x3 chunk neighborhood with an explicit
+    /// `has_sky_light` flag. Unloaded neighbor chunks are treated as opaque (matching MC 26.3
+    /// `LightEngine.getState` returning bedrock) so perimeter `AIR` never leaks light across
+    /// missing borders.
+    pub fn compute_with_neighbors_for_sky(
+        store: &ChunkStore,
+        center: ChunkPos,
+        has_sky_light: bool,
+        props_fn: impl Fn(BlockState) -> BlockLightProps,
+    ) -> Option<Self> {
+        if !store.is_loaded(center) {
+            return None;
+        }
+        let has_loaded_neighbor = (-1_i32..=1).any(|dz| {
+            (-1_i32..=1).any(|dx| {
+                (dx != 0 || dz != 0)
+                    && store.is_loaded(ChunkPos {
+                        x: center.x + dx,
+                        z: center.z + dz,
+                    })
+            })
+        });
+        if !has_loaded_neighbor {
+            return Self::compute_from_chunk_for_sky(store, center, has_sky_light, props_fn);
+        }
+
+        let geometry = store.geometry();
+        let min_y = geometry.min_y;
+        let section_count = geometry.section_count;
+        let height_cells = section_count * 16;
+        // Unloaded neighbors are treated as fully opaque so sky/block light never leaks in from void air.
+        let mut padded_props = vec![BlockLightProps::OPAQUE.pack(); PAD_LAYER_CELLS * height_cells];
         let mut has_emission = false;
 
-        for (sec_idx, &view) in sections.iter().enumerate() {
-            let base = sec_idx * SECTION_CELLS;
-            let dst = &mut packed_props[base..base + SECTION_CELLS];
-            match view {
-                ChunkSectionView::SingleValue(state) => {
-                    let packed = props_fn(state).pack();
-                    if (packed >> 4) != 0 {
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let n_pos = ChunkPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                };
+                let Some(sections) = store.chunk_section_views(n_pos) else {
+                    continue;
+                };
+                let base_gx = ((dx + 1) as usize) * 16;
+                let base_gz = ((dz + 1) as usize) * 16;
+                for (sec_idx, &view) in sections.iter().enumerate() {
+                    let sec_y_base = sec_idx * 16;
+                    if fill_padded_section(
+                        &mut padded_props,
+                        sec_y_base,
+                        base_gx,
+                        base_gz,
+                        view,
+                        &props_fn,
+                    ) {
                         has_emission = true;
-                    }
-                    dst.fill(packed);
-                }
-                ChunkSectionView::Indirect {
-                    palette,
-                    bits_per_entry,
-                    data,
-                    ..
-                } => {
-                    let mut pal_packed = [0_u8; 256];
-                    for (i, &state) in palette.iter().enumerate() {
-                        let packed = props_fn(state).pack();
-                        if (packed >> 4) != 0 {
-                            has_emission = true;
-                        }
-                        if let Some(slot) = pal_packed.get_mut(i) {
-                            *slot = packed;
-                        }
-                    }
-                    let bits = usize::from(bits_per_entry);
-                    let lanes = 64 / bits;
-                    let mask = (1_u64 << bits) - 1;
-                    let mut out_idx = 0_usize;
-                    for &word in data {
-                        if out_idx >= SECTION_CELLS {
-                            break;
-                        }
-                        let mut w = word;
-                        let count = (SECTION_CELLS - out_idx).min(lanes);
-                        for _ in 0..count {
-                            let pi = (w & mask) as usize;
-                            w >>= bits;
-                            dst[out_idx] = pal_packed.get(pi).copied().unwrap_or(0);
-                            out_idx += 1;
-                        }
-                    }
-                }
-                ChunkSectionView::Direct { data, .. } => {
-                    let mut last: Option<(BlockState, u8)> = None;
-                    for (cell_idx, &state) in data.iter().enumerate() {
-                        let packed = match last {
-                            Some((prev_state, prev_packed)) if prev_state == state => prev_packed,
-                            _ => {
-                                let packed = props_fn(state).pack();
-                                if (packed >> 4) != 0 {
-                                    has_emission = true;
-                                }
-                                last = Some((state, packed));
-                                packed
-                            }
-                        };
-                        dst[cell_idx] = packed;
                     }
                 }
             }
         }
 
-        compute_from_packed_props(&packed_props, has_emission)
+        Some(compute_padded_3x3(
+            min_y,
+            section_count,
+            has_sky_light,
+            &padded_props,
+            has_emission,
+        ))
     }
 
-    /// Compute full sky and block lighting from a custom `(x, y, z)` block property sampler.
-    pub fn compute_from_sampler(sampler: impl Fn(u8, i32, u8) -> BlockLightProps) -> Self {
-        let mut packed_props = vec![0_u8; CHUNK_TOTAL_CELLS];
+    /// Compute full sky and block lighting directly from 24 Overworld paletted `ChunkSectionView`s.
+    pub fn compute_from_sections(
+        sections: &[ChunkSectionView<'_>; CHUNK_SECTION_COUNT],
+        props_fn: impl Fn(BlockState) -> BlockLightProps,
+    ) -> Self {
+        Self::compute_from_section_slice_for_sky(CHUNK_MIN_Y, sections, true, &props_fn)
+    }
+
+    /// Compute full sky and block lighting from any `section_count` slice (`16` or `24`).
+    pub fn compute_from_section_slice(
+        min_y: i32,
+        sections: &[ChunkSectionView<'_>],
+        props_fn: &impl Fn(BlockState) -> BlockLightProps,
+    ) -> Self {
+        Self::compute_from_section_slice_for_sky(
+            min_y,
+            sections,
+            default_has_sky_light(min_y, sections.len()),
+            props_fn,
+        )
+    }
+
+    /// Compute full sky and block lighting from a section slice with an explicit `has_sky_light` flag.
+    pub fn compute_from_section_slice_for_sky(
+        min_y: i32,
+        sections: &[ChunkSectionView<'_>],
+        has_sky_light: bool,
+        props_fn: &impl Fn(BlockState) -> BlockLightProps,
+    ) -> Self {
+        let section_count = sections.len();
+        let total_cells = section_count * SECTION_CELLS;
+        let mut packed_props = vec![0_u8; total_cells];
         let mut has_emission = false;
-        for y_off in 0..CHUNK_HEIGHT_CELLS {
-            let y = CHUNK_MIN_Y + y_off as i32;
+
+        for (sec_idx, &view) in sections.iter().enumerate() {
+            let base = sec_idx * SECTION_CELLS;
+            let dst = &mut packed_props[base..base + SECTION_CELLS];
+            if fill_section_props(dst, view, props_fn) {
+                has_emission = true;
+            }
+        }
+
+        compute_from_packed_props(
+            min_y,
+            section_count,
+            has_sky_light,
+            &packed_props,
+            has_emission,
+        )
+    }
+
+    /// Compute full sky and block lighting from a custom `(x, y, z)` Overworld property sampler.
+    pub fn compute_from_sampler(sampler: impl Fn(u8, i32, u8) -> BlockLightProps) -> Self {
+        Self::compute_from_sampler_for_sky(DimensionGeometry::OVERWORLD, true, sampler)
+    }
+
+    /// Compute full sky and block lighting from a custom `(x, y, z)` sampler for any geometry.
+    pub fn compute_from_sampler_with_geometry(
+        geometry: DimensionGeometry,
+        sampler: impl Fn(u8, i32, u8) -> BlockLightProps,
+    ) -> Self {
+        Self::compute_from_sampler_for_sky(
+            geometry,
+            default_has_sky_light(geometry.min_y, geometry.section_count),
+            sampler,
+        )
+    }
+
+    /// Compute full sky and block lighting from a custom `(x, y, z)` sampler with explicit `has_sky_light`.
+    pub fn compute_from_sampler_for_sky(
+        geometry: DimensionGeometry,
+        has_sky_light: bool,
+        sampler: impl Fn(u8, i32, u8) -> BlockLightProps,
+    ) -> Self {
+        let height_cells = geometry.section_count * 16;
+        let mut packed_props = vec![0_u8; geometry.section_count * SECTION_CELLS];
+        let mut has_emission = false;
+        for y_off in 0..height_cells {
+            let y = geometry.min_y + y_off as i32;
             let y_base = y_off << 8;
             for z in 0..16_u8 {
                 let z_base = y_base | (usize::from(z) << 4);
@@ -221,7 +377,13 @@ impl ChunkLightData {
                 }
             }
         }
-        compute_from_packed_props(&packed_props, has_emission)
+        compute_from_packed_props(
+            geometry.min_y,
+            geometry.section_count,
+            has_sky_light,
+            &packed_props,
+            has_emission,
+        )
     }
 }
 
@@ -235,12 +397,119 @@ pub fn relight_chunk(
 }
 
 #[inline]
+const fn default_has_sky_light(min_y: i32, section_count: usize) -> bool {
+    !(min_y == 0 && section_count == 16)
+}
+
+#[inline]
+const fn all_layers_mask_for(section_count: usize) -> u32 {
+    let layers = section_count + 2;
+    if layers >= 32 {
+        u32::MAX
+    } else {
+        (1_u32 << layers) - 1
+    }
+}
+
+fn fill_section_props(
+    dst: &mut [u8],
+    view: ChunkSectionView<'_>,
+    props_fn: &impl Fn(BlockState) -> BlockLightProps,
+) -> bool {
+    let mut has_emission = false;
+    match view {
+        ChunkSectionView::SingleValue(state) => {
+            let packed = props_fn(state).pack();
+            if (packed >> 4) != 0 {
+                has_emission = true;
+            }
+            dst.fill(packed);
+        }
+        ChunkSectionView::Indirect {
+            palette,
+            bits_per_entry,
+            data,
+            ..
+        } => {
+            let mut pal_packed = [0_u8; 256];
+            for (i, &state) in palette.iter().enumerate() {
+                let packed = props_fn(state).pack();
+                if (packed >> 4) != 0 {
+                    has_emission = true;
+                }
+                if let Some(slot) = pal_packed.get_mut(i) {
+                    *slot = packed;
+                }
+            }
+            let bits = usize::from(bits_per_entry);
+            let lanes = 64 / bits;
+            let mask = (1_u64 << bits) - 1;
+            let mut out_idx = 0_usize;
+            for &word in data {
+                if out_idx >= SECTION_CELLS {
+                    break;
+                }
+                let mut w = word;
+                let count = (SECTION_CELLS - out_idx).min(lanes);
+                for _ in 0..count {
+                    let pi = (w & mask) as usize;
+                    w >>= bits;
+                    dst[out_idx] = pal_packed.get(pi).copied().unwrap_or(0);
+                    out_idx += 1;
+                }
+            }
+        }
+        ChunkSectionView::Direct { data, .. } => {
+            let mut last: Option<(BlockState, u8)> = None;
+            for (cell_idx, &state) in data.iter().enumerate() {
+                let packed = match last {
+                    Some((prev_state, prev_packed)) if prev_state == state => prev_packed,
+                    _ => {
+                        let packed = props_fn(state).pack();
+                        if (packed >> 4) != 0 {
+                            has_emission = true;
+                        }
+                        last = Some((state, packed));
+                        packed
+                    }
+                };
+                dst[cell_idx] = packed;
+            }
+        }
+    }
+    has_emission
+}
+
+fn fill_padded_section(
+    padded_props: &mut [u8],
+    sec_y_base: usize,
+    base_gx: usize,
+    base_gz: usize,
+    view: ChunkSectionView<'_>,
+    props_fn: &impl Fn(BlockState) -> BlockLightProps,
+) -> bool {
+    let mut sec_buf = [0_u8; SECTION_CELLS];
+    let has_emission = fill_section_props(&mut sec_buf, view, props_fn);
+    for ly in 0..16_usize {
+        let dst_y_base = (sec_y_base + ly) * PAD_LAYER_CELLS;
+        let src_y_base = ly << 8;
+        for lz in 0..16_usize {
+            let dst_row = dst_y_base + (base_gz + lz) * PAD_COL_STRIDE + base_gx;
+            let src_row = src_y_base | (lz << 4);
+            padded_props[dst_row..dst_row + 16].copy_from_slice(&sec_buf[src_row..src_row + 16]);
+        }
+    }
+    has_emission
+}
+
+#[inline]
 fn lookup_layer(
     mask: u32,
     arrays: &[[u8; LIGHT_LAYER_BYTES]],
     layer: usize,
+    layer_count: usize,
 ) -> Option<&[u8; LIGHT_LAYER_BYTES]> {
-    if layer >= LIGHT_LAYER_COUNT {
+    if layer >= layer_count {
         return None;
     }
     let bit = 1_u32 << layer;
@@ -252,13 +521,22 @@ fn lookup_layer(
 }
 
 #[inline]
-fn read_chunk_nibble(mask: u32, arrays: &[[u8; LIGHT_LAYER_BYTES]], x: u8, y: i32, z: u8) -> u8 {
-    if x >= 16 || z >= 16 || !(CHUNK_MIN_Y..CHUNK_MIN_Y + CHUNK_HEIGHT_CELLS as i32).contains(&y) {
+fn read_chunk_nibble(
+    mask: u32,
+    arrays: &[[u8; LIGHT_LAYER_BYTES]],
+    min_y: i32,
+    section_count: usize,
+    x: u8,
+    y: i32,
+    z: u8,
+) -> u8 {
+    let height_cells = (section_count * 16) as i32;
+    if x >= 16 || z >= 16 || !(min_y..min_y + height_cells).contains(&y) {
         return 0;
     }
-    let y_off = (y - CHUNK_MIN_Y) as usize;
+    let y_off = (y - min_y) as usize;
     let layer = (y_off >> 4) + 1;
-    let Some(bytes) = lookup_layer(mask, arrays, layer) else {
+    let Some(bytes) = lookup_layer(mask, arrays, layer, section_count + 2) else {
         return 0;
     };
     let cell_idx = ((y_off & 15) << 8) | (usize::from(z) << 4) | usize::from(x);
@@ -267,77 +545,86 @@ fn read_chunk_nibble(mask: u32, arrays: &[[u8; LIGHT_LAYER_BYTES]], x: u8, y: i3
     (byte >> (4 * nibble)) & 0x0f
 }
 
-fn compute_from_packed_props(packed_props: &[u8], has_emission: bool) -> ChunkLightData {
-    let mut sky = vec![0_u8; CHUNK_TOTAL_CELLS];
-    let mut lowest_sky15_y = [CHUNK_HEIGHT_CELLS as u16; 256];
-
-    // 1. Fast top-down sky column pass: 15 straight down through opacity == 0.
-    for (col, lowest_slot) in lowest_sky15_y.iter_mut().enumerate() {
-        for y_off in (0..CHUNK_HEIGHT_CELLS).rev() {
-            let idx = (y_off << 8) | col;
-            let opacity = packed_props[idx] & 0x0f;
-            if opacity == 0 {
-                sky[idx] = MAX_LIGHT_LEVEL;
-                *lowest_slot = y_off as u16;
-            } else {
-                if opacity < MAX_LIGHT_LEVEL {
-                    sky[idx] = MAX_LIGHT_LEVEL - opacity;
-                }
-                break;
-            }
-        }
-    }
-
-    // 2. Seed sky BFS only at column stop boundaries and overhang edges.
+fn compute_from_packed_props(
+    min_y: i32,
+    section_count: usize,
+    has_sky_light: bool,
+    packed_props: &[u8],
+    has_emission: bool,
+) -> ChunkLightData {
+    let height_cells = section_count * 16;
+    let total_cells = section_count * SECTION_CELLS;
     let mut queue: VecDeque<u32> = VecDeque::new();
-    for z in 0..16_usize {
-        for x in 0..16_usize {
-            let col = (z << 4) | x;
-            let start_y = usize::from(lowest_sky15_y[col]);
-            if start_y > 0 {
-                let hit_idx = ((start_y - 1) << 8) | col;
-                if sky[hit_idx] > 1 {
-                    queue.push_back(hit_idx as u32);
+
+    let (sky_y_mask, empty_sky_y_mask, sky_arrays) = if has_sky_light {
+        let mut sky = vec![0_u8; total_cells];
+        let mut lowest_sky15_y = [height_cells as u16; 256];
+
+        for (col, lowest_slot) in lowest_sky15_y.iter_mut().enumerate() {
+            for y_off in (0..height_cells).rev() {
+                let idx = (y_off << 8) | col;
+                let opacity = packed_props[idx] & 0x0f;
+                if opacity == 0 {
+                    sky[idx] = MAX_LIGHT_LEVEL;
+                    *lowest_slot = y_off as u16;
+                } else {
+                    if opacity < MAX_LIGHT_LEVEL {
+                        sky[idx] = MAX_LIGHT_LEVEL - opacity;
+                    }
+                    break;
                 }
             }
-            let mut max_neighbor = start_y;
-            if x > 0 {
-                max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col - 1]));
-            }
-            if x < 15 {
-                max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col + 1]));
-            }
-            if z > 0 {
-                max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col - 16]));
-            }
-            if z < 15 {
-                max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col + 16]));
-            }
-            for y_off in start_y..max_neighbor {
-                queue.push_back(((y_off << 8) | col) as u32);
+        }
+
+        for z in 0..16_usize {
+            for x in 0..16_usize {
+                let col = (z << 4) | x;
+                let start_y = usize::from(lowest_sky15_y[col]);
+                if start_y > 0 {
+                    let hit_idx = ((start_y - 1) << 8) | col;
+                    if sky[hit_idx] > 1 {
+                        queue.push_back(hit_idx as u32);
+                    }
+                }
+                let mut max_neighbor = start_y;
+                if x > 0 {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col - 1]));
+                }
+                if x < 15 {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col + 1]));
+                }
+                if z > 0 {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col - 16]));
+                }
+                if z < 15 {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col + 16]));
+                }
+                for y_off in start_y..max_neighbor {
+                    queue.push_back(((y_off << 8) | col) as u32);
+                }
             }
         }
-    }
 
-    run_light_bfs(packed_props, &mut sky, &mut queue);
+        run_light_bfs(height_cells, packed_props, &mut sky, &mut queue);
+        pack_sky_layers(section_count, packed_props, &sky)
+    } else {
+        (0, 0, Vec::new())
+    };
 
-    // 3. Pack 26 sky layers (bottom pad + 24 sections + top pad = 0xff).
-    let (sky_y_mask, empty_sky_y_mask, sky_arrays) = pack_sky_layers(packed_props, &sky);
-
-    // 4. Zero-emissive fast path: skip block-light allocation & BFS completely.
     if !has_emission {
         return ChunkLightData {
+            min_y,
+            section_count,
             sky_y_mask,
             block_y_mask: 0,
             empty_sky_y_mask,
-            empty_block_y_mask: ALL_LIGHT_LAYERS_MASK,
+            empty_block_y_mask: all_layers_mask_for(section_count),
             sky_arrays,
             block_arrays: Vec::new(),
         };
     }
 
-    // 5. Bounded 6-neighbor block-light BFS when emission > 0 exists.
-    let mut block = vec![0_u8; CHUNK_TOTAL_CELLS];
+    let mut block = vec![0_u8; total_cells];
     for (idx, &packed) in packed_props.iter().enumerate() {
         let emission = packed >> 4;
         if emission > 0 {
@@ -347,10 +634,12 @@ fn compute_from_packed_props(packed_props: &[u8], has_emission: bool) -> ChunkLi
             }
         }
     }
-    run_light_bfs(packed_props, &mut block, &mut queue);
+    run_light_bfs(height_cells, packed_props, &mut block, &mut queue);
 
-    let (block_y_mask, empty_block_y_mask, block_arrays) = pack_block_layers(&block);
+    let (block_y_mask, empty_block_y_mask, block_arrays) = pack_block_layers(section_count, &block);
     ChunkLightData {
+        min_y,
+        section_count,
         sky_y_mask,
         block_y_mask,
         empty_sky_y_mask,
@@ -360,7 +649,140 @@ fn compute_from_packed_props(packed_props: &[u8], has_emission: bool) -> ChunkLi
     }
 }
 
-fn run_light_bfs(packed_props: &[u8], levels: &mut [u8], queue: &mut VecDeque<u32>) {
+fn compute_padded_3x3(
+    min_y: i32,
+    section_count: usize,
+    has_sky_light: bool,
+    padded_props: &[u8],
+    has_emission: bool,
+) -> ChunkLightData {
+    let height_cells = section_count * 16;
+    let total_padded = PAD_LAYER_CELLS * height_cells;
+    let mut queue: VecDeque<u32> = VecDeque::new();
+
+    let (sky_y_mask, empty_sky_y_mask, sky_arrays) = if has_sky_light {
+        let mut sky = vec![0_u8; total_padded];
+        let mut lowest_sky15_y = [height_cells as u16; PAD_LAYER_CELLS];
+
+        for (col, lowest_slot) in lowest_sky15_y.iter_mut().enumerate() {
+            for y_off in (0..height_cells).rev() {
+                let idx = y_off * PAD_LAYER_CELLS + col;
+                let opacity = padded_props[idx] & 0x0f;
+                if opacity == 0 {
+                    sky[idx] = MAX_LIGHT_LEVEL;
+                    *lowest_slot = y_off as u16;
+                } else {
+                    if opacity < MAX_LIGHT_LEVEL {
+                        sky[idx] = MAX_LIGHT_LEVEL - opacity;
+                    }
+                    break;
+                }
+            }
+        }
+
+        for gz in 0..PAD_WIDTH {
+            for gx in 0..PAD_WIDTH {
+                let col = gz * PAD_COL_STRIDE + gx;
+                let start_y = usize::from(lowest_sky15_y[col]);
+                if start_y > 0 {
+                    let hit_idx = (start_y - 1) * PAD_LAYER_CELLS + col;
+                    if sky[hit_idx] > 1 {
+                        queue.push_back(hit_idx as u32);
+                    }
+                }
+                let mut max_neighbor = start_y;
+                if gx > 0 {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col - 1]));
+                }
+                if gx + 1 < PAD_WIDTH {
+                    max_neighbor = max_neighbor.max(usize::from(lowest_sky15_y[col + 1]));
+                }
+                if gz > 0 {
+                    max_neighbor =
+                        max_neighbor.max(usize::from(lowest_sky15_y[col - PAD_COL_STRIDE]));
+                }
+                if gz + 1 < PAD_WIDTH {
+                    max_neighbor =
+                        max_neighbor.max(usize::from(lowest_sky15_y[col + PAD_COL_STRIDE]));
+                }
+                for y_off in start_y..max_neighbor {
+                    queue.push_back((y_off * PAD_LAYER_CELLS + col) as u32);
+                }
+            }
+        }
+
+        run_light_bfs_48(height_cells, padded_props, &mut sky, &mut queue);
+
+        let center_props = extract_center_16x16(height_cells, padded_props);
+        let center_sky = extract_center_16x16(height_cells, &sky);
+        drop(sky);
+
+        pack_sky_layers(section_count, &center_props, &center_sky)
+    } else {
+        (0, 0, Vec::new())
+    };
+
+    if !has_emission {
+        return ChunkLightData {
+            min_y,
+            section_count,
+            sky_y_mask,
+            block_y_mask: 0,
+            empty_sky_y_mask,
+            empty_block_y_mask: all_layers_mask_for(section_count),
+            sky_arrays,
+            block_arrays: Vec::new(),
+        };
+    }
+
+    let mut block = vec![0_u8; total_padded];
+    for (idx, &packed) in padded_props.iter().enumerate() {
+        let emission = packed >> 4;
+        if emission > 0 {
+            block[idx] = emission;
+            if emission > 1 {
+                queue.push_back(idx as u32);
+            }
+        }
+    }
+    run_light_bfs_48(height_cells, padded_props, &mut block, &mut queue);
+    let center_block = extract_center_16x16(height_cells, &block);
+    drop(block);
+
+    let (block_y_mask, empty_block_y_mask, block_arrays) =
+        pack_block_layers(section_count, &center_block);
+    ChunkLightData {
+        min_y,
+        section_count,
+        sky_y_mask,
+        block_y_mask,
+        empty_sky_y_mask,
+        empty_block_y_mask,
+        sky_arrays,
+        block_arrays,
+    }
+}
+
+fn extract_center_16x16(height_cells: usize, padded: &[u8]) -> Vec<u8> {
+    let mut out = vec![0_u8; height_cells * 256];
+    for y_off in 0..height_cells {
+        let src_y = y_off * PAD_LAYER_CELLS;
+        let dst_y = y_off << 8;
+        for lz in 0..16_usize {
+            let src_row = src_y + (16 + lz) * PAD_COL_STRIDE + 16;
+            let dst_row = dst_y | (lz << 4);
+            out[dst_row..dst_row + 16].copy_from_slice(&padded[src_row..src_row + 16]);
+        }
+    }
+    out
+}
+
+fn run_light_bfs(
+    height_cells: usize,
+    packed_props: &[u8],
+    levels: &mut [u8],
+    queue: &mut VecDeque<u32>,
+) {
     while let Some(idx_u32) = queue.pop_front() {
         let idx = idx_u32 as usize;
         let level = levels[idx];
@@ -386,8 +808,46 @@ fn run_light_bfs(packed_props: &[u8], levels: &mut [u8], queue: &mut VecDeque<u3
         if y_off > 0 {
             relax_neighbor(idx - 256, level, packed_props, levels, queue);
         }
-        if y_off + 1 < CHUNK_HEIGHT_CELLS {
+        if y_off + 1 < height_cells {
             relax_neighbor(idx + 256, level, packed_props, levels, queue);
+        }
+    }
+}
+
+fn run_light_bfs_48(
+    height_cells: usize,
+    packed_props: &[u8],
+    levels: &mut [u8],
+    queue: &mut VecDeque<u32>,
+) {
+    while let Some(idx_u32) = queue.pop_front() {
+        let idx = idx_u32 as usize;
+        let level = levels[idx];
+        if level <= 1 {
+            continue;
+        }
+        let y_off = idx / PAD_LAYER_CELLS;
+        let rem = idx - y_off * PAD_LAYER_CELLS;
+        let gz = rem / PAD_COL_STRIDE;
+        let gx = rem - gz * PAD_COL_STRIDE;
+
+        if gx > 0 {
+            relax_neighbor(idx - 1, level, packed_props, levels, queue);
+        }
+        if gx + 1 < PAD_WIDTH {
+            relax_neighbor(idx + 1, level, packed_props, levels, queue);
+        }
+        if gz > 0 {
+            relax_neighbor(idx - PAD_COL_STRIDE, level, packed_props, levels, queue);
+        }
+        if gz + 1 < PAD_WIDTH {
+            relax_neighbor(idx + PAD_COL_STRIDE, level, packed_props, levels, queue);
+        }
+        if y_off > 0 {
+            relax_neighbor(idx - PAD_LAYER_CELLS, level, packed_props, levels, queue);
+        }
+        if y_off + 1 < height_cells {
+            relax_neighbor(idx + PAD_LAYER_CELLS, level, packed_props, levels, queue);
         }
     }
 }
@@ -426,12 +886,17 @@ fn pack_section_nibbles(cells: &[u8]) -> Option<[u8; LIGHT_LAYER_BYTES]> {
     non_zero.then_some(out)
 }
 
-fn pack_sky_layers(packed_props: &[u8], sky: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
+fn pack_sky_layers(
+    section_count: usize,
+    packed_props: &[u8],
+    sky: &[u8],
+) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
+    let layer_count = section_count + 2;
     let mut present_mask = 0_u32;
     let mut empty_mask = 0_u32;
     let mut arrays = Vec::new();
 
-    // Layer 0: bottom padding below y = -64.
+    // Layer 0: bottom padding below min_y.
     let mut bottom = [0_u8; LIGHT_CELLS_PER_LAYER];
     let mut bottom_non_zero = false;
     for col in 0..256_usize {
@@ -461,8 +926,8 @@ fn pack_sky_layers(packed_props: &[u8], sky: &[u8]) -> (u32, u32, Vec<[u8; LIGHT
         empty_mask |= 1;
     }
 
-    // Layers 1..=24: chunk sections 0..24.
-    for sec in 0..CHUNK_SECTION_COUNT {
+    // Layers 1..=section_count: chunk sections.
+    for sec in 0..section_count {
         let start = sec * SECTION_CELLS;
         let bit = 1_u32 << (sec + 1);
         if let Some(packed) = pack_section_nibbles(&sky[start..start + SECTION_CELLS]) {
@@ -473,19 +938,24 @@ fn pack_sky_layers(packed_props: &[u8], sky: &[u8]) -> (u32, u32, Vec<[u8; LIGHT
         }
     }
 
-    // Layer 25: top padding above y = 319 (always full sky 15).
-    present_mask |= 1_u32 << (LIGHT_LAYER_COUNT - 1);
+    // Top layer: top padding above max_y - 1 (always full sky 15).
+    present_mask |= 1_u32 << (layer_count - 1);
     arrays.push([0xff; LIGHT_LAYER_BYTES]);
 
     (present_mask, empty_mask, arrays)
 }
 
-fn pack_block_layers(block: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
+fn pack_block_layers(
+    section_count: usize,
+    block: &[u8],
+) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
+    let layer_count = section_count + 2;
+    let height_cells = section_count * 16;
     let mut present_mask = 0_u32;
     let mut empty_mask = 0_u32;
     let mut arrays = Vec::new();
 
-    // Layer 0: bleed downward from y = -64.
+    // Layer 0: bleed downward from min_y.
     let mut bottom = [0_u8; LIGHT_CELLS_PER_LAYER];
     let mut bottom_non_zero = false;
     for col in 0..256_usize {
@@ -509,8 +979,8 @@ fn pack_block_layers(block: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
         empty_mask |= 1;
     }
 
-    // Layers 1..=24: chunk sections 0..24.
-    for sec in 0..CHUNK_SECTION_COUNT {
+    // Layers 1..=section_count: chunk sections.
+    for sec in 0..section_count {
         let start = sec * SECTION_CELLS;
         let bit = 1_u32 << (sec + 1);
         if let Some(packed) = pack_section_nibbles(&block[start..start + SECTION_CELLS]) {
@@ -521,8 +991,8 @@ fn pack_block_layers(block: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
         }
     }
 
-    // Layer 25: bleed upward from y = 319.
-    let top_row_start = (CHUNK_HEIGHT_CELLS - 1) << 8;
+    // Top layer: bleed upward from max_y - 1.
+    let top_row_start = (height_cells - 1) << 8;
     let mut top = [0_u8; LIGHT_CELLS_PER_LAYER];
     let mut top_non_zero = false;
     for col in 0..256_usize {
@@ -539,7 +1009,7 @@ fn pack_block_layers(block: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
             }
         }
     }
-    let top_bit = 1_u32 << (LIGHT_LAYER_COUNT - 1);
+    let top_bit = 1_u32 << (layer_count - 1);
     if top_non_zero && let Some(packed) = pack_section_nibbles(&top) {
         present_mask |= top_bit;
         arrays.push(packed);
@@ -554,7 +1024,7 @@ fn pack_block_layers(block: &[u8]) -> (u32, u32, Vec<[u8; LIGHT_LAYER_BYTES]>) {
 mod tests {
     use super::*;
     use crate::{ChunkSnapshot, LocalBlockPos};
-    use ironleaf_model::{BlockPos, BlockWorld};
+    use ironleaf_model::{BlockPos, BlockWorld, DimensionGeometry};
 
     const AIR: BlockState = BlockState(0);
     const STONE: BlockState = BlockState(1);
@@ -586,9 +1056,7 @@ mod tests {
     #[test]
     fn nibble_packing_matches_datalayer_yzx_even_low_odd_high() {
         let mut cells = [0_u8; LIGHT_CELLS_PER_LAYER];
-        // (x=0, y=0, z=0) -> idx 0 (even -> low nibble)
         cells[0] = 5;
-        // (x=1, y=0, z=0) -> idx 1 (odd -> high nibble)
         cells[1] = 11;
         let packed = pack_section_nibbles(&cells);
         assert!(packed.is_some());
@@ -602,7 +1070,6 @@ mod tests {
     {
         let pos = ChunkPos { x: 0, z: 0 };
         let mut entries = Vec::new();
-        // Solid bedrock floor at y = -64 and stone up to y = 60, leaving buried cave at y = 10..15.
         for x in 0..16_u8 {
             for z in 0..16_u8 {
                 for y in -64..=60 {
@@ -613,14 +1080,11 @@ mod tests {
                 }
             }
         }
-        // Overhang roof at y = 70 covering x in 4..=15, z in 0..=15 (open to sky at x = 3!).
         for x in 4..16_u8 {
             for z in 0..16_u8 {
                 entries.push((LocalBlockPos { x, y: 70, z }, STONE));
             }
         }
-        // Isolated 1x1 leaf shaft at (x=1, z=1) with stone walls/floor at y=68..=70 so open-sky
-        // air cannot leak horizontally around the leaf block.
         entries.push((LocalBlockPos { x: 1, y: 70, z: 1 }, LEAVES));
         entries.push((LocalBlockPos { x: 1, y: 68, z: 1 }, STONE));
         for y in 69..=70 {
@@ -628,8 +1092,6 @@ mod tests {
                 entries.push((LocalBlockPos { x: sx, y, z: sz }, STONE));
             }
         }
-        // Isolated 1x1 3-deep water shaft at (x=1, z=5, y=68..=70) with stone floor at y=67
-        // and stone side walls at y=68..=70.
         entries.push((LocalBlockPos { x: 1, y: 70, z: 5 }, WATER));
         entries.push((LocalBlockPos { x: 1, y: 69, z: 5 }, WATER));
         entries.push((LocalBlockPos { x: 1, y: 68, z: 5 }, WATER));
@@ -652,7 +1114,6 @@ mod tests {
             crate::SnapshotError::World(ironleaf_model::WorldError::Unavailable),
         )?;
 
-        // Zero-emissive fast path: all 26 block layers marked empty, zero block arrays.
         assert_eq!(light.block_y_mask(), 0);
         assert_eq!(light.empty_block_y_mask(), ALL_LIGHT_LAYERS_MASK);
         assert!(light.block_arrays().is_empty());
@@ -666,22 +1127,16 @@ mod tests {
             light.sky_y_mask().count_ones() as usize
         );
 
-        // Open sky above surface = 15.
         assert_eq!(light.sky_light(0, 80, 0), 15);
         assert_eq!(light.sky_light(3, 65, 8), 15);
-        // Solid stone = 0.
         assert_eq!(light.sky_light(0, 60, 0), 0);
-        // Buried cave = 0.
         assert_eq!(light.sky_light(7, 12, 7), 0);
-        // Overhang horizontal falloff: x=3 has 15 -> x=4 has 14 -> x=5 has 13 -> x=15 has 3.
         assert_eq!(light.sky_light(4, 65, 8), 14);
         assert_eq!(light.sky_light(5, 65, 8), 13);
         assert_eq!(light.sky_light(15, 65, 8), 3);
-        // Leaf attenuation (opacity = 1): y=71 is 15, leaf at y=70 is 14, air at y=69 is 13.
         assert_eq!(light.sky_light(1, 71, 1), 15);
         assert_eq!(light.sky_light(1, 70, 1), 14);
         assert_eq!(light.sky_light(1, 69, 1), 13);
-        // 3-deep water column at (1, y, 5): 14, 13, 12.
         assert_eq!(light.sky_light(1, 70, 5), 14);
         assert_eq!(light.sky_light(1, 69, 5), 13);
         assert_eq!(light.sky_light(1, 68, 5), 12);
@@ -693,7 +1148,6 @@ mod tests {
         let pos = ChunkPos { x: 0, z: 0 };
         let mut store = ChunkStore::new(AIR, 1, 98_304);
         store.load_chunk(pos)?;
-        // Build stone enclosure at y = 0..=4 and place torch inside at (8, 1, 8).
         for y in 0..=4 {
             for z in 0..16 {
                 for x in 0..16 {
@@ -716,17 +1170,14 @@ mod tests {
             light.block_arrays().len(),
             light.block_y_mask().count_ones() as usize
         );
-        // Enclosed room has sky_light = 0, block_light radiates 14 -> 13 -> 12.
         assert_eq!(light.sky_light(8, 1, 8), 0);
         assert_eq!(light.block_light(8, 1, 8), 14);
         assert_eq!(light.block_light(9, 1, 8), 13);
         assert_eq!(light.block_light(10, 1, 8), 12);
         assert_eq!(light.block_light(8, 3, 8), 12);
-        // Outside roof (y = 5) is blocked by stone -> block_light = 0, sky_light = 15.
         assert_eq!(light.block_light(8, 5, 8), 0);
         assert_eq!(light.sky_light(8, 5, 8), 15);
 
-        // Glowstone (opacity=15, emission=15) emits 14 to adjacent air while blocking sky.
         store.set_block(BlockPos { x: 8, y: 1, z: 8 }, GLOWSTONE)?;
         let glow_light = relight_chunk(&store, pos, test_props)
             .ok_or(ironleaf_model::WorldError::Unavailable)?;
@@ -734,13 +1185,164 @@ mod tests {
         assert_eq!(glow_light.block_light(9, 1, 8), 14);
         assert_eq!(glow_light.block_light(10, 1, 8), 13);
 
-        // Removing the light source clears block light back to empty mask.
         store.set_block(BlockPos { x: 8, y: 1, z: 8 }, AIR)?;
         let cleared = relight_chunk(&store, pos, test_props)
             .ok_or(ironleaf_model::WorldError::Unavailable)?;
         assert_eq!(cleared.block_y_mask(), 0);
         assert_eq!(cleared.empty_block_y_mask(), ALL_LIGHT_LAYERS_MASK);
         assert!(cleared.block_arrays().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cross_chunk_block_light_propagates_seamlessly() -> Result<(), ironleaf_model::WorldError> {
+        let left = ChunkPos { x: 0, z: 0 };
+        let right = ChunkPos { x: 1, z: 0 };
+        let mut store = ChunkStore::new(AIR, 4, 98_304);
+        store.load_chunk(left)?;
+        store.load_chunk(right)?;
+
+        // Enclose a long stone tunnel at y = 10..=12 spanning x = 12..=31 (across chunk border x=15/16)
+        // and z = 7..=9 so sky light stays 0 inside and torch at (15, 11, 8) illuminates right chunk.
+        for x in 12..=31 {
+            for z in 7..=9 {
+                for y in 10..=12 {
+                    if y == 10 || y == 12 || x == 12 || x == 31 || z == 7 || z == 9 {
+                        store.set_block(BlockPos { x, y, z }, STONE)?;
+                    }
+                }
+            }
+        }
+        store.set_block(BlockPos { x: 15, y: 11, z: 8 }, TORCH)?;
+
+        let left_light = ChunkLightData::compute_with_neighbors(&store, left, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        let right_light = ChunkLightData::compute_with_neighbors(&store, right, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+
+        assert_eq!(left_light.block_light(15, 11, 8), 14);
+        // Seamless drop across chunk boundary: x=15 -> 14, x=0 of right chunk -> 13, x=1 -> 12 ... x=12 -> 1
+        assert_eq!(right_light.block_light(0, 11, 8), 13);
+        assert_eq!(right_light.block_light(1, 11, 8), 12);
+        assert_eq!(right_light.block_light(12, 11, 8), 1);
+        assert_eq!(right_light.block_light(13, 11, 8), 0);
+        assert_eq!(right_light.sky_light(0, 11, 8), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn cross_chunk_sky_light_shadow_and_overhang_propagation()
+    -> Result<(), ironleaf_model::WorldError> {
+        let open_chunk = ChunkPos { x: 0, z: 0 };
+        let roof_chunk = ChunkPos { x: 1, z: 0 };
+        let mut store = ChunkStore::new(AIR, 9, 98_304);
+        for dz in -1..=1 {
+            for dx in 0..=2 {
+                store.load_chunk(ChunkPos { x: dx, z: dz })?;
+            }
+        }
+
+        // Solid stone floor at y = 60 across all loaded chunks, and solid stone roof at y = 70
+        // covering x >= 16 (roof_chunk and its N/S/E neighbors) so skylight only enters from open_chunk (x < 16).
+        for x in 0..48 {
+            for z in -16..32 {
+                store.set_block(BlockPos { x, y: 60, z }, STONE)?;
+                if x >= 16 {
+                    store.set_block(BlockPos { x, y: 70, z }, STONE)?;
+                }
+            }
+        }
+
+        let open_light = ChunkLightData::compute_with_neighbors(&store, open_chunk, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        let roof_light = ChunkLightData::compute_with_neighbors(&store, roof_chunk, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+
+        // Open chunk at x=15 has sky=15 down to y=61; roof_chunk at x=0 (world x=16) gets sky=14!
+        assert_eq!(open_light.sky_light(15, 65, 8), 15);
+        assert_eq!(roof_light.sky_light(0, 65, 8), 14);
+        assert_eq!(roof_light.sky_light(1, 65, 8), 13);
+        assert_eq!(roof_light.sky_light(13, 65, 8), 1);
+        assert_eq!(roof_light.sky_light(14, 65, 8), 0);
+        assert_eq!(roof_light.sky_light(0, 71, 8), 15);
+        Ok(())
+    }
+
+    #[test]
+    fn sixteen_section_nether_and_end_light_geometry() -> Result<(), ironleaf_model::WorldError> {
+        let pos = ChunkPos { x: 0, z: 0 };
+        let mut store = ChunkStore::new_with_geometry(DimensionGeometry::NETHER, AIR, 2, 65_536);
+        store.load_chunk(pos)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                store.set_block(BlockPos { x, y: 0, z }, STONE)?;
+                store.set_block(BlockPos { x, y: 127, z }, STONE)?;
+            }
+        }
+        store.set_block(BlockPos { x: 8, y: 64, z: 8 }, GLOWSTONE)?;
+
+        let light = ChunkLightData::compute_with_neighbors(&store, pos, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        assert_eq!(light.min_y(), 0);
+        assert_eq!(light.section_count(), 16);
+        assert_eq!(light.layer_count(), 18);
+        assert_eq!(light.all_layers_mask(), (1_u32 << 18) - 1);
+        assert_eq!(light.sky_y_mask(), 0);
+        assert_eq!(light.empty_sky_y_mask(), 0);
+        assert!(light.sky_arrays().is_empty());
+        assert_eq!(
+            light.block_y_mask() | light.empty_block_y_mask(),
+            light.all_layers_mask()
+        );
+        assert_eq!(light.block_light(8, 64, 8), 15);
+        assert_eq!(light.block_light(9, 64, 8), 14);
+        assert_eq!(light.sky_light(8, 64, 8), 0);
+        assert_eq!(light.sky_light(8, 128, 8), 0);
+        assert_eq!(light.sky_light(8, 255, 8), 0);
+
+        let end_light =
+            ChunkLightData::compute_with_neighbors_for_sky(&store, pos, false, test_props)
+                .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        assert_eq!(end_light.sky_y_mask(), 0);
+        assert_eq!(end_light.sky_light(0, 200, 0), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unloaded_neighbor_chunks_do_not_leak_perimeter_sky_light()
+    -> Result<(), ironleaf_model::WorldError> {
+        let center = ChunkPos { x: 0, z: 0 };
+        let loaded_neighbor = ChunkPos { x: 1, z: 0 };
+        let mut store = ChunkStore::new(AIR, 4, 98_304);
+        store.load_chunk(center)?;
+        store.load_chunk(loaded_neighbor)?;
+
+        // Seal roof at y=70 and floor at y=60 in both loaded chunks, leaving x=0..31 y=61..69 dark.
+        // Unloaded chunk (-1, 0) at x=-1 must NOT leak sky light through x=0 edge.
+        for x in 0..32 {
+            for z in 0..16 {
+                store.set_block(BlockPos { x, y: 60, z }, STONE)?;
+                store.set_block(BlockPos { x, y: 70, z }, STONE)?;
+                if z == 0 || z == 15 {
+                    for y in 61..=69 {
+                        store.set_block(BlockPos { x, y, z }, STONE)?;
+                    }
+                }
+            }
+        }
+        // Also seal east wall in loaded_neighbor at x=31
+        for z in 0..16 {
+            for y in 61..=69 {
+                store.set_block(BlockPos { x: 31, y, z }, STONE)?;
+            }
+        }
+
+        let center_light = ChunkLightData::compute_with_neighbors(&store, center, test_props)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        assert_eq!(center_light.sky_light(0, 65, 8), 0);
+        assert_eq!(center_light.sky_light(8, 65, 8), 0);
+        assert_eq!(center_light.sky_light(15, 65, 8), 0);
+        assert_eq!(center_light.sky_light(0, 71, 8), 15);
         Ok(())
     }
 }
