@@ -1,3 +1,5 @@
+> **Archived Handoff (2026-10-11)**: Historical snapshot preserved under `docs/handoffs/`; see [README.md](../../README.md) and [AGENTS.md](../../AGENTS.md) for current repository guidance.
+
 # Desktop-to-cloud rewrite handoff, 2026-10-11
 
 Current source recovery (2026-10-12): follow
@@ -137,7 +139,7 @@ release evidence establishing that omission is valid.
 ## Local paths and preservation inventory
 
 Desktop checkout:
-`C:\Users\theso\Documents\Codex\2026-10-11\task\ironleaf-rewrite`.
+`<local-checkout>/ironleaf-rewrite`.
 No source/fixture/doc/dependency edits were started for M51 by any team. Only this
 handoff document was added after the clean published M50 tree. After its verified
 publication, the original repository has no uncommitted or unpushed paths.
@@ -175,7 +177,7 @@ m49-draft/receipts.rs
 m50-draft/correlation.rs
 ```
 
-Old fork at `C:\Users\theso\Documents\Codex\2026-10-09\task\ironleaf-integration\source`
+Old fork at `<local-checkout>/ironleaf-integration/source`
 is preserved separately on `codex/ironleaf-anvil-record-length-review` with three
 pre-existing dirty paths, never uploaded by this handoff:
 `crates/pumpkin-world/src/chunk/format/anvil.rs`,

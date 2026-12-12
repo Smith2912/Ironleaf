@@ -1,23 +1,11 @@
-# Original product review boundary
+# Original Product Review Boundary
 
-This private rewrite contains the independently authored Ironleaf implementation.
-The preserved main/review branches and their deployment remain the separate
-legacy baseline; shared history is not permission to import its implementation.
-Do not change the default branch, merge the replacement into main or repoint Railway
-as routine cleanup.
+`main` hosts the active, independently authored Rust rewrite targeting Minecraft: Java Edition `26.3` (`protocol 777`). Shared Git history with older baselines is never permission to re-import legacy Pumpkin code or decompiled third-party implementations.
 
-Review every changed source, fixture, manifest and document. Verify explicit
-resource bounds, refusal custody, finite evidence provenance and unresolved
-compatibility gates. Record executed results separately from compile-only and
-parent-reported observations. Run only checks authorized for the current task.
+Before approving or merging any PR or commit:
 
-Check LICENSE and THIRD_PARTY_NOTICES.md scope. Preserve notices and historical
-GPL grants; excluded archives are not active product guidance. Original source,
-build/runtime dependencies and product documentation must contain no inherited
-Pumpkin implementation. General-purpose third-party libraries need their own
-reviewed licenses/notices.
-
-Before a normal push, verify the exact branch and private destination, inspect the
-staged paths, keep package publication disabled and preserve unrelated refs.
-No agent-opened PR, public release, default-branch change or deployment follows
-from passing review.
+1. **Scope & Provenance**: Review every modified source, fixture, manifest, workflow, and doc. Confirm original authoring with zero decompiled game source, Mojang JARs/assets, inherited Pumpkin code, secrets, or local machine paths.
+2. **Bounds & Error Handling**: Confirm `#![forbid(unsafe_code)]`, zero `unwrap`/`expect`/`panic!`/`todo!` in non-test code, explicit bounds on allocations/packets/queues, and clean failure handling on malformed input.
+3. **Verification Honesty**: Record executed `cargo fmt`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, and `cargo test` results separately from compile-only checks or untested live gameplay/vanilla `.mca` parity claims.
+4. **Licensing & Dependencies**: Check [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [CONTRIBUTING.md](CONTRIBUTING.md), and `Cargo.lock`; do not add third-party crates or modify locked notices without explicit maintainer review and license verification.
+5. **Release Boundaries**: Passing code review or CI does not implicitly authorize Railway deployment, save mutations, tag/release publication, or crate registry publishing (`publish = false` remains in force).

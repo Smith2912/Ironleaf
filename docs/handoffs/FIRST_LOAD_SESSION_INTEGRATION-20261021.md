@@ -3,8 +3,7 @@
 Status: TWO CAUSAL RED FAILURES VERIFIED; ORIGINAL REPAIR AND EXPANDED TESTS
 QUALIFIED LOCALLY. INDEPENDENT INTEGRATION REVIEW AND ACTUAL CLIENT OPEN.
 Base `b5694281a1e8c7dd65c86ec6367d20a19c72cad3`, isolated branch
-`codex/local-first-load-integration-20261021` in
-`C:/Users/theso/Documents/ChatGPT/Ironleaf/local-first-load-integration-candidate`.
+`codex/local-first-load-integration-20261021` (`<local-checkout>/local-first-load-integration-candidate`).
 ROOT owns integration, compiler allocation and the immutable release packet.
 
 Read the workspace AGENTS and existing pinned SERVER_REFERENCE_INDEX/MANIFEST

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Reporting Only)
+    url: https://github.com/Smith2912/Ironleaf/security/advisories
+    about: Never open public issues for crashes, DoS, auth bypasses, or security bugs — report them privately here.
+  - name: Project Parity Checklist & Roadmap
+    url: https://github.com/Smith2912/Ironleaf#project-completion-checklist-mc-java-263-11-parity
+    about: Browse completed subsystems and remaining MC 26.3 1:1 parity gaps before opening a new issue.
