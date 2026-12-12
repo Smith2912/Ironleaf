@@ -23,7 +23,7 @@ All contributions must strictly adhere to our clean-room and provenance standard
 - **AI Attribution**: Disclose AI assistance honestly in the pull request description when applicable.
 
 > [!NOTE]
-> Please review [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before submitting code so you understand the repository's current licensing terms.
+> Ironleaf is dual-licensed under **MIT OR Apache-2.0** ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [LICENSE](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for excluded material). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Ironleaf by you, as defined in the Apache-2.0 license, is dual-licensed under MIT / Apache-2.0 without any additional terms or conditions.
 
 ---
 

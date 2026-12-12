@@ -1,11 +1,6 @@
 # License scope and retained notices
 
-The root [LICENSE](LICENSE) covers owner-controlled original Ironleaf source,
-test harnesses and project-authored documentation prospectively from this
-transition. Earlier GPL grants remain unchanged. The owner confirmed that this
-rewrite is their project and AI-assisted work, with no outside developer,
-employer or contractor contribution owner. That statement and Git attribution
-are provenance records, not a determination of copyrightability or legal clearance.
+The root [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), and [LICENSE-APACHE](LICENSE-APACHE) files cover owner-controlled original Ironleaf source, test harnesses, and project-authored documentation prospectively under the **MIT OR Apache-2.0** dual license. Earlier proprietary notices and historical GPL grants remain unchanged for their respective historical revisions. No legal-clearance or copyrightability determination is claimed over excluded or third-party material.
 
 ## Excluded historical material
 

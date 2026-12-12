@@ -14,7 +14,7 @@ Record source review and executed checks separately from compile-only or unteste
 ## Checklist & Clean-Room Compliance
 
 - [ ] New implementation and fixtures are original (no decompiled source, JARs, extracted assets, or inherited Pumpkin code)
-- [ ] Preserves [LICENSE](../LICENSE), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), and [docs/PROVENANCE.md](../docs/PROVENANCE.md)
+- [ ] Preserves [LICENSE](../LICENSE) (`MIT OR Apache-2.0`), [LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), and [docs/PROVENANCE.md](../docs/PROVENANCE.md)
 - [ ] No new dependencies added without prior maintainer approval
 - [ ] Updated [README.md](../README.md) Project Completion Checklist if a checked item is now test-verified
 - [ ] Follows [CONTRIBUTING.md](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md)

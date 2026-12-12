@@ -1,6 +1,6 @@
 # Ironleaf
 
-Ironleaf is a public, independently authored Rust Minecraft server targeting **Minecraft: Java Edition 26.3** (`protocol 777`, `world_version 5023`, `resource_pack 97.1`, `data_pack 121.0`). Active project-authored code, tests, and documentation follow the notices in [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (no legal-clearance guarantee is claimed; all workspace crates keep `publish = false`).
+Ironleaf is a public, independently authored Rust Minecraft server targeting **Minecraft: Java Edition 26.3** (`protocol 777`, `world_version 5023`, `resource_pack 97.1`, `data_pack 121.0`). Active project-authored code, tests, and documentation are dual-licensed under **MIT OR Apache-2.0** ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [LICENSE](LICENSE)), subject to the exclusions in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (all workspace crates keep `publish = false`).
 
 ## Architecture & Subsystems
 
@@ -154,6 +154,17 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 - Update `⏳ **Todo**` -> `✅ **Done**` (and bump section/table counts) only after code lands, compiles with `0` Clippy warnings, and passes targeted unit/integration or live verification tests.
 - Keep empirical/live items `⏳ **Todo**` until observed directly against a running server or client.
 
+## License
+
+Original Ironleaf source code, tests, and project-authored documentation are dual-licensed under either:
+
+- **MIT License** ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+
+at your option (see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for historical revisions and excluded third-party notices).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Ironleaf by you, as defined in the Apache-2.0 license, shall be dual-licensed as above, without any additional terms or conditions.
+
 ## Documentation & Governance
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow, clean-room requirements, Rust safety standards, and PR checks
@@ -163,4 +174,4 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 - [BRANCH_REVIEW.md](BRANCH_REVIEW.md) — branch review and qualification rules
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — crate boundaries and system architecture
 - [docs/PROVENANCE.md](docs/PROVENANCE.md) — clean-room provenance and external specification records
-- [LICENSE](LICENSE) & [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — licensing scope and excluded material
+- [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE) & [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — dual-license terms and excluded material

@@ -1,18 +1,27 @@
-Ironleaf proprietary notice
+Ironleaf dual license (MIT OR Apache-2.0)
 
-Copyright (c) 2026 Smith2912, Ironleaf project owner. All rights reserved.
+Copyright (c) 2026 Smith2912, Ironleaf project owner.
 
-The owner-controlled original Ironleaf implementation, tests and project-authored
-documentation are proprietary, subject to the exclusions in THIRD_PARTY_NOTICES.md.
-This notice grants no permission to copy, modify, distribute, sublicense or publish
-that material, or to use it beyond purposes expressly authorized by the owner.
-Additional permissions must come from the owner.
+The owner-controlled original Ironleaf implementation, tests, and
+project-authored documentation are dual-licensed under either:
 
-This notice applies prospectively from the commit introducing it. It does not
-revoke valid permissions previously granted for earlier revisions. Historical
-revisions retain their recorded notices and licenses.
+  - MIT License (LICENSE-MIT or http://opensource.org/licenses/MIT)
+  - Apache License, Version 2.0 (LICENSE-APACHE or http://www.apache.org/licenses/LICENSE-2.0)
 
-Excluded third-party and archived material retains its own notices and applicable
-terms. This notice does not relicense that material or claim ownership of it.
-It states the owner's licensing policy, not a guarantee of copyrightability,
-ownership of excluded material, or legal clearance.
+at your option, subject to the exclusions and retained third-party notices in
+THIRD_PARTY_NOTICES.md.
+
+Contribution:
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in Ironleaf by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
+
+Transition and exclusions:
+
+This dual license applies prospectively from the commit introducing it. It does
+not revoke valid permissions previously granted for earlier revisions.
+Historical revisions and excluded third-party or archived material (including
+docs/governance baseline archives and locked dependency notices) retain their
+own recorded notices and applicable licenses; this notice does not relicense
+that material or claim ownership or legal clearance over it.
