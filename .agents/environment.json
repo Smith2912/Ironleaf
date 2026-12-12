@@ -1,0 +1,3 @@
+{
+  "install": "RUSTUP_AUTO_INSTALL=1 rustup show active-toolchain && cargo fetch --locked"
+}
