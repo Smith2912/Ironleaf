@@ -6,7 +6,7 @@ Thank you for your interest in contributing to **Ironleaf** — an independently
 
 ## Where to Start
 
-1. Check the **Project Completion Checklist** in [README.md](README.md#project-completion-checklist-mc-java-263-11-parity) and pick an unchecked (`- [ ]`) parity gap or open issue.
+1. Check the **Project Completion Checklist** in [README.md](README.md#project-completion-checklist-mc-java-263-11-parity) and pick a `⏳ **Todo**` parity gap or open issue.
 2. Open an issue first (using the **Parity Gap** or **Bug Report** template) before starting large refactors, architectural changes, or new dependency additions.
 3. Keep pull requests focused on one subsystem or parity goal with small, reviewable diffs.
 
@@ -62,7 +62,7 @@ cargo test -p ironleaf-integration --lib --jobs 2
 
 When reporting verification in your PR:
 - Separate **compile-only checks**, **unit/integration tests**, and **live vanilla/client playtests** honestly.
-- Only check off (`[x]`) items in [README.md](README.md) once the behavior is implemented, compiles cleanly under `clippy -D warnings`, and is backed by passing tests (never check off live `.mca` or client-acceptance items without empirical proof).
+- Only mark items `✅ **Done**` in [README.md](README.md) once the behavior is implemented, compiles cleanly under `clippy -D warnings`, and is backed by passing tests (never mark live `.mca` or client-acceptance items `✅ **Done**` without empirical proof).
 
 ---
 

@@ -53,105 +53,106 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`[x]`) vs. remaining 1:1 parity gaps (`[ ]`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`).
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`24 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
-| Domain | Primary Crates | Current State |
-| --- | --- | --- |
-| 1. Transport, Framing, Crypto & NBT | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Core framing/MUTF-8/text complete; Windows OpenSSL & online auth parity open |
-| 2. Handshake, Status, Login & Configuration | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | Protocol codecs/state machines complete; startup brand/tags/non-core fallback open |
-| 3. Play Codecs, Components & Entity Metadata | `ironleaf-java`, `ironleaf-sim`, `ironleaf-playtest-host` | All `144` CB + `69` SB codecs present; `110/122` components & mob metadata semantics open |
-| 4. Worldgen, Structures & Lighting (`spec_02`) | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
-| 5. Block Updates, Fluids, Ticks & Redstone | `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration` | Core neighbor/fluid/redstone/tick scheduling wired; ~70 blocks, blockEvents & Sculk open |
-| 6. Survival Simulation: Combat, Crafting & Loot | `ironleaf-sim`, `ironleaf-integration` | `20` containers, `2,042` recipes, `1,447` loot tables & live combat modifiers wired; edge cases open |
-| 7. Entities, Physics, Mob AI, Villagers & Dragon | `ironleaf-sim` | Cramming/gossip/dragon fixes landed; A* `GoalSelector`/`Brain`/vehicles/navigation open |
-| 8. Live Server, Commands & Gameplay Systems | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop works; ~32 SB / ~80+ CB handlers & major systems open |
-| 9. Persistence & Save Format | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
-| 10. Ops, CI, Vanilla Oracle & Client Acceptance | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
+| Domain | Progress | Primary Crates | Current State |
+| --- | :---: | --- | --- |
+| 1. Transport, Framing, Crypto & NBT | 🚧 `4/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Core framing/MUTF-8/text complete; Windows OpenSSL & online auth parity open |
+| 2. Handshake, Status, Login & Configuration | 🚧 `3/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | Protocol codecs/state machines complete; startup brand/tags/non-core fallback open |
+| 3. Play Codecs, Components & Entity Metadata | 🚧 `5/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-playtest-host` | All `144` CB + `69` SB codecs present; `110/122` components & mob metadata semantics open |
+| 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
+| 5. Block Updates, Fluids, Ticks & Redstone | 🚧 `1/6` | `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration` | Core neighbor/fluid/redstone/tick scheduling wired; ~70 blocks, blockEvents & Sculk open |
+| 6. Survival Simulation: Combat, Crafting & Loot | 🚧 `3/6` | `ironleaf-sim`, `ironleaf-integration` | `20` containers, `2,042` recipes, `1,447` loot tables & live combat modifiers wired; edge cases open |
+| 7. Entities, Physics, Mob AI, Villagers & Dragon | 🚧 `1/5` | `ironleaf-sim` | Cramming/gossip/dragon fixes landed; A* `GoalSelector`/`Brain`/vehicles/navigation open |
+| 8. Live Server, Commands & Gameplay Systems | 🚧 `1/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop works; ~32 SB / ~80+ CB handlers & major systems open |
+| 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
+| 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
+| **Total** | **`24/55`** | **All 12 Crates** | **`24` Done / `31` Todo** |
 
 ---
 
-### 1. Transport, Wire Framing, Compression, Crypto & NBT
-- [x] Canonical VarInt (`<= 5` bytes), VarLong (`<= 10` bytes), MC UTF-16 bounded strings, length/data-length framing, and Zlib threshold (`256`B) compression (`ironleaf-wire`).
-- [x] Network unnamed-root NBT (`0x0a ... 0x00`) and named disk NBT tag readers/writers (`ironleaf-nbt`).
-- [x] MUTF-8 `TAG_String` encoding/decoding (`U+0000`, astral CESU-8 surrogates) across NBT, configuration, inventory, and multiplayer text codecs (`ironleaf-nbt`, `ironleaf-java`).
-- [x] All 7 MC `26.3` `ComponentSerialization` content types (`text`, `translatable`, `keybind`, `score`, `selector`, `nbt`, `object`) in `NbtTextComponent`.
-- [ ] Decode rich structured `TextComponentNbt` formatting/events inside `gameplay_inventory.rs` beyond `Plain`, basic `{text, color, bold}`, and `RawTag` passthrough.
-- [ ] Wire `ironleaf-wire::profile::resolve()` cleanly rather than returning `Err(ProfileError::EvidenceRequired)` for non-test resolution paths.
-- [ ] Verify end-to-end RSA-1024 key exchange, AES-128-CFB8 stream encryption, and Mojang `hasJoined` online-mode session auth on Linux OpenSSL `3.5.9` builds (`--features railway-playtest`) and document Windows OpenSSL build support if needed.
+### 1. Transport, Wire Framing, Compression, Crypto & NBT (`4/7` Done)
+- ✅ **Done** — Canonical VarInt (`<= 5` bytes), VarLong (`<= 10` bytes), MC UTF-16 bounded strings, length/data-length framing, and Zlib threshold (`256`B) compression (`ironleaf-wire`).
+- ✅ **Done** — Network unnamed-root NBT (`0x0a ... 0x00`) and named disk NBT tag readers/writers (`ironleaf-nbt`).
+- ✅ **Done** — MUTF-8 `TAG_String` encoding/decoding (`U+0000`, astral CESU-8 surrogates) across NBT, configuration, inventory, and multiplayer text codecs (`ironleaf-nbt`, `ironleaf-java`).
+- ✅ **Done** — All 7 MC `26.3` `ComponentSerialization` content types (`text`, `translatable`, `keybind`, `score`, `selector`, `nbt`, `object`) in `NbtTextComponent`.
+- ⏳ **Todo** — Decode rich structured `TextComponentNbt` formatting/events inside `gameplay_inventory.rs` beyond `Plain`, basic `{text, color, bold}`, and `RawTag` passthrough.
+- ⏳ **Todo** — Wire `ironleaf-wire::profile::resolve()` cleanly rather than returning `Err(ProfileError::EvidenceRequired)` for non-test resolution paths.
+- ⏳ **Todo** — Verify end-to-end RSA-1024 key exchange, AES-128-CFB8 stream encryption, and Mojang `hasJoined` online-mode session auth on Linux OpenSSL `3.5.9` builds (`--features railway-playtest`) and document Windows OpenSSL build support if needed.
 
-### 2. Handshake, Status, Login & Configuration Protocol
-- [x] MC `26.3` Handshake (`1` Status, `2` Login, `3` Transfer) and Server List Ping JSON (`"26.3"`, `protocol 777`, `Ping`/`Pong`).
-- [x] Full Login state machine (`Hello`, `Key`, `CustomQuery`/`Answer`, `LoginCompression`, `LoginFinished` with `UUID sessionId`, `LoginAcknowledged`, `LoginDisconnect`).
-- [x] Configuration codec coverage including `CustomClickAction`, `ServerLinks`, `CustomReportDetails`, `ResourcePackPush`/`Pop`, `ShowDialog` (context-free compound), `SelectKnownPacks`, `RegistryData`, `UpdateTags`, and `Disconnect` NBT.
-- [ ] Emit optional `"enforcesSecureChat"` consistently in `status.rs` and enforce MC `26.3` `PLAYER_NAME` (`16`) / `Property` length caps in `login.rs`.
-- [ ] Emit `CustomPayload("minecraft:brand")`, `UpdateEnabledFeaturesPacket(0x0d)`, and `ServerLinks(0x11)` during live configuration startup when appropriate.
-- [ ] Implement full inline serialized NBT `RegistryData` fallback (`Set.of()` when client rejects `minecraft:core` `KnownPacks`) and add remaining `minecraft:point_of_interest_type` tags (`15/15` networked tag groups).
+### 2. Handshake, Status, Login & Configuration Protocol (`3/6` Done)
+- ✅ **Done** — MC `26.3` Handshake (`1` Status, `2` Login, `3` Transfer) and Server List Ping JSON (`"26.3"`, `protocol 777`, `Ping`/`Pong`).
+- ✅ **Done** — Full Login state machine (`Hello`, `Key`, `CustomQuery`/`Answer`, `LoginCompression`, `LoginFinished` with `UUID sessionId`, `LoginAcknowledged`, `LoginDisconnect`).
+- ✅ **Done** — Configuration codec coverage including `CustomClickAction`, `ServerLinks`, `CustomReportDetails`, `ResourcePackPush`/`Pop`, `ShowDialog` (context-free compound), `SelectKnownPacks`, `RegistryData`, `UpdateTags`, and `Disconnect` NBT.
+- ⏳ **Todo** — Emit optional `"enforcesSecureChat"` consistently in `status.rs` and enforce MC `26.3` `PLAYER_NAME` (`16`) / `Property` length caps in `login.rs`.
+- ⏳ **Todo** — Emit `CustomPayload("minecraft:brand")`, `UpdateEnabledFeaturesPacket(0x0d)`, and `ServerLinks(0x11)` during live configuration startup when appropriate.
+- ⏳ **Todo** — Implement full inline serialized NBT `RegistryData` fallback (`Set.of()` when client rejects `minecraft:core` `KnownPacks`) and add remaining `minecraft:point_of_interest_type` tags (`15/15` networked tag groups).
 
-### 3. Play Protocol Codecs, Data Components & Entity Metadata
-- [x] Register wire IDs and round-trip codecs for all `144 / 144` clientbound (`0x00..=0x8f`) and `69 / 69` serverbound (`0x00..=0x44`) Play packets in `multiplayer_packets.rs`.
-- [x] Byte-exact `LevelChunkWithLight`, `LightUpdate`, `PalettedContainer`, `4x4x4` biome palettes, heightmaps, and block-entity NBT wire framing (`ironleaf-java`).
-- [x] MC `26.3` stepped `EntityPositionSync` (`PositionPath::Stepped`), `MoveEntity` `VecDelta` steps, multi-clock `SetTime`, and `ShowDialog` compound NBT validation.
-- [x] Wire framing for all `122 / 122` `DataComponents` (`0..=121`) + typed Rust decoding for `12` core components (`Damage`, `CustomName`, `Lore`, `Enchantments`, `RepairCost`, `StoredEnchantments`, `DyedColor`, `ChargedProjectiles`, `PotionContents`, `Trim`, `BannerPatterns`, `Container`).
-- [x] All `44 / 44` `SynchedEntityData` serializer codecs (`0..=43`), player metadata indices `15..=20`, and `ItemEntity` stack metadata patches in `entities.rs`.
-- [ ] Decode and execute semantics for the remaining `110 / 122` `DataComponents` (`AttributeModifiers`, `Food`, `Consumable`, `Tool`, `Weapon`, `CanPlaceOn`, `CanBreak`, `Equippable`, `BundleContents`, `MapId`, `WrittenBookContent`, `Fireworks`, etc.).
-- [ ] Populate all remaining entity-specific `SynchedEntityData` indices and serializers across ~`85` defining entity classes (variants, slime/phantom sizes, golem cracks, enderman blocks, shulker peek, armor stand rotations, display entities, etc.).
-- [ ] Relax conservative `128`-entry decode/encode caps on uncapped clientbound list packets where vanilla allows frame-bounded lists.
+### 3. Play Protocol Codecs, Data Components & Entity Metadata (`5/8` Done)
+- ✅ **Done** — Register wire IDs and round-trip codecs for all `144 / 144` clientbound (`0x00..=0x8f`) and `69 / 69` serverbound (`0x00..=0x44`) Play packets in `multiplayer_packets.rs`.
+- ✅ **Done** — Byte-exact `LevelChunkWithLight`, `LightUpdate`, `PalettedContainer`, `4x4x4` biome palettes, heightmaps, and block-entity NBT wire framing (`ironleaf-java`).
+- ✅ **Done** — MC `26.3` stepped `EntityPositionSync` (`PositionPath::Stepped`), `MoveEntity` `VecDelta` steps, multi-clock `SetTime`, and `ShowDialog` compound NBT validation.
+- ✅ **Done** — Wire framing for all `122 / 122` `DataComponents` (`0..=121`) + typed Rust decoding for `12` core components (`Damage`, `CustomName`, `Lore`, `Enchantments`, `RepairCost`, `StoredEnchantments`, `DyedColor`, `ChargedProjectiles`, `PotionContents`, `Trim`, `BannerPatterns`, `Container`).
+- ✅ **Done** — All `44 / 44` `SynchedEntityData` serializer codecs (`0..=43`), player metadata indices `15..=20`, and `ItemEntity` stack metadata patches in `entities.rs`.
+- ⏳ **Todo** — Decode and execute semantics for the remaining `110 / 122` `DataComponents` (`AttributeModifiers`, `Food`, `Consumable`, `Tool`, `Weapon`, `CanPlaceOn`, `CanBreak`, `Equippable`, `BundleContents`, `MapId`, `WrittenBookContent`, `Fireworks`, etc.).
+- ⏳ **Todo** — Populate all remaining entity-specific `SynchedEntityData` indices and serializers across ~`85` defining entity classes (variants, slime/phantom sizes, golem cracks, enderman blocks, shulker peek, armor stand rotations, display entities, etc.).
+- ⏳ **Todo** — Relax conservative `128`-entry decode/encode caps on uncapped clientbound list packets where vanilla allows frame-bounded lists.
 
-### 4. World Generation, Structures & Chunk Lighting (`68/68` `spec_02` Static Parity)
-- [x] **PRNG, Noise, Density, Terrain & Biomes (`17/17`)**: `Xoroshiro128++`, `LegacyRandomSource`, `WorldgenRandom` (`BitRandomSource` + `MarsagliaPolarGaussian`), MD5 positional seeds, left-to-right `NormalNoise`, `BlendedNoise`, `64` noise defs, `55` density graphs, Overworld/Nether/End `NoiseRouter`, `NoiseBasedAquifer`, `OreVeinRule`, `Beardifier` (`fastInvSqrt`), `SurfaceSystem` surface gradient, `67` biomes, SHA-256 `BiomeManager` `4x4x4` Voronoi zoom, and `4` carvers + `applyCarvingMask`.
-- [x] **Staging, Features & Trees (`27/27`)**: `128`-chunk `proto_cache` persistent `writeRadius = 1` (`Carvers -> Features`), deferred `EndPodiumInactive`, `FeatureSorter` topological step ordering over `3x3` biome neighborhoods, LIFO `FeaturePlacer`, `CountOnEveryLayer`, all non-tree placers, `TreeFeature`, all `10` `TrunkPlacer`s, all `12` `FoliagePlacer`s, `MangroveRootPlacer`, and all `11` Y-sorted `TreeDecorator`s.
-- [x] **All 15 Dedicated Structures, Jigsaw & Processors (`19/19`)**: `ConcentricRings` + `RandomSpread`, all `15` dedicated non-Jigsaw builders (incl. `NetherFossil` `NoiseColumn` floor checks in `findGenerationPoint` and clean Cold `OceanRuin` overlays), `JigsawPlacement` exact `VoxelShape` intersection checks (`sourceFree` / `0.25`-deflated AABB), `StructureTemplatePool` (`ListPoolElement` / `FeaturePoolElement`), and `GravityProcessor(WorldSurfaceWg, -1)` + structure processors.
-- [x] **Chunk Lighting (`5/5`)**: `DataLayer` masks, directional `VoxelShape` 6-face light occlusion across all `15` `useShapeForLightOcclusion` block classes (`vanilla_light_shape_props`), `ChunkSkyLightSources`, out-of-world `Layer 0` & `Top` padding layers, stateful incremental `ChunkLightEngine`, and live `ironleaf-integration` shape-aware lighting wiring (`ChunkEditor`, `VanillaStreamingAdapter`, `loading_chunk`).
-- [ ] Run an owner-approved live vanilla MC `26.3` server world dump (`.mca`) and perform an empirical block-for-block / light-for-light parity comparison across sample seeds/dimensions (`AGENTS.md` approval gate).
+### 4. World Generation, Structures & Chunk Lighting (`4/5` Done — `68/68` `spec_02` Static Parity)
+- ✅ **Done** — **PRNG, Noise, Density, Terrain & Biomes (`17/17`)**: `Xoroshiro128++`, `LegacyRandomSource`, `WorldgenRandom` (`BitRandomSource` + `MarsagliaPolarGaussian`), MD5 positional seeds, left-to-right `NormalNoise`, `BlendedNoise`, `64` noise defs, `55` density graphs, Overworld/Nether/End `NoiseRouter`, `NoiseBasedAquifer`, `OreVeinRule`, `Beardifier` (`fastInvSqrt`), `SurfaceSystem` surface gradient, `67` biomes, SHA-256 `BiomeManager` `4x4x4` Voronoi zoom, and `4` carvers + `applyCarvingMask`.
+- ✅ **Done** — **Staging, Features & Trees (`27/27`)**: `128`-chunk `proto_cache` persistent `writeRadius = 1` (`Carvers -> Features`), deferred `EndPodiumInactive`, `FeatureSorter` topological step ordering over `3x3` biome neighborhoods, LIFO `FeaturePlacer`, `CountOnEveryLayer`, all non-tree placers, `TreeFeature`, all `10` `TrunkPlacer`s, all `12` `FoliagePlacer`s, `MangroveRootPlacer`, and all `11` Y-sorted `TreeDecorator`s.
+- ✅ **Done** — **All 15 Dedicated Structures, Jigsaw & Processors (`19/19`)**: `ConcentricRings` + `RandomSpread`, all `15` dedicated non-Jigsaw builders (incl. `NetherFossil` `NoiseColumn` floor checks in `findGenerationPoint` and clean Cold `OceanRuin` overlays), `JigsawPlacement` exact `VoxelShape` intersection checks (`sourceFree` / `0.25`-deflated AABB), `StructureTemplatePool` (`ListPoolElement` / `FeaturePoolElement`), and `GravityProcessor(WorldSurfaceWg, -1)` + structure processors.
+- ✅ **Done** — **Chunk Lighting (`5/5`)**: `DataLayer` masks, directional `VoxelShape` 6-face light occlusion across all `15` `useShapeForLightOcclusion` block classes (`vanilla_light_shape_props`), `ChunkSkyLightSources`, out-of-world `Layer 0` & `Top` padding layers, stateful incremental `ChunkLightEngine`, and live `ironleaf-integration` shape-aware lighting wiring (`ChunkEditor`, `VanillaStreamingAdapter`, `loading_chunk`).
+- ⏳ **Todo** — Run an owner-approved live vanilla MC `26.3` server world dump (`.mca`) and perform an empirical block-for-block / light-for-light parity comparison across sample seeds/dimensions (`AGENTS.md` approval gate).
 
-### 5. Block Updates, Fluids, Scheduled/Random Ticks & Redstone
-- [x] Depth-first LIFO `CollectingNeighborUpdater` propagation (`block_updates.rs`), `SpongeBlock` / `WetSpongeBlock` water absorption & Nether dry, `CopperBulbBlock` rising-edge toggle, `Shapes.mergedFaceOccludes`, `LavaFluid.getSpreadDelay`, and live `world_runtime` dispatch for `Block`/`Fluid`/`Redstone`/`Fire`/`FallingBlock` scheduled ticks.
-- [ ] Implement remaining ~`70` vanilla block `updateShape` / `canSurvive` / waterlogging overrides (`AmethystCluster`, `Bell`, `BigDripleaf`, `Candle`, `Conduit`, `Coral*`, `HangingRoots`, `Lantern`, `MangrovePropagule`, `SeaPickle`, `Sign*`, `ChorusPlant`, `ChorusFlower`, etc.) via block tags & `VoxelShape` queries instead of string heuristics.
-- [ ] Defer `1`-tick support breaks inside `updateShape` for `ScaffoldingBlock`, `FarmlandBlock`, `LeavesBlock`, `BambooStalkBlock`, `GrowingPlantHeadBlock`, and `BigDripleaf`.
-- [ ] Migrate `TickRng` (SplitMix64) to vanilla `RandomSource` (`Xoroshiro128++`/`LegacyRandomSource`), add `LavaFluid.randomTick` fire ignition, `LiquidBlock` 20t bubble-column checks, loot-backed `beforeDestroyingBlock`, exact `ChangeOverTimeBlock` copper ageing rules, and missing random-tick classes (`SaplingBlock` tree growth, `TurtleEgg`, `DriedGhast`, `BuddingAmethyst`, `Nylium`, `Eyeblossom`).
-- [ ] Implement `ServerLevel.blockEvents` + `PistonMovingBlockEntity` (`b0 == 0/1/2` 0-tick sticky piston block spitting), `ExperimentalRedstoneWireEvaluator` toggle, `CrafterBlock`/`CrafterBlockEntity`, full `HopperBlockEntity` `WorldlyContainer` + item-entity pickup + `7`/`8`-tick chain rules, full `DispenseItemBehavior`, persistent `TimerQueue`, and exact `PortalForcer` POI/spiral behavior.
-- [ ] Implement full Sculk mechanics (`SculkSensorBlock`, `CalibratedSculkSensorBlock`, `SculkShriekerBlock`, `SculkCatalystBlock` vibration listener + frequency table `1..=15`).
+### 5. Block Updates, Fluids, Scheduled/Random Ticks & Redstone (`1/6` Done)
+- ✅ **Done** — Depth-first LIFO `CollectingNeighborUpdater` propagation (`block_updates.rs`), `SpongeBlock` / `WetSpongeBlock` water absorption & Nether dry, `CopperBulbBlock` rising-edge toggle, `Shapes.mergedFaceOccludes`, `LavaFluid.getSpreadDelay`, and live `world_runtime` dispatch for `Block`/`Fluid`/`Redstone`/`Fire`/`FallingBlock` scheduled ticks.
+- ⏳ **Todo** — Implement remaining ~`70` vanilla block `updateShape` / `canSurvive` / waterlogging overrides (`AmethystCluster`, `Bell`, `BigDripleaf`, `Candle`, `Conduit`, `Coral*`, `HangingRoots`, `Lantern`, `MangrovePropagule`, `SeaPickle`, `Sign*`, `ChorusPlant`, `ChorusFlower`, etc.) via block tags & `VoxelShape` queries instead of string heuristics.
+- ⏳ **Todo** — Defer `1`-tick support breaks inside `updateShape` for `ScaffoldingBlock`, `FarmlandBlock`, `LeavesBlock`, `BambooStalkBlock`, `GrowingPlantHeadBlock`, and `BigDripleaf`.
+- ⏳ **Todo** — Migrate `TickRng` (SplitMix64) to vanilla `RandomSource` (`Xoroshiro128++`/`LegacyRandomSource`), add `LavaFluid.randomTick` fire ignition, `LiquidBlock` 20t bubble-column checks, loot-backed `beforeDestroyingBlock`, exact `ChangeOverTimeBlock` copper ageing rules, and missing random-tick classes (`SaplingBlock` tree growth, `TurtleEgg`, `DriedGhast`, `BuddingAmethyst`, `Nylium`, `Eyeblossom`).
+- ⏳ **Todo** — Implement `ServerLevel.blockEvents` + `PistonMovingBlockEntity` (`b0 == 0/1/2` 0-tick sticky piston block spitting), `ExperimentalRedstoneWireEvaluator` toggle, `CrafterBlock`/`CrafterBlockEntity`, full `HopperBlockEntity` `WorldlyContainer` + item-entity pickup + `7`/`8`-tick chain rules, full `DispenseItemBehavior`, persistent `TimerQueue`, and exact `PortalForcer` POI/spiral behavior.
+- ⏳ **Todo** — Implement full Sculk mechanics (`SculkSensorBlock`, `CalibratedSculkSensorBlock`, `SculkShriekerBlock`, `SculkCatalystBlock` vibration listener + frequency table `1..=15`).
 
-### 6. Survival Simulation: Combat, Crafting, Smelting & Loot
-- [x] Live `WorldRuntime` combat modifiers (`is_in_water_at`, `is_climbing_at`, armor toughness, shield cooldown/durability, thorns retaliation, `40` status effects, `43` enchantments, Totem of Undying).
-- [x] Static `2,042` crafting/smelting/blasting/smoking/campfire/stonecutting/smithing recipes, `20` live `RuntimeContainerKind`s, all `7` `ContainerClickMode`s (`QuickCraft -999` incl.), and transient menu slot return/drop on close.
-- [x] `1,447` loot tables with fortune/looting/silk-touch, `CopyState`, `CopyComponents`, and `Filtered` loot functions.
-- [ ] Implement remaining dynamic special crafting recipes (`FireworkRocket`, `FireworkStar`, `TippedArrow`, `MapExtending`/`Cloning`, `ShieldDecoration`, `ShulkerBoxColoring`, `DecoratedPot`, `SuspiciousStew`, `BookCloning`) and Anvil/Grindstone/Smithing edge-case rules.
-- [ ] Complete loot `EntryGroup`/`SequentialEntry`/`SlotLoot`, remaining `LootContext` predicates/conditions & functions (`apply_bonus` edge cases), and server-side container `stillValid` / `state_id` resync + `HashedItemClaim` validation.
-- [ ] Verify exact Java parity for `DamageResistance` vs armor/EPF reduction order, Mace smash/Breach/Density/Wind Burst, Trident Channeling/Riptide & `#sensitive_to_impaling`, and broadcast `UpdateAttributes` live.
+### 6. Survival Simulation: Combat, Crafting, Smelting & Loot (`3/6` Done)
+- ✅ **Done** — Live `WorldRuntime` combat modifiers (`is_in_water_at`, `is_climbing_at`, armor toughness, shield cooldown/durability, thorns retaliation, `40` status effects, `43` enchantments, Totem of Undying).
+- ✅ **Done** — Static `2,042` crafting/smelting/blasting/smoking/campfire/stonecutting/smithing recipes, `20` live `RuntimeContainerKind`s, all `7` `ContainerClickMode`s (`QuickCraft -999` incl.), and transient menu slot return/drop on close.
+- ✅ **Done** — `1,447` loot tables with fortune/looting/silk-touch, `CopyState`, `CopyComponents`, and `Filtered` loot functions.
+- ⏳ **Todo** — Implement remaining dynamic special crafting recipes (`FireworkRocket`, `FireworkStar`, `TippedArrow`, `MapExtending`/`Cloning`, `ShieldDecoration`, `ShulkerBoxColoring`, `DecoratedPot`, `SuspiciousStew`, `BookCloning`) and Anvil/Grindstone/Smithing edge-case rules.
+- ⏳ **Todo** — Complete loot `EntryGroup`/`SequentialEntry`/`SlotLoot`, remaining `LootContext` predicates/conditions & functions (`apply_bonus` edge cases), and server-side container `stillValid` / `state_id` resync + `HashedItemClaim` validation.
+- ⏳ **Todo** — Verify exact Java parity for `DamageResistance` vs armor/EPF reduction order, Mace smash/Breach/Density/Wind Burst, Trident Channeling/Riptide & `#sensitive_to_impaling`, and broadcast `UpdateAttributes` live.
 
-### 7. Entities, Physics, Mob AI, Villagers & Bosses
-- [x] All `161` registered MC `26.3` entity types, entity pushing + `maxEntityCramming`, Villager `391` trades / `68` trade sets / gossip / demand / Hero discount wiring, and Ender Dragon `11`-phase combat + crystal heal/beam-break + exit podium & `20` gateways.
-- [ ] Replace fixed `Y -> X -> Z` movement collision with `Direction.axisStepOrder`, `collectCandidateStepUpHeights`, entity colliders (`Boat`/`Shulker`/`WorldBorder`), and pose/baby-specific hitbox + eye-height scaling.
-- [ ] Align `AbstractBoat` (`Status` enum, buoyancy, paddle inputs), all 7 Minecart variants + `NewMinecartBehavior`, projectile gravity/drag parity (`AbstractArrow`, `ThrownTrident` `Loyalty`, `WindCharge` explosions, `ThrownEnderpearl`, `EyeOfEnder`, `ShulkerBullet`), and `FishingHook` physics/open-water loot.
-- [ ] Replace monolithic heuristic mob AI with vanilla `GoalSelector` flag arbitration, `Brain`/`MemoryModuleType`/`Sensor` schedules, float `PathFinder` (`FUDGING`, `PathType` malus, `AmphibiousNodeEvaluator`, `PathNavigation`), and per-biome `NaturalSpawner` (`LocalMobCapCalculator`, `PotentialCalculator`, `UniformInt(0, 7)` light check, `3`-group pack spawning).
-- [ ] Add `PoiManager` ticket/bed/bell claiming, Zombie Villager curing (`Weakness` + Golden Apple + cure gossip), exact Ender Dragon 24-node A* ring graph + `DragonFlightHistory` pitch hitboxes + `400`t pillar respawn ritual.
+### 7. Entities, Physics, Mob AI, Villagers & Bosses (`1/5` Done)
+- ✅ **Done** — All `161` registered MC `26.3` entity types, entity pushing + `maxEntityCramming`, Villager `391` trades / `68` trade sets / gossip / demand / Hero discount wiring, and Ender Dragon `11`-phase combat + crystal heal/beam-break + exit podium & `20` gateways.
+- ⏳ **Todo** — Replace fixed `Y -> X -> Z` movement collision with `Direction.axisStepOrder`, `collectCandidateStepUpHeights`, entity colliders (`Boat`/`Shulker`/`WorldBorder`), and pose/baby-specific hitbox + eye-height scaling.
+- ⏳ **Todo** — Align `AbstractBoat` (`Status` enum, buoyancy, paddle inputs), all 7 Minecart variants + `NewMinecartBehavior`, projectile gravity/drag parity (`AbstractArrow`, `ThrownTrident` `Loyalty`, `WindCharge` explosions, `ThrownEnderpearl`, `EyeOfEnder`, `ShulkerBullet`), and `FishingHook` physics/open-water loot.
+- ⏳ **Todo** — Replace monolithic heuristic mob AI with vanilla `GoalSelector` flag arbitration, `Brain`/`MemoryModuleType`/`Sensor` schedules, float `PathFinder` (`FUDGING`, `PathType` malus, `AmphibiousNodeEvaluator`, `PathNavigation`), and per-biome `NaturalSpawner` (`LocalMobCapCalculator`, `PotentialCalculator`, `UniformInt(0, 7)` light check, `3`-group pack spawning).
+- ⏳ **Todo** — Add `PoiManager` ticket/bed/bell claiming, Zombie Villager curing (`Weakness` + Golden Apple + cure gossip), exact Ender Dragon 24-node A* ring graph + `DragonFlightHistory` pitch hitboxes + `400`t pillar respawn ritual.
 
-### 8. Live Multiplayer Server, Commands & High-Level Gameplay
-- [x] Unified `WorldRuntime` Play loop: login/config/spawn join flow, `ChunkBatch` streaming (`r=12`), block breaking/placing, eating/bows/shields/buckets, sleep night-skip, Nether/End portals, and live handlers for core movement/inventory/chat/sign/creative/pick-item/difficulty/gamemode packets.
-- [ ] Wire the remaining unhandled serverbound Play handlers (~`32` packets including `ChatAck`, `ChatCommandSigned`, `ChatSessionUpdate`, `CommandSuggestion`, `ClientTickEnd`, `ConfigurationAcknowledged`, `ContainerSlotStateChanged`, `EditBook`, `SetBeacon`, `SetCommandBlock`/`SetCommandMinecart`, `SetJigsawBlock`/`JigsawGenerate`, `SetStructureBlock`, `SetGameRule`, `BlockEntity`/`EntityTagQuery`, `BundleItemSelected`, `LockDifficulty`, `Pong`, `RecipeBook*`, `SeenAdvancements`, `SpectatorAction`, `TeleportToEntity`) and missing clientbound packets (`Commands`, `PlayerChat`, `LevelParticles`, `UpdateAttributes`, `UpdateAdvancements`, `SetObjective`/`SetScore`/`SetPlayerTeam`, `TabList`, `SetTitleText`, etc.).
-- [ ] Enforce server-side player movement anti-cheat/collision bounds, `hasClientLoaded()` packet gating, RTT `KeepAlive` timeout + latency updates, and `GameRules` (`59` rules).
-- [ ] Implement full Brigadier command tree (`97` server commands vs current `/list` & `/time`) and `SignedMessageChain` / `LastSeenMessages` chat verification.
-- [ ] Implement high-level gameplay systems: Advancements (`1,866` JSONs / `59` triggers), Scoreboards/Teams, Stats (`87`), Village Raids & Pillager Patrols, Trial Spawners & Vaults, Beacons/Conduits, Maps, Writable/Written Books, Jukeboxes, Elytra firework flight, Fishing loops, Respawn Anchors, and Lodestones.
+### 8. Live Multiplayer Server, Commands & High-Level Gameplay (`1/5` Done)
+- ✅ **Done** — Unified `WorldRuntime` Play loop: login/config/spawn join flow, `ChunkBatch` streaming (`r=12`), block breaking/placing, eating/bows/shields/buckets, sleep night-skip, Nether/End portals, and live handlers for core movement/inventory/chat/sign/creative/pick-item/difficulty/gamemode packets.
+- ⏳ **Todo** — Wire the remaining unhandled serverbound Play handlers (~`32` packets including `ChatAck`, `ChatCommandSigned`, `ChatSessionUpdate`, `CommandSuggestion`, `ClientTickEnd`, `ConfigurationAcknowledged`, `ContainerSlotStateChanged`, `EditBook`, `SetBeacon`, `SetCommandBlock`/`SetCommandMinecart`, `SetJigsawBlock`/`JigsawGenerate`, `SetStructureBlock`, `SetGameRule`, `BlockEntity`/`EntityTagQuery`, `BundleItemSelected`, `LockDifficulty`, `Pong`, `RecipeBook*`, `SeenAdvancements`, `SpectatorAction`, `TeleportToEntity`) and missing clientbound packets (`Commands`, `PlayerChat`, `LevelParticles`, `UpdateAttributes`, `UpdateAdvancements`, `SetObjective`/`SetScore`/`SetPlayerTeam`, `TabList`, `SetTitleText`, etc.).
+- ⏳ **Todo** — Enforce server-side player movement anti-cheat/collision bounds, `hasClientLoaded()` packet gating, RTT `KeepAlive` timeout + latency updates, and `GameRules` (`59` rules).
+- ⏳ **Todo** — Implement full Brigadier command tree (`97` server commands vs current `/list` & `/time`) and `SignedMessageChain` / `LastSeenMessages` chat verification.
+- ⏳ **Todo** — Implement high-level gameplay systems: Advancements (`1,866` JSONs / `59` triggers), Scoreboards/Teams, Stats (`87`), Village Raids & Pillager Patrols, Trial Spawners & Vaults, Beacons/Conduits, Maps, Writable/Written Books, Jukeboxes, Elytra firework flight, Fishing loops, Respawn Anchors, and Lodestones.
 
-### 9. Persistence & Vanilla Anvil Save Format
-- [x] Crash-safe binary checkpoint persistence (`ILRG v3` + `IL3X`, scheduled/fluid/redstone ticks, item components, entities, End Dragon fight, `AsyncRegionWriter`).
-- [ ] Implement full MC `26.3` vanilla Anvil disk storage alongside or replacing legacy-root refusal: `session.lock`, per-dimension `dimensions/<ns>/<path>/{region,entities,poi}/r.<rx>.<rz>.mca` (+ `.mcc`), `SerializableChunkData` (`id`/`properties` block states + `SimpleBitStorage` + light/heightmaps/structures), GZip `level.dat` / `level.dat_old`, `players/data/<uuid>.dat`, `players/{advancements,stats}/<uuid>.json`, and `data/<ns>/<path>.dat` `SavedData`.
-- [ ] Upgrade `BlockEntity` NBT keys (`cooking_time_spent`/`cooking_total_time`/`lit_time_remaining`/`lit_total_time` Ints + `speed_multiplier` + `RecipesUsed`) and full `StoredPlayerV3` / entity NBT serialization.
+### 9. Persistence & Vanilla Anvil Save Format (`1/3` Done)
+- ✅ **Done** — Crash-safe binary checkpoint persistence (`ILRG v3` + `IL3X`, scheduled/fluid/redstone ticks, item components, entities, End Dragon fight, `AsyncRegionWriter`).
+- ⏳ **Todo** — Implement full MC `26.3` vanilla Anvil disk storage alongside or replacing legacy-root refusal: `session.lock`, per-dimension `dimensions/<ns>/<path>/{region,entities,poi}/r.<rx>.<rz>.mca` (+ `.mcc`), `SerializableChunkData` (`id`/`properties` block states + `SimpleBitStorage` + light/heightmaps/structures), GZip `level.dat` / `level.dat_old`, `players/data/<uuid>.dat`, `players/{advancements,stats}/<uuid>.json`, and `data/<ns>/<path>.dat` `SavedData`.
+- ⏳ **Todo** — Upgrade `BlockEntity` NBT keys (`cooking_time_spent`/`cooking_total_time`/`lit_time_remaining`/`lit_total_time` Ints + `speed_multiplier` + `RecipesUsed`) and full `StoredPlayerV3` / entity NBT serialization.
 
-### 10. Operations, CI, Live Vanilla Oracle & Client Acceptance
-- [x] Local Windows verification green after latest code edits (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` `0` warnings, `ironleaf-world` `45` suites / `520/520`, targeted `ironleaf-integration` suites `21/21`, prior Wave B3 12-crate workspace baseline `273` suites / `2,706` passed / `1` pre-existing ignored).
-- [ ] Re-verify GitHub Actions Linux qualification workflow (`.github/workflows/ironleaf-alpha-qualification.yml`) with OpenSSL `3.5.9` + `--features railway-playtest` on `codex/alpha-test-candidate-20261203` / `main`.
-- [ ] Execute approved empirical vanilla `26.3` `.mca` world comparison and full external MC `26.3` client end-to-end survival/combat/redstone/mob/portal/dragon playtest acceptance.
-- [ ] Refresh Railway deployment once live client acceptance and persistence/gameplay milestones are signed off (`AGENTS.md` approval required).
+### 10. Operations, CI, Live Vanilla Oracle & Client Acceptance (`1/4` Done)
+- ✅ **Done** — Local Windows verification green after latest code edits (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` `0` warnings, `ironleaf-world` `45` suites / `520/520`, targeted `ironleaf-integration` suites `21/21`, prior Wave B3 12-crate workspace baseline `273` suites / `2,706` passed / `1` pre-existing ignored).
+- ⏳ **Todo** — Re-verify GitHub Actions Linux qualification workflow (`.github/workflows/ironleaf-alpha-qualification.yml`) with OpenSSL `3.5.9` + `--features railway-playtest` on `codex/alpha-test-candidate-20261203` / `main`.
+- ⏳ **Todo** — Execute approved empirical vanilla `26.3` `.mca` world comparison and full external MC `26.3` client end-to-end survival/combat/redstone/mob/portal/dragon playtest acceptance.
+- ⏳ **Todo** — Refresh Railway deployment once live client acceptance and persistence/gameplay milestones are signed off (`AGENTS.md` approval required).
 
 ---
 
 ### How We Maintain This Checklist
-- Update `[ ]` -> `[x]` only after code lands, compiles with `0` Clippy warnings, and passes targeted unit/integration or live verification tests.
-- Keep empirical/live items unchecked until observed directly against a running server or client.
+- Update `⏳ **Todo**` -> `✅ **Done**` (and bump section/table counts) only after code lands, compiles with `0` Clippy warnings, and passes targeted unit/integration or live verification tests.
+- Keep empirical/live items `⏳ **Todo**` until observed directly against a running server or client.
 
 ## Documentation & Governance
 
