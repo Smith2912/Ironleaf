@@ -13,6 +13,11 @@ use crate::{
     railway_config::RailwayConfig,
     yard_policy::YardPolicy,
 };
+use ironleaf_host::commands::{
+    CommandParseError, EffectSubcommand, FillMode, LocateKind, ParsedCommand, SetBlockMode,
+    TeleportSpec, TimeQueryKind, TimeSubcommand, WeatherMode, XpAction, XpUnit,
+    build_commands_packet, parse_command, suggest_command,
+};
 use ironleaf_integration::{
     loading_chunk::MAXIMUM_VANILLA_CHUNK_BYTES,
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
@@ -55,16 +60,15 @@ use ironleaf_java::{
     join::{CommonSpawnInfo, JoinFields, JoinInput, JoinLimits, encode_join},
     level_setup::LevelLimits,
     multiplayer_packets::{
-        self, BossEventOperation, ClientCommandAction, ClientboundMultiplayer,
-        CommandArgumentParserWire, CommandNodeEntryWire, CommandNodeStubWire, ContainerClickMode,
+        self, BossEventOperation, ClientCommandAction, ClientboundMultiplayer, ContainerClickMode,
         DifficultyWire, EntityDataEntry, EntityDataValue, EntityPose, EquipmentEntry,
         EquipmentSlot, ExplosionParticleEntry, GameModeWire, Hand, HolderSetWire, HumanoidArm,
         MerchantItemCost, MerchantOfferWire, NbtTextComponent, PLAYER_ENTITY_TYPE_ID,
         PLAYER_INFO_ADD_PLAYER, PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT,
         PLAYER_INFO_UPDATE_LATENCY, PLAYER_INFO_UPDATE_LISTED, ParticleData, PlayerCommandAction,
-        PlayerInfoEntry, PlayerInputFlags, ProfileProperty, RespawnInfo, ServerboundMultiplayer,
-        SignTextSlotWire, SlotDisplayWire, SlotItemStack, SoundHolder, SoundSource,
-        SwingAnimationKind, UntrustedSlotStackWire, encode_clientbound,
+        PlayerInfoEntry, PlayerInputFlags, PositionMoveRotationWire, ProfileProperty, RespawnInfo,
+        ServerboundMultiplayer, SignTextSlotWire, SlotDisplayWire, SlotItemStack, SoundHolder,
+        SoundSource, SwingAnimationKind, UntrustedSlotStackWire, encode_clientbound,
         encode_clientbound_with_geometry, encode_delta_coordinate,
     },
     packed_position,
@@ -80,7 +84,7 @@ use ironleaf_sim::{
     combat_effects::{
         self, ActiveEffect, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId,
         EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion, block_break_ticks,
-        calculate_epf, damage_after_armor, damage_after_magic_absorb, level_from_total_xp,
+        calculate_epf, damage_after_armor, damage_after_magic_absorb,
         melee_attack_with_shield_delay,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
@@ -97,7 +101,7 @@ use ironleaf_wire::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) const COMPRESSION_THRESHOLD: usize = 256;
@@ -106,6 +110,7 @@ pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 100;
 pub(crate) const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
 pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
+pub(crate) const KEEPALIVE_TIMEOUT_DURATION: Duration = Duration::from_secs(15);
 pub(crate) const STREAMING_BATCH_CHUNKS: usize = 16;
 pub(crate) const MAX_OUTBOUND_QUEUE_FRAMES: usize = 1024;
 #[cfg(test)]
@@ -417,6 +422,8 @@ pub(crate) struct PlayerSessionState {
     pub last_air_ticks: i16,
     pub dead: bool,
     pub last_keepalive_id: Option<i64>,
+    pub last_keepalive_sent_at: Option<Instant>,
+    pub latency_ms: i32,
     pub pending_teleport_id: Option<i32>,
     pub center_chunk: ChunkPos,
     pub sent_chunks: BTreeSet<ChunkPos>,
@@ -489,7 +496,7 @@ impl PlayerSessionState {
             properties: self.properties.clone(),
             game_mode: self.game_mode as u8,
             listed: true,
-            latency_ms: 0,
+            latency_ms: self.latency_ms,
             display_name: None,
             list_order: 0,
             show_hat: (self.skin_customisation & 0x40) != 0,
@@ -1085,6 +1092,8 @@ impl MultiplayerWorld {
             last_air_ticks: admitted_air_ticks,
             dead: admitted_dead || admitted_health <= 0.0,
             last_keepalive_id: None,
+            last_keepalive_sent_at: None,
+            latency_ms: 0,
             pending_teleport_id: Some(teleport_id),
             center_chunk,
             sent_chunks: BTreeSet::new(),
@@ -1455,9 +1464,10 @@ impl MultiplayerWorld {
 
         let mut frames = Vec::with_capacity(28);
         frames.push(encode_play_frame(0x32, &join_payload)?);
+        let diff_locked = self.coordinator.runtime().difficulty_locked();
         let diff_frame = encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
             difficulty: self.difficulty,
-            locked: false,
+            locked: diff_locked,
         })
         .unwrap_or_else(|_| encode_play_frame(0x0a, difficulty.as_bytes()).unwrap_or_default());
         frames.push(diff_frame);
@@ -1486,7 +1496,9 @@ impl MultiplayerWorld {
         if let Some(recipes_frame) = Self::cached_update_recipes_frame() {
             frames.push(recipes_frame);
         }
-        if let Some(commands_frame) = Self::cached_commands_tree_frame() {
+        if let Ok(commands_frame) =
+            encode_multiplayer_frame(&build_commands_packet(player.op_level))
+        {
             frames.push(commands_frame);
         }
         if let Ok(op_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
@@ -1494,6 +1506,25 @@ impl MultiplayerWorld {
             event_id: (24 + player.op_level.min(4)) as i8,
         }) {
             frames.push(op_frame);
+        }
+        if let Ok(gamerules_frame) =
+            encode_multiplayer_frame(&ClientboundMultiplayer::GameRuleValues {
+                values: self.coordinator.runtime().all_gamerule_pairs(),
+            })
+        {
+            frames.push(gamerules_frame);
+        }
+        if let Ok(attributes) = self
+            .coordinator
+            .runtime()
+            .compute_player_attributes(player.uuid)
+            && let Ok(attr_frame) =
+                encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
+                    entity_id: player.entity_id,
+                    attributes,
+                })
+        {
+            frames.push(attr_frame);
         }
         if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid)
             && let Ok(xp_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetExperience {
@@ -1591,17 +1622,40 @@ impl MultiplayerWorld {
                         .players
                         .get(&entity_id)
                         .is_some_and(|p| p.op_level >= 2)
+                    && self
+                        .coordinator
+                        .runtime_mut()
+                        .set_difficulty(difficulty as u8)
+                        .is_ok()
                 {
                     self.difficulty = difficulty;
+                    let locked = self.coordinator.runtime().difficulty_locked();
                     if let Ok(frame) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
                             difficulty,
-                            locked: false,
+                            locked,
                         })
                     {
-                        for p in self.players.values_mut() {
-                            p.push_frame(frame.clone());
-                        }
+                        self.push_frame_to_all(frame);
+                    }
+                }
+            }
+            multiplayer_packets::SERVERBOUND_LOCK_DIFFICULTY_ID => {
+                if let Ok(ServerboundMultiplayer::LockDifficulty { locked }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && self
+                        .players
+                        .get(&entity_id)
+                        .is_some_and(|p| p.op_level >= 2)
+                {
+                    let new_locked = self.coordinator.runtime_mut().set_difficulty_locked(locked);
+                    if let Ok(frame) =
+                        encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
+                            difficulty: self.difficulty,
+                            locked: new_locked,
+                        })
+                    {
+                        self.push_frame_to_all(frame);
                     }
                 }
             }
@@ -1623,6 +1677,170 @@ impl MultiplayerWorld {
                     }
                     player.received_movement_this_tick = false;
                     player.received_position_this_tick = false;
+                    let uuid = player.uuid;
+                    let _ = self.coordinator.runtime_mut().on_client_tick_end(uuid);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_COMMAND_SUGGESTION_ID => {
+                if let Ok(ServerboundMultiplayer::CommandSuggestion { id, command }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_command_suggestion(entity_id, id, &command);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_SET_GAME_RULE_ID => {
+                if let Ok(ServerboundMultiplayer::SetGameRule { entries }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && self
+                        .players
+                        .get(&entity_id)
+                        .is_some_and(|p| p.op_level >= 2)
+                {
+                    let mut any_changed = false;
+                    for (key, value) in entries {
+                        if self
+                            .coordinator
+                            .runtime_mut()
+                            .set_gamerule(&key, &value)
+                            .is_ok()
+                        {
+                            any_changed = true;
+                        }
+                    }
+                    if any_changed {
+                        self.sync_gamerules_side_effects_and_broadcast();
+                    }
+                }
+            }
+            multiplayer_packets::SERVERBOUND_EDIT_BOOK_ID => {
+                if let Ok(ServerboundMultiplayer::EditBook { slot, pages, title }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && let Some((uuid, dead)) =
+                        self.players.get(&entity_id).map(|p| (p.uuid, p.dead))
+                    && !dead
+                    && let Ok(slot_idx) = usize::try_from(slot)
+                {
+                    let sign = title.is_some();
+                    if self
+                        .coordinator
+                        .runtime_mut()
+                        .edit_writable_book(uuid, slot_idx, pages, title, sign)
+                        .unwrap_or(false)
+                    {
+                        self.coordinator.mark_dirty();
+                        self.send_player_inventory_slot(entity_id, slot_idx);
+                        self.broadcast_equipment_in_dim(entity_id);
+                        self.flush_runtime_events_for_player(uuid);
+                    }
+                }
+            }
+            multiplayer_packets::SERVERBOUND_SET_BEACON_ID => {
+                if let Ok(ServerboundMultiplayer::SetBeacon {
+                    primary_effect_id,
+                    secondary_effect_id,
+                }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && let Some((uuid, dead, beacon_pos_opt)) = self
+                        .players
+                        .get(&entity_id)
+                        .map(|p| (p.uuid, p.dead, p.open_container.and_then(|(_, bp)| bp)))
+                    && !dead
+                    && let Some(beacon_pos) = beacon_pos_opt
+                {
+                    let primary = primary_effect_id
+                        .and_then(|id| u8::try_from(id).ok())
+                        .map(EffectId)
+                        .filter(|e| e.is_valid());
+                    let secondary = secondary_effect_id
+                        .and_then(|id| u8::try_from(id).ok())
+                        .map(EffectId)
+                        .filter(|e| e.is_valid());
+                    if self
+                        .coordinator
+                        .runtime_mut()
+                        .set_beacon_effects(uuid, beacon_pos, primary, secondary)
+                        .unwrap_or(false)
+                    {
+                        self.coordinator.mark_dirty();
+                        self.flush_all_runtime_events();
+                    }
+                }
+            }
+            multiplayer_packets::SERVERBOUND_BUNDLE_ITEM_SELECTED_ID => {
+                if let Ok(ServerboundMultiplayer::BundleItemSelected {
+                    slot_id,
+                    selected_item_index,
+                }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && let Some((uuid, dead, open_cid)) = self.players.get(&entity_id).map(|p| {
+                        (
+                            p.uuid,
+                            p.dead,
+                            p.open_container.map_or(0, |(cid, _)| cid as u8),
+                        )
+                    })
+                    && !dead
+                    && let Ok(slot_idx) = usize::try_from(slot_id)
+                {
+                    let _ = self.coordinator.runtime_mut().select_bundle_item(
+                        uuid,
+                        open_cid,
+                        slot_idx,
+                        selected_item_index,
+                    );
+                }
+            }
+            multiplayer_packets::SERVERBOUND_CONTAINER_SLOT_STATE_CHANGED_ID => {
+                if let Ok(ServerboundMultiplayer::ContainerSlotStateChanged {
+                    slot_id,
+                    container_id,
+                    new_state,
+                }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                    && let Some((dim, dead, open_info)) = self
+                        .players
+                        .get(&entity_id)
+                        .map(|p| (p.dimension, p.dead, p.open_container))
+                    && !dead
+                    && let Some((active_cid, Some(pos))) = open_info
+                    && active_cid == container_id
+                    && let Ok(slot_idx) = usize::try_from(slot_id)
+                {
+                    let disabled = !new_state;
+                    if self
+                        .coordinator
+                        .runtime_mut()
+                        .toggle_crafter_slot(dim, pos, slot_idx, disabled)
+                        .unwrap_or(false)
+                    {
+                        self.coordinator.mark_dirty();
+                        if let Ok(df) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::ContainerSetData {
+                                container_id,
+                                property: slot_id as i16,
+                                value: i16::from(disabled),
+                            })
+                        {
+                            for p in self.players.values_mut() {
+                                if p.dimension == dim
+                                    && p.open_container.is_some_and(|(_, bp)| bp == Some(pos))
+                                {
+                                    p.push_frame(df.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            multiplayer_packets::SERVERBOUND_SPECTATOR_ACTION_ID => {
+                if let Ok(ServerboundMultiplayer::SpectatorAction { spectate_entity_id }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_spectator_action(entity_id, spectate_entity_id);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_TELEPORT_TO_ENTITY_ID => {
+                if let Ok(ServerboundMultiplayer::TeleportToEntity { uuid: target_uuid }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    self.handle_teleport_to_entity(entity_id, target_uuid);
                 }
             }
             multiplayer_packets::SERVERBOUND_CLIENT_INFORMATION_ID => {
@@ -1653,20 +1871,36 @@ impl MultiplayerWorld {
                     }
                 }
             }
-            0x2c => {
-                // PlayerLoaded acknowledgement accepted; no extra state required.
+            multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID => {
+                if let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) {
+                    let _ = self.coordinator.runtime_mut().set_client_loaded(uuid);
+                }
             }
             0x1c => {
                 // KeepAlive response
-                if payload.len() == 8
-                    && let Some(player) = self.players.get_mut(&entity_id)
+                if let Ok(ServerboundMultiplayer::KeepAlive { id }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
                 {
-                    let ka = i64::from_be_bytes([
-                        payload[0], payload[1], payload[2], payload[3], payload[4], payload[5],
-                        payload[6], payload[7],
-                    ]);
-                    if player.last_keepalive_id == Some(ka) {
+                    let updated_entry = if let Some(player) = self.players.get_mut(&entity_id)
+                        && player.last_keepalive_id == Some(id)
+                    {
                         player.last_keepalive_id = None;
+                        let rtt_ms = player.last_keepalive_sent_at.take().map_or(0, |sent| {
+                            i32::try_from(sent.elapsed().as_millis()).unwrap_or(i32::MAX)
+                        });
+                        player.latency_ms = rtt_ms;
+                        Some(player.info_entry())
+                    } else {
+                        None
+                    };
+                    if let Some(entry) = updated_entry
+                        && let Ok(frame) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
+                                actions: PLAYER_INFO_UPDATE_LATENCY,
+                                entries: vec![entry],
+                            })
+                    {
+                        self.push_frame_to_all(frame);
                     }
                 }
             }
@@ -1985,12 +2219,31 @@ impl MultiplayerWorld {
                     self.handle_command(entity_id, &command);
                 }
             }
-            multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID => {
-                if let Ok(ServerboundMultiplayer::ClientCommand(
-                    ClientCommandAction::PerformRespawn,
-                )) = multiplayer_packets::decode_serverbound(packet_id, payload)
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_SIGNED_ID => {
+                if let Ok(ServerboundMultiplayer::ChatCommandSigned { command, .. }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
                 {
-                    self.handle_respawn(entity_id);
+                    self.handle_command(entity_id, &command);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID => {
+                if let Ok(ServerboundMultiplayer::ClientCommand(action)) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    match action {
+                        ClientCommandAction::PerformRespawn => self.handle_respawn(entity_id),
+                        ClientCommandAction::RequestGameruleValues => {
+                            if let Ok(gf) =
+                                encode_multiplayer_frame(&ClientboundMultiplayer::GameRuleValues {
+                                    values: self.coordinator.runtime().all_gamerule_pairs(),
+                                })
+                                && let Some(player) = self.players.get_mut(&entity_id)
+                            {
+                                player.push_frame(gf);
+                            }
+                        }
+                        ClientCommandAction::RequestStats => {}
+                    }
                 }
             }
             multiplayer_packets::SERVERBOUND_USE_ITEM_ID => {
@@ -2061,12 +2314,20 @@ impl MultiplayerWorld {
             self.disconnect_player(entity_id, "Invalid teleport confirmation received");
             return;
         }
-        let Some(player) = self.players.get_mut(&entity_id) else {
-            return;
+        let loaded_uuid = {
+            let Some(player) = self.players.get_mut(&entity_id) else {
+                return;
+            };
+            if player.pending_teleport_id == Some(tid) {
+                player.pending_teleport_id = None;
+                player.pending_teleport_pos = None;
+                Some(player.uuid)
+            } else {
+                None
+            }
         };
-        if player.pending_teleport_id == Some(tid) {
-            player.pending_teleport_id = None;
-            player.pending_teleport_pos = None;
+        if let Some(uuid) = loaded_uuid {
+            let _ = self.coordinator.runtime_mut().set_client_loaded(uuid);
         }
     }
 
@@ -2127,18 +2388,32 @@ impl MultiplayerWorld {
         }
     }
 
-    #[cfg(test)]
+    pub(crate) fn send_player_commands_and_op(&mut self, entity_id: i32) {
+        let Some(op_level) = self.players.get(&entity_id).map(|p| p.op_level) else {
+            return;
+        };
+        let cmd_frame = encode_multiplayer_frame(&build_commands_packet(op_level)).ok();
+        let op_frame = encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
+            entity_id,
+            event_id: (24 + op_level.min(4)) as i8,
+        })
+        .ok();
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if let Some(cf) = cmd_frame {
+                player.push_frame(cf);
+            }
+            if let Some(ef) = op_frame {
+                player.push_frame(ef);
+            }
+        }
+    }
+
     pub(crate) fn set_player_op_level(&mut self, entity_id: i32, level: u8) {
         let clamped = level.min(4);
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.op_level = clamped;
-            if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
-                entity_id,
-                event_id: (24 + clamped) as i8,
-            }) {
-                player.push_frame(frame);
-            }
         }
+        self.send_player_commands_and_op(entity_id);
     }
 
     pub(crate) fn set_player_game_mode(&mut self, entity_id: i32, mode: GameModeWire) {
@@ -2165,6 +2440,11 @@ impl MultiplayerWorld {
             )
         };
         let _ = self.coordinator.set_player_invulnerable(uuid, invuln);
+        if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
+            rp.creative = mode == GameModeWire::Creative;
+            rp.spectator = mode == GameModeWire::Spectator;
+            rp.allow_flight = mayfly;
+        }
         if let Ok(info_frame) =
             encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
                 actions: PLAYER_INFO_UPDATE_GAME_MODE,
@@ -2193,6 +2473,7 @@ impl MultiplayerWorld {
                 player.push_frame(ab_frame);
             }
         }
+        self.send_player_commands_and_op(entity_id);
     }
 
     fn inventory_menu_slot_to_player_slot(menu_slot: i16) -> Option<usize> {
@@ -2253,6 +2534,9 @@ impl MultiplayerWorld {
         self.coordinator.mark_dirty();
         self.send_player_inventory_slot(entity_id, rp_slot_idx);
         self.broadcast_equipment_in_dim(entity_id);
+        if (36..=39).contains(&rp_slot_idx) {
+            self.emit_player_attributes(entity_id);
+        }
     }
 
     fn handle_pick_item_from_block(&mut self, entity_id: i32, pos: [i32; 3], _include_data: bool) {
@@ -2597,11 +2881,7 @@ impl MultiplayerWorld {
     }
 
     fn handle_player_command(&mut self, entity_id: i32, action: PlayerCommandAction, data: i32) {
-        let Some((uuid, dim, grounded, dead)) = self
-            .players
-            .get(&entity_id)
-            .map(|p| (p.uuid, p.dimension, p.grounded, p.dead))
-        else {
+        let Some((uuid, dead)) = self.players.get(&entity_id).map(|p| (p.uuid, p.dead)) else {
             return;
         };
         if dead {
@@ -2622,7 +2902,8 @@ impl MultiplayerWorld {
                 if let Some(p) = self.players.get_mut(&entity_id) {
                     p.sleeping = false;
                 }
-                let _ = self.coordinator.runtime_mut().dim_runtime_mut(dim);
+                let _ = self.coordinator.runtime_mut().stop_player_sleeping(uuid);
+                self.flush_runtime_events_for_player(uuid);
             }
             PlayerCommandAction::StartRidingJump => {
                 let charge = data.clamp(0, 100) as u8;
@@ -2646,19 +2927,20 @@ impl MultiplayerWorld {
                 }
             }
             PlayerCommandAction::StartFallFlying => {
-                let has_elytra = self
-                    .coordinator
-                    .runtime()
-                    .players
-                    .get(&uuid)
-                    .and_then(|rp| rp.slots[38].as_ref())
-                    .is_some_and(|st| vanilla_items::item_name(st.item) == Some("elytra"));
-                if has_elytra
-                    && !grounded
-                    && let Some(p) = self.players.get_mut(&entity_id)
+                if let Some(grounded) = self.players.get(&entity_id).map(|p| p.grounded)
+                    && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
                 {
-                    p.fall_flying = true;
+                    rp.on_ground = grounded;
                 }
+                let enabled = self
+                    .coordinator
+                    .runtime_mut()
+                    .set_player_fall_flying(uuid, true)
+                    .unwrap_or(false);
+                if let Some(p) = self.players.get_mut(&entity_id) {
+                    p.fall_flying = enabled;
+                }
+                self.flush_runtime_events_for_player(uuid);
             }
             PlayerCommandAction::OpenInventory => {}
         }
@@ -3063,40 +3345,91 @@ impl MultiplayerWorld {
             self.disconnect_player(entity_id, "Invalid move player packet received");
             return;
         }
-        let mut center_changed: Option<(ChunkPos, ChunkPos)> = None;
-        {
-            let Some(player) = self.players.get_mut(&entity_id) else {
-                return;
-            };
-            if player.dead {
-                return;
+        let Some((uuid, old_pos, old_yaw, old_pitch, dead, pending_tp)) =
+            self.players.get(&entity_id).map(|p| {
+                (
+                    p.uuid,
+                    p.position,
+                    p.yaw,
+                    p.pitch,
+                    p.dead,
+                    p.pending_teleport_id.zip(p.pending_teleport_pos),
+                )
+            })
+        else {
+            return;
+        };
+        if dead {
+            return;
+        }
+        if let Some((tid, tp_pos)) = pending_tp {
+            if mv.position.is_some()
+                && let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
+                        id: tid,
+                        change: PositionMoveRotationWire {
+                            position: tp_pos,
+                            delta_movement: [0.0; 3],
+                            y_rot: player.yaw,
+                            x_rot: player.pitch,
+                        },
+                        relatives: 0,
+                    })
+            {
+                player.push_frame(frame);
             }
-            if let Some(tid) = player.pending_teleport_id {
-                if mv.position.is_some()
-                    && let Some(tp_pos) = player.pending_teleport_pos
-                    && let Ok(pos_payload) = encode_play_cb(
-                        &ClientboundPlay::Position(PositionCorrection {
-                            teleport_id: tid,
-                            position_bits: [
-                                tp_pos[0].to_bits(),
-                                tp_pos[1].to_bits(),
-                                tp_pos[2].to_bits(),
-                            ],
-                            delta_bits: [0; 3],
-                            rotation_bits: [player.yaw.to_bits(), player.pitch.to_bits()],
-                            flags: 0,
-                        }),
-                        play_limits(),
-                    )
-                    && let Ok(frame) = encode_play_frame(0x49, &pos_payload)
+            return;
+        }
+
+        let on_ground = (mv.flags & 0x01) != 0;
+        let cand_pos = mv.position.unwrap_or(old_pos);
+        let cand_yaw = mv.rotation.map_or(old_yaw, |r| wrap_degrees(r[0]));
+        let cand_pitch = mv
+            .rotation
+            .map_or(old_pitch, |r| wrap_degrees(r[1]).clamp(-90.0, 90.0));
+        let outcome = self
+            .coordinator
+            .runtime_mut()
+            .validate_and_apply_player_move(
+                uuid, cand_pos, cand_yaw, cand_pitch, on_ground, None, None,
+            );
+        if outcome.kick_flying {
+            self.disconnect_player(entity_id, "Flying is not enabled on this server");
+            return;
+        }
+        if !outcome.accepted {
+            if let Some((rb_pos, rb_yaw, rb_pitch)) = outcome.rubber_band
+                && let Some(player) = self.players.get_mut(&entity_id)
+            {
+                let tid = player
+                    .pending_teleport_id
+                    .map_or(2, |t| t.saturating_add(1));
+                player.position = rb_pos;
+                player.yaw = rb_yaw;
+                player.pitch = rb_pitch;
+                player.pending_teleport_id = Some(tid);
+                player.pending_teleport_pos = Some(rb_pos);
+                if let Ok(frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
+                        id: tid,
+                        change: PositionMoveRotationWire {
+                            position: rb_pos,
+                            delta_movement: [0.0; 3],
+                            y_rot: rb_yaw,
+                            x_rot: rb_pitch,
+                        },
+                        relatives: 0,
+                    })
                 {
                     player.push_frame(frame);
                 }
-                return;
             }
-            let uuid = player.uuid;
-            let on_ground = (mv.flags & 0x01) != 0;
-            let old_pos = player.position;
+            return;
+        }
+
+        let mut center_changed: Option<(ChunkPos, ChunkPos)> = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
             player.received_movement_this_tick = true;
             if let Some(pos) = mv.position {
                 player.known_movement = [
@@ -3112,34 +3445,20 @@ impl MultiplayerWorld {
                     player.center_chunk = new_chunk;
                 }
             }
-            if let Some(rot) = mv.rotation {
-                player.yaw = wrap_degrees(rot[0]);
-                player.pitch = wrap_degrees(rot[1]).clamp(-90.0, 90.0);
+            if mv.rotation.is_some() {
+                player.yaw = cand_yaw;
+                player.pitch = cand_pitch;
             }
             player.grounded = on_ground;
             if on_ground {
                 player.fall_flying = false;
             }
             player.dirty_motion = true;
-            let final_pos = player.position;
-            let final_yaw = player.yaw;
-            let final_pitch = player.pitch;
-            self.coordinator.runtime_mut().update_player_movement(
-                uuid,
-                final_pos,
-                final_yaw,
-                final_pitch,
-                on_ground,
-                None,
-                None,
-            );
             self.pending_intents.push(PlayerTickIntent {
                 player_uuid: uuid,
                 move_to: mv.position,
                 grounded: Some(on_ground),
-                rotation: mv
-                    .rotation
-                    .map(|r| [wrap_degrees(r[0]), wrap_degrees(r[1]).clamp(-90.0, 90.0)]),
+                rotation: mv.rotation.map(|_| [cand_yaw, cand_pitch]),
                 selected_slot: None,
                 action: None,
             });
@@ -4574,19 +4893,19 @@ impl MultiplayerWorld {
                         }
                     }
                 }
-                if disabled_ticks > 0
-                    && let Some(def_p) = self.players.get_mut(&target_id)
-                {
-                    def_p.active_use = None;
-                    def_p
-                        .cooldowns
-                        .insert("minecraft:shield".to_owned(), u64::from(disabled_ticks));
-                    if let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::Cooldown {
-                        cooldown_group: "minecraft:shield".to_owned(),
-                        duration: i32::try_from(disabled_ticks).unwrap_or(100),
-                    }) {
-                        def_p.push_frame(cf);
+                if disabled_ticks > 0 {
+                    let _ = self.coordinator.runtime_mut().set_item_cooldown(
+                        def_uuid,
+                        "minecraft:shield",
+                        disabled_ticks,
+                    );
+                    if let Some(def_p) = self.players.get_mut(&target_id) {
+                        def_p.active_use = None;
+                        def_p
+                            .cooldowns
+                            .insert("minecraft:shield".to_owned(), u64::from(disabled_ticks));
                     }
+                    self.flush_cooldown_notifications();
                 }
                 self.send_player_inventory_slot(target_id, 40);
                 self.broadcast_equipment_in_dim(target_id);
@@ -4995,17 +5314,6 @@ impl MultiplayerWorld {
             self.push_frame_to_dim(victim_dim, dmg_frame);
         }
         if died {
-            let state_id = self
-                .players
-                .get_mut(&target_id)
-                .map_or(1, PlayerSessionState::bump_container_state_id);
-            if let Ok(inv_frame) = self.encode_player_inventory_content_frame(victim_uuid, state_id)
-                && let Some(target) = self.players.get_mut(&target_id)
-            {
-                target.push_frame(inv_frame);
-            }
-            self.broadcast_equipment_in_dim(target_id);
-            self.flush_runtime_events_for_player(victim_uuid);
             let death_text = match (source, attacker_info) {
                 (DamageKind::Melee, Some((_, _, attacker_name))) => {
                     format!("{victim_name} was slain by {attacker_name}")
@@ -5013,9 +5321,7 @@ impl MultiplayerWorld {
                 (DamageKind::Fall, _) => format!("{victim_name} fell from a high place"),
                 _ => format!("{victim_name} died"),
             };
-            if let Ok(death_chat) = encode_system_chat_frame(death_text) {
-                self.push_frame_to_all(death_chat);
-            }
+            self.emit_player_death_packets_and_maybe_respawn(target_id, victim_uuid, death_text);
         }
     }
 
@@ -5233,6 +5539,9 @@ impl MultiplayerWorld {
 
         self.coordinator.mark_dirty();
         self.broadcast_equipment_in_dim(actor_entity_id);
+        if wire_cid == 0 {
+            self.emit_player_attributes(actor_entity_id);
+        }
         self.flush_runtime_events_for_player(actor_uuid);
     }
 
@@ -5369,6 +5678,21 @@ impl MultiplayerWorld {
                     }
                     self.broadcast_player_shared_flags_if_changed(entity_id);
                 } else if is_food && (always_eat || food < 20) {
+                    if item_name == "chorus_fruit"
+                        && self
+                            .coordinator
+                            .runtime()
+                            .is_item_on_cooldown(uuid, "chorus_fruit")
+                    {
+                        if let Some(player) = self.players.get_mut(&entity_id)
+                            && let Ok(ack) = encode_gameplay_frame(
+                                &ClientboundGameplay::Acknowledgement(sequence),
+                            )
+                        {
+                            player.push_frame(ack);
+                        }
+                        return;
+                    }
                     let dur = if item_name == "dried_kelp" { 16 } else { 32 };
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
@@ -5381,6 +5705,43 @@ impl MultiplayerWorld {
                         });
                     }
                     self.broadcast_player_shared_flags_if_changed(entity_id);
+                } else if item_name == "fishing_rod" {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .cast_or_reel_fishing_rod(uuid);
+                    self.coordinator.mark_dirty();
+                    self.flush_runtime_events_for_player(uuid);
+                    self.send_player_inventory_slot(entity_id, slot_idx);
+                    self.broadcast_equipment_in_dim(entity_id);
+                } else if item_name == "firework_rocket" {
+                    let _ = self.coordinator.runtime_mut().use_firework_rocket(uuid);
+                    self.coordinator.mark_dirty();
+                    self.flush_runtime_events_for_player(uuid);
+                    self.send_player_inventory_slot(entity_id, slot_idx);
+                    self.broadcast_equipment_in_dim(entity_id);
+                } else if item_name == "written_book" {
+                    if let Some(p) = self.players.get_mut(&entity_id)
+                        && let Ok(bf) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::OpenBook { hand })
+                    {
+                        p.push_frame(bf);
+                    }
+                } else if item_name == "goat_horn" {
+                    if !self
+                        .coordinator
+                        .runtime()
+                        .is_item_on_cooldown(uuid, "goat_horn")
+                    {
+                        let _ = self
+                            .coordinator
+                            .runtime_mut()
+                            .trigger_default_item_cooldown(uuid, item_id);
+                        if let Some(p) = self.players.get_mut(&entity_id) {
+                            p.cooldowns.insert("minecraft:goat_horn".to_owned(), 140);
+                        }
+                        self.flush_cooldown_notifications();
+                    }
                 } else if matches!(item_name, "ender_pearl" | "wind_charge") {
                     let (group, cd_ticks, proj_type, speed) = if item_name == "ender_pearl" {
                         (
@@ -5400,7 +5761,11 @@ impl MultiplayerWorld {
                     let on_cd = self
                         .players
                         .get(&entity_id)
-                        .is_some_and(|p| p.cooldowns.contains_key(group));
+                        .is_some_and(|p| p.cooldowns.contains_key(group))
+                        || self
+                            .coordinator
+                            .runtime()
+                            .is_item_on_cooldown(uuid, item_name);
                     let instabuild = self.players.get(&entity_id).is_some_and(|p| p.instabuild);
                     if !on_cd {
                         let yaw_r = f64::from(yaw).to_radians();
@@ -5465,17 +5830,14 @@ impl MultiplayerWorld {
                                 st.count -= 1;
                             }
                         }
+                        let _ = self
+                            .coordinator
+                            .runtime_mut()
+                            .trigger_default_item_cooldown(uuid, item_id);
                         if let Some(p) = self.players.get_mut(&entity_id) {
                             p.cooldowns.insert(group.to_owned(), u64::from(cd_ticks));
-                            if let Ok(cf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::Cooldown {
-                                    cooldown_group: group.to_owned(),
-                                    duration: cd_ticks as i32,
-                                })
-                            {
-                                p.push_frame(cf);
-                            }
                         }
+                        self.flush_cooldown_notifications();
                         self.coordinator.mark_dirty();
                         self.send_player_inventory_slot(entity_id, slot_idx);
                         self.broadcast_equipment_in_dim(entity_id);
@@ -5568,7 +5930,14 @@ impl MultiplayerWorld {
             return;
         };
 
-        if !is_valid_window {
+        if !is_valid_window
+            || (container_id != 0
+                && !self
+                    .coordinator
+                    .runtime()
+                    .is_open_container_still_valid(uuid))
+        {
+            self.close_player_container(entity_id, container_id);
             if let Some(player) = self.players.get_mut(&entity_id)
                 && let Ok(close_frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
@@ -5588,7 +5957,7 @@ impl MultiplayerWorld {
             return;
         }
 
-        let mismatched_state = state_id != server_state_id;
+        let mut mismatched_state = state_id != server_state_id;
         let mut handled_special = false;
 
         if mode == ContainerClickMode::Throw && slot_num >= 0 {
@@ -5673,15 +6042,22 @@ impl MultiplayerWorld {
         }
 
         if !handled_special {
-            match self.coordinator.runtime_mut().click_container(
+            if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
+                rp.container_state_id = server_state_id;
+            }
+            match self.coordinator.runtime_mut().click_container_with_state(
                 uuid,
                 cid_u8,
+                state_id,
                 slot_num,
                 button_num,
                 mode,
                 is_creative,
             ) {
                 Ok(res) if res.accepted => {
+                    if res.needs_resync {
+                        mismatched_state = true;
+                    }
                     self.apply_container_click_result(entity_id, uuid, res);
                 }
                 _ => {
@@ -5975,7 +6351,7 @@ impl MultiplayerWorld {
         }
         if let Ok(f) = encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
             difficulty: self.difficulty,
-            locked: false,
+            locked: self.coordinator.runtime().difficulty_locked(),
         }) {
             frames.push(f);
         } else if let Ok(f) = encode_play_frame(0x0a, difficulty.as_bytes()) {
@@ -6040,6 +6416,15 @@ impl MultiplayerWorld {
         }
         if let Ok(air_frame) = encode_player_air_supply_frame(entity_id, 300) {
             frames.push(air_frame);
+        }
+        if let Ok(attributes) = self.coordinator.runtime().compute_player_attributes(uuid)
+            && let Ok(attr_frame) =
+                encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
+                    entity_id,
+                    attributes,
+                })
+        {
+            frames.push(attr_frame);
         }
         let boss = &self.coordinator.runtime().dragon_fight.boss_event;
         let next_boss_visible = respawn_dim == VanillaDimensionId::End && boss.visible;
@@ -6165,700 +6550,1202 @@ impl MultiplayerWorld {
         })
     }
 
-    fn handle_command(&mut self, entity_id: i32, raw_command: &str) {
-        let Some((uuid, caller_op)) = self.players.get(&entity_id).map(|p| (p.uuid, p.op_level))
+    fn emit_player_attributes(&mut self, entity_id: i32) {
+        let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) else {
+            return;
+        };
+        if let Ok(attributes) = self.coordinator.runtime().compute_player_attributes(uuid)
+            && let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
+                entity_id,
+                attributes,
+            })
+            && let Some(player) = self.players.get_mut(&entity_id)
+        {
+            player.push_frame(frame);
+        }
+    }
+
+    fn flush_cooldown_notifications(&mut self) {
+        let notes = self
+            .coordinator
+            .runtime_mut()
+            .drain_cooldown_notifications();
+        for note in notes {
+            let Some(&eid) = self.uuid_to_entity.get(&note.player_uuid) else {
+                continue;
+            };
+            if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Cooldown {
+                cooldown_group: note.cooldown_group,
+                duration: note.duration_ticks,
+            }) && let Some(player) = self.players.get_mut(&eid)
+            {
+                player.push_frame(frame);
+            }
+        }
+    }
+
+    fn sync_gamerules_side_effects_and_broadcast(&mut self) {
+        let advance_time = self.coordinator.runtime().rule_bool("advance_time");
+        if advance_time == self.coordinator.daylight_frozen()
+            && let Some(any_uuid) = self.players.values().next().map(|p| p.uuid)
+        {
+            let _ = self.coordinator.handle_command(
+                any_uuid,
+                if advance_time {
+                    "time resume"
+                } else {
+                    "time freeze"
+                },
+            );
+            if let Ok(time_frame) = self.encode_set_time_frame() {
+                self.push_frame_to_all(time_frame);
+            }
+        }
+        let values = self.coordinator.runtime().all_gamerule_pairs();
+        if let Ok(frame) =
+            encode_multiplayer_frame(&ClientboundMultiplayer::GameRuleValues { values })
+        {
+            self.push_frame_to_all(frame);
+        }
+    }
+
+    fn emit_player_death_packets_and_maybe_respawn(
+        &mut self,
+        entity_id: i32,
+        uuid: [u8; 16],
+        death_text: String,
+    ) {
+        let state_id = self
+            .players
+            .get_mut(&entity_id)
+            .map_or(1, PlayerSessionState::bump_container_state_id);
+        if let Ok(inv_frame) = self.encode_player_inventory_content_frame(uuid, state_id)
+            && let Some(target) = self.players.get_mut(&entity_id)
+        {
+            target.push_frame(inv_frame);
+        }
+        self.broadcast_equipment_in_dim(entity_id);
+        self.flush_runtime_events_for_player(uuid);
+        if let Ok(kill_frame) =
+            encode_multiplayer_frame(&ClientboundMultiplayer::PlayerCombatKill {
+                player_id: entity_id,
+                message: NbtTextComponent::Plain(death_text.clone()),
+            })
+            && let Some(target) = self.players.get_mut(&entity_id)
+        {
+            target.push_frame(kill_frame);
+        }
+        if let Ok(death_chat) = encode_system_chat_frame(death_text) {
+            self.push_frame_to_all(death_chat);
+        }
+        if self.coordinator.runtime().rule_bool("immediate_respawn") {
+            self.handle_respawn(entity_id);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn teleport_player_to(
+        &mut self,
+        target_eid: i32,
+        dest_dim: VanillaDimensionId,
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        let Some((t_uuid, cur_dim, grounded, prev_tp, old_center)) =
+            self.players.get(&target_eid).map(|p| {
+                (
+                    p.uuid,
+                    p.dimension,
+                    p.grounded,
+                    p.pending_teleport_id,
+                    p.center_chunk,
+                )
+            })
         else {
             return;
         };
-        let prev_day_time = self.coordinator.day_time();
-        let prev_frozen = self.coordinator.daylight_frozen();
-        let trimmed = raw_command.trim().trim_start_matches('/');
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        let Some(&cmd) = parts.first() else {
+        let new_pos = [x, y, z];
+        let yaw = wrap_degrees(yaw);
+        let pitch = wrap_degrees(pitch).clamp(-90.0, 90.0);
+        if cur_dim != dest_dim {
+            if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
+                rp.dimension = dest_dim;
+            }
+            self.coordinator
+                .runtime_mut()
+                .update_player_movement(t_uuid, new_pos, yaw, pitch, grounded, None, None);
+            let _ = self
+                .coordinator
+                .set_player_position(t_uuid, new_pos, [yaw, pitch]);
+            self.handle_runtime_dimension_changed_event(
+                t_uuid, cur_dim, dest_dim, new_pos, yaw, pitch,
+            );
+            return;
+        }
+        let _ = self
+            .coordinator
+            .set_player_position(t_uuid, new_pos, [yaw, pitch]);
+        self.coordinator
+            .runtime_mut()
+            .update_player_movement(t_uuid, new_pos, yaw, pitch, grounded, None, None);
+        let tid = prev_tp.map_or(2, |t| t.saturating_add(1));
+        let new_center = ChunkPos {
+            x: (x.floor() as i32).div_euclid(16),
+            z: (z.floor() as i32).div_euclid(16),
+        };
+        if let Some(target_p) = self.players.get_mut(&target_eid) {
+            target_p.position = new_pos;
+            target_p.yaw = yaw;
+            target_p.pitch = pitch;
+            target_p.pending_teleport_id = Some(tid);
+            target_p.pending_teleport_pos = Some(new_pos);
+            target_p.center_chunk = new_center;
+            target_p.dirty_motion = true;
+            if let Ok(pf) = encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
+                id: tid,
+                change: PositionMoveRotationWire {
+                    position: new_pos,
+                    delta_movement: [0.0; 3],
+                    y_rot: yaw,
+                    x_rot: pitch,
+                },
+                relatives: 0,
+            }) {
+                target_p.push_frame(pf);
+            }
+        }
+        if old_center != new_center {
+            self.update_player_chunk_window(target_eid, old_center, new_center);
+            self.pump_chunk_batches(target_eid);
+        }
+    }
+
+    fn resolve_player_targets(&self, caller_eid: i32, selector: Option<&str>) -> Vec<i32> {
+        match selector {
+            None | Some("@s") => vec![caller_eid],
+            Some("@a") => self.players.keys().copied().collect(),
+            Some("@p") => {
+                let Some(caller) = self.players.get(&caller_eid) else {
+                    return Vec::new();
+                };
+                self.players
+                    .values()
+                    .filter(|p| p.dimension == caller.dimension)
+                    .min_by(|a, b| {
+                        let da = (a.position[0] - caller.position[0]).powi(2)
+                            + (a.position[1] - caller.position[1]).powi(2)
+                            + (a.position[2] - caller.position[2]).powi(2);
+                        let db = (b.position[0] - caller.position[0]).powi(2)
+                            + (b.position[1] - caller.position[1]).powi(2)
+                            + (b.position[2] - caller.position[2]).powi(2);
+                        da.total_cmp(&db)
+                    })
+                    .map(|p| vec![p.entity_id])
+                    .unwrap_or_else(|| vec![caller_eid])
+            }
+            Some("@r") => {
+                let mut eids: Vec<i32> = self.players.keys().copied().collect();
+                if eids.is_empty() {
+                    return Vec::new();
+                }
+                let idx = (self.world_tick as usize) % eids.len();
+                vec![eids.swap_remove(idx)]
+            }
+            Some(name) => {
+                let target_name = name.trim_start_matches('@');
+                self.players
+                    .values()
+                    .find(|p| p.name.eq_ignore_ascii_case(target_name))
+                    .map(|p| vec![p.entity_id])
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    fn handle_command_suggestion(&mut self, entity_id: i32, suggestion_id: i32, command: &str) {
+        let Some(caller_op) = self.players.get(&entity_id).map(|p| p.op_level) else {
             return;
         };
-        let send_reply = |world: &mut Self, text: String| {
+        let online_owned: Vec<String> = self.players.values().map(|p| p.name.clone()).collect();
+        let online_refs: Vec<&str> = online_owned.iter().map(String::as_str).collect();
+        let rule_pairs = self.coordinator.runtime().all_gamerule_pairs();
+        let rule_owned: Vec<String> = rule_pairs
+            .iter()
+            .map(|(k, _)| k.strip_prefix("minecraft:").unwrap_or(k).to_owned())
+            .collect();
+        let rule_refs: Vec<&str> = rule_owned.iter().map(String::as_str).collect();
+        let (start, length, suggestions) =
+            suggest_command(command, &online_refs, &rule_refs, caller_op);
+        if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::CommandSuggestions {
+            id: suggestion_id,
+            start,
+            length,
+            suggestions,
+        }) && let Some(player) = self.players.get_mut(&entity_id)
+        {
+            player.push_frame(frame);
+        }
+    }
+
+    fn handle_spectator_action(&mut self, entity_id: i32, spectate_entity_id: Option<i32>) {
+        let Some((dim, is_spectator, dead)) = self
+            .players
+            .get(&entity_id)
+            .map(|p| (p.dimension, p.game_mode == GameModeWire::Spectator, p.dead))
+        else {
+            return;
+        };
+        if dead || !is_spectator {
+            return;
+        }
+        let Some(target_eid) = spectate_entity_id else {
+            return;
+        };
+        if let Some((tpos, tyaw, tpitch)) = self
+            .players
+            .get(&target_eid)
+            .filter(|t| t.dimension == dim)
+            .map(|t| (t.position, t.yaw, t.pitch))
+            .or_else(|| {
+                self.coordinator
+                    .runtime()
+                    .entity_snapshot(dim, target_eid)
+                    .map(|s| (s.position, s.yaw, s.pitch))
+            })
+        {
+            self.teleport_player_to(entity_id, dim, tpos[0], tpos[1], tpos[2], tyaw, tpitch);
+        }
+    }
+
+    fn handle_teleport_to_entity(&mut self, entity_id: i32, target_uuid: [u8; 16]) {
+        let Some((dim, is_spectator, dead)) = self
+            .players
+            .get(&entity_id)
+            .map(|p| (p.dimension, p.game_mode == GameModeWire::Spectator, p.dead))
+        else {
+            return;
+        };
+        if dead || !is_spectator {
+            return;
+        }
+        if let Some(&target_eid) = self.uuid_to_entity.get(&target_uuid)
+            && let Some((tdim, tpos, tyaw, tpitch)) = self
+                .players
+                .get(&target_eid)
+                .map(|t| (t.dimension, t.position, t.yaw, t.pitch))
+        {
+            self.teleport_player_to(entity_id, tdim, tpos[0], tpos[1], tpos[2], tyaw, tpitch);
+            return;
+        }
+        if let Some((tpos, tyaw, tpitch)) = self
+            .coordinator
+            .runtime()
+            .dim_runtime(dim)
+            .entities
+            .entities()
+            .iter()
+            .find(|e| !e.removed && e.uuid == target_uuid)
+            .map(|e| (e.pos, e.yaw, e.pitch))
+        {
+            self.teleport_player_to(entity_id, dim, tpos[0], tpos[1], tpos[2], tyaw, tpitch);
+        }
+    }
+
+    fn handle_command(&mut self, entity_id: i32, raw_command: &str) {
+        let Some((uuid, caller_op, caller_dim, caller_pos, caller_name)) = self
+            .players
+            .get(&entity_id)
+            .map(|p| (p.uuid, p.op_level, p.dimension, p.position, p.name.clone()))
+        else {
+            return;
+        };
+        let send_reply = |world: &mut Self, target_eid: i32, text: String| {
             if let Ok(frame) = encode_system_chat_frame(text)
-                && let Some(player) = world.players.get_mut(&entity_id)
+                && let Some(player) = world.players.get_mut(&target_eid)
             {
                 player.push_frame(frame);
             }
         };
-        let resolve_target = |world: &Self, tok: Option<&&str>| -> Option<i32> {
-            match tok {
-                None | Some(&"@s") => Some(entity_id),
-                Some(&"@p") => Some(entity_id),
-                Some(&name) => {
-                    let target_name = name.trim_start_matches('@');
-                    world
-                        .players
-                        .values()
-                        .find(|p| p.name.eq_ignore_ascii_case(target_name))
-                        .map(|p| p.entity_id)
-                }
+
+        let parsed = match parse_command(raw_command) {
+            Ok(cmd) => cmd,
+            Err(CommandParseError::EmptyInput) => return,
+            Err(err) => {
+                send_reply(self, entity_id, format!("Command error: {err}"));
+                return;
             }
         };
 
-        match cmd {
-            "list" | "time" => {
-                let requires_op = cmd == "time" && parts.get(1).copied() != Some("query");
-                if requires_op && caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                match self.coordinator.handle_command(uuid, raw_command) {
-                    Ok(reply) => {
-                        send_reply(self, reply);
-                        let next_day_time = self.coordinator.day_time();
-                        let next_frozen = self.coordinator.daylight_frozen();
-                        if (next_day_time != prev_day_time || next_frozen != prev_frozen)
-                            && let Ok(time_frame) = self.encode_set_time_frame()
-                        {
-                            for player in self.players.values_mut() {
-                                player.push_frame(time_frame.clone());
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        send_reply(
-                            self,
-                            "Usage: /time [query|set|add|freeze|resume]".to_owned(),
-                        );
-                    }
-                }
-            }
-            "seed" => {
-                send_reply(self, format!("Seed: [{}]", self.world_seed));
-            }
-            "gamemode" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let mode = match parts.get(1).copied() {
-                    Some("survival" | "0" | "s") => GameModeWire::Survival,
-                    Some("creative" | "1" | "c") => GameModeWire::Creative,
-                    Some("adventure" | "2" | "a") => GameModeWire::Adventure,
-                    Some("spectator" | "3" | "sp") => GameModeWire::Spectator,
-                    _ => {
-                        send_reply(
-                            self,
-                            "Usage: /gamemode <survival|creative|adventure|spectator> [player]"
-                                .to_owned(),
-                        );
-                        return;
-                    }
+        let requires_op = !matches!(
+            parsed,
+            ParsedCommand::Help { .. }
+                | ParsedCommand::List { .. }
+                | ParsedCommand::Tell { .. }
+                | ParsedCommand::Seed
+                | ParsedCommand::Time(TimeSubcommand::Query(_))
+                | ParsedCommand::Difficulty { level: None }
+                | ParsedCommand::GameRule { value: None, .. }
+        );
+        if requires_op && caller_op < 2 {
+            send_reply(
+                self,
+                entity_id,
+                "You do not have permission to use this command".to_owned(),
+            );
+            return;
+        }
+
+        match parsed {
+            ParsedCommand::Help { command } => {
+                let msg = match command.as_deref() {
+                    Some(name) => format!("Help for /{}: see Brigadier command syntax", name.trim_start_matches('/')),
+                    None => "Commands: /help, /list, /tell, /seed, /time, /gamemode, /tp, /give, /clear, /locate, /weather, /gamerule, /kill, /effect, /summon, /setblock, /fill, /xp, /difficulty, /say, /spawnpoint, /setworldspawn".to_owned(),
                 };
-                let Some(target_eid) = resolve_target(self, parts.get(2)) else {
-                    send_reply(self, "Target player not found".to_owned());
-                    return;
-                };
-                self.set_player_game_mode(target_eid, mode);
-                let target_name = self
+                send_reply(self, entity_id, msg);
+            }
+            ParsedCommand::List { uuids } => {
+                let mut entries: Vec<(i32, String, [u8; 16])> = self
                     .players
-                    .get(&target_eid)
-                    .map_or_else(String::new, |p| p.name.clone());
-                send_reply(self, format!("Set {target_name}'s game mode to {mode:?}"));
-            }
-            "tp" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let coords = if parts.len() == 4 {
-                    (
-                        entity_id,
-                        parts[1].parse::<f64>().ok(),
-                        parts[2].parse::<f64>().ok(),
-                        parts[3].parse::<f64>().ok(),
-                    )
-                } else if parts.len() == 5 {
-                    let Some(target_eid) = resolve_target(self, parts.get(1)) else {
-                        send_reply(self, "Target player not found".to_owned());
-                        return;
-                    };
-                    (
-                        target_eid,
-                        parts[2].parse::<f64>().ok(),
-                        parts[3].parse::<f64>().ok(),
-                        parts[4].parse::<f64>().ok(),
-                    )
-                } else {
-                    send_reply(self, "Usage: /tp [target] <x> <y> <z>".to_owned());
-                    return;
-                };
-                let (target_eid, Some(x), Some(y), Some(z)) = coords else {
-                    send_reply(self, "Invalid teleport coordinates".to_owned());
-                    return;
-                };
-                if !x.is_finite()
-                    || !y.is_finite()
-                    || !z.is_finite()
-                    || x.abs() > 3.0e7
-                    || z.abs() > 3.0e7
-                {
-                    send_reply(self, "Teleport coordinates out of bounds".to_owned());
-                    return;
-                }
-                let Some((t_uuid, yaw, pitch, prev_tp)) = self
-                    .players
-                    .get(&target_eid)
-                    .map(|p| (p.uuid, p.yaw, p.pitch, p.pending_teleport_id))
-                else {
-                    return;
-                };
-                let new_pos = [x, y, z];
-                let _ = self
-                    .coordinator
-                    .set_player_position(t_uuid, new_pos, [yaw, pitch]);
-                let tid = prev_tp.map_or(2, |t| t.saturating_add(1));
-                let old_center = self.players.get(&target_eid).map(|p| p.center_chunk);
-                let new_center = ChunkPos {
-                    x: (x.floor() as i32).div_euclid(16),
-                    z: (z.floor() as i32).div_euclid(16),
-                };
-                if let Some(target_p) = self.players.get_mut(&target_eid) {
-                    target_p.position = new_pos;
-                    target_p.pending_teleport_id = Some(tid);
-                    target_p.pending_teleport_pos = Some(new_pos);
-                    target_p.center_chunk = new_center;
-                    target_p.dirty_motion = true;
-                    if let Ok(pos_payload) = encode_play_cb(
-                        &ClientboundPlay::Position(PositionCorrection {
-                            teleport_id: tid,
-                            position_bits: [x.to_bits(), y.to_bits(), z.to_bits()],
-                            delta_bits: [0; 3],
-                            rotation_bits: [yaw.to_bits(), pitch.to_bits()],
-                            flags: 0,
-                        }),
-                        play_limits(),
-                    ) && let Ok(pf) = encode_play_frame(0x49, &pos_payload)
-                    {
-                        target_p.push_frame(pf);
-                    }
-                }
-                if let Some(oc) = old_center
-                    && oc != new_center
-                {
-                    self.update_player_chunk_window(target_eid, oc, new_center);
-                    self.pump_chunk_batches(target_eid);
-                }
-                send_reply(self, format!("Teleported to {x:.2}, {y:.2}, {z:.2}"));
-            }
-            "give" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let Some(target_eid) = resolve_target(self, parts.get(1)) else {
-                    send_reply(self, "Target player not found".to_owned());
-                    return;
-                };
-                let Some(raw_item) = parts.get(2).copied() else {
-                    send_reply(self, "Usage: /give <player> <item> [count]".to_owned());
-                    return;
-                };
-                let item_name = raw_item.trim_start_matches("minecraft:");
-                let Some(item_id) = vanilla_items::item_from_name(item_name) else {
-                    send_reply(self, format!("Unknown item '{raw_item}'"));
-                    return;
-                };
-                let count = parts
-                    .get(3)
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(1)
-                    .clamp(1, 64) as u8;
-                let Some(t_uuid) = self.players.get(&target_eid).map(|p| p.uuid) else {
-                    return;
-                };
-                if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                    let _ = rp.give_stack(RuntimeItemStack::new(item_id, count));
-                }
-                let st_id = self
-                    .players
-                    .get_mut(&target_eid)
-                    .map_or(1, PlayerSessionState::bump_container_state_id);
-                if let Ok(inv_f) = self.encode_player_inventory_content_frame(t_uuid, st_id)
-                    && let Some(tp) = self.players.get_mut(&target_eid)
-                {
-                    tp.push_frame(inv_f);
-                }
-                self.broadcast_equipment_in_dim(target_eid);
-                self.coordinator.mark_dirty();
-                send_reply(self, format!("Gave {count} [{item_name}]"));
-            }
-            "weather" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let dur = parts
-                    .get(2)
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .map_or(6000, |s| s.saturating_mul(20).max(1));
-                let w = &mut self.coordinator.runtime_mut().weather;
-                match parts.get(1).copied() {
-                    Some("clear") => {
-                        w.set_clear(dur);
-                        w.rain_level = 0.0;
-                        w.thunder_level = 0.0;
-                        self.prev_raining_broadcast = false;
-                        if let Ok(f1) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 1,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f1);
-                        }
-                        if let Ok(f7) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 7,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f7);
-                        }
-                        if let Ok(f8) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 8,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f8);
-                        }
-                        send_reply(self, "Set the weather to clear".to_owned());
-                    }
-                    Some("rain") => {
-                        w.set_rain(dur);
-                        w.rain_level = 1.0;
-                        w.thunder_level = 0.0;
-                        self.prev_raining_broadcast = true;
-                        if let Ok(f2) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 2,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f2);
-                        }
-                        if let Ok(f7) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 7,
-                                param: 1.0,
-                            })
-                        {
-                            self.push_frame_to_all(f7);
-                        }
-                        if let Ok(f8) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 8,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f8);
-                        }
-                        send_reply(self, "Set the weather to rain".to_owned());
-                    }
-                    Some("thunder") => {
-                        w.set_thunder(dur);
-                        w.rain_level = 1.0;
-                        w.thunder_level = 1.0;
-                        self.prev_raining_broadcast = true;
-                        if let Ok(f2) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 2,
-                                param: 0.0,
-                            })
-                        {
-                            self.push_frame_to_all(f2);
-                        }
-                        if let Ok(f7) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 7,
-                                param: 1.0,
-                            })
-                        {
-                            self.push_frame_to_all(f7);
-                        }
-                        if let Ok(f8) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::GameEvent {
-                                event_id: 8,
-                                param: 1.0,
-                            })
-                        {
-                            self.push_frame_to_all(f8);
-                        }
-                        send_reply(self, "Set the weather to rain & thunder".to_owned());
-                    }
-                    _ => send_reply(
-                        self,
-                        "Usage: /weather <clear|rain|thunder> [duration]".to_owned(),
-                    ),
-                }
-            }
-            "difficulty" => {
-                if parts.len() == 1 {
-                    send_reply(self, format!("The difficulty is {:?}", self.difficulty));
-                    return;
-                }
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let diff = match parts.get(1).copied() {
-                    Some("peaceful" | "p" | "0") => DifficultyWire::Peaceful,
-                    Some("easy" | "e" | "1") => DifficultyWire::Easy,
-                    Some("normal" | "n" | "2") => DifficultyWire::Normal,
-                    Some("hard" | "h" | "3") => DifficultyWire::Hard,
-                    _ => {
-                        send_reply(
-                            self,
-                            "Usage: /difficulty [peaceful|easy|normal|hard]".to_owned(),
-                        );
-                        return;
-                    }
-                };
-                self.difficulty = diff;
-                if let Ok(frame) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
-                        difficulty: diff,
-                        locked: false,
-                    })
-                {
-                    self.push_frame_to_all(frame);
-                }
-                send_reply(self, format!("The difficulty has been set to {diff:?}"));
-            }
-            "kill" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let Some(target_eid) = resolve_target(self, parts.get(1)) else {
-                    send_reply(self, "Target player not found".to_owned());
-                    return;
-                };
-                let Some((t_uuid, t_name)) = self
-                    .players
-                    .get(&target_eid)
-                    .map(|p| (p.uuid, p.name.clone()))
-                else {
-                    return;
-                };
-                let _ = self.coordinator.set_player_health_dead(t_uuid, 0.0);
-                if let Some(tp) = self.players.get_mut(&target_eid) {
-                    tp.health = 0.0;
-                    tp.dead = true;
-                    tp.dirty_motion = false;
-                    tp.mining = None;
-                    tp.active_use = None;
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health: 0.0,
-                        food: tp.last_food,
-                        saturation: tp.last_saturation,
-                    }) {
-                        tp.push_frame(hf);
-                    }
-                }
-                self.pending_intents.retain(|i| i.player_uuid != t_uuid);
-                self.coordinator.mark_player_dead(t_uuid);
-                let st_id = self
-                    .players
-                    .get_mut(&target_eid)
-                    .map_or(1, PlayerSessionState::bump_container_state_id);
-                if let Ok(inv_f) = self.encode_player_inventory_content_frame(t_uuid, st_id)
-                    && let Some(tp) = self.players.get_mut(&target_eid)
-                {
-                    tp.push_frame(inv_f);
-                }
-                self.broadcast_equipment_in_dim(target_eid);
-                if let Ok(chat_f) =
-                    encode_system_chat_frame(format!("{t_name} fell out of the world"))
-                {
-                    self.push_frame_to_all(chat_f);
-                }
-                send_reply(self, format!("Killed {t_name}"));
-            }
-            "clear" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let Some(target_eid) = resolve_target(self, parts.get(1)) else {
-                    send_reply(self, "Target player not found".to_owned());
-                    return;
-                };
-                let filter_item = parts.get(2).and_then(|s| {
-                    vanilla_items::item_from_name(s.trim_start_matches("minecraft:"))
-                });
-                if parts.get(2).is_some() && filter_item.is_none() {
-                    send_reply(self, "Unknown item".to_owned());
-                    return;
-                }
-                let Some(t_uuid) = self.players.get(&target_eid).map(|p| p.uuid) else {
-                    return;
-                };
-                let mut removed = 0_u32;
-                if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                    for slot in &mut rp.slots {
-                        if let Some(st) = slot
-                            && filter_item.is_none_or(|f| st.item == f)
-                        {
-                            removed = removed.saturating_add(u32::from(st.count));
-                            *slot = None;
-                        }
-                    }
-                }
-                let st_id = self
-                    .players
-                    .get_mut(&target_eid)
-                    .map_or(1, PlayerSessionState::bump_container_state_id);
-                if let Ok(inv_f) = self.encode_player_inventory_content_frame(t_uuid, st_id)
-                    && let Some(tp) = self.players.get_mut(&target_eid)
-                {
-                    tp.push_frame(inv_f);
-                }
-                self.broadcast_equipment_in_dim(target_eid);
-                self.coordinator.mark_dirty();
-                send_reply(self, format!("Removed {removed} items"));
-            }
-            "effect" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                match parts.get(1).copied() {
-                    Some("clear") => {
-                        let Some(target_eid) = resolve_target(self, parts.get(2)) else {
-                            send_reply(self, "Target player not found".to_owned());
-                            return;
-                        };
-                        let Some((t_uuid, t_dim)) =
-                            self.players.get(&target_eid).map(|p| (p.uuid, p.dimension))
-                        else {
-                            return;
-                        };
-                        let specific = parts
-                            .get(3)
-                            .and_then(|s| EffectId::from_name(s.trim_start_matches("minecraft:")));
-                        let removed_ids: Vec<EffectId> = if let Some(rp) =
-                            self.coordinator.runtime_mut().players.get_mut(&t_uuid)
-                        {
-                            if let Some(eff_id) = specific {
-                                if rp.effects.remove(eff_id).is_some() {
-                                    vec![eff_id]
-                                } else {
-                                    Vec::new()
-                                }
-                            } else {
-                                let ids: Vec<EffectId> =
-                                    rp.effects.as_slice().iter().map(|e| e.id).collect();
-                                for id in &ids {
-                                    rp.effects.remove(*id);
-                                }
-                                ids
-                            }
+                    .values()
+                    .map(|p| (p.entity_id, p.name.clone(), p.uuid))
+                    .collect();
+                entries.sort_by_key(|(eid, _, _)| *eid);
+                let formatted: Vec<String> = entries
+                    .iter()
+                    .map(|(_, name, u)| {
+                        if uuids {
+                            format!("{name} ({:02x?})", &u[..4])
                         } else {
-                            Vec::new()
-                        };
-                        for eff_id in removed_ids {
-                            if let Ok(rf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::RemoveMobEffect {
-                                    entity_id: target_eid,
-                                    effect_id: i32::from(eff_id.0),
-                                })
-                            {
-                                self.push_frame_to_dim(t_dim, rf);
-                            }
+                            name.clone()
                         }
-                        send_reply(self, "Cleared effects".to_owned());
-                    }
-                    Some("give") => {
-                        let Some(target_eid) = resolve_target(self, parts.get(2)) else {
-                            send_reply(self, "Target player not found".to_owned());
-                            return;
-                        };
-                        let Some(raw_eff) = parts.get(3).copied() else {
-                            send_reply(
-                                self,
-                                "Usage: /effect give <player> <effect> [seconds] [amplifier]"
-                                    .to_owned(),
-                            );
-                            return;
-                        };
-                        let eff_name = raw_eff.trim_start_matches("minecraft:");
-                        let Some(eff_id) = EffectId::from_name(eff_name) else {
-                            send_reply(self, format!("Unknown effect '{raw_eff}'"));
-                            return;
-                        };
-                        let secs = parts
-                            .get(4)
-                            .and_then(|s| s.parse::<i32>().ok())
-                            .unwrap_or(30)
-                            .clamp(1, 1_000_000);
-                        let amp = parts.get(5).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                        let duration_ticks = secs.saturating_mul(20);
-                        let Some((t_uuid, t_dim)) =
-                            self.players.get(&target_eid).map(|p| (p.uuid, p.dimension))
-                        else {
-                            return;
-                        };
-                        if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                            rp.effects
-                                .apply(ActiveEffect::new(eff_id, duration_ticks, amp));
-                        }
-                        if let Ok(uf) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::UpdateMobEffect {
-                                entity_id: target_eid,
-                                effect_id: i32::from(eff_id.0),
-                                amplifier: i32::from(amp),
-                                duration_ticks,
-                                flags: 0x06,
-                            })
-                        {
-                            self.push_frame_to_dim(t_dim, uf);
-                        }
-                        send_reply(self, format!("Applied effect {eff_name}"));
-                    }
-                    _ => send_reply(self, "Usage: /effect <give|clear> <player> ...".to_owned()),
-                }
-            }
-            "xp" => {
-                if caller_op < 2 {
-                    send_reply(
-                        self,
-                        "You do not have permission to use this command".to_owned(),
-                    );
-                    return;
-                }
-                let sub = parts.get(1).copied().unwrap_or("");
-                let Some(target_eid) = resolve_target(self, parts.get(2)) else {
-                    send_reply(self, "Target player not found".to_owned());
-                    return;
-                };
-                let Some(t_uuid) = self.players.get(&target_eid).map(|p| p.uuid) else {
-                    return;
-                };
-                match sub {
-                    "query" => {
-                        let (lvl, tot) = self
-                            .coordinator
-                            .runtime()
-                            .players
-                            .get(&t_uuid)
-                            .map_or((0, 0), |rp| (rp.xp_level, rp.xp_total));
-                        send_reply(self, format!("Player has {lvl} levels ({tot} experience)"));
-                    }
-                    "add" => {
-                        let raw_amt = parts.get(3).copied().unwrap_or("0");
-                        let is_levels =
-                            raw_amt.ends_with('L') || parts.get(4).copied() == Some("levels");
-                        let num = raw_amt.trim_end_matches('L').parse::<i32>().unwrap_or(0);
-                        let mut xp_vals = None;
-                        if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                            if is_levels {
-                                let next_lvl = i64::from(rp.xp_level)
-                                    .saturating_add(i64::from(num))
-                                    .max(0) as u32;
-                                rp.xp_level = next_lvl;
-                                rp.xp_progress = 0.0;
-                            } else if num >= 0 {
-                                rp.add_xp(num as u32);
-                            } else {
-                                rp.xp_total = rp.xp_total.saturating_sub((-num) as u32);
-                                let (l, pr) = level_from_total_xp(rp.xp_total);
-                                rp.xp_level = l;
-                                rp.xp_progress = pr;
-                            }
-                            xp_vals =
-                                Some((rp.xp_progress, rp.xp_level as i32, rp.xp_total as i32));
-                        }
-                        if let Some((progress, level, total_experience)) = xp_vals
-                            && let Some(tp) = self.players.get_mut(&target_eid)
-                            && let Ok(xf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::SetExperience {
-                                    progress,
-                                    level,
-                                    total_experience,
-                                })
-                        {
-                            tp.push_frame(xf);
-                        }
-                        send_reply(self, format!("Updated experience by {num}"));
-                    }
-                    "set" => {
-                        let raw_amt = parts.get(3).copied().unwrap_or("0");
-                        let is_levels =
-                            raw_amt.ends_with('L') || parts.get(4).copied() == Some("levels");
-                        let num = raw_amt.trim_end_matches('L').parse::<u32>().unwrap_or(0);
-                        let mut xp_vals = None;
-                        if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                            if is_levels {
-                                rp.xp_level = num;
-                                rp.xp_progress = 0.0;
-                            } else {
-                                rp.xp_total = num;
-                                let (l, pr) = level_from_total_xp(num);
-                                rp.xp_level = l;
-                                rp.xp_progress = pr;
-                            }
-                            xp_vals =
-                                Some((rp.xp_progress, rp.xp_level as i32, rp.xp_total as i32));
-                        }
-                        if let Some((progress, level, total_experience)) = xp_vals
-                            && let Some(tp) = self.players.get_mut(&target_eid)
-                            && let Ok(xf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::SetExperience {
-                                    progress,
-                                    level,
-                                    total_experience,
-                                })
-                        {
-                            tp.push_frame(xf);
-                        }
-                        send_reply(self, format!("Set experience to {num}"));
-                    }
-                    _ => send_reply(
-                        self,
-                        "Usage: /xp <add|set|query> <player> <amount>".to_owned(),
-                    ),
-                }
-            }
-            _ => {
+                    })
+                    .collect();
                 send_reply(
                     self,
-                    "Supported commands: /list, /time, /gamemode, /tp, /give, /seed, /weather, /difficulty, /kill, /clear, /effect, /xp".to_owned(),
+                    entity_id,
+                    format!(
+                        "There are {} of a max of {} players online: {}",
+                        entries.len(),
+                        self.max_players,
+                        formatted.join(", ")
+                    ),
+                );
+            }
+            ParsedCommand::Seed => {
+                send_reply(self, entity_id, format!("Seed: [{}]", self.world_seed));
+            }
+            ParsedCommand::Time(sub) => {
+                let prev_day_time = self.coordinator.day_time();
+                let prev_frozen = self.coordinator.daylight_frozen();
+                match sub {
+                    TimeSubcommand::Query(TimeQueryKind::Day) => {
+                        let day = self.coordinator.day_time().div_euclid(24_000);
+                        send_reply(self, entity_id, format!("The time is {day}"));
+                    }
+                    other => {
+                        let canonical = match other {
+                            TimeSubcommand::Query(TimeQueryKind::DayTime) => {
+                                "time query daytime".to_owned()
+                            }
+                            TimeSubcommand::Query(TimeQueryKind::GameTime) => {
+                                "time query gametime".to_owned()
+                            }
+                            TimeSubcommand::Query(TimeQueryKind::Day) => unreachable!(),
+                            TimeSubcommand::Set(v) => format!("time set {}", v.max(0)),
+                            TimeSubcommand::Add(v) => format!("time add {}", v.max(0)),
+                            TimeSubcommand::Freeze => "time freeze".to_owned(),
+                            TimeSubcommand::Resume => "time resume".to_owned(),
+                        };
+                        match self.coordinator.handle_command(uuid, &canonical) {
+                            Ok(reply) => {
+                                send_reply(self, entity_id, reply);
+                                if (self.coordinator.day_time() != prev_day_time
+                                    || self.coordinator.daylight_frozen() != prev_frozen)
+                                    && let Ok(tf) = self.encode_set_time_frame()
+                                {
+                                    self.push_frame_to_all(tf);
+                                }
+                            }
+                            Err(_) => {
+                                send_reply(
+                                    self,
+                                    entity_id,
+                                    "Usage: /time [query|set|add|freeze|resume]".to_owned(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ParsedCommand::GameMode { mode, target } => {
+                let Ok(wire_mode) = GameModeWire::from_i32(i32::from(mode)) else {
+                    send_reply(self, entity_id, "Invalid game mode".to_owned());
+                    return;
+                };
+                let targets = self.resolve_player_targets(entity_id, target.as_deref());
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    self.set_player_game_mode(t_eid, wire_mode);
+                    let t_name = self
+                        .players
+                        .get(&t_eid)
+                        .map_or_else(String::new, |p| p.name.clone());
+                    send_reply(
+                        self,
+                        entity_id,
+                        format!("Set {t_name}'s game mode to {wire_mode:?}"),
+                    );
+                }
+            }
+            ParsedCommand::Teleport(spec) => match spec {
+                TeleportSpec::Coords {
+                    target,
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                } => {
+                    let targets = self.resolve_player_targets(entity_id, target.as_deref());
+                    if targets.is_empty() {
+                        send_reply(self, entity_id, "Target player not found".to_owned());
+                        return;
+                    }
+                    for t_eid in targets {
+                        let Some((t_dim, cur_pos, cur_yaw, cur_pitch)) = self
+                            .players
+                            .get(&t_eid)
+                            .map(|p| (p.dimension, p.position, p.yaw, p.pitch))
+                        else {
+                            continue;
+                        };
+                        let nx = x.resolve(cur_pos[0]);
+                        let ny = y.resolve(cur_pos[1]);
+                        let nz = z.resolve(cur_pos[2]);
+                        if !nx.is_finite()
+                            || !ny.is_finite()
+                            || !nz.is_finite()
+                            || nx.abs() > 3.0e7
+                            || nz.abs() > 3.0e7
+                        {
+                            send_reply(
+                                self,
+                                entity_id,
+                                "Teleport coordinates out of bounds".to_owned(),
+                            );
+                            return;
+                        }
+                        self.teleport_player_to(
+                            t_eid,
+                            t_dim,
+                            nx,
+                            ny,
+                            nz,
+                            yaw.unwrap_or(cur_yaw),
+                            pitch.unwrap_or(cur_pitch),
+                        );
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Teleported to {nx:.2}, {ny:.2}, {nz:.2}"),
+                        );
+                    }
+                }
+                TeleportSpec::Entity { source, dest } => {
+                    let dest_targets = self.resolve_player_targets(entity_id, Some(&dest));
+                    let dest_pos = dest_targets
+                        .first()
+                        .and_then(|deid| self.players.get(deid))
+                        .map(|p| (p.dimension, p.position, p.yaw, p.pitch));
+                    let Some((dest_dim, dpos, dyaw, dpitch)) = dest_pos else {
+                        send_reply(self, entity_id, "Destination entity not found".to_owned());
+                        return;
+                    };
+                    let sources = self.resolve_player_targets(entity_id, source.as_deref());
+                    if sources.is_empty() {
+                        send_reply(self, entity_id, "Target player not found".to_owned());
+                        return;
+                    }
+                    for s_eid in sources {
+                        self.teleport_player_to(
+                            s_eid, dest_dim, dpos[0], dpos[1], dpos[2], dyaw, dpitch,
+                        );
+                    }
+                    send_reply(
+                        self,
+                        entity_id,
+                        format!(
+                            "Teleported to {:.2}, {:.2}, {:.2}",
+                            dpos[0], dpos[1], dpos[2]
+                        ),
+                    );
+                }
+            },
+            ParsedCommand::Give {
+                target,
+                item,
+                count,
+            } => {
+                let targets = self.resolve_player_targets(entity_id, Some(&target));
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) else {
+                        continue;
+                    };
+                    match self.coordinator.runtime_mut().give_player_item(
+                        t_uuid,
+                        &item,
+                        count.max(1) as u32,
+                    ) {
+                        Ok(given) => {
+                            self.coordinator.mark_dirty();
+                            self.flush_runtime_events_for_player(t_uuid);
+                            send_reply(self, entity_id, format!("Gave {given} [{item}]"));
+                        }
+                        Err(_) => {
+                            send_reply(self, entity_id, format!("Unknown item '{item}'"));
+                        }
+                    }
+                }
+            }
+            ParsedCommand::Clear {
+                target,
+                item,
+                max_count,
+            } => {
+                let targets = self.resolve_player_targets(entity_id, target.as_deref());
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) else {
+                        continue;
+                    };
+                    match self.coordinator.runtime_mut().clear_player_items(
+                        t_uuid,
+                        item.as_deref(),
+                        max_count.map(|c| c.max(0) as u32),
+                    ) {
+                        Ok(removed) => {
+                            self.coordinator.mark_dirty();
+                            self.flush_runtime_events_for_player(t_uuid);
+                            send_reply(self, entity_id, format!("Removed {removed} items"));
+                        }
+                        Err(_) => {
+                            send_reply(self, entity_id, "Unknown item".to_owned());
+                        }
+                    }
+                }
+            }
+            ParsedCommand::Locate { kind, id } => {
+                let origin = BlockPos {
+                    x: caller_pos[0].floor() as i32,
+                    y: caller_pos[1].floor() as i32,
+                    z: caller_pos[2].floor() as i32,
+                };
+                match self
+                    .coordinator
+                    .runtime()
+                    .locate_nearest_biome_or_structure(caller_dim, origin, &id, 6400)
+                {
+                    Ok(Some(pos)) => {
+                        let dx = f64::from(pos.x - origin.x);
+                        let dz = f64::from(pos.z - origin.z);
+                        let dist = (dx * dx + dz * dz).sqrt().round() as i64;
+                        let kind_label = match kind {
+                            LocateKind::Biome => "biome",
+                            LocateKind::Structure => "structure",
+                        };
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!(
+                                "The nearest {kind_label} {id} is at [{}, {}, {}] ({dist} blocks away)",
+                                pos.x, pos.y, pos.z
+                            ),
+                        );
+                    }
+                    Ok(None) => {
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Could not find {id} within reasonable distance"),
+                        );
+                    }
+                    Err(_) => {
+                        send_reply(self, entity_id, format!("Unknown target '{id}'"));
+                    }
+                }
+            }
+            ParsedCommand::Weather {
+                mode,
+                duration_seconds,
+            } => {
+                let dur_ticks = duration_seconds.unwrap_or(300).clamp(1, 1_000_000) as u32 * 20;
+                let (raining, thundering, msg) = match mode {
+                    WeatherMode::Clear => (false, false, "Set the weather to clear"),
+                    WeatherMode::Rain => (true, false, "Set the weather to rain"),
+                    WeatherMode::Thunder => (true, true, "Set the weather to rain & thunder"),
+                };
+                self.coordinator
+                    .runtime_mut()
+                    .set_weather_state(raining, thundering, dur_ticks);
+                self.flush_all_runtime_events();
+                send_reply(self, entity_id, msg.to_owned());
+            }
+            ParsedCommand::GameRule { rule, value } => match value {
+                None => match self.coordinator.runtime().get_gamerule(&rule) {
+                    Some(val) => {
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Gamerule {rule} is currently set to: {val}"),
+                        );
+                    }
+                    None => {
+                        send_reply(self, entity_id, format!("Unknown gamerule '{rule}'"));
+                    }
+                },
+                Some(val) => match self.coordinator.runtime_mut().set_gamerule(&rule, &val) {
+                    Ok(formatted) => {
+                        self.sync_gamerules_side_effects_and_broadcast();
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Gamerule {rule} has been updated to {formatted}"),
+                        );
+                    }
+                    Err(err) => {
+                        send_reply(self, entity_id, err);
+                    }
+                },
+            },
+            ParsedCommand::Kill { target } => {
+                if target.as_deref() == Some("@e") {
+                    let rt_eids: Vec<i32> = self
+                        .coordinator
+                        .runtime()
+                        .list_dimension_entities(caller_dim)
+                        .into_iter()
+                        .filter(|s| s.type_id != EntityTypeId::PLAYER)
+                        .map(|s| s.entity_id)
+                        .collect();
+                    let mut count = 0_usize;
+                    for reid in rt_eids {
+                        if self
+                            .coordinator
+                            .runtime_mut()
+                            .kill_player_or_entity(caller_dim, reid)
+                            .unwrap_or(false)
+                        {
+                            count += 1;
+                        }
+                    }
+                    let player_eids: Vec<i32> = self
+                        .players
+                        .iter()
+                        .filter(|(_, p)| p.dimension == caller_dim)
+                        .map(|(&eid, _)| eid)
+                        .collect();
+                    for peid in player_eids {
+                        self.kill_session_player(peid);
+                        count += 1;
+                    }
+                    self.flush_all_runtime_events();
+                    send_reply(self, entity_id, format!("Killed {count} entities"));
+                    return;
+                }
+                let targets = self.resolve_player_targets(entity_id, target.as_deref());
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    let t_name = self
+                        .players
+                        .get(&t_eid)
+                        .map_or_else(String::new, |p| p.name.clone());
+                    self.kill_session_player(t_eid);
+                    send_reply(self, entity_id, format!("Killed {t_name}"));
+                }
+            }
+            ParsedCommand::Effect(sub) => match sub {
+                EffectSubcommand::Clear { target, effect } => {
+                    let targets = self.resolve_player_targets(entity_id, Some(&target));
+                    if targets.is_empty() {
+                        send_reply(self, entity_id, "Target player not found".to_owned());
+                        return;
+                    }
+                    for t_eid in targets {
+                        let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) else {
+                            continue;
+                        };
+                        match self
+                            .coordinator
+                            .runtime_mut()
+                            .clear_status_effects(t_uuid, effect.as_deref())
+                        {
+                            Ok(_) => {
+                                self.flush_runtime_events_for_player(t_uuid);
+                                send_reply(self, entity_id, "Cleared effects".to_owned());
+                            }
+                            Err(_) => {
+                                send_reply(self, entity_id, "Unknown status effect".to_owned());
+                            }
+                        }
+                    }
+                }
+                EffectSubcommand::Give {
+                    target,
+                    effect,
+                    seconds,
+                    amplifier,
+                    hide_particles,
+                } => {
+                    let targets = self.resolve_player_targets(entity_id, Some(&target));
+                    if targets.is_empty() {
+                        send_reply(self, entity_id, "Target player not found".to_owned());
+                        return;
+                    }
+                    let dur_ticks =
+                        (seconds.unwrap_or(30).clamp(1, 1_000_000) as u32).saturating_mul(20);
+                    for t_eid in targets {
+                        let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) else {
+                            continue;
+                        };
+                        match self.coordinator.runtime_mut().apply_status_effect_by_name(
+                            t_uuid,
+                            &effect,
+                            dur_ticks,
+                            amplifier,
+                            false,
+                            !hide_particles,
+                        ) {
+                            Ok(_) => {
+                                self.flush_runtime_events_for_player(t_uuid);
+                                send_reply(self, entity_id, format!("Applied effect {effect}"));
+                            }
+                            Err(_) => {
+                                send_reply(self, entity_id, format!("Unknown effect '{effect}'"));
+                            }
+                        }
+                    }
+                }
+            },
+            ParsedCommand::Summon { entity, x, y, z } => {
+                let spawn_pos = [
+                    x.map_or(caller_pos[0], |c| c.resolve(caller_pos[0])),
+                    y.map_or(caller_pos[1], |c| c.resolve(caller_pos[1])),
+                    z.map_or(caller_pos[2], |c| c.resolve(caller_pos[2])),
+                ];
+                match self
+                    .coordinator
+                    .runtime_mut()
+                    .summon_entity_by_name(caller_dim, &entity, spawn_pos)
+                {
+                    Ok(_) => {
+                        self.coordinator.mark_dirty();
+                        self.flush_all_runtime_events();
+                        send_reply(self, entity_id, format!("Summoned new {entity}"));
+                    }
+                    Err(_) => {
+                        send_reply(self, entity_id, format!("Unable to summon '{entity}'"));
+                    }
+                }
+            }
+            ParsedCommand::SetBlock {
+                x,
+                y,
+                z,
+                block,
+                mode,
+            } => {
+                let bpos = BlockPos {
+                    x: x.resolve(caller_pos[0]).floor() as i32,
+                    y: y.resolve(caller_pos[1]).floor() as i32,
+                    z: z.resolve(caller_pos[2]).floor() as i32,
+                };
+                if mode == SetBlockMode::Keep
+                    && self
+                        .current_block_at_in_dim(caller_dim, bpos)
+                        .is_some_and(|vs| !vanilla_blocks::is_air(vs))
+                {
+                    send_reply(self, entity_id, "Could not set the block".to_owned());
+                    return;
+                }
+                if mode == SetBlockMode::Destroy {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .break_block_by_player(uuid, bpos);
+                }
+                match self
+                    .coordinator
+                    .runtime_mut()
+                    .set_block_by_name(caller_dim, bpos, &block)
+                {
+                    Ok(_) => {
+                        self.coordinator.mark_dirty();
+                        self.flush_all_runtime_events();
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Changed the block at {}, {}, {}", bpos.x, bpos.y, bpos.z),
+                        );
+                    }
+                    Err(_) => {
+                        send_reply(self, entity_id, format!("Unknown block '{block}'"));
+                    }
+                }
+            }
+            ParsedCommand::Fill {
+                x1,
+                y1,
+                z1,
+                x2,
+                y2,
+                z2,
+                block,
+                mode,
+            } => {
+                let p1 = BlockPos {
+                    x: x1.resolve(caller_pos[0]).floor() as i32,
+                    y: y1.resolve(caller_pos[1]).floor() as i32,
+                    z: z1.resolve(caller_pos[2]).floor() as i32,
+                };
+                let p2 = BlockPos {
+                    x: x2.resolve(caller_pos[0]).floor() as i32,
+                    y: y2.resolve(caller_pos[1]).floor() as i32,
+                    z: z2.resolve(caller_pos[2]).floor() as i32,
+                };
+                let result = if mode == FillMode::Replace {
+                    self.coordinator
+                        .runtime_mut()
+                        .fill_blocks_by_name(caller_dim, p1, p2, &block)
+                        .map_err(|e| format!("{e:?}"))
+                } else {
+                    self.fill_blocks_with_mode(caller_dim, uuid, p1, p2, &block, mode)
+                };
+                match result {
+                    Ok(count) => {
+                        self.coordinator.mark_dirty();
+                        self.flush_all_runtime_events();
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("Successfully filled {count} block(s)"),
+                        );
+                    }
+                    Err(err) => {
+                        send_reply(self, entity_id, err);
+                    }
+                }
+            }
+            ParsedCommand::Experience {
+                action,
+                target,
+                amount,
+                unit,
+            } => {
+                let targets = self.resolve_player_targets(entity_id, Some(&target));
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) else {
+                        continue;
+                    };
+                    match action {
+                        XpAction::Query => {
+                            let (lvl, tot) = self
+                                .coordinator
+                                .runtime()
+                                .players
+                                .get(&t_uuid)
+                                .map_or((0, 0), |rp| (rp.xp_level, rp.xp_total));
+                            send_reply(
+                                self,
+                                entity_id,
+                                format!("Player has {lvl} levels ({tot} experience)"),
+                            );
+                        }
+                        XpAction::Add | XpAction::Set => {
+                            let is_levels = unit == XpUnit::Levels;
+                            let is_add = action == XpAction::Add;
+                            if self
+                                .coordinator
+                                .runtime_mut()
+                                .set_or_add_xp(t_uuid, amount, is_levels, is_add)
+                                .is_ok()
+                            {
+                                self.coordinator.mark_dirty();
+                                self.flush_runtime_events_for_player(t_uuid);
+                                send_reply(
+                                    self,
+                                    entity_id,
+                                    format!("Updated experience ({amount})"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ParsedCommand::Difficulty { level } => {
+                let Some(lvl) = level else {
+                    send_reply(
+                        self,
+                        entity_id,
+                        format!("The difficulty is {:?}", self.difficulty),
+                    );
+                    return;
+                };
+                let Ok(diff_wire) = DifficultyWire::from_i32(i32::from(lvl)) else {
+                    send_reply(self, entity_id, "Invalid difficulty".to_owned());
+                    return;
+                };
+                match self.coordinator.runtime_mut().set_difficulty(lvl) {
+                    Ok(_) => {
+                        self.difficulty = diff_wire;
+                        let locked = self.coordinator.runtime().difficulty_locked();
+                        if let Ok(frame) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
+                                difficulty: diff_wire,
+                                locked,
+                            })
+                        {
+                            self.push_frame_to_all(frame);
+                        }
+                        send_reply(
+                            self,
+                            entity_id,
+                            format!("The difficulty has been set to {diff_wire:?}"),
+                        );
+                    }
+                    Err(_) => {
+                        send_reply(self, entity_id, "The difficulty is locked".to_owned());
+                    }
+                }
+            }
+            ParsedCommand::Say { message } => {
+                if let Ok(frame) = encode_system_chat_frame(format!("[{caller_name}] {message}")) {
+                    self.push_frame_to_all(frame);
+                }
+            }
+            ParsedCommand::Tell { target, message } => {
+                let targets = self.resolve_player_targets(entity_id, Some(&target));
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "No player was found".to_owned());
+                    return;
+                }
+                for t_eid in targets {
+                    let t_name = self
+                        .players
+                        .get(&t_eid)
+                        .map_or_else(String::new, |p| p.name.clone());
+                    send_reply(
+                        self,
+                        t_eid,
+                        format!("{caller_name} whispers to you: {message}"),
+                    );
+                    send_reply(
+                        self,
+                        entity_id,
+                        format!("You whisper to {t_name}: {message}"),
+                    );
+                }
+            }
+            ParsedCommand::SpawnPoint { target, x, y, z } => {
+                let targets = self.resolve_player_targets(entity_id, target.as_deref());
+                if targets.is_empty() {
+                    send_reply(self, entity_id, "Target player not found".to_owned());
+                    return;
+                }
+                let bpos = BlockPos {
+                    x: x.map_or(caller_pos[0].floor() as i32, |c| {
+                        c.resolve(caller_pos[0]).floor() as i32
+                    }),
+                    y: y.map_or(caller_pos[1].floor() as i32, |c| {
+                        c.resolve(caller_pos[1]).floor() as i32
+                    }),
+                    z: z.map_or(caller_pos[2].floor() as i32, |c| {
+                        c.resolve(caller_pos[2]).floor() as i32
+                    }),
+                };
+                for t_eid in targets {
+                    if let Some(t_uuid) = self.players.get(&t_eid).map(|p| p.uuid) {
+                        let _ = self
+                            .coordinator
+                            .runtime_mut()
+                            .set_player_spawnpoint(t_uuid, caller_dim, bpos, true);
+                    }
+                }
+                send_reply(
+                    self,
+                    entity_id,
+                    format!("Set spawn point to {}, {}, {}", bpos.x, bpos.y, bpos.z),
+                );
+            }
+            ParsedCommand::SetWorldSpawn { x, y, z } => {
+                let bpos = BlockPos {
+                    x: x.map_or(caller_pos[0].floor() as i32, |c| {
+                        c.resolve(caller_pos[0]).floor() as i32
+                    }),
+                    y: y.map_or(caller_pos[1].floor() as i32, |c| {
+                        c.resolve(caller_pos[1]).floor() as i32
+                    }),
+                    z: z.map_or(caller_pos[2].floor() as i32, |c| {
+                        c.resolve(caller_pos[2]).floor() as i32
+                    }),
+                };
+                self.coordinator
+                    .runtime_mut()
+                    .set_world_spawn(caller_dim, bpos);
+                self.flush_all_runtime_events();
+                send_reply(
+                    self,
+                    entity_id,
+                    format!(
+                        "Set the world spawn point to {}, {}, {}",
+                        bpos.x, bpos.y, bpos.z
+                    ),
                 );
             }
         }
+    }
+
+    fn kill_session_player(&mut self, target_eid: i32) {
+        let Some((t_uuid, t_name)) = self
+            .players
+            .get(&target_eid)
+            .map(|p| (p.uuid, p.name.clone()))
+        else {
+            return;
+        };
+        let _ = self.coordinator.set_player_health_dead(t_uuid, 0.0);
+        if let Some(tp) = self.players.get_mut(&target_eid) {
+            tp.health = 0.0;
+            tp.dead = true;
+            tp.dirty_motion = false;
+            tp.mining = None;
+            tp.active_use = None;
+            tp.open_machine_data.clear();
+            tp.open_machine_slots.clear();
+            if let Some((cid, _)) = tp.open_container.take()
+                && let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                    container_id: cid,
+                })
+            {
+                tp.push_frame(cf);
+            }
+            if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+                health: 0.0,
+                food: tp.last_food,
+                saturation: tp.last_saturation,
+            }) {
+                tp.push_frame(hf);
+            }
+        }
+        self.pending_intents.retain(|i| i.player_uuid != t_uuid);
+        self.coordinator.mark_player_dead(t_uuid);
+        self.emit_player_death_packets_and_maybe_respawn(
+            target_eid,
+            t_uuid,
+            format!("{t_name} fell out of the world"),
+        );
+    }
+
+    fn fill_blocks_with_mode(
+        &mut self,
+        dim: VanillaDimensionId,
+        actor_uuid: [u8; 16],
+        p1: BlockPos,
+        p2: BlockPos,
+        block: &str,
+        mode: FillMode,
+    ) -> Result<usize, String> {
+        let min_x = p1.x.min(p2.x);
+        let max_x = p1.x.max(p2.x);
+        let min_y = p1.y.min(p2.y);
+        let max_y = p1.y.max(p2.y);
+        let min_z = p1.z.min(p2.z);
+        let max_z = p1.z.max(p2.z);
+        let vol = i64::from(max_x - min_x + 1)
+            .saturating_mul(i64::from(max_y - min_y + 1))
+            .saturating_mul(i64::from(max_z - min_z + 1));
+        let cap = i64::from(
+            self.coordinator
+                .runtime()
+                .rule_i32("max_block_modifications")
+                .clamp(1, 32_768),
+        );
+        if vol > cap {
+            return Err(format!("fill volume {vol} exceeds cap {cap}"));
+        }
+        let mut count = 0_usize;
+        for y in min_y..=max_y {
+            for z in min_z..=max_z {
+                for x in min_x..=max_x {
+                    let bpos = BlockPos { x, y, z };
+                    let is_shell = x == min_x
+                        || x == max_x
+                        || y == min_y
+                        || y == max_y
+                        || z == min_z
+                        || z == max_z;
+                    match mode {
+                        FillMode::Keep => {
+                            if self
+                                .current_block_at_in_dim(dim, bpos)
+                                .is_some_and(|vs| !vanilla_blocks::is_air(vs))
+                            {
+                                continue;
+                            }
+                        }
+                        FillMode::Destroy => {
+                            let _ = self
+                                .coordinator
+                                .runtime_mut()
+                                .break_block_by_player(actor_uuid, bpos);
+                        }
+                        FillMode::Outline if !is_shell => continue,
+                        FillMode::Hollow if !is_shell => {
+                            if self
+                                .coordinator
+                                .runtime_mut()
+                                .set_block_by_name(dim, bpos, "air")
+                                .is_ok()
+                            {
+                                count += 1;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if self
+                        .coordinator
+                        .runtime_mut()
+                        .set_block_by_name(dim, bpos, block)
+                        .is_ok()
+                    {
+                        count += 1;
+                    } else {
+                        return Err(format!("Unknown block '{block}'"));
+                    }
+                }
+            }
+        }
+        Ok(count)
     }
 
     fn sync_open_machines_and_active_actions(&mut self) {
@@ -7077,6 +7964,7 @@ impl MultiplayerWorld {
             let mut updated_vitals: Option<(f32, i32, f32)> = None;
             let mut effects_changed = false;
             let mut consumed_ok = false;
+            let mut chorus_cooldown_used = false;
             if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
                 && let Some(stack) = rp.slots.get(au.slot_idx).and_then(|s| s.clone())
                 && stack.item == au.item
@@ -7085,6 +7973,9 @@ impl MultiplayerWorld {
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
                 match au.kind {
                     ActiveUseKind::Food => {
+                        if item_name == "chorus_fruit" {
+                            chorus_cooldown_used = true;
+                        }
                         if let Some(meta) = vanilla_items::item_meta(au.item)
                             && meta.is_food
                         {
@@ -7217,6 +8108,16 @@ impl MultiplayerWorld {
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
                     self.flush_runtime_events_for_player(uuid);
                 }
+                if chorus_cooldown_used {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .trigger_default_item_cooldown(uuid, au.item);
+                    if let Some(p) = self.players.get_mut(&eid) {
+                        p.cooldowns.insert("minecraft:chorus_fruit".to_owned(), 20);
+                    }
+                    self.flush_cooldown_notifications();
+                }
                 self.send_player_inventory_slot(eid, au.slot_idx);
                 self.broadcast_equipment_in_dim(eid);
                 self.broadcast_player_shared_flags_if_changed(eid);
@@ -7309,8 +8210,16 @@ impl MultiplayerWorld {
                 ent.vel = [0.0; 3];
             }
             if let Some((health, food, sat, died, name)) = dmg_applied {
+                let prev_cp_air = self.coordinator.player(&uuid).map(|cp| cp.air_ticks);
                 self.coordinator
                     .sync_runtime_player_vitals_to_coordinator(uuid);
+                if let Some(prev_air) = prev_cp_air
+                    && prev_air < 0
+                    && let Some(cp) = self.coordinator.player_mut(&uuid)
+                    && cp.air_ticks == 0
+                {
+                    cp.air_ticks = prev_air;
+                }
                 if died {
                     self.coordinator.mark_player_dead(uuid);
                 }
@@ -7360,8 +8269,12 @@ impl MultiplayerWorld {
                     None,
                     "minecraft:mob_attack",
                 );
-                if died && let Ok(chat) = encode_system_chat_frame(format!("{name} was slain")) {
-                    self.push_frame_to_all(chat);
+                if died {
+                    self.emit_player_death_packets_and_maybe_respawn(
+                        eid,
+                        uuid,
+                        format!("{name} was slain"),
+                    );
                 }
             }
         }
@@ -7491,6 +8404,22 @@ impl MultiplayerWorld {
         }
         self.sync_open_machines_and_active_actions();
         self.sync_runtime_entities_and_player_damage();
+        let invalid_container_uuids = self.coordinator.runtime_mut().validate_open_containers();
+        for inv_uuid in invalid_container_uuids {
+            if let Some(&eid) = self.uuid_to_entity.get(&inv_uuid)
+                && let Some(p) = self.players.get_mut(&eid)
+                && let Some((cid, _)) = p.open_container.take()
+            {
+                p.open_machine_data.clear();
+                p.open_machine_slots.clear();
+                if let Ok(cf) = encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
+                    container_id: cid,
+                }) {
+                    p.push_frame(cf);
+                }
+            }
+        }
+        self.flush_cooldown_notifications();
         self.flush_all_runtime_events();
 
         for ev in &report.vitals_events {
@@ -7597,9 +8526,7 @@ impl MultiplayerWorld {
                     VitalsCause::Starvation => format!("{victim_name} starved to death"),
                     _ => format!("{victim_name} died"),
                 };
-                if let Ok(death_chat) = encode_system_chat_frame(msg) {
-                    self.push_frame_to_all(death_chat);
-                }
+                self.emit_player_death_packets_and_maybe_respawn(ev.entity_id, ev.player_uuid, msg);
             }
         }
 
@@ -7666,7 +8593,7 @@ impl MultiplayerWorld {
             }
         }
 
-        // Broadcast SetTime every 20 ticks (1s) and KeepAlive every 200 ticks (10s).
+        // Broadcast SetTime every 20 ticks (1s), enforce 15s KeepAlive timeout, and send KeepAlive every 200 ticks (10s).
         if self.world_tick % TIME_SYNC_INTERVAL_TICKS == 0
             && let Ok(time_frame) = self.encode_set_time_frame()
         {
@@ -7674,12 +8601,30 @@ impl MultiplayerWorld {
                 player.push_frame(time_frame.clone());
             }
         }
+        let timed_out_eids: Vec<i32> = self
+            .players
+            .iter()
+            .filter_map(|(&eid, p)| {
+                (!p.pending_disconnect
+                    && p.last_keepalive_id.is_some()
+                    && p.last_keepalive_sent_at
+                        .is_some_and(|sent| sent.elapsed() >= KEEPALIVE_TIMEOUT_DURATION))
+                .then_some(eid)
+            })
+            .collect();
+        for eid in timed_out_eids {
+            self.disconnect_player(eid, "Timed out");
+        }
         if self.world_tick % KEEPALIVE_INTERVAL_TICKS == 0 {
             let ka_id = self.world_tick as i64;
             if let Ok(ka_frame) = encode_play_frame(0x2d, &ka_id.to_be_bytes()) {
+                let now = Instant::now();
                 for player in self.players.values_mut() {
-                    player.last_keepalive_id = Some(ka_id);
-                    player.push_frame(ka_frame.clone());
+                    if !player.pending_disconnect && player.last_keepalive_id.is_none() {
+                        player.last_keepalive_id = Some(ka_id);
+                        player.last_keepalive_sent_at = Some(now);
+                        player.push_frame(ka_frame.clone());
+                    }
                 }
             }
         }
@@ -8292,6 +9237,7 @@ impl MultiplayerWorld {
                                 p.push_frame(f);
                             }
                         }
+                        self.emit_player_attributes(eid);
                     }
                 }
                 RuntimeEvent::PlayerInventoryChanged { player_uuid } => {
@@ -8307,6 +9253,7 @@ impl MultiplayerWorld {
                             p.push_frame(inv_f);
                         }
                         self.broadcast_equipment_in_dim(eid);
+                        self.emit_player_attributes(eid);
                     }
                 }
                 RuntimeEvent::ContainerOpened {
@@ -8627,6 +9574,15 @@ impl MultiplayerWorld {
                         }
                         if became_dead {
                             self.coordinator.mark_player_dead(player_uuid);
+                            let pname = self
+                                .players
+                                .get(&eid)
+                                .map_or_else(|| "Player".to_owned(), |p| p.name.clone());
+                            self.emit_player_death_packets_and_maybe_respawn(
+                                eid,
+                                player_uuid,
+                                format!("{pname} died"),
+                            );
                         }
                     }
                 }
@@ -8645,140 +9601,6 @@ impl MultiplayerWorld {
                     }
                 }
             }
-        }
-    }
-
-    fn cached_commands_tree_frame() -> Option<Vec<u8>> {
-        static CACHE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-        CACHE
-            .get_or_init(|| encode_multiplayer_frame(&Self::build_commands_tree_packet()).ok())
-            .clone()
-    }
-
-    fn build_commands_tree_packet() -> ClientboundMultiplayer {
-        // Node 0 = Root; nodes 1..=12 = top-level commands; remaining nodes = basic arguments/sub-literals.
-        // Flags: 0=root, 1=literal, 2=argument, 0x04=executable.
-        let lit = |name: &str, executable: bool, children: Vec<i32>| CommandNodeEntryWire {
-            flags: 1 | if executable { 0x04 } else { 0 },
-            children,
-            redirect: None,
-            stub: CommandNodeStubWire::Literal {
-                name: name.to_owned(),
-            },
-        };
-        let arg = |name: &str,
-                   parser: CommandArgumentParserWire,
-                   executable: bool,
-                   children: Vec<i32>| CommandNodeEntryWire {
-            flags: 2 | if executable { 0x04 } else { 0 },
-            children,
-            redirect: None,
-            stub: CommandNodeStubWire::Argument {
-                name: name.to_owned(),
-                parser,
-                suggestion_id: None,
-            },
-        };
-        let entries = vec![
-            // 0: Root
-            CommandNodeEntryWire {
-                flags: 0,
-                children: (1..=12).collect(),
-                redirect: None,
-                stub: CommandNodeStubWire::Root,
-            },
-            // 1..=12: top-level command literals
-            lit("list", true, vec![]),                     // 1
-            lit("seed", true, vec![]),                     // 2
-            lit("time", false, vec![13, 14, 15, 16, 17]),  // 3
-            lit("gamemode", false, vec![18, 19, 20, 21]),  // 4
-            lit("weather", false, vec![22, 23, 24]),       // 5
-            lit("difficulty", true, vec![25, 26, 27, 28]), // 6
-            lit("tp", false, vec![29]),                    // 7
-            lit("give", false, vec![30]),                  // 8
-            lit("kill", true, vec![32]),                   // 9
-            lit("clear", true, vec![33]),                  // 10
-            lit("effect", false, vec![34, 35]),            // 11
-            lit("xp", false, vec![36, 37, 38]),            // 12
-            // 13..=17: time subcommands
-            lit("query", true, vec![]),  // 13
-            lit("set", false, vec![39]), // 14
-            lit("add", false, vec![39]), // 15
-            lit("freeze", true, vec![]), // 16
-            lit("resume", true, vec![]), // 17
-            // 18..=21: gamemode literals
-            lit("survival", true, vec![]),  // 18
-            lit("creative", true, vec![]),  // 19
-            lit("adventure", true, vec![]), // 20
-            lit("spectator", true, vec![]), // 21
-            // 22..=24: weather literals
-            lit("clear", true, vec![]),   // 22
-            lit("rain", true, vec![]),    // 23
-            lit("thunder", true, vec![]), // 24
-            // 25..=28: difficulty literals
-            lit("peaceful", true, vec![]), // 25
-            lit("easy", true, vec![]),     // 26
-            lit("normal", true, vec![]),   // 27
-            lit("hard", true, vec![]),     // 28
-            // 29: tp greedy/string target
-            arg(
-                "destination",
-                CommandArgumentParserWire::String { mode: 2 },
-                true,
-                vec![],
-            ), // 29
-            // 30..=31: give <target> <item>
-            arg(
-                "target",
-                CommandArgumentParserWire::Entity { flags: 2 },
-                false,
-                vec![31],
-            ), // 30
-            arg(
-                "item",
-                CommandArgumentParserWire::String { mode: 2 },
-                true,
-                vec![],
-            ), // 31
-            // 32: kill <target>
-            arg(
-                "target",
-                CommandArgumentParserWire::Entity { flags: 0 },
-                true,
-                vec![],
-            ), // 32
-            // 33: clear <target>
-            arg(
-                "target",
-                CommandArgumentParserWire::Entity { flags: 2 },
-                true,
-                vec![],
-            ), // 33
-            // 34..=35: effect subcommands
-            lit("give", false, vec![40]), // 34
-            lit("clear", true, vec![32]), // 35
-            // 36..=38: xp subcommands
-            lit("add", false, vec![40]),   // 36
-            lit("set", false, vec![40]),   // 37
-            lit("query", false, vec![33]), // 38
-            // 39: time integer/word
-            arg(
-                "time",
-                CommandArgumentParserWire::Time { min: 0 },
-                true,
-                vec![],
-            ), // 39
-            // 40: generic greedy arg
-            arg(
-                "args",
-                CommandArgumentParserWire::String { mode: 2 },
-                true,
-                vec![],
-            ), // 40
-        ];
-        ClientboundMultiplayer::Commands {
-            entries,
-            root_index: 0,
         }
     }
 
@@ -13396,6 +14218,11 @@ mod tests {
             }));
 
             // 3. Bed sleep night-skip persists across subsequent ticks (not overwritten by coordinator day_time).
+            world
+                .coordinator
+                .runtime_mut()
+                .set_gamerule("players_sleeping_percentage", "50")
+                .map_err(|e| format!("{e:?}"))?;
             world.coordinator.runtime_mut().weather.set_clear(600);
             world
                 .coordinator
@@ -14022,7 +14849,7 @@ mod tests {
             *id == multiplayer_packets::CLIENTBOUND_GAME_EVENT_ID
                 && matches!(
                     multiplayer_packets::decode_clientbound(*id, p),
-                    Ok(ClientboundMultiplayer::GameEvent { event_id: 2, .. })
+                    Ok(ClientboundMultiplayer::GameEvent { event_id: 1, .. })
                 )
         }));
 
@@ -14820,6 +15647,437 @@ mod tests {
         assert!(
             sticks_dropped,
             "throwing crafting output must drop crafted item"
+        );
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn track_a_join_commands_suggestions_gamerules_and_attributes() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let eid = world.admit_player([1; 16], "Alice".to_owned(), Vec::new())?;
+        let join_frames =
+            decode_all_outbound(&mut world.players.get_mut(&eid).ok_or("missing p")?.outbound)?;
+
+        let mut saw_commands = false;
+        let mut saw_attributes = false;
+        let mut saw_gamerules = false;
+        for (id, payload) in &join_frames {
+            match *id {
+                multiplayer_packets::CLIENTBOUND_COMMANDS_ID => {
+                    if let Ok(ClientboundMultiplayer::Commands {
+                        entries,
+                        root_index,
+                    }) = multiplayer_packets::decode_clientbound(*id, payload)
+                    {
+                        assert_eq!(root_index, 0);
+                        assert!(entries.len() >= 20);
+                        saw_commands = true;
+                    }
+                }
+                multiplayer_packets::CLIENTBOUND_UPDATE_ATTRIBUTES_ID => {
+                    if let Ok(ClientboundMultiplayer::UpdateAttributes {
+                        entity_id,
+                        attributes,
+                    }) = multiplayer_packets::decode_clientbound(*id, payload)
+                    {
+                        assert_eq!(entity_id, eid);
+                        assert!(!attributes.is_empty());
+                        saw_attributes = true;
+                    }
+                }
+                multiplayer_packets::CLIENTBOUND_GAME_RULE_VALUES_ID => {
+                    if let Ok(ClientboundMultiplayer::GameRuleValues { values }) =
+                        multiplayer_packets::decode_clientbound(*id, payload)
+                    {
+                        assert_eq!(values.len(), 59);
+                        saw_gamerules = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_commands && saw_attributes && saw_gamerules);
+        send_accept_tp(&mut world, eid)?;
+
+        // CommandSuggestion -> CommandSuggestions
+        let sug_req =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::CommandSuggestion {
+                id: 11,
+                command: "/gamerule keep_".to_owned(),
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            eid,
+            multiplayer_packets::SERVERBOUND_COMMAND_SUGGESTION_ID,
+            &sug_req,
+        );
+        let sug_frames =
+            decode_all_outbound(&mut world.players.get_mut(&eid).ok_or("missing p")?.outbound)?;
+        assert!(sug_frames.iter().any(|(id, p)| {
+            *id == multiplayer_packets::CLIENTBOUND_COMMAND_SUGGESTIONS_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, p),
+                    Ok(ClientboundMultiplayer::CommandSuggestions { id: 11, suggestions, .. })
+                    if suggestions.iter().any(|s| s.text == "keep_inventory")
+                )
+        }));
+
+        // ClientCommand(RequestGameruleValues) & SetGameRule
+        let req_gr = multiplayer_packets::encode_serverbound(
+            &ServerboundMultiplayer::ClientCommand(ClientCommandAction::RequestGameruleValues),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            eid,
+            multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID,
+            &req_gr,
+        );
+        let gr_frames =
+            decode_all_outbound(&mut world.players.get_mut(&eid).ok_or("missing p")?.outbound)?;
+        assert!(
+            gr_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_GAME_RULE_VALUES_ID)
+        );
+
+        let set_gr =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::SetGameRule {
+                entries: vec![("minecraft:keep_inventory".to_owned(), "true".to_owned())],
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            eid,
+            multiplayer_packets::SERVERBOUND_SET_GAME_RULE_ID,
+            &set_gr,
+        );
+        assert!(world.coordinator.runtime().rule_bool("keep_inventory"));
+        let set_gr_frames =
+            decode_all_outbound(&mut world.players.get_mut(&eid).ok_or("missing p")?.outbound)?;
+        assert!(
+            set_gr_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_GAME_RULE_VALUES_ID)
+        );
+
+        // ChatCommandSigned + all new Wave 2 commands (/setblock, /fill, /gamerule, /say, /tell, /summon, /locate, /spawnpoint, /setworldspawn, /help, /list)
+        let signed_cmd =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ChatCommandSigned {
+                command: "setblock 2 70 2 stone replace".to_owned(),
+                timestamp_ms: 1,
+                salt: 2,
+                argument_signatures: Vec::new(),
+                last_seen_offset: 0,
+                last_seen_acknowledged: [0; 3],
+                last_seen_checksum: 0,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            eid,
+            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_SIGNED_ID,
+            &signed_cmd,
+        );
+        assert_eq!(
+            world
+                .coordinator
+                .runtime()
+                .get_block(
+                    VanillaDimensionId::Overworld,
+                    BlockPos { x: 2, y: 70, z: 2 }
+                )
+                .ok(),
+            vanilla_blocks::block_from_name("stone").and_then(vanilla_blocks::default_state)
+        );
+
+        let run_cmd = |w: &mut MultiplayerWorld, cmd: &str| -> Result<(), String> {
+            let bytes =
+                multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ChatCommand {
+                    command: cmd.to_owned(),
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            w.handle_client_packet(
+                eid,
+                multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID,
+                &bytes,
+            );
+            Ok(())
+        };
+        run_cmd(&mut world, "fill 0 71 0 1 71 1 oak_planks replace")?;
+        assert_eq!(
+            world
+                .coordinator
+                .runtime()
+                .get_block(
+                    VanillaDimensionId::Overworld,
+                    BlockPos { x: 1, y: 71, z: 1 }
+                )
+                .ok(),
+            vanilla_blocks::block_from_name("oak_planks").and_then(vanilla_blocks::default_state)
+        );
+        run_cmd(&mut world, "summon zombie ~1 ~0 ~1")?;
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .list_dimension_entities(VanillaDimensionId::Overworld)
+                .iter()
+                .any(|s| s.type_id == EntityTypeId::ZOMBIE)
+        );
+        run_cmd(&mut world, "say hello parity")?;
+        run_cmd(&mut world, "tell Alice secret")?;
+        run_cmd(&mut world, "locate biome plains")?;
+        run_cmd(&mut world, "spawnpoint Alice 0 65 0")?;
+        run_cmd(&mut world, "setworldspawn 0 65 0")?;
+        run_cmd(&mut world, "help")?;
+        run_cmd(&mut world, "list uuids")?;
+
+        // LockDifficulty blocks ChangeDifficulty
+        let lock_diff =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::LockDifficulty {
+                locked: true,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            eid,
+            multiplayer_packets::SERVERBOUND_LOCK_DIFFICULTY_ID,
+            &lock_diff,
+        );
+        assert!(world.coordinator.runtime().difficulty_locked());
+        run_cmd(&mut world, "difficulty peaceful")?;
+        assert_ne!(world.difficulty, DifficultyWire::Peaceful);
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn track_a_handlers_movement_keepalive_combat_kill_and_use_item() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let e1 = world.admit_player([1; 16], "Hero".to_owned(), Vec::new())?;
+        let e2 = world.admit_player([2; 16], "Target".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, e1)?;
+        send_accept_tp(&mut world, e2)?;
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+
+        // PlayerLoaded + ClientTickEnd + movement rubber-band on excessive distance
+        let pl_bytes =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::PlayerLoaded)
+                .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID,
+            &pl_bytes,
+        );
+        let cte_bytes =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ClientTickEnd)
+                .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_CLIENT_TICK_END_ID,
+            &cte_bytes,
+        );
+        let orig = world.players.get(&e1).ok_or("missing e1")?.position;
+        let bad_mv = gameplay::encode_serverbound(
+            &ServerboundGameplay::Move(Movement {
+                position: Some([orig[0] + 60.0, orig[1], orig[2]]),
+                rotation: None,
+                flags: 1,
+            }),
+            GameplayLimits {
+                maximum_payload_bytes: gameplay::MAXIMUM_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x1e, bad_mv.as_bytes());
+        assert_eq!(world.players.get(&e1).ok_or("missing e1")?.position, orig);
+        let rb_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(rb_frames.iter().any(|(id, _)| *id == 0x49));
+        send_accept_tp(&mut world, e1)?;
+
+        // EditBook + OpenBook
+        let writable = vanilla_items::item_from_name("writable_book").ok_or("missing writable")?;
+        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
+            rp.slots[0] = Some(RuntimeItemStack::new(writable, 1));
+        }
+        let edit_book =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::EditBook {
+                slot: 0,
+                pages: vec!["Chapter 1".to_owned()],
+                title: Some("Logbook".to_owned()),
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_EDIT_BOOK_ID,
+            &edit_book,
+        );
+        let use_book = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+            hand: Hand::Main,
+            sequence: 3,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_book);
+        let book_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(
+            book_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_OPEN_BOOK_ID)
+        );
+
+        // BundleItemSelected + Goat Horn cooldown + Fishing Rod + Firework Rocket
+        let bundle = vanilla_items::item_from_name("bundle").ok_or("missing bundle")?;
+        let stick = vanilla_items::item_from_name("stick").ok_or("missing stick")?;
+        let horn = vanilla_items::item_from_name("goat_horn").ok_or("missing goat_horn")?;
+        let rod = vanilla_items::item_from_name("fishing_rod").ok_or("missing fishing_rod")?;
+        let fw =
+            vanilla_items::item_from_name("firework_rocket").ok_or("missing firework_rocket")?;
+        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
+            let mut bstack = RuntimeItemStack::new(bundle, 1);
+            bstack.with_bundle_items(&[RuntimeItemStack::new(stick, 1)]);
+            rp.slots[1] = Some(bstack);
+            rp.slots[2] = Some(RuntimeItemStack::new(horn, 1));
+            rp.slots[3] = Some(RuntimeItemStack::new(rod, 1));
+            rp.slots[4] = Some(RuntimeItemStack::new(fw, 2));
+        }
+        let bun_pkt =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::BundleItemSelected {
+                slot_id: 37,
+                selected_item_index: 0,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_BUNDLE_ITEM_SELECTED_ID,
+            &bun_pkt,
+        );
+        assert_eq!(
+            world
+                .coordinator
+                .runtime()
+                .selected_bundle_item([1; 16], 37),
+            0
+        );
+
+        world.handle_selected_slot(e1, 2);
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_book);
+        let horn_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(horn_frames.iter().any(|(id, p)| {
+            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, p),
+                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 140 })
+                    if cooldown_group == "minecraft:goat_horn"
+                )
+        }));
+
+        world.handle_selected_slot(e1, 3);
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_book);
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .list_dimension_entities(VanillaDimensionId::Overworld)
+                .iter()
+                .any(|s| s.type_id == EntityTypeId::FISHING_BOBBER)
+        );
+        world.handle_selected_slot(e1, 4);
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_book);
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .list_dimension_entities(VanillaDimensionId::Overworld)
+                .iter()
+                .any(|s| s.type_id == EntityTypeId::FIREWORK_ROCKET)
+        );
+
+        // SpectatorAction & TeleportToEntity
+        world.set_player_game_mode(e1, GameModeWire::Spectator);
+        let tpos = [25.0, 70.0, 25.0];
+        let _ = world
+            .coordinator
+            .set_player_position([2; 16], tpos, [0.0, 0.0]);
+        if let Some(p2) = world.players.get_mut(&e2) {
+            p2.position = tpos;
+        }
+        let spec_pkt =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::TeleportToEntity {
+                uuid: [2; 16],
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(
+            e1,
+            multiplayer_packets::SERVERBOUND_TELEPORT_TO_ENTITY_ID,
+            &spec_pkt,
+        );
+        assert_eq!(world.players.get(&e1).ok_or("missing e1")?.position, tpos);
+
+        // PlayerCombatKill on death + immediate_respawn
+        let _ = world
+            .coordinator
+            .runtime_mut()
+            .set_gamerule("immediate_respawn", "true");
+        if let Some(p2) = world.players.get_mut(&e2) {
+            p2.outbound.clear();
+        }
+        world.kill_session_player(e2);
+        let death_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing e2")?.outbound)?;
+        assert!(
+            death_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_PLAYER_COMBAT_KILL_ID)
+        );
+        assert!(
+            death_frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_RESPAWN_ID)
+        );
+        assert!(!world.players.get(&e2).ok_or("missing e2")?.dead);
+
+        // KeepAlive RTT PlayerInfoUpdate + 15s timeout disconnect
+        if let Some(p1) = world.players.get_mut(&e1) {
+            p1.last_keepalive_id = Some(99);
+            p1.last_keepalive_sent_at = Some(Instant::now() - Duration::from_millis(25));
+            p1.outbound.clear();
+        }
+        let ka_resp =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::KeepAlive { id: 99 })
+                .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, 0x1c, &ka_resp);
+        let ka_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(ka_frames.iter().any(|(id, p)| {
+            *id == multiplayer_packets::CLIENTBOUND_PLAYER_INFO_UPDATE_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, p),
+                    Ok(ClientboundMultiplayer::PlayerInfoUpdate { actions, .. })
+                    if (actions & PLAYER_INFO_UPDATE_LATENCY) != 0
+                )
+        }));
+        if let Some(p1) = world.players.get_mut(&e1) {
+            p1.last_keepalive_id = Some(100);
+            p1.last_keepalive_sent_at = Some(Instant::now() - Duration::from_secs(16));
+        }
+        world.step_world_tick()?;
+        assert!(
+            world
+                .players
+                .get(&e1)
+                .ok_or("missing e1")?
+                .pending_disconnect
         );
 
         let _ = world.coordinator.shutdown();
