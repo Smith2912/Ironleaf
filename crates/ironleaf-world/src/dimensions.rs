@@ -12,12 +12,11 @@ use ironleaf_model::{
 };
 
 use crate::block_updates::{UpdateSummary, propagate_neighbor_updates_in_store};
-use crate::chunk_light::ChunkLightData;
+use crate::chunk_light::{ChunkLightData, ChunkLightEngine, vanilla_light_shape_props};
 use crate::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 use crate::vanilla_biomes::BIOME_PLAINS;
 use crate::vanilla_generator::{
     ChunkStatus, GeneratedChunk, GeneratorError, VanillaChunkGenerator, find_dry_spawn_column,
-    vanilla_light_props,
 };
 use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
@@ -117,6 +116,7 @@ pub struct DimensionState {
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
     biome_grids: BTreeMap<ChunkPos, VanillaBiomeGrid>,
     light_chunks: BTreeMap<ChunkPos, ChunkLightData>,
+    light_engine: ChunkLightEngine,
     block_entities: BTreeMap<BlockPos, BlockEntityRecord>,
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
     spawners: BTreeMap<BlockPos, PlacedSpawnerMeta>,
@@ -160,6 +160,7 @@ impl DimensionState {
             chunk_status: BTreeMap::new(),
             biome_grids: BTreeMap::new(),
             light_chunks: BTreeMap::new(),
+            light_engine: ChunkLightEngine::new(geometry, dimension.has_skylight()),
             block_entities: BTreeMap::new(),
             loot_chests: BTreeMap::new(),
             spawners: BTreeMap::new(),
@@ -226,6 +227,16 @@ impl DimensionState {
     #[inline]
     pub fn light_data(&self, chunk: ChunkPos) -> Option<&ChunkLightData> {
         self.light_chunks.get(&chunk)
+    }
+
+    #[inline]
+    pub fn light_engine(&self) -> &ChunkLightEngine {
+        &self.light_engine
+    }
+
+    #[inline]
+    pub fn light_engine_mut(&mut self) -> &mut ChunkLightEngine {
+        &mut self.light_engine
     }
 
     #[inline]
@@ -307,6 +318,7 @@ impl DimensionState {
         self.chunk_status.retain(|cp, _| store.is_loaded(*cp));
         self.biome_grids.retain(|cp, _| store.is_loaded(*cp));
         self.light_chunks.retain(|cp, _| store.is_loaded(*cp));
+        self.light_engine.retain_chunks(|cp| store.is_loaded(cp));
         self.block_entities.retain(|p, _| {
             store.is_loaded(ChunkPos {
                 x: p.x >> 4,
@@ -438,33 +450,22 @@ impl DimensionState {
             .extend(generated.fluid_updates.into_iter().take(avail));
 
         if relight_now && status >= ChunkStatus::Light {
-            let has_loaded_neighbor = (-1_i32..=1).any(|dz| {
-                (-1_i32..=1).any(|dx| {
-                    (dx != 0 || dz != 0)
-                        && self.store.is_loaded(ChunkPos {
-                            x: pos.x + dx,
-                            z: pos.z + dz,
-                        })
-                })
-            });
-            if !has_loaded_neighbor
-                && let Some(light) = generated.light
-                && (self.dimension.has_skylight() || light.sky_y_mask() == 0)
-            {
-                self.light_chunks.insert(pos, light);
-            } else {
-                // Recompute 3x3 cross-chunk lighting for the new chunk and any loaded neighbors
-                // so sky/block light propagates across shared borders.
-                for dz in -1_i32..=1 {
-                    for dx in -1_i32..=1 {
-                        let npos = ChunkPos {
-                            x: pos.x + dx,
-                            z: pos.z + dz,
-                        };
-                        if self.store.is_loaded(npos) {
-                            let _ = self.recompute_light_with_neighbors(npos);
-                        }
+            if self.light_engine.has_chunk(pos) {
+                self.light_engine.unload_chunk(pos);
+            }
+            let affected =
+                self.light_engine
+                    .load_chunk(&self.store, pos, vanilla_light_shape_props);
+            for cp in affected {
+                if self.store.is_loaded(cp) {
+                    if let Some(light) = self.light_engine.export_chunk_light(cp) {
+                        self.light_chunks.insert(cp, light);
                     }
+                }
+            }
+            if !self.light_chunks.contains_key(&pos) {
+                if let Some(light) = self.light_engine.export_chunk_light(pos) {
+                    self.light_chunks.insert(pos, light);
                 }
             }
         }
@@ -472,13 +473,30 @@ impl DimensionState {
     }
 
     pub fn recompute_light_with_neighbors(&mut self, chunk: ChunkPos) -> Option<&ChunkLightData> {
-        let light = ChunkLightData::compute_with_neighbors_for_sky(
-            &self.store,
-            chunk,
-            self.dimension.has_skylight(),
-            vanilla_light_props,
-        )?;
-        self.light_chunks.insert(chunk, light);
+        if !self.store.is_loaded(chunk) {
+            return None;
+        }
+        let affected = if !self.light_engine.has_chunk(chunk) {
+            self.light_engine
+                .load_chunk(&self.store, chunk, vanilla_light_shape_props)
+        } else if self.light_engine.has_light_work() {
+            self.light_engine
+                .run_light_updates(&self.store, vanilla_light_shape_props)
+        } else {
+            Vec::new()
+        };
+        for cp in affected {
+            if self.store.is_loaded(cp) {
+                if let Some(light) = self.light_engine.export_chunk_light(cp) {
+                    self.light_chunks.insert(cp, light);
+                }
+            }
+        }
+        if !self.light_chunks.contains_key(&chunk) {
+            if let Some(light) = self.light_engine.export_chunk_light(chunk) {
+                self.light_chunks.insert(chunk, light);
+            }
+        }
         self.light_chunks.get(&chunk)
     }
 
@@ -488,6 +506,7 @@ impl DimensionState {
         self.chunk_status.remove(&chunk);
         self.biome_grids.remove(&chunk);
         self.light_chunks.remove(&chunk);
+        self.light_engine.unload_chunk(chunk);
         self.clear_chunk_metadata(chunk);
         self.prune_unloaded_companion_maps();
         existed
@@ -526,39 +545,9 @@ impl DimensionState {
     ) -> Result<VanillaBlockState, WorldError> {
         let prev = VanillaBlockState(self.store.set_block(pos, BlockState(state.0))?.0);
         self.clear_block_metadata_if_block_changed(pos, prev, state);
+        self.light_engine
+            .on_block_changed(&self.store, pos, vanilla_light_shape_props);
         Ok(prev)
-    }
-
-    fn collect_dirty_light_chunks_for_pos(p: BlockPos, dirty_chunks: &mut Vec<ChunkPos>) {
-        let cp = ChunkPos {
-            x: p.x >> 4,
-            z: p.z >> 4,
-        };
-        let lx = p.x.rem_euclid(16);
-        let lz = p.z.rem_euclid(16);
-        for dz in -1_i32..=1 {
-            let dist_z = match dz {
-                -1 => lz + 1,
-                0 => 0,
-                _ => 16 - lz,
-            };
-            for dx in -1_i32..=1 {
-                let dist_x = match dx {
-                    -1 => lx + 1,
-                    0 => 0,
-                    _ => 16 - lx,
-                };
-                if dist_x + dist_z <= 15 {
-                    let cand = ChunkPos {
-                        x: cp.x + dx,
-                        z: cp.z + dz,
-                    };
-                    if !dirty_chunks.contains(&cand) {
-                        dirty_chunks.push(cand);
-                    }
-                }
-            }
-        }
     }
 
     pub fn set_block_with_updates(
@@ -571,6 +560,8 @@ impl DimensionState {
 
         for &(mpos, mprev, mnext) in &updates.mutated {
             self.clear_block_metadata_if_block_changed(mpos, mprev, mnext);
+            self.light_engine
+                .on_block_changed(&self.store, mpos, vanilla_light_shape_props);
         }
         for &fpos in &updates.falling_triggers {
             let _ = self.enqueue_block_tick(fpos, 2, 0);
@@ -579,17 +570,52 @@ impl DimensionState {
             let _ = self.enqueue_fluid_update([fpos.x, fpos.y, fpos.z]);
         }
 
-        // Refresh 3x3 cross-chunk light for all chunks within 15-block light reach.
-        let mut dirty_chunks = Vec::<ChunkPos>::new();
-        Self::collect_dirty_light_chunks_for_pos(pos, &mut dirty_chunks);
-        for (mpos, _, _) in &updates.mutated {
-            Self::collect_dirty_light_chunks_for_pos(*mpos, &mut dirty_chunks);
+        // Ensure any chunk loaded directly into `store_mut` (bypassing `install_generated_chunk`)
+        // is initialized in `light_engine` before running incremental updates.
+        let mut relit_chunks = Vec::new();
+        let origin_cp = ChunkPos {
+            x: pos.x >> 4,
+            z: pos.z >> 4,
+        };
+        if self.store.is_loaded(origin_cp) && !self.light_engine.has_chunk(origin_cp) {
+            for cp in
+                self.light_engine
+                    .load_chunk(&self.store, origin_cp, vanilla_light_shape_props)
+            {
+                if self.store.is_loaded(cp) && !relit_chunks.contains(&cp) {
+                    relit_chunks.push(cp);
+                }
+            }
+        }
+        for &(mpos, _, _) in &updates.mutated {
+            let mcp = ChunkPos {
+                x: mpos.x >> 4,
+                z: mpos.z >> 4,
+            };
+            if self.store.is_loaded(mcp) && !self.light_engine.has_chunk(mcp) {
+                for cp in self
+                    .light_engine
+                    .load_chunk(&self.store, mcp, vanilla_light_shape_props)
+                {
+                    if self.store.is_loaded(cp) && !relit_chunks.contains(&cp) {
+                        relit_chunks.push(cp);
+                    }
+                }
+            }
         }
 
-        let mut relit_chunks = Vec::new();
-        for cp in dirty_chunks {
-            if self.store.is_loaded(cp) && self.recompute_light_with_neighbors(cp).is_some() {
+        for cp in self
+            .light_engine
+            .run_light_updates(&self.store, vanilla_light_shape_props)
+        {
+            if self.store.is_loaded(cp) && !relit_chunks.contains(&cp) {
                 relit_chunks.push(cp);
+            }
+        }
+
+        for &cp in &relit_chunks {
+            if let Some(light) = self.light_engine.export_chunk_light(cp) {
+                self.light_chunks.insert(cp, light);
             }
         }
 
@@ -784,22 +810,30 @@ impl DimensionManager {
             }
         }
 
-        let mut to_relight = Vec::new();
-        for pos in newly_generated {
-            for dz in -1_i32..=1 {
-                for dx in -1_i32..=1 {
-                    let npos = ChunkPos {
-                        x: pos.x + dx,
-                        z: pos.z + dz,
-                    };
-                    if state.store.is_loaded(npos) && !to_relight.contains(&npos) {
-                        to_relight.push(npos);
-                    }
+        for &pos in &newly_generated {
+            if state.light_engine.has_chunk(pos) {
+                state.light_engine.unload_chunk(pos);
+            }
+            state
+                .light_engine
+                .initialize_chunk(&state.store, pos, &vanilla_light_shape_props);
+        }
+        for &pos in &newly_generated {
+            state.light_engine.propagate_light_sources(
+                &state.store,
+                pos,
+                &vanilla_light_shape_props,
+            );
+        }
+        let affected = state
+            .light_engine
+            .run_light_updates(&state.store, vanilla_light_shape_props);
+        for cp in affected.into_iter().chain(newly_generated) {
+            if state.store.is_loaded(cp) {
+                if let Some(light) = state.light_engine.export_chunk_light(cp) {
+                    state.light_chunks.insert(cp, light);
                 }
             }
-        }
-        for cp in to_relight {
-            let _ = state.recompute_light_with_neighbors(cp);
         }
         Ok(count)
     }
@@ -1215,6 +1249,197 @@ mod tests {
                 Some("single")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn dimension_manager_incremental_light_engine_updates_sky_and_slab_occlusion()
+    -> Result<(), DimensionError> {
+        let mut mgr = DimensionManager::new(123, 16)?;
+        mgr.generate_area(DimensionId::Overworld, ChunkPos { x: 0, z: 0 }, 0)?;
+        mgr.ensure_chunk(DimensionId::Overworld, ChunkPos { x: 1, z: 0 })?;
+
+        let stone =
+            blocks::default_state_by_name("minecraft:stone").unwrap_or(VanillaBlockState(1));
+        let oak_slab =
+            blocks::default_state_by_name("minecraft:oak_slab").unwrap_or(VanillaBlockState(1));
+        let bottom_slab = blocks::with_property(oak_slab, "type", "bottom")
+            .and_then(|s| blocks::with_property(s, "waterlogged", "false"))
+            .unwrap_or(oak_slab);
+        let top_slab = blocks::with_property(oak_slab, "type", "top")
+            .and_then(|s| blocks::with_property(s, "waterlogged", "false"))
+            .unwrap_or(oak_slab);
+
+        // Build an enclosed dark stone chamber across x=14..=18, y=200..=204, z=7..=9
+        // well above terrain so skylight must be blocked by roof.
+        for x in 14..=18 {
+            for z in 7..=9 {
+                for y in 200..=204 {
+                    if y == 200 || y == 204 || x == 14 || x == 18 || z == 7 || z == 9 {
+                        mgr.set_block_with_updates(
+                            DimensionId::Overworld,
+                            BlockPos { x, y, z },
+                            stone,
+                        )?;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 16,
+                y: 202,
+                z: 8
+            }),
+            0
+        );
+
+        // Punch roof at (15, 204, 8) -> skylight streams down and crosses border into (16, 202, 8)!
+        let hole = BlockPos {
+            x: 15,
+            y: 204,
+            z: 8,
+        };
+        let open_outcome =
+            mgr.set_block_with_updates(DimensionId::Overworld, hole, VanillaBlockState::AIR)?;
+        assert!(open_outcome.relit_chunks.contains(&ChunkPos { x: 0, z: 0 }));
+        assert!(open_outcome.relit_chunks.contains(&ChunkPos { x: 1, z: 0 }));
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 15,
+                y: 202,
+                z: 8
+            }),
+            15
+        );
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 16,
+                y: 202,
+                z: 8
+            }),
+            14
+        );
+
+        // Place bottom slab at (15, 204, 8) -> blocks downward sky to (15, 202, 8) (only 0 since surrounded)!
+        mgr.set_block_with_updates(DimensionId::Overworld, hole, bottom_slab)?;
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 15,
+                y: 204,
+                z: 8
+            }),
+            15
+        );
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 15,
+                y: 202,
+                z: 8
+            }),
+            0
+        );
+        assert_eq!(
+            mgr.read_view(DimensionId::Overworld).sky_light(BlockPos {
+                x: 16,
+                y: 202,
+                z: 8
+            }),
+            0
+        );
+
+        // Test opposing slab joint across chunk border:
+        // torch at (14, 202, 8) is blocked by stone at x=14? First clear interior x=15..17 and
+        // place torch at (15, 202, 8) -> Wait: place opposing slabs at x=15 (bottom) and x=16 (top)
+        // with stone blocking y=201 and y=203 at x=15..16, and torch at (15, 202, 8)? No, torch at (15,202,8)
+        // would replace bottom_slab; open x=13..18 with torch at (14, 202, 8), bottom_slab at (15, 202, 8),
+        // top_slab at (16, 202, 8), stone above/below at x=15,16!
+        mgr.set_block_with_updates(DimensionId::Overworld, hole, stone)?;
+        for x in 13..=17 {
+            for y in 201..=203 {
+                mgr.set_block_with_updates(
+                    DimensionId::Overworld,
+                    BlockPos { x, y, z: 8 },
+                    VanillaBlockState::AIR,
+                )?;
+            }
+        }
+        mgr.set_block_with_updates(
+            DimensionId::Overworld,
+            BlockPos {
+                x: 13,
+                y: 202,
+                z: 8,
+            },
+            stone,
+        )?;
+        for y in [201, 203] {
+            for x in [15, 16] {
+                mgr.set_block_with_updates(DimensionId::Overworld, BlockPos { x, y, z: 8 }, stone)?;
+            }
+        }
+        let torch =
+            blocks::default_state_by_name("minecraft:torch").unwrap_or(VanillaBlockState(1));
+        mgr.set_block_with_updates(
+            DimensionId::Overworld,
+            BlockPos {
+                x: 15,
+                y: 202,
+                z: 8,
+            },
+            bottom_slab,
+        )?;
+        mgr.set_block_with_updates(
+            DimensionId::Overworld,
+            BlockPos {
+                x: 16,
+                y: 202,
+                z: 8,
+            },
+            top_slab,
+        )?;
+        mgr.set_block_with_updates(
+            DimensionId::Overworld,
+            BlockPos {
+                x: 14,
+                y: 202,
+                z: 8,
+            },
+            torch,
+        )?;
+        let view = mgr.read_view(DimensionId::Overworld);
+        assert_eq!(
+            view.block_light(BlockPos {
+                x: 14,
+                y: 202,
+                z: 8
+            }),
+            14
+        );
+        assert_eq!(
+            view.block_light(BlockPos {
+                x: 15,
+                y: 202,
+                z: 8
+            }),
+            13
+        );
+        assert_eq!(
+            view.block_light(BlockPos {
+                x: 16,
+                y: 202,
+                z: 8
+            }),
+            0
+        );
+        assert_eq!(
+            view.block_light(BlockPos {
+                x: 17,
+                y: 202,
+                z: 8
+            }),
+            0
+        );
         Ok(())
     }
 }

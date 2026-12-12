@@ -2112,13 +2112,13 @@ fn phase_b_real_fossil_and_desert_well_nbt_template_placement() -> Result<(), St
 
     // 3. Verify VanillaChunkGenerator ChunkStatus::Full preserves desert_well brushable_block
     //    BlockEntityRecord (LootTable: "minecraft:archaeology/desert_well") in GeneratedChunk::block_entities
-    //    using the deterministic verified seed=48, chunk=(-28, -15) under MC 26.3 PRNG/Voronoi parity.
+    //    using the deterministic verified seed=48, chunk=(-40, -16) under MC 26.3 FeatureSorter/PRNG parity.
     let brushable_be_id = blocks::block_entity_type_from_name("brushable_block")
         .ok_or_else(|| "missing brushable_block block entity type".to_owned())?;
     let loot_key = b"LootTable";
     let loot_table = b"minecraft:archaeology/desert_well";
     let desert_seed = 48_i64;
-    let desert_chunk = ChunkPos { x: -28, z: -15 };
+    let desert_chunk = ChunkPos { x: -40, z: -16 };
     let biome_src = VanillaBiomeSource::overworld().map_err(dbg_err)?;
     let mut ctx = SamplerContext::cached();
     let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, desert_seed)
@@ -2135,7 +2135,7 @@ fn phase_b_real_fossil_and_desert_well_nbt_template_placement() -> Result<(), St
                     desert_chunk.z * 4 + qz,
                 ) == BIOME_DESERT
             }),
-        "verified chunk (-28, -15) on seed=48 must be desert"
+        "verified chunk (-40, -16) on seed=48 must be desert"
     );
     let mut chunk_gen =
         VanillaChunkGenerator::new(DimensionId::Overworld, desert_seed).map_err(dbg_err)?;
@@ -2153,7 +2153,7 @@ fn phase_b_real_fossil_and_desert_well_nbt_template_placement() -> Result<(), St
                     .windows(loot_table.len())
                     .any(|w| w == loot_table)
         }),
-        "VanillaChunkGenerator ChunkStatus::Full desert chunk (seed=48, chunk=(-28,-15)) must preserve desert_well brushable_block in block_entities"
+        "VanillaChunkGenerator ChunkStatus::Full desert chunk (seed=48, chunk=(-40,-16)) must preserve desert_well brushable_block in block_entities"
     );
 
     Ok(())

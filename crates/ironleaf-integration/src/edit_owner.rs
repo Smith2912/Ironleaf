@@ -21,7 +21,7 @@ use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::{
     CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
     SnapshotError,
-    chunk_light::{BlockLightProps, ChunkLightData},
+    chunk_light::{BlockLightProps, BlockLightShapeProps, ChunkLightData},
     chunk_position,
 };
 
@@ -913,6 +913,26 @@ impl ChunkEditor {
             ChunkLightData::compute_with_neighbors(&self.world, chunk, props_fn)?
         } else {
             ChunkLightData::compute_from_chunk(&self.world, chunk, props_fn)?
+        };
+        let arc = Arc::new(computed);
+        self.cache_chunk_light(chunk, Arc::clone(&arc));
+        Some(arc)
+    }
+
+    /// Shape-aware variant of `chunk_light_with_neighbors` using `BlockLightShapeProps`
+    /// for directional `VoxelShape` 6-face light occlusion (`D2`).
+    pub fn chunk_light_with_neighbors_with_shapes(
+        &self,
+        chunk: ChunkPos,
+        props_fn: impl Fn(BlockState) -> BlockLightShapeProps,
+    ) -> Option<Arc<ChunkLightData>> {
+        if let Some(cached) = self.cached_chunk_light(chunk) {
+            return Some(cached);
+        }
+        let computed = if self.has_loaded_neighbors(chunk) {
+            ChunkLightData::compute_with_neighbors_with_shapes(&self.world, chunk, props_fn)?
+        } else {
+            ChunkLightData::compute_from_chunk_with_shapes(&self.world, chunk, props_fn)?
         };
         let arc = Arc::new(computed);
         self.cache_chunk_light(chunk, Arc::clone(&arc));

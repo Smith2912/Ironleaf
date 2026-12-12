@@ -7,15 +7,20 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use ironleaf_model::{
-    BiomeId, BlockEntityRecord, BlockId, ChunkPos, FluidId, VanillaBlockState, blocks,
+    BIOME_COUNT, BiomeId, BlockEntityRecord, BlockId, ChunkPos, FluidId, VanillaBlockState, blocks,
 };
 
-use crate::vanilla_biomes::BiomeManager;
+use crate::vanilla_biomes::{BiomeDimension, BiomeManager, biome_meta};
 use crate::vanilla_noise_defs::{
     LegacyRandomSource, NoiseKey, NormalNoiseDef, NormalNoiseSampler, SimplexNoise, VanillaRandom,
+};
+use crate::vanilla_structures::{
+    BoundingBox, RegionStructureSink, StructureMetadataBuffer, StructureStart,
+    place_structure_start_with_rng, structures_for_step,
 };
 
 mod data_features;
@@ -469,6 +474,37 @@ pub trait WorldGenRegion {
     fn set_loot_chest(&mut self, x: i32, y: i32, z: i32, loot_table: LootTableId, seed: i64);
     fn set_block_entity(&mut self, _record: BlockEntityRecord) {}
     fn add_entity(&mut self, _entity: PlacedEntityMeta) {}
+
+    /// Collects distinct biomes across all 4x4x4 quart sections of the `3x3` chunk neighborhood
+    /// around `center` (`ChunkPos.rangeClosed(center, 1)`), matching `ChunkGenerator.applyBiomeDecoration`.
+    fn collect_biomes_in_3x3(&self, center: ChunkPos) -> Vec<BiomeId> {
+        let mut biomes = Vec::new();
+        let mut seen = [false; BIOME_COUNT];
+        let min_y = self.min_y();
+        let max_y = self.max_y();
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let base_x = (center.x + dx) << 4;
+                let base_z = (center.z + dz) << 4;
+                if !self.in_bounds(base_x, min_y, base_z) {
+                    continue;
+                }
+                for qx in 0..4_i32 {
+                    for qz in 0..4_i32 {
+                        for by in (min_y..=max_y).step_by(4) {
+                            let b = self.get_biome(base_x + (qx << 2), by, base_z + (qz << 2));
+                            let idx = usize::from(b.0);
+                            if idx < BIOME_COUNT && !seen[idx] {
+                                seen[idx] = true;
+                                biomes.push(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        biomes
+    }
 }
 
 /// Concrete `3x3` chunk-window implementation of `WorldGenRegion` using Y-fast block columns.
@@ -774,6 +810,40 @@ impl WorldGenRegion for StagedChunkRegion {
         if self.in_bounds(bx, by, bz) {
             self.entities.push(entity);
         }
+    }
+
+    fn collect_biomes_in_3x3(&self, center: ChunkPos) -> Vec<BiomeId> {
+        let mut biomes = Vec::new();
+        let mut seen = [false; BIOME_COUNT];
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let rel_dx = (center.x + dx) - self.center_chunk.x;
+                let rel_dz = (center.z + dz) - self.center_chunk.z;
+                if rel_dx.abs() > 1 || rel_dz.abs() > 1 {
+                    continue;
+                }
+                let slot = ((rel_dz + 1) * 3 + (rel_dx + 1)) as usize;
+                if let Some(quart) = &self.biomes_quart[slot]
+                    && !quart.is_empty()
+                {
+                    for &b in quart {
+                        let idx = usize::from(b.0);
+                        if idx < BIOME_COUNT && !seen[idx] {
+                            seen[idx] = true;
+                            biomes.push(b);
+                        }
+                    }
+                } else {
+                    let b = self.biomes[slot];
+                    let idx = usize::from(b.0);
+                    if idx < BIOME_COUNT && !seen[idx] {
+                        seen[idx] = true;
+                        biomes.push(b);
+                    }
+                }
+            }
+        }
+        biomes
     }
 }
 
@@ -1859,38 +1929,321 @@ fn apply_placement_modifier(
     }
 }
 
-/// Applies all `11` `GenerationStep.Decoration` steps deterministically across `target_chunk`
-/// within the `3x3` staged chunk window (`region`) using a caller-supplied `FeatureEvalContext`.
-pub fn apply_biome_decoration_for_chunk_with_eval(
+// ---------------------------------------------------------------------------
+// FeatureSorter (`FeatureSorter.java:33-147`) & Chunk Decoration Entry Points
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureCycleError {
+    pub involved_biomes: Vec<BiomeId>,
+}
+
+impl std::fmt::Display for FeatureCycleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Feature order cycle found, involved biomes: {:?}",
+            self.involved_biomes
+        )
+    }
+}
+
+impl std::error::Error for FeatureCycleError {}
+
+#[derive(Debug, Clone)]
+pub struct StepFeatureData {
+    pub features: Vec<PlacedFeatureId>,
+    index_mapping: [i32; PLACED_FEATURE_COUNT],
+}
+
+impl StepFeatureData {
+    pub fn new(features: Vec<PlacedFeatureId>) -> Self {
+        let mut index_mapping = [-1_i32; PLACED_FEATURE_COUNT];
+        for (idx, &pf) in features.iter().enumerate() {
+            let slot = pf as usize;
+            if slot < PLACED_FEATURE_COUNT {
+                index_mapping[slot] = idx as i32;
+            }
+        }
+        Self {
+            features,
+            index_mapping,
+        }
+    }
+
+    #[inline]
+    pub fn index_of(&self, feature: PlacedFeatureId) -> Option<usize> {
+        let slot = feature as usize;
+        if slot >= PLACED_FEATURE_COUNT {
+            return None;
+        }
+        let idx = self.index_mapping[slot];
+        if idx >= 0 { Some(idx as usize) } else { None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct FeatureSortNode {
+    step: usize,
+    feature_index: usize,
+    feature: PlacedFeatureId,
+}
+
+fn graph_depth_first_search(
+    edges: &BTreeMap<FeatureSortNode, BTreeSet<FeatureSortNode>>,
+    discovered: &mut BTreeSet<FeatureSortNode>,
+    currently_visiting: &mut BTreeSet<FeatureSortNode>,
+    reverse_topological_order: &mut Vec<FeatureSortNode>,
+    current: FeatureSortNode,
+) -> bool {
+    if discovered.contains(&current) {
+        return false;
+    }
+    if currently_visiting.contains(&current) {
+        return true;
+    }
+    currently_visiting.insert(current);
+    if let Some(neighbors) = edges.get(&current) {
+        for &next in neighbors {
+            if graph_depth_first_search(
+                edges,
+                discovered,
+                currently_visiting,
+                reverse_topological_order,
+                next,
+            ) {
+                return true;
+            }
+        }
+    }
+    currently_visiting.remove(&current);
+    discovered.insert(current);
+    reverse_topological_order.push(current);
+    false
+}
+
+/// Topological feature sorter matching `net.minecraft.world.level.biome.FeatureSorter`.
+pub struct FeatureSorter;
+
+impl FeatureSorter {
+    /// Builds per-step globally ordered `PlacedFeatureId` tables across `feature_sources`,
+    /// matching `FeatureSorter.buildFeaturesPerStep` (`FeatureSorter.java:33-147`).
+    pub fn build_features_per_step(
+        feature_sources: &[BiomeId],
+        try_reducing_error: bool,
+    ) -> Result<Vec<StepFeatureData>, FeatureCycleError> {
+        let mut feature_index: [Option<usize>; PLACED_FEATURE_COUNT] = [None; PLACED_FEATURE_COUNT];
+        let mut next_feature_index = 0_usize;
+        let mut edges: BTreeMap<FeatureSortNode, BTreeSet<FeatureSortNode>> = BTreeMap::new();
+        let mut max_step = 0_usize;
+
+        for &biome in feature_sources {
+            let mut per_biome: Vec<FeatureSortNode> = Vec::new();
+            for step in 0..GenerationStep::COUNT {
+                let features = biome_features_for_step(biome, step);
+                if !features.is_empty() {
+                    max_step = max_step.max(step + 1);
+                }
+                for &pf in features {
+                    let slot = pf as usize;
+                    let idx = match feature_index[slot] {
+                        Some(existing) => existing,
+                        None => {
+                            let assigned = next_feature_index;
+                            next_feature_index += 1;
+                            feature_index[slot] = Some(assigned);
+                            assigned
+                        }
+                    };
+                    per_biome.push(FeatureSortNode {
+                        step,
+                        feature_index: idx,
+                        feature: pf,
+                    });
+                }
+            }
+            for i in 0..per_biome.len() {
+                let adj = edges.entry(per_biome[i]).or_default();
+                if i + 1 < per_biome.len() {
+                    adj.insert(per_biome[i + 1]);
+                }
+            }
+        }
+
+        let mut discovered = BTreeSet::new();
+        let mut currently_visiting = BTreeSet::new();
+        let mut sorted_features = Vec::with_capacity(edges.len());
+        for &node in edges.keys() {
+            if !discovered.contains(&node)
+                && graph_depth_first_search(
+                    &edges,
+                    &mut discovered,
+                    &mut currently_visiting,
+                    &mut sorted_features,
+                    node,
+                )
+            {
+                if !try_reducing_error {
+                    return Err(FeatureCycleError {
+                        involved_biomes: feature_sources.to_vec(),
+                    });
+                }
+                let mut reduced = feature_sources.to_vec();
+                loop {
+                    let last_len = reduced.len();
+                    let mut i = 0_usize;
+                    while i < reduced.len() {
+                        let removed = reduced.remove(i);
+                        if Self::build_features_per_step(&reduced, false).is_ok() {
+                            reduced.insert(i, removed);
+                            i += 1;
+                        }
+                    }
+                    if last_len == reduced.len() {
+                        break;
+                    }
+                }
+                return Err(FeatureCycleError {
+                    involved_biomes: reduced,
+                });
+            }
+        }
+
+        sorted_features.reverse();
+        let step_count = max_step.max(GenerationStep::COUNT);
+        let mut out = Vec::with_capacity(step_count);
+        for step in 0..step_count {
+            let features_in_step: Vec<PlacedFeatureId> = sorted_features
+                .iter()
+                .filter(|node| node.step == step)
+                .map(|node| node.feature)
+                .collect();
+            out.push(StepFeatureData::new(features_in_step));
+        }
+        Ok(out)
+    }
+
+    /// Global topological feature order across all `67` MC 26.3 biomes (`OnceLock`-cached).
+    pub fn global() -> &'static [StepFeatureData] {
+        static GLOBAL: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
+        GLOBAL
+            .get_or_init(|| {
+                let all_biomes: Vec<BiomeId> =
+                    (0..BIOME_COUNT).map(|i| BiomeId(i as u16)).collect();
+                Self::build_features_per_step(&all_biomes, true).unwrap_or_else(|_| {
+                    vec![StepFeatureData::new(Vec::new()); GenerationStep::COUNT]
+                })
+            })
+            .as_slice()
+    }
+
+    /// Per-dimension topological feature order matching `ChunkGenerator`'s `biomeSource.possibleBiomes()`.
+    pub fn for_dimension(dim: BiomeDimension) -> &'static [StepFeatureData] {
+        static OVERWORLD: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
+        static NETHER: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
+        static END: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
+        let build = |target_dim: BiomeDimension| -> Vec<StepFeatureData> {
+            let biomes: Vec<BiomeId> = (0..BIOME_COUNT)
+                .map(|i| BiomeId(i as u16))
+                .filter(|&b| biome_meta(b).is_some_and(|m| m.dimension == target_dim))
+                .collect();
+            Self::build_features_per_step(&biomes, true)
+                .unwrap_or_else(|_| vec![StepFeatureData::new(Vec::new()); GenerationStep::COUNT])
+        };
+        match dim {
+            BiomeDimension::Overworld => OVERWORLD
+                .get_or_init(|| build(BiomeDimension::Overworld))
+                .as_slice(),
+            BiomeDimension::Nether => NETHER
+                .get_or_init(|| build(BiomeDimension::Nether))
+                .as_slice(),
+            BiomeDimension::End => END.get_or_init(|| build(BiomeDimension::End)).as_slice(),
+            BiomeDimension::Void => Self::global(),
+        }
+    }
+}
+
+fn select_feature_sorter_for_biomes(biomes: &[BiomeId]) -> &'static [StepFeatureData] {
+    let mut common_dim: Option<BiomeDimension> = None;
+    for &b in biomes {
+        let Some(meta) = biome_meta(b) else {
+            return FeatureSorter::global();
+        };
+        match common_dim {
+            None => common_dim = Some(meta.dimension),
+            Some(prev) if prev != meta.dimension => return FeatureSorter::global(),
+            Some(_) => {}
+        }
+    }
+    match common_dim {
+        Some(dim) => FeatureSorter::for_dimension(dim),
+        None => FeatureSorter::global(),
+    }
+}
+
+/// Applies all `11` `GenerationStep.Decoration` steps (`structures` + `FeatureSorter` features)
+/// deterministically across `target_chunk` within the `3x3` staged chunk window (`region`),
+/// matching `ChunkGenerator.applyBiomeDecoration` (`ChunkGenerator.java:347-483`).
+pub fn apply_biome_decoration_with_structures(
     world_seed: i64,
     region: &mut dyn WorldGenRegion,
     target_chunk: ChunkPos,
+    structure_starts: &[StructureStart],
+    writable_area: BoundingBox,
     eval: &mut FeatureEvalContext,
-) {
+) -> StructureMetadataBuffer {
     let origin = [target_chunk.x << 4, region.min_y(), target_chunk.z << 4];
     let mut rng = WorldgenRandom::new_xoroshiro(world_seed);
     let deco_seed = rng.set_decoration_seed(world_seed, origin[0], origin[2]);
 
-    // Collect distinct biomes across all 3D quart layers of target_chunk
-    let mut biomes_present: Vec<BiomeId> = Vec::new();
-    let min_y = region.min_y();
-    let max_y = region.max_y();
-    for qx in 0..4_i32 {
-        for qz in 0..4_i32 {
-            for by in (min_y..=max_y).step_by(4) {
-                let b = region.get_biome(origin[0] + (qx << 2), by, origin[2] + (qz << 2));
-                if !biomes_present.contains(&b) {
-                    biomes_present.push(b);
-                }
-            }
-        }
-    }
+    // Collect distinct biomes across ChunkPos.rangeClosed(center, 1) (all 9 chunks, all Y quart layers)
+    let possible_biomes = region.collect_biomes_in_3x3(target_chunk);
+    let feature_list = select_feature_sorter_for_biomes(&possible_biomes);
+    let mut structure_meta = StructureMetadataBuffer::default();
+    let mut possible_indices: Vec<usize> = Vec::new();
 
     for step in 0..GenerationStep::COUNT {
-        let mut feature_index = 0_usize;
-        for &biome in &biomes_present {
-            for &pf_id in biome_features_for_step(biome, step) {
-                rng.set_feature_seed(deco_seed, feature_index, step);
+        let step_enum = GenerationStep::ALL[step];
+        if !structure_starts.is_empty() {
+            let mut sink = RegionStructureSink::new(region);
+            for (struct_idx, &struct_id) in structures_for_step(step_enum).iter().enumerate() {
+                rng.set_feature_seed(deco_seed, struct_idx, step);
+                for start in structure_starts {
+                    if start.structure_id == struct_id
+                        && start.bounding_box.intersects(writable_area)
+                    {
+                        place_structure_start_with_rng(
+                            start,
+                            world_seed,
+                            writable_area,
+                            &mut sink,
+                            &mut rng,
+                        );
+                    }
+                }
+            }
+            structure_meta.loot_chests.extend(sink.meta.loot_chests);
+            structure_meta.spawners.extend(sink.meta.spawners);
+            structure_meta
+                .block_entities
+                .extend(sink.meta.block_entities);
+            structure_meta.entities.extend(sink.meta.entities);
+        }
+
+        if let Some(step_data) = feature_list.get(step) {
+            possible_indices.clear();
+            for &biome in &possible_biomes {
+                for &pf_id in biome_features_for_step(biome, step) {
+                    if let Some(global_idx) = step_data.index_of(pf_id) {
+                        possible_indices.push(global_idx);
+                    }
+                }
+            }
+            possible_indices.sort_unstable();
+            possible_indices.dedup();
+            for &global_idx in &possible_indices {
+                let pf_id = step_data.features[global_idx];
+                rng.set_feature_seed(deco_seed, global_idx, step);
                 let _ = place_placed_ref_with_biome(
                     PlacedRef::Named(pf_id),
                     Some((pf_id, step)),
@@ -1899,10 +2252,30 @@ pub fn apply_biome_decoration_for_chunk_with_eval(
                     eval,
                     origin,
                 );
-                feature_index += 1;
             }
         }
     }
+
+    structure_meta
+}
+
+/// Applies all `11` `GenerationStep.Decoration` steps deterministically across `target_chunk`
+/// within the `3x3` staged chunk window (`region`) using a caller-supplied `FeatureEvalContext`.
+pub fn apply_biome_decoration_for_chunk_with_eval(
+    world_seed: i64,
+    region: &mut dyn WorldGenRegion,
+    target_chunk: ChunkPos,
+    eval: &mut FeatureEvalContext,
+) {
+    let empty_clip = BoundingBox::new(0, 0, 0, -1, -1, -1);
+    let _ = apply_biome_decoration_with_structures(
+        world_seed,
+        region,
+        target_chunk,
+        &[],
+        empty_clip,
+        eval,
+    );
 }
 
 /// Applies all `11` `GenerationStep.Decoration` steps deterministically across `target_chunk`.

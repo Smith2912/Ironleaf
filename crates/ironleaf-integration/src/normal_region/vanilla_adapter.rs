@@ -13,7 +13,7 @@ use ironleaf_model::{
 };
 use ironleaf_wire::frame::FrameLimits;
 use ironleaf_world::ChunkSnapshot;
-use ironleaf_world::chunk_light::ChunkLightData;
+use ironleaf_world::chunk_light::{ChunkLightData, vanilla_light_shape_props};
 use ironleaf_world::dimensions::{DimensionError, DimensionManager, DimensionState};
 use ironleaf_world::vanilla_generator::{GeneratedChunk, GeneratorError, VanillaChunkGenerator};
 use ironleaf_world::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
@@ -22,7 +22,6 @@ use crate::edit_owner::{ChunkEditor, EditError, affected_light_chunks_for_edit};
 use crate::loading_chunk::{
     CandidateChunkError, MAXIMUM_VANILLA_CHUNK_BYTES, render_vanilla_editor_chunk,
     stage_vanilla_chunk_compressed, stage_vanilla_snapshot_chunk_compressed,
-    vanilla_block_light_props,
 };
 use crate::section_projection::VanillaProjectionMap;
 
@@ -525,10 +524,10 @@ impl VanillaStreamingAdapter {
         Ok(affected)
     }
 
-    /// Computes `3x3` neighbor-aware chunk lighting via `ChunkEditor`.
+    /// Computes `3x3` shape-aware neighbor-aware chunk lighting via `ChunkEditor`.
     pub fn chunk_light_with_neighbors(&self, chunk: ChunkPos) -> Option<Arc<ChunkLightData>> {
         self.editor
-            .chunk_light_with_neighbors(chunk, vanilla_block_light_props)
+            .chunk_light_with_neighbors_with_shapes(chunk, vanilla_light_shape_props)
     }
 
     pub fn affected_resident_light_chunks(&self, pos: BlockPos) -> Vec<ChunkPos> {
@@ -665,6 +664,74 @@ mod tests {
         let (_removed, _added) = adapter.shift_window(ChunkPos { x: 1, z: 0 })?;
         assert!(adapter.editor().contains_chunk(ChunkPos { x: 2, z: 0 }));
         assert!(!adapter.editor().contains_chunk(ChunkPos { x: -1, z: 0 }));
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_light_with_neighbors_uses_voxel_shape_six_face_occlusion()
+    -> Result<(), VanillaAdapterError> {
+        let mut mgr = DimensionManager::new(777, 32)?;
+        let center = ChunkPos { x: 0, z: 0 };
+        let mut adapter = VanillaStreamingAdapter::from_dimension_manager(
+            &mut mgr,
+            DimensionId::Overworld,
+            center,
+            1,
+        )?;
+
+        let air = VanillaBlockState::AIR;
+        let stone =
+            blocks::default_state_by_name("minecraft:stone").unwrap_or(VanillaBlockState(1));
+        let torch =
+            blocks::default_state_by_name("minecraft:torch").unwrap_or(VanillaBlockState(1));
+        let slab_base =
+            blocks::default_state_by_name("minecraft:oak_slab").unwrap_or(VanillaBlockState(1));
+        let slab_bottom = blocks::with_property(slab_base, "type", "bottom").unwrap_or(slab_base);
+        let slab_top = blocks::with_property(slab_base, "type", "top").unwrap_or(slab_base);
+
+        // Sealed stone chamber at y=200..=204, x=4..=11, z=6..=10 with a divider at x=7..=8.
+        let mut deltas = Vec::new();
+        for x in 4..=11 {
+            for y in 200..=204 {
+                for z in 6..=10 {
+                    let wall = x == 4
+                        || x == 11
+                        || y == 200
+                        || y == 204
+                        || z == 6
+                        || z == 10
+                        || x == 7
+                        || x == 8;
+                    deltas.push((BlockPos { x, y, z }, if wall { stone } else { air }));
+                }
+            }
+        }
+        // Only the horizontal aperture at y=202, z=8 connects the torch side (x<=6) to x>=9.
+        // Opposing bottom_slab(x=7) -> top_slab(x=8) covers the full 16px joint vertically -> 0 light leaks.
+        deltas.push((BlockPos { x: 5, y: 202, z: 8 }, torch));
+        deltas.push((BlockPos { x: 7, y: 202, z: 8 }, slab_bottom));
+        deltas.push((BlockPos { x: 8, y: 202, z: 8 }, slab_top));
+        adapter.apply_streaming_deltas(&deltas, 1)?;
+
+        let occluded = adapter
+            .chunk_light_with_neighbors(center)
+            .ok_or(VanillaAdapterError::MissingChunkBiomes(center))?;
+        let occluded_east = occluded.block_light(9, 202, 8);
+        assert_eq!(
+            occluded_east, 0,
+            "opposing bottom+top slab joint must completely occlude horizontal block light"
+        );
+
+        // Switching x=8 to bottom_slab opens the upper half across the joint -> block light propagates through.
+        adapter.apply_streaming_deltas(&[(BlockPos { x: 8, y: 202, z: 8 }, slab_bottom)], 2)?;
+        let open_light = adapter
+            .chunk_light_with_neighbors(center)
+            .ok_or(VanillaAdapterError::MissingChunkBiomes(center))?;
+        let open_east = open_light.block_light(9, 202, 8);
+        assert!(
+            open_east >= 8,
+            "aligned bottom+bottom slabs must let horizontal block light through, got {open_east}"
+        );
         Ok(())
     }
 }

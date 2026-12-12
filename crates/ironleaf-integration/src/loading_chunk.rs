@@ -36,7 +36,7 @@ use ironleaf_wire::{
 };
 use ironleaf_world::{
     CHUNK_SECTION_COUNT, ChunkSectionView, ChunkSnapshot, ChunkStore, SnapshotCaptureError,
-    chunk_light::{BlockLightProps, ChunkLightData},
+    chunk_light::{BlockLightProps, ChunkLightData, vanilla_light_shape_props},
     chunk_position,
 };
 
@@ -2233,7 +2233,7 @@ pub fn render_vanilla_editor_chunk(
     let encoded_sections =
         encode_vanilla_chunk_sections(position, &section_views, biome_sections, geometry)?;
     let light_data = editor
-        .chunk_light_with_neighbors(position, vanilla_block_light_props)
+        .chunk_light_with_neighbors_with_shapes(position, vanilla_light_shape_props)
         .ok_or(CandidateChunkError::Source(
             SnapshotCaptureError::Unavailable,
         ))?;
@@ -2350,9 +2350,17 @@ pub fn stage_vanilla_snapshot_chunk_compressed(
     let encoded_sections =
         encode_vanilla_chunk_sections(center.position, &views, biome_sections, geometry)?;
     let light_data = if has_neighbor {
-        ChunkLightData::compute_with_neighbors(&store, center.position, vanilla_block_light_props)
+        ChunkLightData::compute_with_neighbors_with_shapes(
+            &store,
+            center.position,
+            vanilla_light_shape_props,
+        )
     } else {
-        ChunkLightData::compute_from_chunk(&store, center.position, vanilla_block_light_props)
+        ChunkLightData::compute_from_chunk_with_shapes(
+            &store,
+            center.position,
+            vanilla_light_shape_props,
+        )
     }
     .ok_or(CandidateChunkError::Source(
         SnapshotCaptureError::Unavailable,

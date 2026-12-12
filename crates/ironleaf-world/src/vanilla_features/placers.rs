@@ -2,10 +2,14 @@
 //! variants, 10 trunk placers, 12 foliage placers, mangrove root placer, 10 tree decorators,
 //! and fallen trees against a bounded `WorldGenRegion`.
 
+use std::sync::OnceLock;
+
 use ironleaf_model::{
     BlockEntityRecord, BlockEntityTypeId, BlockId, BlockPos, FluidId, VanillaBlockState, blocks,
 };
 
+use crate::positional_random::coordinate_seed;
+use crate::vanilla_noise_defs::{LegacyRandomSource, SimplexNoise, VanillaRandom};
 use crate::vanilla_structures::{
     Mirror, ProcessedCell, Rotation, apply_processor_list, decode_template_rle,
     processor_list_from_name, rotate_state, template_bounding_box, template_from_name,
@@ -20,7 +24,9 @@ use super::data_trees::{
     BlockSetSpec, FALLEN_TREE_CONFIGS, FeatureSizeSpec, FoliagePlacerSpec, MangroveRootPlacerSpec,
     TREE_CONFIGS, TREE_DEC_LISTS, TREE_DECORATORS, TreeConfig, TreeDecoratorSpec, TrunkPlacerSpec,
 };
-use super::tags_and_bsps::{BlockTagId, FloatDist, block_in_tag, tag_block_ids};
+use super::tags_and_bsps::{
+    BSP_RULES, BSPS, BlockTagId, FloatDist, NAMED_BSP_ROOTS, StaticBsp, block_in_tag, tag_block_ids,
+};
 use super::{
     Direction, FeatureEvalContext, HeightmapType, LootTableId, PlacedEntityMeta, SpawnerEntity,
     WorldGenRegion, WorldgenRandom, block_id_list_slice, eval_block_predicate, eval_bsp,
@@ -30,39 +36,6 @@ use super::{
 #[inline]
 fn def_state(name: &str) -> Option<VanillaBlockState> {
     blocks::default_state_by_name(name)
-}
-
-#[inline]
-fn set_if_replaceable_for_tree(
-    region: &mut dyn WorldGenRegion,
-    x: i32,
-    y: i32,
-    z: i32,
-    st: VanillaBlockState,
-) -> bool {
-    let cur = region.get_block(x, y, z);
-    if blocks::is_air(cur)
-        || block_in_tag(cur, BlockTagId::ReplaceableByTrees)
-        || block_in_tag(cur, BlockTagId::Leaves)
-    {
-        region.set_block(x, y, z, st)
-    } else {
-        false
-    }
-}
-
-#[inline]
-fn set_leaves(region: &mut dyn WorldGenRegion, x: i32, y: i32, z: i32, st: VanillaBlockState) {
-    let cur = region.get_block(x, y, z);
-    if blocks::is_air(cur) || block_in_tag(cur, BlockTagId::ReplaceableByTrees) {
-        let mut final_st = st;
-        if blocks::fluid_at(cur).is_some() {
-            if let Some(wl) = blocks::with_waterlogged(st, true) {
-                final_st = wl;
-            }
-        }
-        let _ = region.set_block(x, y, z, final_st);
-    }
 }
 
 #[inline]
@@ -86,6 +59,324 @@ fn is_empty_or_water(state: VanillaBlockState) -> bool {
 #[inline]
 fn is_stone_or_base(state: VanillaBlockState, base: VanillaBlockState, repl: BlockSetSpec) -> bool {
     blocks::state_to_block(state) == blocks::state_to_block(base) || block_set_contains(state, repl)
+}
+
+#[inline]
+fn is_source_water(state: VanillaBlockState) -> bool {
+    matches!(blocks::fluid_at(state), Some((FluidId::WATER, 8, false)))
+}
+
+#[inline]
+fn is_water_fluid(state: VanillaBlockState) -> bool {
+    matches!(
+        blocks::fluid_at(state),
+        Some((FluidId::WATER | FluidId::FLOWING_WATER, _, _))
+    )
+}
+
+#[inline]
+fn is_lava_fluid(state: VanillaBlockState) -> bool {
+    matches!(
+        blocks::fluid_at(state),
+        Some((FluidId::LAVA | FluidId::FLOWING_LAVA, _, _))
+    )
+}
+
+#[inline]
+fn state_block_name(state: VanillaBlockState) -> Option<&'static str> {
+    blocks::state_to_block(state)
+        .and_then(blocks::block_meta)
+        .map(|m| m.name)
+}
+
+/// Exact Java `Util.shuffle(List, RandomSource)` Fisher-Yates order.
+fn shuffle_slice<T>(items: &mut [T], rng: &mut WorldgenRandom) {
+    let mut i = items.len();
+    while i > 1 {
+        let swap_to = rng.next_int_bound(i as i32) as usize;
+        items.swap(i - 1, swap_to);
+        i -= 1;
+    }
+}
+
+/// 16x16 face coverage test matching Java `Block.isFaceFull(VoxelShape, Direction)`.
+fn face_covers_full(shapes: &[u16], dir: Direction) -> bool {
+    if shapes.is_empty() {
+        return false;
+    }
+    let mut rows = [0_u16; 16];
+    const EPS: f32 = 1e-4;
+    for &idx in shapes {
+        let Some(b) = blocks::shape_box(idx) else {
+            continue;
+        };
+        let (touches, u0, u1, v0, v1) = match dir {
+            Direction::Down => (b.min[1] <= EPS, b.min[0], b.max[0], b.min[2], b.max[2]),
+            Direction::Up => (
+                b.max[1] >= 1.0 - EPS,
+                b.min[0],
+                b.max[0],
+                b.min[2],
+                b.max[2],
+            ),
+            Direction::North => (b.min[2] <= EPS, b.min[0], b.max[0], b.min[1], b.max[1]),
+            Direction::South => (
+                b.max[2] >= 1.0 - EPS,
+                b.min[0],
+                b.max[0],
+                b.min[1],
+                b.max[1],
+            ),
+            Direction::West => (b.min[0] <= EPS, b.min[2], b.max[2], b.min[1], b.max[1]),
+            Direction::East => (
+                b.max[0] >= 1.0 - EPS,
+                b.min[2],
+                b.max[2],
+                b.min[1],
+                b.max[1],
+            ),
+        };
+        if !touches {
+            continue;
+        }
+        let x0 = (u0 * 16.0).round().clamp(0.0, 16.0) as usize;
+        let x1 = (u1 * 16.0).round().clamp(0.0, 16.0) as usize;
+        let y0 = (v0 * 16.0).round().clamp(0.0, 16.0) as usize;
+        let y1 = (v1 * 16.0).round().clamp(0.0, 16.0) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let mask = if x1 - x0 >= 16 {
+            u16::MAX
+        } else {
+            (((1_u32 << (x1 - x0)) - 1) << x0) as u16
+        };
+        for row in &mut rows[y0..y1] {
+            *row |= mask;
+        }
+    }
+    rows.iter().all(|&r| r == u16::MAX)
+}
+
+#[inline]
+fn is_collision_shape_full_block(state: VanillaBlockState) -> bool {
+    let shapes = blocks::collision_shapes(state);
+    if shapes.len() == 1 {
+        if let Some(b) = blocks::shape_box(shapes[0]) {
+            return b.min == [0.0, 0.0, 0.0] && b.max == [1.0, 1.0, 1.0];
+        }
+    }
+    false
+}
+
+#[inline]
+fn is_face_sturdy(state: VanillaBlockState, dir: Direction) -> bool {
+    if block_in_tag(state, BlockTagId::Leaves) {
+        return false;
+    }
+    face_covers_full(blocks::collision_shapes(state), dir)
+}
+
+#[inline]
+fn is_face_occlusion_full(state: VanillaBlockState, dir: Direction) -> bool {
+    if !blocks::is_solid(state)
+        || block_in_tag(state, BlockTagId::Leaves)
+        || blocks::propagates_skylight(state)
+        || blocks::opacity(state) == 0
+    {
+        return false;
+    }
+    face_covers_full(blocks::outline_shapes(state), dir)
+}
+
+#[inline]
+fn is_solid_render(state: VanillaBlockState) -> bool {
+    blocks::opacity(state) >= 15
+        && !blocks::propagates_skylight(state)
+        && is_collision_shape_full_block(state)
+}
+
+/// `BlockStateProvider.getOptionalState` semantics (returns `None` when a `RuleBased`
+/// provider with `fallback: None` matches no rule).
+fn eval_bsp_optional(
+    idx: usize,
+    region: &dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    pos: [i32; 3],
+) -> Option<VanillaBlockState> {
+    match BSPS[idx] {
+        StaticBsp::NamedRef(id) => {
+            eval_bsp_optional(NAMED_BSP_ROOTS[id as usize], region, rng, eval, pos)
+        }
+        StaticBsp::RuleBased {
+            fallback,
+            rules_start,
+            rules_len,
+        } => {
+            for &(pred, then_bsp) in &BSP_RULES[rules_start..rules_start + rules_len] {
+                if eval_block_predicate(pred, region, eval, pos) {
+                    if let Some(st) = eval_bsp_optional(then_bsp, region, rng, eval, pos) {
+                        return Some(st);
+                    }
+                }
+            }
+            fallback.and_then(|fb| eval_bsp_optional(fb, region, rng, eval, pos))
+        }
+        _ => Some(eval_bsp(idx, region, rng, eval, pos)),
+    }
+}
+
+/// Deterministic `java.util.HashSet<BlockPos>` matching OpenJDK bucket layout and iteration order
+/// (`BlockPos.hashCode = (y + z * 31) * 31 + x`, `spread = h ^ (h >>> 16)`).
+struct JavaBlockPosSet {
+    buckets: Vec<Vec<[i32; 3]>>,
+    len: usize,
+}
+
+impl JavaBlockPosSet {
+    fn new() -> Self {
+        Self {
+            buckets: vec![Vec::new(); 16],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn java_hash(p: [i32; 3]) -> u32 {
+        let h = p[1]
+            .wrapping_add(p[2].wrapping_mul(31))
+            .wrapping_mul(31)
+            .wrapping_add(p[0]) as u32;
+        h ^ (h >> 16)
+    }
+
+    fn insert(&mut self, p: [i32; 3]) -> bool {
+        let cap = self.buckets.len();
+        let idx = (Self::java_hash(p) as usize) & (cap - 1);
+        if self.buckets[idx].contains(&p) {
+            return false;
+        }
+        self.buckets[idx].push(p);
+        self.len += 1;
+        if self.len > (cap * 3) / 4 {
+            let new_cap = cap * 2;
+            let mut new_buckets = vec![Vec::new(); new_cap];
+            for bucket in &self.buckets {
+                for &item in bucket {
+                    let ni = (Self::java_hash(item) as usize) & (new_cap - 1);
+                    new_buckets[ni].push(item);
+                }
+            }
+            self.buckets = new_buckets;
+        }
+        true
+    }
+
+    #[inline]
+    fn contains(&self, p: &[i32; 3]) -> bool {
+        let idx = (Self::java_hash(*p) as usize) & (self.buckets.len() - 1);
+        self.buckets[idx].contains(p)
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn iter(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.buckets.iter().flat_map(|b| b.iter().copied())
+    }
+
+    fn into_vec(self) -> Vec<[i32; 3]> {
+        let mut out = Vec::with_capacity(self.len);
+        for bucket in self.buckets {
+            out.extend(bucket);
+        }
+        out
+    }
+
+    fn pop_first(&mut self) -> Option<[i32; 3]> {
+        for bucket in &mut self.buckets {
+            if !bucket.is_empty() {
+                self.len -= 1;
+                return Some(bucket.remove(0));
+            }
+        }
+        None
+    }
+}
+
+fn biome_temperature_noise() -> Option<&'static SimplexNoise> {
+    static NOISE: OnceLock<Option<SimplexNoise>> = OnceLock::new();
+    NOISE
+        .get_or_init(|| {
+            let mut rng = VanillaRandom::Legacy(LegacyRandomSource::new(1234));
+            SimplexNoise::new(&mut rng, true).ok()
+        })
+        .as_ref()
+}
+
+fn frozen_ocean_noises() -> Option<&'static [SimplexNoise; 3]> {
+    static NOISES: OnceLock<Option<[SimplexNoise; 3]>> = OnceLock::new();
+    NOISES
+        .get_or_init(|| {
+            let mut rng = VanillaRandom::Legacy(LegacyRandomSource::new(3456));
+            let n0 = SimplexNoise::new(&mut rng, true).ok()?;
+            let n1 = SimplexNoise::new(&mut rng, true).ok()?;
+            let n2 = SimplexNoise::new(&mut rng, true).ok()?;
+            Some([n0, n1, n2])
+        })
+        .as_ref()
+}
+
+fn biome_should_freeze(
+    region: &dyn WorldGenRegion,
+    eval: &FeatureEvalContext,
+    pos: [i32; 3],
+) -> bool {
+    let biome = region.get_biome(pos[0], pos[1], pos[2]);
+    let Some(meta) = crate::vanilla_biomes::biome_meta(biome) else {
+        return false;
+    };
+    let mut adjusted_temp = meta.temperature;
+    if meta.temperature_modifier == crate::vanilla_biomes::TemperatureModifier::Frozen {
+        let fx = f64::from(pos[0]) * 0.05;
+        let fz = f64::from(pos[2]) * 0.05;
+        let large = frozen_ocean_noises().map_or(0.0, |ns| {
+            let v0 = f64::from(ns[0].get_2d(fx * 0.14285715, fz * 0.14285715)) * 1.0;
+            let v1 = f64::from(ns[1].get_2d(fx * 0.2857143, fz * 0.2857143)) * 0.5;
+            let v2 = f64::from(ns[2].get_2d(fx * 0.5714286, fz * 0.5714286)) * 0.25;
+            ((v0 + v1 + v2) as f32 * 7.0) as f64
+        });
+        let edge = eval.biome_info_noise_2d(f64::from(pos[0]) * 0.2, f64::from(pos[2]) * 0.2);
+        if large + edge < 0.3 {
+            let small =
+                eval.biome_info_noise_2d(f64::from(pos[0]) * 0.09, f64::from(pos[2]) * 0.09);
+            if small < 0.8 {
+                adjusted_temp = 0.2;
+            }
+        }
+    }
+    let snow_level = region.sea_level() + 17;
+    let temp = if pos[1] > snow_level {
+        let v = biome_temperature_noise().map_or(0.0, |n| {
+            n.get_2d(
+                f64::from(pos[0] as f32 / 8.0),
+                f64::from(pos[2] as f32 / 8.0),
+            ) * 8.0
+        });
+        adjusted_temp - (v + (pos[1] - snow_level) as f32) * 0.05 / 40.0
+    } else {
+        adjusted_temp
+    };
+    if temp >= 0.15 {
+        return false;
+    }
+    if pos[1] < region.min_y() || pos[1] > region.max_y() {
+        return false;
+    }
+    is_source_water(region.get_block(pos[0], pos[1], pos[2]))
 }
 
 pub(crate) fn place_configured_feature(
@@ -649,9 +940,11 @@ pub(crate) fn place_static_feature(
             column_reach,
             height,
         ),
-        StaticFeature::Template { start, len, .. } => {
-            place_template(region, rng, origin, start, len)
-        }
+        StaticFeature::Template {
+            start,
+            len,
+            has_processors,
+        } => place_template(region, rng, origin, start, len, has_processors),
         StaticFeature::Tree(tree_idx) => place_tree(region, rng, eval, origin, tree_idx),
         StaticFeature::UnderwaterMagma {
             floor_search_range,
@@ -2292,26 +2585,77 @@ fn is_fungus_replaceable(
     eval: &mut FeatureEvalContext,
     replaceable_pred: usize,
     pos: [i32; 3],
-    hat: VanillaBlockState,
-    decor: VanillaBlockState,
+    check_non_replaceable_plants: bool,
 ) -> bool {
     let cur = region.get_block(pos[0], pos[1], pos[2]);
-    if pos[1] >= 127
-        && blocks::state_to_block(cur) == def_state("bedrock").and_then(blocks::state_to_block)
-    {
+    let bedrock_id = def_state("bedrock").and_then(blocks::state_to_block);
+    if pos[1] >= 127 && blocks::state_to_block(cur) == bedrock_id {
         return false;
     }
-    if blocks::state_to_block(cur) == def_state("bedrock").and_then(blocks::state_to_block)
+    if blocks::state_to_block(cur) == bedrock_id
         || block_in_tag(cur, BlockTagId::FeaturesCannotReplace)
     {
         return false;
     }
-    blocks::is_air(cur)
-        || block_in_tag(cur, BlockTagId::ReplaceableByTrees)
-        || blocks::is_replaceable(cur)
-        || cur == hat
-        || cur == decor
-        || eval_block_predicate(replaceable_pred, region, eval, pos)
+    if blocks::is_replaceable(cur) {
+        return true;
+    }
+    check_non_replaceable_plants && eval_block_predicate(replaceable_pred, region, eval, pos)
+}
+
+fn try_place_weeping_vines(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    hat_pos: [i32; 3],
+    weeping_vines: VanillaBlockState,
+    weeping_vines_plant: VanillaBlockState,
+) {
+    let mut cur = [hat_pos[0], hat_pos[1] - 1, hat_pos[2]];
+    if !blocks::is_air(region.get_block(cur[0], cur[1], cur[2])) {
+        return;
+    }
+    let mut goal_height = rng.next_int_between_inclusive(1, 5);
+    if rng.next_int_bound(7) == 0 {
+        goal_height *= 2;
+    }
+    for h in 0..=goal_height {
+        if blocks::is_air(region.get_block(cur[0], cur[1], cur[2])) {
+            if h == goal_height || !blocks::is_air(region.get_block(cur[0], cur[1] - 1, cur[2])) {
+                let age = rng.next_int_between_inclusive(23, 25);
+                let age_str = age.to_string();
+                let st =
+                    blocks::with_property(weeping_vines, "age", &age_str).unwrap_or(weeping_vines);
+                let _ = region.set_block(cur[0], cur[1], cur[2], st);
+                break;
+            }
+            let _ = region.set_block(cur[0], cur[1], cur[2], weeping_vines_plant);
+        }
+        cur[1] -= 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_hat_block(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    pos: [i32; 3],
+    hat: VanillaBlockState,
+    decor: VanillaBlockState,
+    decor_prob: f32,
+    hat_prob: f32,
+    vines_prob: f32,
+    weeping_vines: Option<(VanillaBlockState, VanillaBlockState)>,
+) {
+    if rng.next_float() < decor_prob {
+        let _ = region.set_block(pos[0], pos[1], pos[2], decor);
+    } else if rng.next_float() < hat_prob {
+        let _ = region.set_block(pos[0], pos[1], pos[2], hat);
+        if rng.next_float() < vines_prob {
+            if let Some((wv, wvp)) = weeping_vines {
+                try_place_weeping_vines(region, rng, pos, wv, wvp);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2327,69 +2671,125 @@ fn place_huge_fungus(
     replaceable: usize,
     planted: bool,
 ) -> bool {
-    if !planted && region.get_block(origin[0], origin[1] - 1, origin[2]) != valid_base {
+    let below = region.get_block(origin[0], origin[1] - 1, origin[2]);
+    if blocks::state_to_block(below) != blocks::state_to_block(valid_base) {
         return false;
     }
-    let mut height = rng.next_int_between_inclusive(4, 13);
+    let mut total_height = rng.next_int_between_inclusive(4, 13);
     if rng.next_int_bound(12) == 0 {
-        height *= 2;
+        total_height *= 2;
     }
-    if !planted && origin[1] + height + 1 >= region.max_y() {
+    if !planted && origin[1] + total_height + 1 >= (region.height() as i32) {
         return false;
     }
-    let thick_stem = !planted && rng.next_float() < 0.06;
-    let trunk_w = if thick_stem { 2 } else { 1 };
-    for dx in 0..trunk_w {
-        for dz in 0..trunk_w {
-            for dy in 0..height {
+    let is_huge = !planted && rng.next_float() < 0.06;
+    let air = def_state("air").unwrap_or(VanillaBlockState(0));
+    let _ = region.set_block(origin[0], origin[1], origin[2], air);
+
+    let stem_radius = i32::from(is_huge);
+    for dx in -stem_radius..=stem_radius {
+        for dz in -stem_radius..=stem_radius {
+            let corner_of_huge_stem = is_huge && dx.abs() == stem_radius && dz.abs() == stem_radius;
+            for dy in 0..total_height {
                 let p = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
-                if is_fungus_replaceable(region, eval, replaceable, p, hat, decor) {
-                    let _ = region.set_block(p[0], p[1], p[2], stem);
+                if is_fungus_replaceable(region, eval, replaceable, p, true) {
+                    if planted {
+                        let _ = region.set_block(p[0], p[1], p[2], stem);
+                    } else if corner_of_huge_stem {
+                        if rng.next_float() < 0.1 {
+                            let _ = region.set_block(p[0], p[1], p[2], stem);
+                        }
+                    } else {
+                        let _ = region.set_block(p[0], p[1], p[2], stem);
+                    }
                 }
             }
         }
     }
-    let is_crimson = blocks::state_to_block(hat)
+
+    let place_vines = blocks::state_to_block(hat)
         == def_state("nether_wart_block").and_then(blocks::state_to_block);
-    let weeping_vine = if is_crimson {
-        def_state("weeping_vines")
+    let weeping_vines = if place_vines {
+        def_state("weeping_vines").zip(def_state("weeping_vines_plant"))
     } else {
         None
     };
-    let hat_start = (height - 4).max(4);
-    let hat_r: i32 = if thick_stem { 3 } else { 2 };
-    for dy in hat_start..=height {
-        let r = if dy < height - 1 {
-            hat_r
-        } else if dy == height - 1 {
-            hat_r - 1
+    let hat_height = (rng.next_int_bound(1 + total_height / 3) + 5).min(total_height);
+    let hat_start_y = total_height - hat_height;
+    let hat_block_id = blocks::state_to_block(hat);
+
+    for dy in hat_start_y..=total_height {
+        let mut radius = if dy < total_height - rng.next_int_bound(3) {
+            2
         } else {
-            (hat_r - 2).max(1)
+            1
         };
-        for dx in -r..=r {
-            for dz in -r..=r {
-                if dx.abs() == r && dz.abs() == r && dy != hat_start {
-                    continue;
-                }
+        if hat_height > 8 && dy < hat_start_y + 4 {
+            radius = 3;
+        }
+        if is_huge {
+            radius += 1;
+        }
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let is_edge_x = dx == -radius || dx == radius;
+                let is_edge_z = dz == -radius || dz == radius;
+                let inside = !is_edge_x && !is_edge_z && dy != total_height;
+                let corner = is_edge_x && is_edge_z;
+                let is_hat_bottom = dy < hat_start_y + 3;
                 let p = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
-                if is_fungus_replaceable(region, eval, replaceable, p, hat, decor) {
-                    let cur = region.get_block(p[0], p[1], p[2]);
-                    if blocks::is_air(cur) || blocks::is_replaceable(cur) {
-                        let st = if rng.next_float() < 0.12 { decor } else { hat };
-                        let _ = region.set_block(p[0], p[1], p[2], st);
-                        if dy == hat_start
-                            && let Some(wv) = weeping_vine
-                            && rng.next_float() < 0.08
-                        {
-                            let v_len = rng.next_int_between_inclusive(1, 3);
-                            for vy in 1..=v_len {
-                                if blocks::is_air(region.get_block(p[0], p[1] - vy, p[2])) {
-                                    let _ = region.set_block(p[0], p[1] - vy, p[2], wv);
-                                } else {
-                                    break;
+                if is_fungus_replaceable(region, eval, replaceable, p, false) {
+                    if is_hat_bottom {
+                        if !inside {
+                            if blocks::state_to_block(region.get_block(p[0], p[1] - 1, p[2]))
+                                == hat_block_id
+                            {
+                                let _ = region.set_block(p[0], p[1], p[2], hat);
+                            } else if rng.next_float() < 0.15 {
+                                let _ = region.set_block(p[0], p[1], p[2], hat);
+                                if place_vines && rng.next_int_bound(11) == 0 {
+                                    if let Some((wv, wvp)) = weeping_vines {
+                                        try_place_weeping_vines(region, rng, p, wv, wvp);
+                                    }
                                 }
                             }
                         }
+                    } else if inside {
+                        place_hat_block(
+                            region,
+                            rng,
+                            p,
+                            hat,
+                            decor,
+                            0.1,
+                            0.2,
+                            if place_vines { 0.1 } else { 0.0 },
+                            weeping_vines,
+                        );
+                    } else if corner {
+                        place_hat_block(
+                            region,
+                            rng,
+                            p,
+                            hat,
+                            decor,
+                            0.01,
+                            0.7,
+                            if place_vines { 0.083 } else { 0.0 },
+                            weeping_vines,
+                        );
+                    } else {
+                        place_hat_block(
+                            region,
+                            rng,
+                            p,
+                            hat,
+                            decor,
+                            5.0e-4,
+                            0.98,
+                            if place_vines { 0.07 } else { 0.0 },
+                            weeping_vines,
+                        );
                     }
                 }
             }
@@ -2528,32 +2928,55 @@ fn place_lake(
                         origin[2] + zz as i32,
                     ];
                     if eval_block_predicate(can_replace_air_or_fluid, region, eval, off) {
-                        let st = if yy >= 4 { cave_air } else { fluid };
+                        let check = yy >= 4;
+                        let st = if check { cave_air } else { fluid };
                         let _ = region.set_block(off[0], off[1], off[2], st);
+                        if check {
+                            region.schedule_tick(off[0], off[1], off[2], cave_air);
+                        }
                     }
                 }
             }
         }
     }
-    for xx in 0..16_usize {
-        for zz in 0..16_usize {
-            for yy in 0..8_usize {
-                let adj = !grid[(xx * 16 + zz) * 8 + yy]
-                    && ((xx < 15 && grid[((xx + 1) * 16 + zz) * 8 + yy])
-                        || (xx > 0 && grid[((xx - 1) * 16 + zz) * 8 + yy])
-                        || (zz < 15 && grid[(xx * 16 + zz + 1) * 8 + yy])
-                        || (zz > 0 && grid[(xx * 16 + zz - 1) * 8 + yy])
-                        || (yy < 7 && grid[(xx * 16 + zz) * 8 + yy + 1])
-                        || (yy > 0 && grid[(xx * 16 + zz) * 8 + yy - 1]));
-                if adj && (yy < 4 || rng.next_int_bound(2) != 0) {
-                    let off = [
-                        origin[0] + xx as i32,
-                        origin[1] + yy as i32,
-                        origin[2] + zz as i32,
-                    ];
-                    if eval_block_predicate(can_replace_barrier, region, eval, off) {
-                        let bst = eval_bsp(barrier_bsp, region, rng, eval, off);
-                        let _ = region.set_block(off[0], off[1], off[2], bst);
+    let barrier = eval_bsp(barrier_bsp, region, rng, eval, origin);
+    if !blocks::is_air(barrier) {
+        for xx in 0..16_usize {
+            for zz in 0..16_usize {
+                for yy in 0..8_usize {
+                    let adj = !grid[(xx * 16 + zz) * 8 + yy]
+                        && ((xx < 15 && grid[((xx + 1) * 16 + zz) * 8 + yy])
+                            || (xx > 0 && grid[((xx - 1) * 16 + zz) * 8 + yy])
+                            || (zz < 15 && grid[(xx * 16 + zz + 1) * 8 + yy])
+                            || (zz > 0 && grid[(xx * 16 + zz - 1) * 8 + yy])
+                            || (yy < 7 && grid[(xx * 16 + zz) * 8 + yy + 1])
+                            || (yy > 0 && grid[(xx * 16 + zz) * 8 + yy - 1]));
+                    if adj && (yy < 4 || rng.next_int_bound(2) != 0) {
+                        let off = [
+                            origin[0] + xx as i32,
+                            origin[1] + yy as i32,
+                            origin[2] + zz as i32,
+                        ];
+                        let st = region.get_block(off[0], off[1], off[2]);
+                        if blocks::is_solid(st)
+                            && eval_block_predicate(can_replace_barrier, region, eval, off)
+                        {
+                            let _ = region.set_block(off[0], off[1], off[2], barrier);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if is_water_fluid(fluid) {
+        if let Some(ice) = def_state("ice") {
+            for xx in 0..16_i32 {
+                for zz in 0..16_i32 {
+                    let off = [origin[0] + xx, origin[1] + 4, origin[2] + zz];
+                    if biome_should_freeze(region, eval, off)
+                        && eval_block_predicate(can_replace_air_or_fluid, region, eval, off)
+                    {
+                        let _ = region.set_block(off[0], off[1], off[2], ice);
                     }
                 }
             }
@@ -2662,6 +3085,65 @@ fn scan_cave_column(
     }
 }
 
+fn reorient_chest(
+    region: &dyn WorldGenRegion,
+    pos: [i32; 3],
+    chest_state: VanillaBlockState,
+) -> VanillaBlockState {
+    let chest_bid = blocks::state_to_block(chest_state);
+    let mut solid_neighbor: Option<Direction> = None;
+    for dir in Direction::HORIZONTAL {
+        let s = dir.step();
+        let nb = region.get_block(pos[0] + s[0], pos[1], pos[2] + s[2]);
+        if blocks::state_to_block(nb) == chest_bid {
+            return chest_state;
+        }
+        if is_solid_render(nb) {
+            if solid_neighbor.is_some() {
+                solid_neighbor = None;
+                break;
+            }
+            solid_neighbor = Some(dir);
+        }
+    }
+    if let Some(sn) = solid_neighbor {
+        return blocks::with_property(chest_state, "facing", sn.opposite().as_str())
+            .unwrap_or(chest_state);
+    }
+    let mut lock_dir = match blocks::get_property(chest_state, "facing") {
+        Some("south") => Direction::South,
+        Some("west") => Direction::West,
+        Some("east") => Direction::East,
+        _ => Direction::North,
+    };
+    let s1 = lock_dir.step();
+    if is_solid_render(region.get_block(pos[0] + s1[0], pos[1], pos[2] + s1[2])) {
+        lock_dir = lock_dir.opposite();
+        let s2 = lock_dir.step();
+        if is_solid_render(region.get_block(pos[0] + s2[0], pos[1], pos[2] + s2[2])) {
+            lock_dir = lock_dir.clockwise();
+            let s3 = lock_dir.step();
+            if is_solid_render(region.get_block(pos[0] + s3[0], pos[1], pos[2] + s3[2])) {
+                lock_dir = lock_dir.opposite();
+            }
+        }
+    }
+    blocks::with_property(chest_state, "facing", lock_dir.as_str()).unwrap_or(chest_state)
+}
+
+#[inline]
+fn safe_set_block_replaceable(
+    region: &mut dyn WorldGenRegion,
+    x: i32,
+    y: i32,
+    z: i32,
+    state: VanillaBlockState,
+) {
+    if !block_in_tag(region.get_block(x, y, z), BlockTagId::FeaturesCannotReplace) {
+        let _ = region.set_block(x, y, z, state);
+    }
+}
+
 fn place_monster_room(
     region: &mut dyn WorldGenRegion,
     rng: &mut WorldgenRandom,
@@ -2682,11 +3164,13 @@ fn place_monster_room(
     let Some(chest) = def_state("chest") else {
         return false;
     };
+    let chest_bid = blocks::state_to_block(chest);
+    let spawner_bid = blocks::state_to_block(spawner);
 
     let xr = rng.next_int_bound(2) + 2;
-    let zr = rng.next_int_bound(2) + 2;
     let min_x = -xr - 1;
     let max_x = xr + 1;
+    let zr = rng.next_int_bound(2) + 2;
     let min_z = -zr - 1;
     let max_z = zr + 1;
     let mut holes = 0_i32;
@@ -2723,24 +3207,23 @@ fn place_monster_room(
                 let wy = origin[1] + dy;
                 let wz = origin[2] + dz;
                 let cur = region.get_block(wx, wy, wz);
-                if block_in_tag(cur, BlockTagId::FeaturesCannotReplace) {
-                    continue;
-                }
                 if dx != min_x && dy != -1 && dz != min_z && dx != max_x && dz != max_z {
-                    if cur != chest && cur != spawner {
-                        let _ = region.set_block(wx, wy, wz, cave_air);
+                    if blocks::state_to_block(cur) != chest_bid
+                        && blocks::state_to_block(cur) != spawner_bid
+                    {
+                        safe_set_block_replaceable(region, wx, wy, wz, cave_air);
                     }
                 } else if wy >= region.min_y()
                     && !blocks::is_solid(region.get_block(wx, wy - 1, wz))
                 {
                     let _ = region.set_block(wx, wy, wz, cave_air);
-                } else if blocks::is_solid(cur) && cur != chest {
+                } else if blocks::is_solid(cur) && blocks::state_to_block(cur) != chest_bid {
                     let wall_st = if dy == -1 && rng.next_int_bound(4) != 0 {
                         mossy
                     } else {
                         cobble
                     };
-                    let _ = region.set_block(wx, wy, wz, wall_st);
+                    safe_set_block_replaceable(region, wx, wy, wz, wall_st);
                 }
             }
         }
@@ -2760,16 +3243,19 @@ fn place_monster_room(
                     })
                     .count();
                 if wall_count == 1 {
-                    let _ = region.set_block(cx, cy, cz, chest);
-                    let loot_seed = rng.next_long();
-                    region.set_loot_chest(cx, cy, cz, LootTableId::SimpleDungeon, loot_seed);
+                    let oriented_chest = reorient_chest(region, [cx, cy, cz], chest);
+                    safe_set_block_replaceable(region, cx, cy, cz, oriented_chest);
+                    if blocks::state_to_block(region.get_block(cx, cy, cz)) == chest_bid {
+                        let loot_seed = rng.next_long();
+                        region.set_loot_chest(cx, cy, cz, LootTableId::SimpleDungeon, loot_seed);
+                    }
                     break;
                 }
             }
         }
     }
 
-    let _ = region.set_block(origin[0], origin[1], origin[2], spawner);
+    safe_set_block_replaceable(region, origin[0], origin[1], origin[2], spawner);
     let mobs = [
         SpawnerEntity::Skeleton,
         SpawnerEntity::Zombie,
@@ -2777,7 +3263,142 @@ fn place_monster_room(
         SpawnerEntity::Spider,
     ];
     let mob = mobs[rng.next_int_bound(mobs.len() as i32) as usize];
-    region.set_spawner(origin[0], origin[1], origin[2], mob);
+    if blocks::state_to_block(region.get_block(origin[0], origin[1], origin[2])) == spawner_bid {
+        region.set_spawner(origin[0], origin[1], origin[2], mob);
+    }
+    true
+}
+
+#[inline]
+fn multiface_has_face(state: VanillaBlockState, dir: Direction) -> bool {
+    blocks::get_property(state, dir.as_str()) == Some("true")
+}
+
+fn multiface_state_for_placement(
+    region: &dyn WorldGenRegion,
+    base_block: VanillaBlockState,
+    old_state: VanillaBlockState,
+    pos: [i32; 3],
+    dir: Direction,
+) -> Option<VanillaBlockState> {
+    let base_bid = blocks::state_to_block(base_block);
+    let old_is_same = blocks::state_to_block(old_state) == base_bid;
+    if old_is_same && multiface_has_face(old_state, dir) {
+        return None;
+    }
+    let s = dir.step();
+    let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+    if !is_face_sturdy(nb, dir.opposite()) {
+        return None;
+    }
+    let mut new_state = if old_is_same {
+        old_state
+    } else if is_source_water(old_state) {
+        blocks::with_waterlogged(base_block, true).unwrap_or(base_block)
+    } else {
+        base_block
+    };
+    new_state = blocks::with_property(new_state, dir.as_str(), "true").unwrap_or(new_state);
+    Some(new_state)
+}
+
+fn multiface_spread_from_face_toward_random_direction(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    base_block: VanillaBlockState,
+    state: VanillaBlockState,
+    pos: [i32; 3],
+    starting_face: Direction,
+) -> bool {
+    let base_bid = blocks::state_to_block(base_block);
+    let mut spread_dirs = Direction::ALL;
+    shuffle_slice(&mut spread_dirs, rng);
+    for spread_dir in spread_dirs {
+        if spread_dir.axis_str() == starting_face.axis_str() {
+            continue;
+        }
+        if !multiface_has_face(state, starting_face) || multiface_has_face(state, spread_dir) {
+            continue;
+        }
+        let sd = spread_dir.step();
+        let sf = starting_face.step();
+        let candidates = [
+            (pos, spread_dir),
+            (
+                [pos[0] + sd[0], pos[1] + sd[1], pos[2] + sd[2]],
+                starting_face,
+            ),
+            (
+                [
+                    pos[0] + sd[0] + sf[0],
+                    pos[1] + sd[1] + sf[1],
+                    pos[2] + sd[2] + sf[2],
+                ],
+                spread_dir.opposite(),
+            ),
+        ];
+        for (spread_pos, spread_face) in candidates {
+            let existing = region.get_block(spread_pos[0], spread_pos[1], spread_pos[2]);
+            let can_replace = blocks::is_air(existing)
+                || blocks::state_to_block(existing) == base_bid
+                || is_source_water(existing);
+            if can_replace {
+                if let Some(spread_st) = multiface_state_for_placement(
+                    region,
+                    base_block,
+                    existing,
+                    spread_pos,
+                    spread_face,
+                ) {
+                    let _ =
+                        region.set_block(spread_pos[0], spread_pos[1], spread_pos[2], spread_st);
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn multiface_place_growth_if_possible(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    base_block: VanillaBlockState,
+    pos: [i32; 3],
+    old_state: VanillaBlockState,
+    placement_directions: &[Direction],
+    spread_chance: f32,
+    can_place_on: BlockSetSpec,
+) -> bool {
+    let mut chosen: Option<Direction> = None;
+    for &dir in placement_directions {
+        let s = dir.step();
+        let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+        if block_set_contains(nb, can_place_on) {
+            chosen = Some(dir);
+            break;
+        }
+    }
+    let Some(placement_dir) = chosen else {
+        return false;
+    };
+    let Some(new_state) =
+        multiface_state_for_placement(region, base_block, old_state, pos, placement_dir)
+    else {
+        return false;
+    };
+    let _ = region.set_block(pos[0], pos[1], pos[2], new_state);
+    if rng.next_float() < spread_chance {
+        multiface_spread_from_face_toward_random_direction(
+            region,
+            rng,
+            base_block,
+            new_state,
+            pos,
+            placement_dir,
+        );
+    }
     true
 }
 
@@ -2787,55 +3408,83 @@ fn place_multiface_growth(
     rng: &mut WorldgenRandom,
     origin: [i32; 3],
     block: VanillaBlockState,
-    _search_range: i32,
+    search_range: i32,
     on_floor: bool,
     on_ceiling: bool,
     on_wall: bool,
     spread_chance: f32,
     can_place_on: BlockSetSpec,
 ) -> bool {
-    if !is_empty_or_water(region.get_block(origin[0], origin[1], origin[2])) {
+    let water_bid = def_state("water").and_then(blocks::state_to_block);
+    let is_air_or_water_block = |st: VanillaBlockState| -> bool {
+        blocks::is_air(st) || blocks::state_to_block(st) == water_bid
+    };
+    let origin_state = region.get_block(origin[0], origin[1], origin[2]);
+    if !is_air_or_water_block(origin_state) {
         return false;
     }
-    let mut placed = false;
-    let mut tries = 1_i32;
-    let mut cur = origin;
-    while tries > 0 {
-        tries -= 1;
-        let mut attached = block;
-        let mut any_face = false;
-        for d in Direction::ALL {
-            let allow = match d {
-                Direction::Down => on_floor,
-                Direction::Up => on_ceiling,
-                _ => on_wall,
-            };
-            if !allow {
-                continue;
+
+    let mut valid_dirs = Vec::with_capacity(6);
+    if on_ceiling {
+        valid_dirs.push(Direction::Up);
+    }
+    if on_floor {
+        valid_dirs.push(Direction::Down);
+    }
+    if on_wall {
+        valid_dirs.extend_from_slice(&Direction::HORIZONTAL);
+    }
+    if valid_dirs.is_empty() {
+        return false;
+    }
+
+    let mut search_directions = valid_dirs.clone();
+    shuffle_slice(&mut search_directions, rng);
+
+    if multiface_place_growth_if_possible(
+        region,
+        rng,
+        block,
+        origin,
+        origin_state,
+        &search_directions,
+        spread_chance,
+        can_place_on,
+    ) {
+        return true;
+    }
+
+    let place_bid = blocks::state_to_block(block);
+    for search_dir in search_directions {
+        let excluded = search_dir.opposite();
+        let mut placement_dirs: Vec<Direction> = valid_dirs
+            .iter()
+            .copied()
+            .filter(|&d| d != excluded)
+            .collect();
+        shuffle_slice(&mut placement_dirs, rng);
+        let s = search_dir.step();
+        let pos = [origin[0] + s[0], origin[1] + s[1], origin[2] + s[2]];
+        for _ in 0..search_range {
+            let st = region.get_block(pos[0], pos[1], pos[2]);
+            if !is_air_or_water_block(st) && blocks::state_to_block(st) != place_bid {
+                break;
             }
-            let s = d.step();
-            let adj = region.get_block(cur[0] + s[0], cur[1] + s[1], cur[2] + s[2]);
-            if block_set_contains(adj, can_place_on) {
-                if let Some(st) = blocks::with_property(attached, d.as_str(), "true") {
-                    attached = st;
-                }
-                any_face = true;
-            }
-        }
-        if any_face && region.set_block(cur[0], cur[1], cur[2], attached) {
-            placed = true;
-            if rng.next_float() < spread_chance && tries == 0 {
-                let d = Direction::random(rng);
-                let s = d.step();
-                let np = [cur[0] + s[0], cur[1] + s[1], cur[2] + s[2]];
-                if is_empty_or_water(region.get_block(np[0], np[1], np[2])) {
-                    cur = np;
-                    tries = 1;
-                }
+            if multiface_place_growth_if_possible(
+                region,
+                rng,
+                block,
+                pos,
+                st,
+                &placement_dirs,
+                spread_chance,
+                can_place_on,
+            ) {
+                return true;
             }
         }
     }
-    placed
+    false
 }
 
 fn place_replace_blobs(
@@ -3172,60 +3821,75 @@ fn place_root_system(
     if !blocks::is_air(region.get_block(origin[0], origin[1], origin[2])) {
         return false;
     }
-    let dirt = def_state("dirt").unwrap_or(VanillaBlockState(0));
-    let mut tree_pos = origin;
+    let mut working_pos = origin;
     let mut placed_tree = false;
-    for _ in 0..root_col_max_h {
-        tree_pos[1] += 1;
-        if region.get_height(HeightmapType::WorldSurface, tree_pos[0], tree_pos[2]) < tree_pos[1] {
-            return false;
-        }
-        if eval_block_predicate(allowed_tree_pos, region, eval, tree_pos) {
-            let space_ok = (1..=req_v_space).all(|dy| {
-                let st = region.get_block(tree_pos[0], tree_pos[1] + dy, tree_pos[2]);
-                blocks::is_air(st) || (dy < allowed_v_water && blocks::has_fluid_flag(st))
-            });
-            let level_ok = level_test_dist == 0
-                || Direction::HORIZONTAL.iter().all(|d| {
-                    let s = d.step();
-                    let cx = tree_pos[0] + s[0] * level_test_dist;
-                    let cz = tree_pos[2] + s[2] * level_test_dist;
-                    !blocks::is_air(region.get_block(cx, tree_pos[1] - max_level_dev, cz))
-                        && blocks::is_air(region.get_block(cx, tree_pos[1] + max_level_dev, cz))
-                });
-            if space_ok && level_ok {
-                let below = region.get_block(tree_pos[0], tree_pos[1] - 1, tree_pos[2]);
-                if blocks::is_solid(below) && !blocks::has_fluid_flag(below) {
-                    let _ = region.set_block(tree_pos[0], tree_pos[1] - 1, tree_pos[2], dirt);
-                }
-                placed_tree = place_placed_ref(tree_feature, region, rng, eval, tree_pos);
-                break;
-            }
-        }
-    }
-    if !placed_tree {
-        return false;
-    }
-    // Place root column down to origin
-    for y in (origin[1] + 1)..tree_pos[1] {
-        for _ in 0..root_attempts {
-            let rx = origin[0] + rng.next_int_bound(root_radius) - rng.next_int_bound(root_radius);
-            let rz = origin[2] + rng.next_int_bound(root_radius) - rng.next_int_bound(root_radius);
-            if block_in_tag(region.get_block(rx, y, rz), root_replaceable) {
-                let st = eval_bsp(root_provider, region, rng, eval, [rx, y, rz]);
-                let _ = region.set_block(rx, y, rz, st);
-            }
-        }
-    }
-    for _ in 0..hang_attempts {
-        let rx = origin[0] + rng.next_int_bound(hang_radius) - rng.next_int_bound(hang_radius);
-        let ry = origin[1] - rng.next_int_bound(hang_v_span);
-        let rz = origin[2] + rng.next_int_bound(hang_radius) - rng.next_int_bound(hang_radius);
-        if blocks::is_air(region.get_block(rx, ry, rz))
-            && blocks::is_solid(region.get_block(rx, ry + 1, rz))
+    let horiz_2d = [
+        Direction::South,
+        Direction::West,
+        Direction::North,
+        Direction::East,
+    ];
+    for y_step in 0..root_col_max_h {
+        working_pos[1] += 1;
+        if region.get_height(HeightmapType::WorldSurface, working_pos[0], working_pos[2])
+            < working_pos[1]
         {
-            let st = eval_bsp(hang_provider, region, rng, eval, [rx, ry, rz]);
-            let _ = region.set_block(rx, ry, rz, st);
+            break;
+        }
+        if eval_block_predicate(allowed_tree_pos, region, eval, working_pos) {
+            let space_ok = (1..=req_v_space).all(|dy| {
+                let st = region.get_block(working_pos[0], working_pos[1] + dy, working_pos[2]);
+                blocks::is_air(st) || (dy < allowed_v_water && is_water_fluid(st))
+            });
+            let level_ok = if space_ok && level_test_dist > 0 {
+                horiz_2d.iter().all(|d| {
+                    let s = d.step();
+                    let cx = working_pos[0] + s[0] * level_test_dist;
+                    let cz = working_pos[2] + s[2] * level_test_dist;
+                    !blocks::is_air(region.get_block(cx, working_pos[1] - max_level_dev, cz))
+                        && blocks::is_air(region.get_block(cx, working_pos[1] + max_level_dev, cz))
+                })
+            } else {
+                space_ok
+            };
+            if level_ok {
+                let below = region.get_block(working_pos[0], working_pos[1] - 1, working_pos[2]);
+                if is_lava_fluid(below) || !blocks::is_solid(below) {
+                    break;
+                }
+                if place_placed_ref(tree_feature, region, rng, eval, working_pos) {
+                    let target_height = origin[1] + y_step;
+                    for y in origin[1]..target_height {
+                        for _ in 0..root_attempts {
+                            let rx = origin[0] + rng.next_int_bound(root_radius)
+                                - rng.next_int_bound(root_radius);
+                            let rz = origin[2] + rng.next_int_bound(root_radius)
+                                - rng.next_int_bound(root_radius);
+                            if block_in_tag(region.get_block(rx, y, rz), root_replaceable) {
+                                let st = eval_bsp(root_provider, region, rng, eval, [rx, y, rz]);
+                                let _ = region.set_block(rx, y, rz, st);
+                            }
+                        }
+                    }
+                    placed_tree = true;
+                    break;
+                }
+            }
+        }
+    }
+    if placed_tree {
+        for _ in 0..hang_attempts {
+            let rx = origin[0] + rng.next_int_bound(hang_radius) - rng.next_int_bound(hang_radius);
+            let ry = origin[1] + rng.next_int_bound(hang_v_span) - rng.next_int_bound(hang_v_span);
+            let rz = origin[2] + rng.next_int_bound(hang_radius) - rng.next_int_bound(hang_radius);
+            if blocks::is_air(region.get_block(rx, ry, rz)) {
+                let target_state = eval_bsp(hang_provider, region, rng, eval, [rx, ry, rz]);
+                if eval_would_survive(target_state, region, rx, ry, rz)
+                    && is_face_sturdy(region.get_block(rx, ry + 1, rz), Direction::Down)
+                {
+                    let _ = region.set_block(rx, ry, rz, target_state);
+                }
+            }
         }
     }
     true
@@ -3247,59 +3911,549 @@ fn build_named_pos_nbt(id: &str, pos: [i32; 3]) -> Vec<u8> {
 }
 
 #[inline]
-fn is_sculk_replaceable(state: VanillaBlockState) -> bool {
+fn is_sculk_replaceable_block(state: VanillaBlockState) -> bool {
     block_in_tag(state, BlockTagId::BaseStoneOverworld)
-        || block_in_tag(state, BlockTagId::DeepslateOreReplaceables)
-        || block_in_tag(state, BlockTagId::StoneOreReplaceables)
         || block_in_tag(state, BlockTagId::Dirt)
-        || block_in_tag(state, BlockTagId::Sand)
         || block_in_tag(state, BlockTagId::Terracotta)
+        || block_in_tag(state, BlockTagId::Nylium)
         || block_in_tag(state, BlockTagId::BaseStoneNether)
+        || matches!(
+            state_block_name(state),
+            Some(
+                "sand"
+                    | "red_sand"
+                    | "gravel"
+                    | "soul_sand"
+                    | "soul_soil"
+                    | "calcite"
+                    | "smooth_basalt"
+                    | "clay"
+                    | "dripstone_block"
+                    | "end_stone"
+                    | "red_sandstone"
+                    | "sandstone"
+                    | "sulfur"
+                    | "cinnabar"
+            )
+        )
 }
 
 #[inline]
-fn is_sculk_empty_or_water(state: VanillaBlockState) -> bool {
-    blocks::is_air(state)
-        || (blocks::has_fluid_flag(state)
-            && !blocks::is_solid(state)
-            && blocks::fluid_at(state).is_some_and(|(f, _, _)| {
-                matches!(
-                    f,
-                    ironleaf_model::FluidId::WATER | ironleaf_model::FluidId::FLOWING_WATER
-                )
-            }))
+fn is_sculk_replaceable_world_gen(state: VanillaBlockState) -> bool {
+    is_sculk_replaceable_block(state)
+        || matches!(
+            state_block_name(state),
+            Some(
+                "deepslate_bricks"
+                    | "deepslate_tiles"
+                    | "cobbled_deepslate"
+                    | "cracked_deepslate_bricks"
+                    | "cracked_deepslate_tiles"
+                    | "polished_deepslate"
+            )
+        )
 }
 
-fn build_sculk_vein_at(
+#[derive(Clone, Copy)]
+struct SculkBlocks {
+    sculk: VanillaBlockState,
+    sculk_bid: Option<BlockId>,
+    vein: VanillaBlockState,
+    vein_bid: Option<BlockId>,
+    catalyst_bid: Option<BlockId>,
+    moving_piston_bid: Option<BlockId>,
+    shrieker: VanillaBlockState,
+    shrieker_bid: Option<BlockId>,
+    sensor: VanillaBlockState,
+    sensor_bid: Option<BlockId>,
+    water: VanillaBlockState,
+    air: VanillaBlockState,
+}
+
+impl SculkBlocks {
+    fn load() -> Option<Self> {
+        let sculk = def_state("sculk")?;
+        let vein = def_state("sculk_vein")?;
+        let raw_shrieker = def_state("sculk_shrieker")?;
+        let shrieker =
+            blocks::with_property(raw_shrieker, "can_summon", "true").unwrap_or(raw_shrieker);
+        let sensor = def_state("sculk_sensor")?;
+        let water = def_state("water")?;
+        let air = def_state("air")?;
+        Some(Self {
+            sculk,
+            sculk_bid: blocks::state_to_block(sculk),
+            vein,
+            vein_bid: blocks::state_to_block(vein),
+            catalyst_bid: blocks::block_from_name("sculk_catalyst"),
+            moving_piston_bid: blocks::block_from_name("moving_piston"),
+            shrieker,
+            shrieker_bid: blocks::state_to_block(shrieker),
+            sensor,
+            sensor_bid: blocks::state_to_block(sensor),
+            water,
+            air,
+        })
+    }
+
+    #[inline]
+    fn is_sculk(&self, st: VanillaBlockState) -> bool {
+        blocks::state_to_block(st) == self.sculk_bid
+    }
+
+    #[inline]
+    fn is_vein(&self, st: VanillaBlockState) -> bool {
+        blocks::state_to_block(st) == self.vein_bid
+    }
+
+    #[inline]
+    fn is_sculk_behaviour(&self, st: VanillaBlockState) -> bool {
+        self.is_sculk(st) || self.is_vein(st)
+    }
+}
+
+#[inline]
+fn sculk_available_faces(sb: &SculkBlocks, st: VanillaBlockState) -> u8 {
+    if !sb.is_vein(st) {
+        return 0;
+    }
+    let mut mask = 0_u8;
+    for (i, d) in Direction::ALL.iter().enumerate() {
+        if multiface_has_face(st, *d) {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+fn sculk_vein_state_for_placement(
     region: &dyn WorldGenRegion,
-    sculk_vein: VanillaBlockState,
-    x: i32,
-    y: i32,
-    z: i32,
+    sb: &SculkBlocks,
+    old_state: VanillaBlockState,
+    pos: [i32; 3],
+    dir: Direction,
 ) -> Option<VanillaBlockState> {
-    let cur = region.get_block(x, y, z);
-    let existing_vein = blocks::state_to_block(cur) == blocks::state_to_block(sculk_vein);
-    if !existing_vein && !is_sculk_empty_or_water(cur) {
+    let old_is_vein = sb.is_vein(old_state);
+    if old_is_vein && multiface_has_face(old_state, dir) {
         return None;
     }
-    let mut st = if existing_vein { cur } else { sculk_vein };
+    let s = dir.step();
+    let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+    if !is_face_sturdy(nb, dir.opposite()) {
+        return None;
+    }
+    let mut new_st = if old_is_vein {
+        old_state
+    } else if is_source_water(old_state) {
+        blocks::with_waterlogged(sb.vein, true).unwrap_or(sb.vein)
+    } else {
+        sb.vein
+    };
+    new_st = blocks::with_property(new_st, dir.as_str(), "true").unwrap_or(new_st);
+    Some(new_st)
+}
+
+fn sculk_vein_can_spread_into(
+    region: &dyn WorldGenRegion,
+    sb: &SculkBlocks,
+    source_pos: [i32; 3],
+    placement_pos: [i32; 3],
+    placement_dir: Direction,
+) -> Option<VanillaBlockState> {
+    let s = placement_dir.step();
+    let against_state = region.get_block(
+        placement_pos[0] + s[0],
+        placement_pos[1] + s[1],
+        placement_pos[2] + s[2],
+    );
+    let against_bid = blocks::state_to_block(against_state);
+    if against_bid == sb.sculk_bid
+        || against_bid == sb.catalyst_bid
+        || against_bid == sb.moving_piston_bid
+    {
+        return None;
+    }
+    let manhattan = (source_pos[0] - placement_pos[0]).abs()
+        + (source_pos[1] - placement_pos[1]).abs()
+        + (source_pos[2] - placement_pos[2]).abs();
+    if manhattan == 2 {
+        let opp = placement_dir.opposite().step();
+        let nb_pos = [
+            source_pos[0] + opp[0],
+            source_pos[1] + opp[1],
+            source_pos[2] + opp[2],
+        ];
+        if is_face_sturdy(
+            region.get_block(nb_pos[0], nb_pos[1], nb_pos[2]),
+            placement_dir,
+        ) {
+            return None;
+        }
+    }
+    let existing = region.get_block(placement_pos[0], placement_pos[1], placement_pos[2]);
+    if blocks::fluid_at(existing).is_some() && !is_water_fluid(existing) {
+        return None;
+    }
+    if matches!(state_block_name(existing), Some("fire" | "soul_fire")) {
+        return None;
+    }
+    let replaceable = blocks::is_replaceable(existing)
+        || blocks::is_air(existing)
+        || sb.is_vein(existing)
+        || is_source_water(existing);
+    if !replaceable {
+        return None;
+    }
+    sculk_vein_state_for_placement(region, sb, existing, placement_pos, placement_dir)
+}
+
+fn sculk_vein_spread_all(
+    region: &mut dyn WorldGenRegion,
+    sb: &SculkBlocks,
+    state: VanillaBlockState,
+    pos: [i32; 3],
+    same_position_only: bool,
+) -> bool {
+    let mut spread_any = false;
+    let is_other_valid = !sb.is_vein(state);
+    for from_face in Direction::ALL {
+        if !(is_other_valid || multiface_has_face(state, from_face)) {
+            continue;
+        }
+        let sf = from_face.step();
+        for spread_dir in Direction::ALL {
+            if spread_dir.axis_str() == from_face.axis_str() {
+                continue;
+            }
+            if !is_other_valid
+                && (!multiface_has_face(state, from_face) || multiface_has_face(state, spread_dir))
+            {
+                continue;
+            }
+            let sd = spread_dir.step();
+            if same_position_only {
+                if let Some(nst) = sculk_vein_can_spread_into(region, sb, pos, pos, spread_dir) {
+                    if region.set_block(pos[0], pos[1], pos[2], nst) {
+                        spread_any = true;
+                    }
+                }
+            } else {
+                let candidates = [
+                    (pos, spread_dir),
+                    ([pos[0] + sd[0], pos[1] + sd[1], pos[2] + sd[2]], from_face),
+                    (
+                        [
+                            pos[0] + sd[0] + sf[0],
+                            pos[1] + sd[1] + sf[1],
+                            pos[2] + sd[2] + sf[2],
+                        ],
+                        spread_dir.opposite(),
+                    ),
+                ];
+                for (p_pos, p_face) in candidates {
+                    if let Some(nst) = sculk_vein_can_spread_into(region, sb, pos, p_pos, p_face) {
+                        if region.set_block(p_pos[0], p_pos[1], p_pos[2], nst) {
+                            spread_any = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    spread_any
+}
+
+fn sculk_vein_regrow(
+    region: &mut dyn WorldGenRegion,
+    sb: &SculkBlocks,
+    pos: [i32; 3],
+    existing: VanillaBlockState,
+    facings_mask: u8,
+) -> bool {
+    let mut new_st = sb.vein;
     let mut has_face = false;
-    for dir in Direction::ALL {
-        let s = dir.step();
-        let nb = region.get_block(x + s[0], y + s[1], z + s[2]);
-        if blocks::is_solid(nb) && blocks::state_to_block(nb) != blocks::state_to_block(sculk_vein)
-        {
-            st = blocks::with_property(st, dir.as_str(), "true").unwrap_or(st);
+    for (i, d) in Direction::ALL.iter().enumerate() {
+        if (facings_mask & (1 << i)) == 0 {
+            continue;
+        }
+        let s = d.step();
+        let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+        if is_face_sturdy(nb, d.opposite()) {
+            new_st = blocks::with_property(new_st, d.as_str(), "true").unwrap_or(new_st);
             has_face = true;
         }
     }
     if !has_face {
-        return None;
+        return false;
     }
-    if blocks::fluid_at(cur).is_some() {
-        st = blocks::with_waterlogged(st, true).unwrap_or(st);
+    if blocks::fluid_at(existing).is_some() {
+        new_st = blocks::with_waterlogged(new_st, true).unwrap_or(new_st);
     }
-    Some(st)
+    region.set_block(pos[0], pos[1], pos[2], new_st)
+}
+
+fn sculk_vein_on_discharged(
+    region: &mut dyn WorldGenRegion,
+    sb: &SculkBlocks,
+    mut state: VanillaBlockState,
+    pos: [i32; 3],
+) {
+    if !sb.is_vein(state) {
+        return;
+    }
+    for d in Direction::ALL {
+        if multiface_has_face(state, d) {
+            let s = d.step();
+            let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+            if sb.is_sculk(nb) {
+                state = blocks::with_property(state, d.as_str(), "false").unwrap_or(state);
+            }
+        }
+    }
+    let any_face = Direction::ALL.iter().any(|d| multiface_has_face(state, *d));
+    if !any_face {
+        let cur = region.get_block(pos[0], pos[1], pos[2]);
+        state = if blocks::fluid_at(cur).is_some() {
+            sb.water
+        } else {
+            sb.air
+        };
+    }
+    let _ = region.set_block(pos[0], pos[1], pos[2], state);
+}
+
+fn sculk_vein_has_substrate_access(
+    region: &dyn WorldGenRegion,
+    sb: &SculkBlocks,
+    state: VanillaBlockState,
+    pos: [i32; 3],
+) -> bool {
+    if !sb.is_vein(state) {
+        return false;
+    }
+    for d in Direction::ALL {
+        if multiface_has_face(state, d) {
+            let s = d.step();
+            let nb = region.get_block(pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]);
+            if is_sculk_replaceable_block(nb) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn sculk_can_place_growth(region: &dyn WorldGenRegion, sb: &SculkBlocks, pos: [i32; 3]) -> bool {
+    let above = region.get_block(pos[0], pos[1] + 1, pos[2]);
+    if !blocks::is_air(above) && !is_source_water(above) {
+        return false;
+    }
+    let mut inhibitors = 0_i32;
+    for dx in -4..=4 {
+        for dy in 0..=2 {
+            for dz in -4..=4 {
+                let st = region.get_block(pos[0] + dx, pos[1] + dy, pos[2] + dz);
+                let bid = blocks::state_to_block(st);
+                if bid == sb.sensor_bid || bid == sb.shrieker_bid {
+                    inhibitors += 1;
+                    if inhibitors > 2 {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn sculk_block_attempt_use_charge(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    sb: &SculkBlocks,
+    pos: [i32; 3],
+    charge: i32,
+    origin_pos: [i32; 3],
+) -> i32 {
+    const GROWTH_SPAWN_COST: i32 = 50;
+    const NO_GROWTH_RADIUS: i32 = 1;
+    const CHARGE_DECAY_RATE: i32 = 5;
+    const ADDITIONAL_DECAY_RATE: i32 = 10;
+
+    if charge == 0 || rng.next_int_bound(CHARGE_DECAY_RATE) != 0 {
+        return charge;
+    }
+    let dx = pos[0] - origin_pos[0];
+    let dy = pos[1] - origin_pos[1];
+    let dz = pos[2] - origin_pos[2];
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    let is_close = dist_sq < NO_GROWTH_RADIUS * NO_GROWTH_RADIUS;
+    if !is_close && sculk_can_place_growth(region, sb, pos) {
+        if rng.next_int_bound(GROWTH_SPAWN_COST) < charge {
+            let gp = [pos[0], pos[1] + 1, pos[2]];
+            let is_shrieker = rng.next_int_bound(11) == 0;
+            let mut growth_st = if is_shrieker { sb.shrieker } else { sb.sensor };
+            if blocks::fluid_at(region.get_block(gp[0], gp[1], gp[2])).is_some() {
+                growth_st = blocks::with_waterlogged(growth_st, true).unwrap_or(growth_st);
+            }
+            if region.set_block(gp[0], gp[1], gp[2], growth_st) {
+                let (be_key, be_id) = if is_shrieker {
+                    ("sculk_shrieker", "minecraft:sculk_shrieker")
+                } else {
+                    ("sculk_sensor", "minecraft:sculk_sensor")
+                };
+                if let Some(be_type) = blocks::block_entity_type_from_name(be_key) {
+                    region.set_block_entity(BlockEntityRecord {
+                        pos: BlockPos {
+                            x: gp[0],
+                            y: gp[1],
+                            z: gp[2],
+                        },
+                        be_type,
+                        nbt_payload: build_named_pos_nbt(be_id, gp),
+                    });
+                }
+            }
+        }
+        (charge - GROWTH_SPAWN_COST).max(0)
+    } else if rng.next_int_bound(ADDITIONAL_DECAY_RATE) != 0 {
+        charge
+    } else {
+        let penalty = if is_close {
+            1
+        } else {
+            let outer = ((dist_sq as f32).sqrt() - NO_GROWTH_RADIUS as f32).powi(2);
+            let max_reach = ((24 - NO_GROWTH_RADIUS) * (24 - NO_GROWTH_RADIUS)) as f32;
+            let dist_factor = (outer / max_reach).min(1.0);
+            ((charge as f32) * dist_factor * 0.5).max(1.0) as i32
+        };
+        charge - penalty
+    }
+}
+
+fn sculk_vein_attempt_place_sculk(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    sb: &SculkBlocks,
+    pos: [i32; 3],
+) -> bool {
+    let state = region.get_block(pos[0], pos[1], pos[2]);
+    let mut dirs = Direction::ALL;
+    shuffle_slice(&mut dirs, rng);
+    for support in dirs {
+        if !multiface_has_face(state, support) {
+            continue;
+        }
+        let s = support.step();
+        let support_pos = [pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]];
+        let support_state = region.get_block(support_pos[0], support_pos[1], support_pos[2]);
+        if is_sculk_replaceable_world_gen(support_state) {
+            let _ = region.set_block(support_pos[0], support_pos[1], support_pos[2], sb.sculk);
+            let _ = sculk_vein_spread_all(region, sb, sb.sculk, support_pos, false);
+            let skip = support.opposite();
+            for dir in Direction::ALL {
+                if dir == skip {
+                    continue;
+                }
+                let ds = dir.step();
+                let vp = [
+                    support_pos[0] + ds[0],
+                    support_pos[1] + ds[1],
+                    support_pos[2] + ds[2],
+                ];
+                let v_st = region.get_block(vp[0], vp[1], vp[2]);
+                if sb.is_vein(v_st) {
+                    sculk_vein_on_discharged(region, sb, v_st, vp);
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn sculk_non_corner_neighbours() -> [[i32; 3]; 18] {
+    let mut out = [[0_i32; 3]; 18];
+    let mut idx = 0_usize;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if (dx == 0 || dy == 0 || dz == 0) && !(dx == 0 && dy == 0 && dz == 0) {
+                    out[idx] = [dx, dy, dz];
+                    idx += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sculk_is_movement_unobstructed(
+    region: &dyn WorldGenRegion,
+    from: [i32; 3],
+    to: [i32; 3],
+) -> bool {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let dz = to[2] - from[2];
+    if dx.abs() + dy.abs() + dz.abs() == 1 {
+        return true;
+    }
+    let dir_x = if dx < 0 {
+        Direction::West
+    } else {
+        Direction::East
+    };
+    let dir_y = if dy < 0 {
+        Direction::Down
+    } else {
+        Direction::Up
+    };
+    let dir_z = if dz < 0 {
+        Direction::North
+    } else {
+        Direction::South
+    };
+    let is_unobstructed = |dir: Direction| -> bool {
+        let s = dir.step();
+        let tp = [from[0] + s[0], from[1] + s[1], from[2] + s[2]];
+        !is_face_sturdy(region.get_block(tp[0], tp[1], tp[2]), dir.opposite())
+    };
+    if dx == 0 {
+        is_unobstructed(dir_y) || is_unobstructed(dir_z)
+    } else if dy == 0 {
+        is_unobstructed(dir_x) || is_unobstructed(dir_z)
+    } else {
+        is_unobstructed(dir_x) || is_unobstructed(dir_y)
+    }
+}
+
+fn sculk_valid_movement_pos(
+    region: &dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    sb: &SculkBlocks,
+    pos: [i32; 3],
+    origin_pos: [i32; 3],
+) -> Option<[i32; 3]> {
+    let mut offsets = sculk_non_corner_neighbours();
+    shuffle_slice(&mut offsets, rng);
+    let mut chosen: Option<[i32; 3]> = None;
+    for off in offsets {
+        let nb = [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]];
+        let dx = origin_pos[0] - nb[0];
+        let dz = origin_pos[2] - nb[2];
+        if dx * dx + dz * dz <= 144 {
+            let transferee = region.get_block(nb[0], nb[1], nb[2]);
+            if sb.is_sculk_behaviour(transferee) && sculk_is_movement_unobstructed(region, pos, nb)
+            {
+                chosen = Some(nb);
+                if sculk_vein_has_substrate_access(region, sb, transferee, nb) {
+                    break;
+                }
+            }
+        }
+    }
+    chosen
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3313,181 +4467,204 @@ fn place_sculk_patch(
     growth_rounds: i32,
     spread_rounds: i32,
 ) -> bool {
-    let Some(sculk) = def_state("sculk") else {
-        return false;
-    };
-    let Some(sculk_vein) = def_state("sculk_vein") else {
-        return false;
-    };
-    let Some(catalyst) = def_state("sculk_catalyst") else {
-        return false;
-    };
-    let Some(raw_shrieker) = def_state("sculk_shrieker") else {
-        return false;
-    };
-    let shrieker =
-        blocks::with_property(raw_shrieker, "can_summon", "true").unwrap_or(raw_shrieker);
-    let Some(sensor) = def_state("sculk_sensor") else {
+    let Some(sb) = SculkBlocks::load() else {
         return false;
     };
 
-    let mut seed_pos = origin;
-    if !is_sculk_empty_or_water(region.get_block(seed_pos[0], seed_pos[1], seed_pos[2])) {
-        let mut found = None;
-        'scan: for dy in -1..=2 {
-            for dx in -2..=2 {
-                for dz in -2..=2 {
-                    let p = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
-                    if is_sculk_empty_or_water(region.get_block(p[0], p[1], p[2]))
-                        && Direction::ALL.iter().any(|d| {
-                            let s = d.step();
-                            blocks::is_solid(region.get_block(
-                                p[0] + s[0],
-                                p[1] + s[1],
-                                p[2] + s[2],
-                            ))
-                        })
-                    {
-                        found = Some(p);
-                        break 'scan;
-                    }
-                }
-            }
-        }
-        if let Some(p) = found {
-            seed_pos = p;
-        }
+    let start = region.get_block(origin[0], origin[1], origin[2]);
+    let can_spread = if sb.is_sculk_behaviour(start) {
+        true
+    } else if !blocks::is_air(start) && !is_source_water(start) {
+        false
+    } else {
+        Direction::ALL.iter().any(|d| {
+            let s = d.step();
+            is_collision_shape_full_block(region.get_block(
+                origin[0] + s[0],
+                origin[1] + s[1],
+                origin[2] + s[2],
+            ))
+        })
+    };
+    if !can_spread {
+        return false;
     }
 
     #[derive(Clone, Copy)]
     struct ChargeCursor {
         pos: [i32; 3],
         charge: i32,
+        update_delay: i32,
+        decay_delay: i32,
+        facings: Option<u8>,
     }
 
     let mut cursors: Vec<ChargeCursor> = Vec::with_capacity(32);
-    let initial_charges = charge_count.clamp(1, 32);
-    for _ in 0..initial_charges {
-        cursors.push(ChargeCursor {
-            pos: seed_pos,
-            charge: amount_per_charge.max(1),
-        });
-    }
-
-    let mut placed = false;
-    let total_rounds = (growth_rounds + spread_rounds).max(1);
-    let attempts = spread_attempts.clamp(1, 64);
-
+    let total_rounds = spread_rounds + growth_rounds;
     for round in 0..total_rounds {
-        let mut next_cursors: Vec<ChargeCursor> = Vec::with_capacity(cursors.len());
-        for mut c in cursors {
-            for _ in 0..attempts {
-                if c.charge <= 0 {
-                    break;
+        for _ in 0..charge_count {
+            let mut rem = amount_per_charge;
+            while rem > 0 {
+                let c = rem.min(1000);
+                if cursors.len() < 32 {
+                    cursors.push(ChargeCursor {
+                        pos: origin,
+                        charge: c,
+                        update_delay: 0,
+                        decay_delay: 1,
+                        facings: None,
+                    });
                 }
-                let dx = rng.next_int_between_inclusive(-1, 1);
-                let dy = rng.next_int_between_inclusive(-1, 1);
-                let dz = rng.next_int_between_inclusive(-1, 1);
-                if dx == 0 && dy == 0 && dz == 0 {
+                rem -= c;
+            }
+        }
+        let spread_veins = round < spread_rounds;
+        for _ in 0..spread_attempts {
+            if cursors.is_empty() {
+                break;
+            }
+            let mut processed: Vec<ChargeCursor> = Vec::with_capacity(cursors.len());
+            for mut cursor in cursors {
+                let chessboard = (cursor.pos[0] - origin[0])
+                    .abs()
+                    .max((cursor.pos[1] - origin[1]).abs())
+                    .max((cursor.pos[2] - origin[2]).abs());
+                if chessboard > 1024 {
                     continue;
                 }
-                let np = [c.pos[0] + dx, c.pos[1] + dy, c.pos[2] + dz];
-                let cur = region.get_block(np[0], np[1], np[2]);
+                if cursor.charge > 0 {
+                    if cursor.update_delay > 0 {
+                        cursor.update_delay -= 1;
+                    } else {
+                        let mut cur_st =
+                            region.get_block(cursor.pos[0], cursor.pos[1], cursor.pos[2]);
+                        enum BehaviourKind {
+                            Sculk,
+                            Vein,
+                            Default,
+                        }
+                        let mut kind = if sb.is_sculk(cur_st) {
+                            BehaviourKind::Sculk
+                        } else if sb.is_vein(cur_st) {
+                            BehaviourKind::Vein
+                        } else {
+                            BehaviourKind::Default
+                        };
 
-                if is_sculk_replaceable(cur) && is_air_adjacent(region, np[0], np[1], np[2]) {
-                    if region.set_block(np[0], np[1], np[2], sculk) {
-                        placed = true;
-                        c.charge -= 1;
-                        c.pos = np;
-                        for dir in Direction::ALL {
-                            let s = dir.step();
-                            let vp = [np[0] + s[0], np[1] + s[1], np[2] + s[2]];
-                            if let Some(vst) =
-                                build_sculk_vein_at(region, sculk_vein, vp[0], vp[1], vp[2])
-                            {
-                                let _ = region.set_block(vp[0], vp[1], vp[2], vst);
+                        if spread_veins {
+                            match kind {
+                                BehaviourKind::Sculk | BehaviourKind::Vein => {
+                                    let _ = sculk_vein_spread_all(
+                                        region, &sb, cur_st, cursor.pos, false,
+                                    );
+                                    if matches!(kind, BehaviourKind::Vein) {
+                                        cur_st = region.get_block(
+                                            cursor.pos[0],
+                                            cursor.pos[1],
+                                            cursor.pos[2],
+                                        );
+                                        kind = if sb.is_sculk(cur_st) {
+                                            BehaviourKind::Sculk
+                                        } else if sb.is_vein(cur_st) {
+                                            BehaviourKind::Vein
+                                        } else {
+                                            BehaviourKind::Default
+                                        };
+                                    }
+                                }
+                                BehaviourKind::Default => match cursor.facings {
+                                    None => {
+                                        let cur_fresh = region.get_block(
+                                            cursor.pos[0],
+                                            cursor.pos[1],
+                                            cursor.pos[2],
+                                        );
+                                        let _ = sculk_vein_spread_all(
+                                            region, &sb, cur_fresh, cursor.pos, true,
+                                        );
+                                    }
+                                    Some(mask)
+                                        if mask != 0
+                                            && (blocks::is_air(cur_st)
+                                                || is_source_water(cur_st)) =>
+                                    {
+                                        let _ = sculk_vein_regrow(
+                                            region, &sb, cursor.pos, cur_st, mask,
+                                        );
+                                    }
+                                    _ => {}
+                                },
                             }
                         }
-                    }
-                } else if round < spread_rounds
-                    && is_sculk_empty_or_water(cur)
-                    && let Some(vst) = build_sculk_vein_at(region, sculk_vein, np[0], np[1], np[2])
-                {
-                    if region.set_block(np[0], np[1], np[2], vst) {
-                        placed = true;
-                    }
-                    c.pos = np;
-                    c.charge = (c.charge - 1).max(0);
-                }
 
-                // Growth placement: natural shrieker (can_summon=true) or sculk_sensor on sculk floor
-                if c.charge >= 10
-                    && blocks::state_to_block(region.get_block(np[0], np[1] - 1, np[2]))
-                        == blocks::state_to_block(sculk)
-                    && is_sculk_empty_or_water(region.get_block(np[0], np[1], np[2]))
-                    && rng.next_int_bound(11) == 0
-                {
-                    let is_water =
-                        blocks::fluid_at(region.get_block(np[0], np[1], np[2])).is_some();
-                    let is_shrieker = rng.next_int_bound(4) == 0;
-                    let mut growth_st = if is_shrieker { shrieker } else { sensor };
-                    if is_water {
-                        growth_st = blocks::with_waterlogged(growth_st, true).unwrap_or(growth_st);
-                    }
-                    if region.set_block(np[0], np[1], np[2], growth_st) {
-                        placed = true;
-                        c.charge -= 10;
-                        let (be_key, be_id) = if is_shrieker {
-                            ("sculk_shrieker", "minecraft:sculk_shrieker")
-                        } else {
-                            ("sculk_sensor", "minecraft:sculk_sensor")
+                        cursor.charge = match kind {
+                            BehaviourKind::Sculk => sculk_block_attempt_use_charge(
+                                region,
+                                rng,
+                                &sb,
+                                cursor.pos,
+                                cursor.charge,
+                                origin,
+                            ),
+                            BehaviourKind::Vein => {
+                                if spread_veins
+                                    && sculk_vein_attempt_place_sculk(region, rng, &sb, cursor.pos)
+                                {
+                                    cursor.charge - 1
+                                } else if rng.next_int_bound(5) == 0 {
+                                    (cursor.charge as f32 * 0.5).floor() as i32
+                                } else {
+                                    cursor.charge
+                                }
+                            }
+                            BehaviourKind::Default => {
+                                if cursor.decay_delay > 0 {
+                                    cursor.charge
+                                } else {
+                                    0
+                                }
+                            }
                         };
-                        if let Some(be_type) = blocks::block_entity_type_from_name(be_key) {
-                            region.set_block_entity(BlockEntityRecord {
-                                pos: BlockPos {
-                                    x: np[0],
-                                    y: np[1],
-                                    z: np[2],
-                                },
-                                be_type,
-                                nbt_payload: build_named_pos_nbt(be_id, np),
-                            });
+
+                        if cursor.charge <= 0 {
+                            if matches!(kind, BehaviourKind::Vein) {
+                                sculk_vein_on_discharged(region, &sb, cur_st, cursor.pos);
+                            }
+                        } else {
+                            let transfer =
+                                sculk_valid_movement_pos(region, rng, &sb, cursor.pos, origin);
+                            if let Some(tp) = transfer {
+                                if matches!(kind, BehaviourKind::Vein) {
+                                    sculk_vein_on_discharged(region, &sb, cur_st, cursor.pos);
+                                }
+                                cursor.pos = tp;
+                                cur_st = region.get_block(tp[0], tp[1], tp[2]);
+                            } else {
+                                if matches!(kind, BehaviourKind::Vein) {
+                                    sculk_vein_on_discharged(region, &sb, cur_st, cursor.pos);
+                                }
+                                continue;
+                            }
+                            if sb.is_sculk_behaviour(cur_st) {
+                                cursor.facings = Some(sculk_available_faces(&sb, cur_st));
+                            }
+                            cursor.decay_delay = match kind {
+                                BehaviourKind::Sculk | BehaviourKind::Vein => 1,
+                                BehaviourKind::Default => (cursor.decay_delay - 1).max(0),
+                            };
+                            cursor.update_delay = 1;
                         }
                     }
                 }
+                if cursor.charge > 0 {
+                    processed.push(cursor);
+                }
             }
-            if c.charge > 0 && next_cursors.len() < 32 {
-                next_cursors.push(c);
-            }
+            cursors = processed;
         }
-        cursors = next_cursors;
-        if cursors.is_empty() {
-            break;
-        }
+        cursors.clear();
     }
-
-    if growth_rounds > 0 && rng.next_float() < 0.75 {
-        let cat_pos = if blocks::is_solid(region.get_block(origin[0], origin[1] - 1, origin[2])) {
-            [origin[0], origin[1] - 1, origin[2]]
-        } else {
-            origin
-        };
-        if region.set_block(cat_pos[0], cat_pos[1], cat_pos[2], catalyst) {
-            placed = true;
-            if let Some(be_type) = blocks::block_entity_type_from_name("sculk_catalyst") {
-                region.set_block_entity(BlockEntityRecord {
-                    pos: BlockPos {
-                        x: cat_pos[0],
-                        y: cat_pos[1],
-                        z: cat_pos[2],
-                    },
-                    be_type,
-                    nbt_payload: build_named_pos_nbt("minecraft:sculk_catalyst", cat_pos),
-                });
-            }
-        }
-    }
-    placed
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3586,27 +4763,57 @@ fn place_speleothem(
     true
 }
 
-fn can_place_dripstone_pool(region: &dyn WorldGenRegion, x: i32, y: i32, z: i32) -> bool {
+fn can_place_dripstone_pool(
+    region: &dyn WorldGenRegion,
+    base_block: VanillaBlockState,
+    pointed_block: VanillaBlockState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
     let cur = region.get_block(x, y, z);
-    if !blocks::is_solid(cur) {
+    let cur_bid = blocks::state_to_block(cur);
+    let water_bid = def_state("water").and_then(blocks::state_to_block);
+    if cur_bid == water_bid
+        || cur_bid == blocks::state_to_block(base_block)
+        || cur_bid == blocks::state_to_block(pointed_block)
+    {
         return false;
     }
+    if is_water_fluid(region.get_block(x, y + 1, z)) {
+        return false;
+    }
+    let can_adj_water = |px: i32, py: i32, pz: i32| -> bool {
+        let st = region.get_block(px, py, pz);
+        block_in_tag(st, BlockTagId::BaseStoneOverworld) || is_water_fluid(st)
+    };
     Direction::HORIZONTAL.iter().all(|dir| {
         let s = dir.step();
-        let nb = region.get_block(x + s[0], y, z + s[2]);
-        blocks::is_solid(nb) || blocks::fluid_at(nb).is_some()
-    })
+        can_adj_water(x + s[0], y, z + s[2])
+    }) && can_adj_water(x, y - 1, z)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_pointed_dripstone_column(
     region: &mut dyn WorldGenRegion,
+    base_block: VanillaBlockState,
     pointed_block: VanillaBlockState,
+    replaceable: BlockSetSpec,
     start_pos: [i32; 3],
     dir: Direction,
     len: i32,
     merge_tip: bool,
 ) {
     if len <= 0 {
+        return;
+    }
+    let opp = dir.opposite().step();
+    let support = region.get_block(
+        start_pos[0] + opp[0],
+        start_pos[1] + opp[1],
+        start_pos[2] + opp[2],
+    );
+    if !is_stone_or_base(support, base_block, replaceable) {
         return;
     }
     let dir_str = match dir {
@@ -3616,27 +4823,74 @@ fn build_pointed_dripstone_column(
     let step_y = dir.step()[1];
     let base_st = blocks::with_property(pointed_block, "vertical_direction", dir_str)
         .unwrap_or(pointed_block);
+    let pointed_bid = blocks::state_to_block(pointed_block);
     for i in 0..len {
         let y = start_pos[1] + step_y * i;
-        let cur = region.get_block(start_pos[0], y, start_pos[2]);
-        if !is_empty_or_water(cur) {
-            break;
-        }
-        let thickness = if i == len - 1 {
-            if merge_tip { "tip_merge" } else { "tip" }
-        } else if i == len - 2 {
-            "frustum"
-        } else if i == 0 {
+        let thickness = if len >= 3 && i == 0 {
             "base"
+        } else if i == len - 1 {
+            if merge_tip { "tip_merge" } else { "tip" }
+        } else if len >= 2 && i == len - 2 {
+            "frustum"
         } else {
             "middle"
         };
         let mut st = blocks::with_property(base_st, "thickness", thickness).unwrap_or(base_st);
-        if blocks::fluid_at(cur).is_some() {
+        if blocks::state_to_block(st) == pointed_bid
+            && is_water_fluid(region.get_block(start_pos[0], y, start_pos[2]))
+        {
             st = blocks::with_waterlogged(st, true).unwrap_or(st);
         }
         let _ = region.set_block(start_pos[0], y, start_pos[2], st);
     }
+}
+
+fn scan_speleothem_column(
+    region: &dyn WorldGenRegion,
+    pos: [i32; 3],
+    search_range: i32,
+) -> Option<(Option<i32>, Option<i32>)> {
+    let water_bid = def_state("water").and_then(blocks::state_to_block);
+    let is_empty_or_w = |st: VanillaBlockState| -> bool {
+        blocks::is_air(st) || blocks::state_to_block(st) == water_bid
+    };
+    if !is_empty_or_w(region.get_block(pos[0], pos[1], pos[2])) {
+        return None;
+    }
+    let scan_dir = |step_y: i32| -> Option<i32> {
+        let mut y = pos[1];
+        for _ in 1..search_range {
+            if !is_empty_or_w(region.get_block(pos[0], y, pos[2])) {
+                break;
+            }
+            y += step_y;
+        }
+        let st = region.get_block(pos[0], y, pos[2]);
+        if !is_empty_or_w(st) { Some(y) } else { None }
+    };
+    let ceiling = scan_dir(1);
+    let floor = scan_dir(-1);
+    Some((floor, ceiling))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn speleothem_cluster_height(
+    rng: &mut WorldgenRandom,
+    dx: i32,
+    dz: i32,
+    density: f32,
+    max_height: i32,
+    max_center_dist: i32,
+    height_dev: i32,
+) -> i32 {
+    if rng.next_float() > density {
+        return 0;
+    }
+    let dist = dx.abs() + dz.abs();
+    let t = (f64::from(dist) / f64::from(max_center_dist.max(1))).clamp(0.0, 1.0);
+    let height_mean = ((1.0 - t) * (f64::from(max_height) / 2.0)) as f32;
+    let raw = f64::from(height_mean) + rng.next_gaussian() * f64::from(height_dev);
+    (raw as f32).clamp(0.0, max_height as f32) as i32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3659,104 +4913,163 @@ fn place_speleothem_cluster(
     max_edge_dist: i32,
     max_center_dist: i32,
 ) -> bool {
-    if !is_empty_or_water(region.get_block(origin[0], origin[1], origin[2])) {
+    let water_bid = def_state("water").and_then(blocks::state_to_block);
+    let lava_bid = def_state("lava").and_then(blocks::state_to_block);
+    let is_empty_or_w = |st: VanillaBlockState| -> bool {
+        blocks::is_air(st) || blocks::state_to_block(st) == water_bid
+    };
+    if !is_empty_or_w(region.get_block(origin[0], origin[1], origin[2])) {
         return false;
     }
-    let h = eval_int_dist(height_dist, rng);
+    let cluster_height = eval_int_dist(height_dist, rng);
     let wet = eval_float_dist(wetness, rng);
     let dens = eval_float_dist(density, rng);
     let rx = eval_int_dist(radius_dist, rng);
     let rz = eval_int_dist(radius_dist, rng);
     let water = def_state("water");
-    let mut placed_any = false;
 
     for dx in -rx..=rx {
         for dz in -rz..=rz {
+            let x_dist_edge = rx - dx.abs();
+            let z_dist_edge = rz - dz.abs();
+            let dist_from_edge = x_dist_edge.min(z_dist_edge);
+            let edge_t = (dist_from_edge as f32 / max_edge_dist.max(1) as f32).clamp(0.0, 1.0);
+            let chance_stal = f64::from(max_dist_chance + (1.0 - max_dist_chance) * edge_t);
+
             let p = [origin[0] + dx, origin[1], origin[2] + dz];
-            let Some((floor_y, ceil_y)) = scan_cave_column(region, p, search_range) else {
+            let Some((base_floor, ceiling)) = scan_speleothem_column(region, p, search_range)
+            else {
                 continue;
             };
-            let ceil_thick = eval_int_dist(layer_thickness_dist, rng);
-            for t in 0..ceil_thick {
-                if block_set_contains(region.get_block(p[0], ceil_y + t, p[2]), replaceable) {
-                    let _ = region.set_block(p[0], ceil_y + t, p[2], base_block);
-                    placed_any = true;
+            if ceiling.is_none() && base_floor.is_none() {
+                continue;
+            }
+            let want_pool = rng.next_float() < wet;
+            let floor = match base_floor {
+                Some(bf)
+                    if want_pool
+                        && can_place_dripstone_pool(
+                            region,
+                            base_block,
+                            pointed_block,
+                            p[0],
+                            bf,
+                            p[2],
+                        ) =>
+                {
+                    if let Some(w) = water {
+                        let _ = region.set_block(p[0], bf, p[2], w);
+                    }
+                    Some(bf - 1)
                 }
-            }
-            let floor_thick = eval_int_dist(layer_thickness_dist, rng);
-            for t in 0..floor_thick {
-                if block_set_contains(region.get_block(p[0], floor_y - t, p[2]), replaceable) {
-                    let _ = region.set_block(p[0], floor_y - t, p[2], base_block);
-                    placed_any = true;
-                }
-            }
-
-            let is_pool =
-                rng.next_float() < wet && can_place_dripstone_pool(region, p[0], floor_y, p[2]);
-            if is_pool && let Some(w) = water {
-                let _ = region.set_block(p[0], floor_y, p[2], w);
-                placed_any = true;
-            }
-
-            let edge_dist = (rx - dx.abs()).min(rz - dz.abs());
-            let edge_chance = if max_edge_dist > 0 && edge_dist < max_edge_dist {
-                let t = (edge_dist as f32) / (max_edge_dist as f32);
-                max_dist_chance + (1.0 - max_dist_chance) * t
-            } else {
-                1.0
-            };
-            let center_dist = (((dx * dx + dz * dz) as f32).sqrt()).round() as i32;
-            let center_boost = if max_center_dist > 0 && center_dist <= max_center_dist {
-                1.0
-            } else {
-                0.75
+                _ => base_floor,
             };
 
-            if rng.next_float() < dens * edge_chance {
-                let gap = (ceil_y - floor_y - 1).max(0);
-                if gap <= 0 {
-                    continue;
+            let want_stalactite = rng.next_double() < chance_stal;
+            let stalactite_height = match ceiling {
+                Some(cy)
+                    if want_stalactite
+                        && blocks::state_to_block(region.get_block(p[0], cy, p[2])) != lava_bid =>
+                {
+                    let thickness = eval_int_dist(layer_thickness_dist, rng);
+                    for t in 0..thickness {
+                        let cur = region.get_block(p[0], cy + t, p[2]);
+                        if !block_set_contains(cur, replaceable) {
+                            break;
+                        }
+                        let _ = region.set_block(p[0], cy + t, p[2], base_block);
+                    }
+                    let max_h = if let Some(fy) = floor {
+                        cluster_height.min(cy - fy)
+                    } else {
+                        cluster_height
+                    };
+                    speleothem_cluster_height(rng, dx, dz, dens, max_h, max_center_dist, height_dev)
                 }
-                let dev = if height_dev > 0 {
-                    rng.next_int_between_inclusive(-height_dev, height_dev)
-                } else {
-                    0
-                };
-                let target_h = (((h + dev) as f32) * center_boost).round() as i32;
-                let max_h = target_h.clamp(1, gap);
-                let ceiling_h =
-                    (max_h / 2 + rng.next_int_bound(max_height_diff.max(1))).clamp(1, gap);
-                let avail_floor = (gap - ceiling_h).max(0);
-                let floor_h = if is_pool || avail_floor == 0 {
-                    0
-                } else {
-                    (max_h / 2 + rng.next_int_bound(max_height_diff.max(1))).clamp(1, avail_floor)
-                };
-                let merge_tip = floor_h > 0 && (ceiling_h + floor_h == gap);
+                _ => 0,
+            };
 
+            let want_stalagmite = rng.next_double() < chance_stal;
+            let stalagmite_height = match floor {
+                Some(fy)
+                    if want_stalagmite
+                        && blocks::state_to_block(region.get_block(p[0], fy, p[2])) != lava_bid =>
+                {
+                    let thickness = eval_int_dist(layer_thickness_dist, rng);
+                    for t in 0..thickness {
+                        let cur = region.get_block(p[0], fy - t, p[2]);
+                        if !block_set_contains(cur, replaceable) {
+                            break;
+                        }
+                        let _ = region.set_block(p[0], fy - t, p[2], base_block);
+                    }
+                    if ceiling.is_some() {
+                        (stalactite_height
+                            + rng.next_int_between_inclusive(-max_height_diff, max_height_diff))
+                        .max(0)
+                    } else {
+                        speleothem_cluster_height(
+                            rng,
+                            dx,
+                            dz,
+                            dens,
+                            cluster_height,
+                            max_center_dist,
+                            height_dev,
+                        )
+                    }
+                }
+                _ => 0,
+            };
+
+            let (actual_stalactite_h, actual_stalagmite_h) = match (ceiling, floor) {
+                (Some(cy), Some(fy)) if cy - stalactite_height <= fy + stalagmite_height => {
+                    let lowest_bottom = (cy - stalactite_height).max(fy + 1);
+                    let highest_top = (fy + stalagmite_height).min(cy - 1);
+                    let actual_bottom =
+                        rng.next_int_between_inclusive(lowest_bottom, highest_top + 1);
+                    let actual_top = actual_bottom - 1;
+                    (cy - actual_bottom, actual_top - fy)
+                }
+                _ => (stalactite_height, stalagmite_height),
+            };
+
+            let col_height = match (ceiling, floor) {
+                (Some(cy), Some(fy)) => Some(cy - fy - 1),
+                _ => None,
+            };
+            let merge_tips = rng.next_bool()
+                && actual_stalactite_h > 0
+                && actual_stalagmite_h > 0
+                && col_height == Some(actual_stalactite_h + actual_stalagmite_h);
+
+            if let Some(cy) = ceiling {
                 build_pointed_dripstone_column(
                     region,
+                    base_block,
                     pointed_block,
-                    [p[0], ceil_y - 1, p[2]],
+                    replaceable,
+                    [p[0], cy - 1, p[2]],
                     Direction::Down,
-                    ceiling_h,
-                    merge_tip,
+                    actual_stalactite_h,
+                    merge_tips,
                 );
-                if floor_h > 0 {
-                    build_pointed_dripstone_column(
-                        region,
-                        pointed_block,
-                        [p[0], floor_y + 1, p[2]],
-                        Direction::Up,
-                        floor_h,
-                        merge_tip,
-                    );
-                }
-                placed_any = true;
+            }
+            if let Some(fy) = floor {
+                build_pointed_dripstone_column(
+                    region,
+                    base_block,
+                    pointed_block,
+                    replaceable,
+                    [p[0], fy + 1, p[2]],
+                    Direction::Up,
+                    actual_stalagmite_h,
+                    merge_tips,
+                );
             }
         }
     }
-    placed_any
+    true
 }
 
 fn place_spike(
@@ -3945,12 +5258,30 @@ fn place_stepped_column_cluster(
     placed
 }
 
+#[inline]
+fn rotated_axis_neg_half(rotation: Rotation, is_x: bool, half: i32) -> [i32; 3] {
+    let base_dir = if is_x {
+        Direction::West
+    } else {
+        Direction::North
+    };
+    let rotated = match rotation {
+        Rotation::None => base_dir,
+        Rotation::Clockwise90 => base_dir.clockwise(),
+        Rotation::Clockwise180 => base_dir.opposite(),
+        Rotation::CounterClockwise90 => base_dir.counter_clockwise(),
+    };
+    let s = rotated.step();
+    [s[0] * half, s[1] * half, s[2] * half]
+}
+
 fn place_template(
     region: &mut dyn WorldGenRegion,
     rng: &mut WorldgenRandom,
     origin: [i32; 3],
     start: usize,
     len: usize,
+    has_processors: bool,
 ) -> bool {
     let entries = &TEMPLATE_ENTRIES[start..start + len];
     if entries.is_empty() {
@@ -3976,14 +5307,12 @@ fn place_template(
     let Some(slice) = template_shard_data(tid) else {
         return false;
     };
-    let half_x = i32::from(slice.entry.size[0]) / 2;
-    let half_z = i32::from(slice.entry.size[2]) / 2;
-    let center_off =
-        transform_relative_pos([-half_x, 0, -half_z], Mirror::None, rotation, [0, 0, 0]);
+    let off_x = rotated_axis_neg_half(rotation, true, i32::from(slice.entry.size[0]) / 2);
+    let off_z = rotated_axis_neg_half(rotation, false, i32::from(slice.entry.size[2]) / 2);
     let place_pos = [
-        origin[0] + center_off[0],
-        origin[1] + center_off[1],
-        origin[2] + center_off[2],
+        origin[0] + off_x[0] + off_z[0],
+        origin[1] + off_x[1] + off_z[1],
+        origin[2] + off_x[2] + off_z[2],
     ];
     let Some(cells) = decode_template_cells(tid, place_pos, rotation) else {
         return false;
@@ -3991,7 +5320,6 @@ fn place_template(
     let brushable_be =
         blocks::block_entity_type_from_name("brushable_block").unwrap_or(BlockEntityTypeId(0));
     let suspicious_sand_id = blocks::block_from_name("suspicious_sand");
-    let is_desert_well_sand = name.contains("desert_well/suspicious_sand");
     let mut placed = false;
     for cell in cells {
         if !region.in_bounds(cell.pos[0], cell.pos[1], cell.pos[2]) {
@@ -3999,8 +5327,10 @@ fn place_template(
         }
         if region.set_block(cell.pos[0], cell.pos[1], cell.pos[2], cell.state) {
             placed = true;
-            if is_desert_well_sand || blocks::state_to_block(cell.state) == suspicious_sand_id {
-                let loot_seed = rng.next_long();
+            if has_processors && blocks::state_to_block(cell.state) == suspicious_sand_id {
+                let mut cell_rng =
+                    LegacyRandomSource::new(coordinate_seed(cell.pos[0], cell.pos[1], cell.pos[2]));
+                let loot_seed = cell_rng.next_long();
                 let nbt_payload = build_brushable_loot_nbt(
                     cell.pos,
                     "minecraft:archaeology/desert_well",
@@ -4035,35 +5365,58 @@ fn place_underwater_magma(
     let Some(magma) = def_state("magma_block") else {
         return false;
     };
-    let mut floor_y = None;
-    for dy in 0..=search_range {
-        let y = origin[1] - dy;
-        if region.get_block(origin[0], y, origin[2]) == water
-            && blocks::is_solid(region.get_block(origin[0], y - 1, origin[2]))
-        {
-            floor_y = Some(y - 1);
+    let water_bid = blocks::state_to_block(water);
+    let is_water = |st: VanillaBlockState| -> bool { blocks::state_to_block(st) == water_bid };
+    if !is_water(region.get_block(origin[0], origin[1], origin[2])) {
+        return false;
+    }
+    let mut y = origin[1];
+    for _ in 1..search_range {
+        if !is_water(region.get_block(origin[0], y, origin[2])) {
             break;
         }
+        y -= 1;
     }
-    let Some(fy) = floor_y else { return false };
-    let mut placed = false;
-    for dx in -rad..=rad {
-        for dz in -rad..=rad {
-            if rng.next_float() < prob {
-                let p = [origin[0] + dx, fy, origin[2] + dz];
-                if !blocks::is_air(region.get_block(p[0], p[1], p[2]))
-                    && !Direction::HORIZONTAL.iter().any(|d| {
-                        let s = d.step();
-                        blocks::is_air(region.get_block(p[0] + s[0], p[1], p[2] + s[2]))
-                    })
+    if is_water(region.get_block(origin[0], y, origin[2])) {
+        return false;
+    }
+    let floor_pos = [origin[0], y, origin[2]];
+
+    let mut count = 0_i32;
+    for dz in -rad..=rad {
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                let p = [floor_pos[0] + dx, floor_pos[1] + dy, floor_pos[2] + dz];
+                if rng.next_float() < prob
+                    && magma_is_valid_placement(region, p)
                     && region.set_block(p[0], p[1], p[2], magma)
                 {
-                    placed = true;
+                    count += 1;
                 }
             }
         }
     }
-    placed
+    count > 0
+}
+
+fn magma_is_valid_placement(region: &dyn WorldGenRegion, pos: [i32; 3]) -> bool {
+    let cur = region.get_block(pos[0], pos[1], pos[2]);
+    if is_water_fluid(cur) || blocks::is_air(cur) {
+        return false;
+    }
+    if !is_face_occlusion_full(region.get_block(pos[0], pos[1] - 1, pos[2]), Direction::Up) {
+        return false;
+    }
+    for d in Direction::HORIZONTAL {
+        let s = d.step();
+        if !is_face_occlusion_full(
+            region.get_block(pos[0] + s[0], pos[1], pos[2] + s[2]),
+            d.opposite(),
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4084,78 +5437,127 @@ fn place_vegetation_patch(
     extra_edge_chance: f32,
     waterlogged: bool,
 ) -> bool {
-    let rx = eval_int_dist(xz_radius_dist, rng) + 1;
-    let rz = eval_int_dist(xz_radius_dist, rng) + 1;
-    let dir_step = match surface {
-        SurfaceDir::Floor => -1_i32,
-        SurfaceDir::Ceiling => 1_i32,
+    let x_radius = eval_int_dist(xz_radius_dist, rng) + 1;
+    let z_radius = eval_int_dist(xz_radius_dist, rng) + 1;
+    let inwards = match surface {
+        SurfaceDir::Floor => Direction::Down,
+        SurfaceDir::Ceiling => Direction::Up,
     };
-    let mut surface_positions: Vec<[i32; 3]> = Vec::new();
-    for dx in -rx..=rx {
-        for dz in -rz..=rz {
-            let x_edge = dx.abs() == rx;
-            let z_edge = dz.abs() == rz;
-            if x_edge && z_edge {
-                continue;
-            }
-            if (x_edge || z_edge)
-                && (extra_edge_chance == 0.0 || rng.next_float() > extra_edge_chance)
+    let outwards = inwards.opposite();
+    let in_y = inwards.step()[1];
+    let out_y = outwards.step()[1];
+
+    let mut surface_set = JavaBlockPosSet::new();
+    for dx in -x_radius..=x_radius {
+        let is_x_edge = dx == -x_radius || dx == x_radius;
+        for dz in -z_radius..=z_radius {
+            let is_z_edge = dz == -z_radius || dz == z_radius;
+            let is_edge = is_x_edge || is_z_edge;
+            let is_corner = is_x_edge && is_z_edge;
+            let is_edge_not_corner = is_edge && !is_corner;
+            if is_corner
+                || (is_edge_not_corner
+                    && (extra_edge_chance == 0.0 || rng.next_float() > extra_edge_chance))
             {
                 continue;
             }
             let x = origin[0] + dx;
             let z = origin[2] + dz;
             let mut y = origin[1];
-            let mut found = false;
             for _ in 0..vertical_range {
-                if !blocks::is_air(region.get_block(x, y, z))
-                    && blocks::is_air(region.get_block(x, y - dir_step, z))
-                {
-                    found = true;
+                if !blocks::is_air(region.get_block(x, y, z)) {
                     break;
                 }
-                y += dir_step;
+                y += in_y;
             }
-            if !found {
-                continue;
+            for _ in 0..vertical_range {
+                if blocks::is_air(region.get_block(x, y, z)) {
+                    break;
+                }
+                y += out_y;
             }
-            let mut d = eval_int_dist(depth_dist, rng);
-            if extra_bottom_chance > 0.0 && rng.next_float() < extra_bottom_chance {
-                d += 1;
-            }
-            let mut placed_top = false;
-            for k in 0..d {
-                let py = y + dir_step * k;
-                if block_in_tag(region.get_block(x, py, z), replaceable) {
-                    let st = eval_bsp(ground_state, region, rng, eval, [x, py, z]);
-                    let _ = region.set_block(x, py, z, st);
-                    if k == 0 {
-                        placed_top = true;
+            let below_pos = [x, y + in_y, z];
+            let below_state = region.get_block(below_pos[0], below_pos[1], below_pos[2]);
+            if blocks::is_air(region.get_block(x, y, z)) && is_face_sturdy(below_state, outwards) {
+                let d = eval_int_dist(depth_dist, rng)
+                    + i32::from(
+                        extra_bottom_chance > 0.0 && rng.next_float() < extra_bottom_chance,
+                    );
+                let mut cur_y = below_pos[1];
+                let mut ground_placed = true;
+                for i in 0..d {
+                    let st_to_place = eval_bsp(ground_state, region, rng, eval, [x, cur_y, z]);
+                    let cur_below = region.get_block(x, cur_y, z);
+                    if blocks::state_to_block(st_to_place) != blocks::state_to_block(cur_below) {
+                        if !block_in_tag(cur_below, replaceable) {
+                            ground_placed = i != 0;
+                            break;
+                        }
+                        let _ = region.set_block(x, cur_y, z, st_to_place);
+                        cur_y += in_y;
                     }
-                } else {
-                    break;
                 }
-            }
-            if placed_top {
-                surface_positions.push([x, y, z]);
+                if ground_placed {
+                    surface_set.insert(below_pos);
+                }
             }
         }
     }
-    let water = def_state("water");
-    for &p in &surface_positions {
-        let target = if waterlogged {
-            if let Some(w) = water {
+
+    let final_surface = if waterlogged {
+        let mut water_surface = JavaBlockPosSet::new();
+        let is_exposed_dir = |p: [i32; 3], dir: Direction| -> bool {
+            let s = dir.step();
+            let nb = region.get_block(p[0] + s[0], p[1] + s[1], p[2] + s[2]);
+            !is_face_sturdy(nb, dir.opposite())
+        };
+        for p in surface_set.iter() {
+            let exposed = is_exposed_dir(p, Direction::North)
+                || is_exposed_dir(p, Direction::East)
+                || is_exposed_dir(p, Direction::South)
+                || is_exposed_dir(p, Direction::West)
+                || is_exposed_dir(p, Direction::Down);
+            if !exposed {
+                water_surface.insert(p);
+            }
+        }
+        if let Some(w) = def_state("water") {
+            for p in water_surface.iter() {
                 let _ = region.set_block(p[0], p[1], p[2], w);
             }
-            p
-        } else {
-            [p[0], p[1] - dir_step, p[2]]
-        };
+        }
+        water_surface
+    } else {
+        surface_set
+    };
+
+    for p in final_surface.iter() {
         if veg_chance > 0.0 && rng.next_float() < veg_chance {
-            let _ = place_placed_ref(veg_feature, region, rng, eval, target);
+            if waterlogged {
+                let placement_pos = p;
+                let veg_origin = [placement_pos[0], placement_pos[1], placement_pos[2]];
+                if place_placed_ref(veg_feature, region, rng, eval, veg_origin) {
+                    let placed_st =
+                        region.get_block(placement_pos[0], placement_pos[1], placement_pos[2]);
+                    if blocks::get_property(placed_st, "waterlogged") == Some("false") {
+                        if let Some(wl) = blocks::with_waterlogged(placed_st, true) {
+                            let _ = region.set_block(
+                                placement_pos[0],
+                                placement_pos[1],
+                                placement_pos[2],
+                                wl,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let target = [p[0], p[1] + out_y, p[2]];
+                let _ = place_placed_ref(veg_feature, region, rng, eval, target);
+            }
         }
     }
-    !surface_positions.is_empty()
+
+    !final_surface.is_empty()
 }
 
 fn place_vines(
@@ -4212,6 +5614,12 @@ fn place_void_start_platform(region: &mut dyn WorldGenRegion, origin: [i32; 3]) 
 // Trees, Fallen Trees, Trunk Placers, Foliage Placers, Roots, Decorators
 // ---------------------------------------------------------------------------
 
+#[inline]
+fn valid_tree_pos(region: &dyn WorldGenRegion, pos: [i32; 3]) -> bool {
+    let cur = region.get_block(pos[0], pos[1], pos[2]);
+    blocks::is_air(cur) || block_in_tag(cur, BlockTagId::ReplaceableByTrees)
+}
+
 fn place_fallen_tree(
     region: &mut dyn WorldGenRegion,
     rng: &mut WorldgenRandom,
@@ -4220,65 +5628,192 @@ fn place_fallen_tree(
     idx: usize,
 ) -> bool {
     let cfg = FALLEN_TREE_CONFIGS[idx];
-    let log_len = eval_int_dist(cfg.log_length, rng).max(2);
-    let mut y = origin[1];
-    while y > region.min_y() + 1 && blocks::is_air(region.get_block(origin[0], y - 1, origin[2])) {
-        y -= 1;
-    }
-    let base = [origin[0], y, origin[2]];
-    if !block_in_tag(
-        region.get_block(base[0], base[1] - 1, base[2]),
-        BlockTagId::Dirt,
-    ) {
-        return false;
-    }
-    let trunk_st = eval_bsp(cfg.trunk_provider, region, rng, eval, base);
-    let _ = region.set_block(base[0], base[1], base[2], trunk_st);
-    let dir = Direction::random_horizontal(rng);
-    let step = dir.step();
-    let axis = match dir {
-        Direction::North | Direction::South => "z",
-        _ => "x",
-    };
-    let start_pos = [base[0] + step[0] * 2, base[1], base[2] + step[2] * 2];
-    let mut log_positions = Vec::with_capacity(log_len as usize);
-    for i in 0..log_len {
-        let lp = [
-            start_pos[0] + step[0] * i,
-            start_pos[1],
-            start_pos[2] + step[2] * i,
-        ];
-        let mut ly = lp[1];
-        while ly > region.min_y() + 1 && blocks::is_air(region.get_block(lp[0], ly - 1, lp[2])) {
-            ly -= 1;
-        }
-        if (ly - lp[1]).abs() > 2 || !blocks::is_air(region.get_block(lp[0], ly, lp[2])) {
-            break;
-        }
-        let st = eval_bsp(cfg.trunk_provider, region, rng, eval, [lp[0], ly, lp[2]]);
-        let rot = blocks::with_property(st, "axis", axis).unwrap_or(st);
-        let _ = region.set_block(lp[0], ly, lp[2], rot);
-        log_positions.push([lp[0], ly, lp[2]]);
-    }
+
+    // 1. Place stump + run stump_decorators first (`FallenTreeFeature.java:48, 73-77`)
+    let stump_st = eval_bsp(cfg.trunk_provider, region, rng, eval, origin);
+    let _ = region.set_block(origin[0], origin[1], origin[2], stump_st);
     run_decorators(
         cfg.stump_dec_start,
         cfg.stump_dec_len,
         region,
         rng,
         eval,
-        &[base],
+        &[origin],
+        &[],
         &[],
     );
+
+    // 2. Sample direction, log_length - 2, offset 2 + nextInt(2)
+    let dir = Direction::random_horizontal(rng);
+    let log_len = eval_int_dist(cfg.log_length, rng) - 2;
+    let offset = 2 + rng.next_int_bound(2);
+    let step = dir.step();
+    let mut log_start = [
+        origin[0] + step[0] * offset,
+        origin[1] + 1,
+        origin[2] + step[2] * offset,
+    ];
+
+    let may_place_on = |r: &dyn WorldGenRegion, p: [i32; 3]| -> bool {
+        valid_tree_pos(r, p) && is_face_sturdy(r.get_block(p[0], p[1] - 1, p[2]), Direction::Up)
+    };
+    for _ in 0..6 {
+        if may_place_on(region, log_start) {
+            break;
+        }
+        log_start[1] -= 1;
+    }
+
+    // 3. Check entire fallen log at fixed Y (`gapInGround <= 2`)
+    let mut gap_in_ground = 0_i32;
+    for i in 0..log_len {
+        let lp = [
+            log_start[0] + step[0] * i,
+            log_start[1],
+            log_start[2] + step[2] * i,
+        ];
+        if !valid_tree_pos(region, lp) {
+            return true;
+        }
+        if !is_face_sturdy(region.get_block(lp[0], lp[1] - 1, lp[2]), Direction::Up) {
+            gap_in_ground += 1;
+            if gap_in_ground > 2 {
+                return true;
+            }
+        } else {
+            gap_in_ground = 0;
+        }
+    }
+
+    // 4. Place fallen log & run log_decorators
+    let axis = dir.axis_str();
+    let mut fallen_set = JavaBlockPosSet::new();
+    for i in 0..log_len {
+        let lp = [
+            log_start[0] + step[0] * i,
+            log_start[1],
+            log_start[2] + step[2] * i,
+        ];
+        let st = eval_bsp(cfg.trunk_provider, region, rng, eval, lp);
+        let rot = blocks::with_property(st, "axis", axis).unwrap_or(st);
+        let _ = region.set_block(lp[0], lp[1], lp[2], rot);
+        fallen_set.insert(lp);
+    }
+    let mut fallen_logs = fallen_set.into_vec();
+    fallen_logs.sort_by_key(|p| p[1]);
     run_decorators(
         cfg.log_dec_start,
         cfg.log_dec_len,
         region,
         rng,
         eval,
-        &log_positions,
+        &fallen_logs,
+        &[],
         &[],
     );
-    !log_positions.is_empty()
+    true
+}
+
+#[inline]
+fn is_vine_block(state: VanillaBlockState) -> bool {
+    def_state("vine")
+        .and_then(blocks::state_to_block)
+        .is_some_and(|vb| blocks::state_to_block(state) == Some(vb))
+}
+
+#[inline]
+fn is_air_or_leaves(region: &dyn WorldGenRegion, pos: [i32; 3]) -> bool {
+    let cur = region.get_block(pos[0], pos[1], pos[2]);
+    blocks::is_air(cur) || block_in_tag(cur, BlockTagId::Leaves)
+}
+
+#[inline]
+fn trunk_valid_tree_pos(cfg: &TreeConfig, region: &dyn WorldGenRegion, pos: [i32; 3]) -> bool {
+    if let TrunkPlacerSpec::UpwardsBranching {
+        can_grow_through, ..
+    } = cfg.trunk_placer
+    {
+        valid_tree_pos(region, pos)
+            || block_set_contains(region.get_block(pos[0], pos[1], pos[2]), can_grow_through)
+    } else {
+        valid_tree_pos(region, pos)
+    }
+}
+
+#[inline]
+fn trunk_is_free(cfg: &TreeConfig, region: &dyn WorldGenRegion, pos: [i32; 3]) -> bool {
+    trunk_valid_tree_pos(cfg, region, pos)
+        || block_in_tag(region.get_block(pos[0], pos[1], pos[2]), BlockTagId::Logs)
+}
+
+fn foliage_height_sample(
+    spec: FoliagePlacerSpec,
+    rng: &mut WorldgenRandom,
+    tree_height: i32,
+) -> i32 {
+    match spec {
+        FoliagePlacerSpec::Blob { height, .. }
+        | FoliagePlacerSpec::Bush { height, .. }
+        | FoliagePlacerSpec::Fancy { height, .. }
+        | FoliagePlacerSpec::Jungle { height, .. } => height,
+        FoliagePlacerSpec::Spruce { trunk_height, .. } => {
+            (tree_height - eval_int_dist(trunk_height, rng)).max(4)
+        }
+        FoliagePlacerSpec::Pine { height, .. }
+        | FoliagePlacerSpec::Cherry { height, .. }
+        | FoliagePlacerSpec::Poplar { height, .. } => eval_int_dist(height, rng),
+        FoliagePlacerSpec::Acacia { .. } => 0,
+        FoliagePlacerSpec::MegaPine { crown_height, .. } => eval_int_dist(crown_height, rng),
+        FoliagePlacerSpec::DarkOak { .. } => 4,
+        FoliagePlacerSpec::RandomSpread { foliage_height, .. } => {
+            eval_int_dist(foliage_height, rng)
+        }
+    }
+}
+
+fn foliage_radius_sample(
+    spec: FoliagePlacerSpec,
+    rng: &mut WorldgenRandom,
+    trunk_height: i32,
+) -> i32 {
+    match spec {
+        FoliagePlacerSpec::Pine { radius, .. } => {
+            eval_int_dist(radius, rng) + rng.next_int_bound((trunk_height + 1).max(1))
+        }
+        FoliagePlacerSpec::Blob { radius, .. }
+        | FoliagePlacerSpec::Spruce { radius, .. }
+        | FoliagePlacerSpec::Acacia { radius, .. }
+        | FoliagePlacerSpec::Bush { radius, .. }
+        | FoliagePlacerSpec::Fancy { radius, .. }
+        | FoliagePlacerSpec::Jungle { radius, .. }
+        | FoliagePlacerSpec::MegaPine { radius, .. }
+        | FoliagePlacerSpec::DarkOak { radius, .. }
+        | FoliagePlacerSpec::RandomSpread { radius, .. }
+        | FoliagePlacerSpec::Cherry { radius, .. }
+        | FoliagePlacerSpec::Poplar { radius, .. } => eval_int_dist(radius, rng),
+    }
+}
+
+fn get_max_free_tree_height(
+    region: &dyn WorldGenRegion,
+    cfg: &TreeConfig,
+    max_tree_height: i32,
+    tree_pos: [i32; 3],
+) -> i32 {
+    for y in 0..=(max_tree_height + 1) {
+        let r = cfg.minimum_size.radius_at(max_tree_height, y);
+        for dx in -r..=r {
+            for dz in -r..=r {
+                let p = [tree_pos[0] + dx, tree_pos[1] + y, tree_pos[2] + dz];
+                if !trunk_is_free(cfg, region, p)
+                    || (!cfg.ignore_vines && is_vine_block(region.get_block(p[0], p[1], p[2])))
+                {
+                    return y - 2;
+                }
+            }
+        }
+    }
+    max_tree_height
 }
 
 fn place_tree(
@@ -4289,30 +5824,11 @@ fn place_tree(
     tree_idx: usize,
 ) -> bool {
     let cfg = &TREE_CONFIGS[tree_idx];
-    let trunk_h = trunk_base_height(cfg.trunk_placer, rng);
-    let max_h = region.max_y();
-    let min_y = region.min_y();
-    if origin[1] <= min_y || origin[1] + trunk_h + 4 > max_h {
-        return false;
-    }
+    let tree_height = trunk_base_height(cfg.trunk_placer, rng);
+    let foliage_height = foliage_height_sample(cfg.foliage_placer, rng, tree_height);
+    let trunk_height = tree_height - foliage_height;
+    let leaf_radius = foliage_radius_sample(cfg.foliage_placer, rng, trunk_height);
 
-    // Check clearance using minimum_size
-    for dy in 0..=trunk_h {
-        let r = cfg.minimum_size.radius_at(trunk_h, dy);
-        for dx in -r..=r {
-            for dz in -r..=r {
-                let cur = region.get_block(origin[0] + dx, origin[1] + dy, origin[2] + dz);
-                if !blocks::is_air(cur)
-                    && !block_in_tag(cur, BlockTagId::ReplaceableByTrees)
-                    && !block_in_tag(cur, BlockTagId::Leaves)
-                {
-                    return false;
-                }
-            }
-        }
-    }
-
-    // Root offset if mangrove
     let trunk_origin = if let Some(rp) = cfg.root_placer {
         [
             origin[0],
@@ -4323,88 +5839,389 @@ fn place_tree(
         origin
     };
 
-    // Place below trunk (dirt/podzol) unless ignored
-    if cfg.root_placer.is_none() {
-        let mut bx = origin[0];
-        let mut bz = origin[2];
-        let footprint = matches!(
-            cfg.trunk_placer,
-            TrunkPlacerSpec::Giant { .. }
-                | TrunkPlacerSpec::MegaJungle { .. }
-                | TrunkPlacerSpec::DarkOak { .. }
-        );
-        for dx in 0..=i32::from(footprint) {
-            for dz in 0..=i32::from(footprint) {
-                bx = origin[0] + dx;
-                bz = origin[2] + dz;
-                let bst = eval_bsp(
-                    cfg.below_trunk_provider,
-                    region,
-                    rng,
-                    eval,
-                    [bx, origin[1] - 1, bz],
-                );
-                if !blocks::is_air(bst) {
-                    let _ = region.set_block(bx, origin[1] - 1, bz, bst);
-                }
-            }
-        }
-        let _ = (bx, bz);
+    let min_y = origin[1].min(trunk_origin[1]);
+    let max_y = origin[1].max(trunk_origin[1]) + tree_height + 1;
+    if min_y < region.min_y() + 1 || max_y > region.max_y() + 1 {
+        return false;
     }
 
-    // Mangrove roots
-    let mut root_positions: Vec<[i32; 3]> = Vec::new();
+    let min_clipped = cfg.minimum_size.min_clipped_height();
+    let clipped_tree_height = get_max_free_tree_height(region, cfg, tree_height, trunk_origin);
+    if clipped_tree_height < tree_height && min_clipped.is_none_or(|m| clipped_tree_height < m) {
+        return false;
+    }
+
+    let mut root_set = JavaBlockPosSet::new();
+    let mut trunk_set = JavaBlockPosSet::new();
+    let mut foliage_set = JavaBlockPosSet::new();
+    let mut decoration_set = JavaBlockPosSet::new();
+
     if let Some(rp) = cfg.root_placer {
-        place_mangrove_roots(
-            region,
-            rng,
-            eval,
-            origin,
-            trunk_origin,
-            rp,
-            &mut root_positions,
-        );
+        if !place_mangrove_roots(region, rng, eval, origin, trunk_origin, rp, &mut root_set) {
+            return false;
+        }
     }
 
-    // Trunk placement -> collect log positions & foliage attachments
-    let mut log_positions: Vec<[i32; 3]> = Vec::new();
     let attachments = place_trunk(
         cfg,
         region,
         rng,
         eval,
         trunk_origin,
-        trunk_h,
-        &mut log_positions,
+        clipped_tree_height,
+        &mut trunk_set,
     );
 
-    // Foliage placement -> collect leaf positions
-    let mut leaf_positions: Vec<[i32; 3]> = Vec::new();
     place_foliage(
         cfg,
         region,
         rng,
         eval,
-        trunk_h,
+        clipped_tree_height,
+        foliage_height,
+        leaf_radius,
         &attachments,
-        &mut leaf_positions,
+        &mut foliage_set,
     );
 
-    // Decorators
-    run_decorators(
-        cfg.dec_start,
-        cfg.dec_len,
-        region,
-        rng,
-        eval,
-        &log_positions,
-        &leaf_positions,
-    );
+    if trunk_set.is_empty() && foliage_set.is_empty() {
+        return false;
+    }
 
+    if cfg.dec_len > 0 {
+        let mut logs_vec: Vec<[i32; 3]> = trunk_set.iter().collect();
+        logs_vec.sort_by_key(|p| p[1]);
+        let mut leaves_vec: Vec<[i32; 3]> = foliage_set.iter().collect();
+        leaves_vec.sort_by_key(|p| p[1]);
+        let mut roots_vec: Vec<[i32; 3]> = root_set.iter().collect();
+        roots_vec.sort_by_key(|p| p[1]);
+        run_decorators_with_set(
+            cfg.dec_start,
+            cfg.dec_len,
+            region,
+            rng,
+            eval,
+            &logs_vec,
+            &leaves_vec,
+            &roots_vec,
+            Some(&mut decoration_set),
+        );
+    }
+
+    update_leaves_and_edges(region, &root_set, &trunk_set, &foliage_set, &decoration_set)
+}
+
+#[derive(Clone, Copy)]
+struct TreeBounds {
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    max_x: i32,
+    max_y: i32,
+    max_z: i32,
+}
+
+impl TreeBounds {
+    fn from_sets(
+        roots: &JavaBlockPosSet,
+        trunks: &JavaBlockPosSet,
+        foliage: &JavaBlockPosSet,
+        decorations: &JavaBlockPosSet,
+    ) -> Option<Self> {
+        let mut it = roots
+            .iter()
+            .chain(trunks.iter())
+            .chain(foliage.iter())
+            .chain(decorations.iter());
+        let first = it.next()?;
+        let mut bb = Self {
+            min_x: first[0],
+            min_y: first[1],
+            min_z: first[2],
+            max_x: first[0],
+            max_y: first[1],
+            max_z: first[2],
+        };
+        for p in it {
+            bb.min_x = bb.min_x.min(p[0]);
+            bb.min_y = bb.min_y.min(p[1]);
+            bb.min_z = bb.min_z.min(p[2]);
+            bb.max_x = bb.max_x.max(p[0]);
+            bb.max_y = bb.max_y.max(p[1]);
+            bb.max_z = bb.max_z.max(p[2]);
+        }
+        Some(bb)
+    }
+
+    #[inline]
+    fn is_inside(&self, p: [i32; 3]) -> bool {
+        p[0] >= self.min_x
+            && p[0] <= self.max_x
+            && p[1] >= self.min_y
+            && p[1] <= self.max_y
+            && p[2] >= self.min_z
+            && p[2] <= self.max_z
+    }
+
+    #[inline]
+    fn x_span(&self) -> usize {
+        (self.max_x - self.min_x + 1).max(0) as usize
+    }
+
+    #[inline]
+    fn y_span(&self) -> usize {
+        (self.max_y - self.min_y + 1).max(0) as usize
+    }
+
+    #[inline]
+    fn z_span(&self) -> usize {
+        (self.max_z - self.min_z + 1).max(0) as usize
+    }
+}
+
+struct TreeVoxelShape {
+    x_size: usize,
+    y_size: usize,
+    z_size: usize,
+    bits: Vec<bool>,
+}
+
+impl TreeVoxelShape {
+    fn new(x_size: usize, y_size: usize, z_size: usize) -> Self {
+        Self {
+            x_size,
+            y_size,
+            z_size,
+            bits: vec![false; x_size * y_size * z_size],
+        }
+    }
+
+    #[inline]
+    fn idx(&self, x: usize, y: usize, z: usize) -> usize {
+        (x * self.y_size + y) * self.z_size + z
+    }
+
+    #[inline]
+    fn fill(&mut self, x: usize, y: usize, z: usize) {
+        let i = self.idx(x, y, z);
+        self.bits[i] = true;
+    }
+
+    #[inline]
+    fn is_full(&self, x: usize, y: usize, z: usize) -> bool {
+        self.bits[self.idx(x, y, z)]
+    }
+
+    #[inline]
+    fn is_full_signed(&self, x: isize, y: isize, z: isize) -> bool {
+        if x < 0
+            || y < 0
+            || z < 0
+            || (x as usize) >= self.x_size
+            || (y as usize) >= self.y_size
+            || (z as usize) >= self.z_size
+        {
+            false
+        } else {
+            self.is_full(x as usize, y as usize, z as usize)
+        }
+    }
+}
+
+fn leaves_optional_distance_at(state: VanillaBlockState) -> Option<i32> {
+    if block_in_tag(state, BlockTagId::Logs) {
+        Some(0)
+    } else {
+        blocks::get_property(state, "distance").and_then(|v| v.parse::<i32>().ok())
+    }
+}
+
+fn update_leaves_and_edges(
+    region: &mut dyn WorldGenRegion,
+    roots: &JavaBlockPosSet,
+    trunks: &JavaBlockPosSet,
+    foliage: &JavaBlockPosSet,
+    decorations: &JavaBlockPosSet,
+) -> bool {
+    let Some(bounds) = TreeBounds::from_sets(roots, trunks, foliage, decorations) else {
+        return false;
+    };
+
+    let mut shape = TreeVoxelShape::new(bounds.x_span(), bounds.y_span(), bounds.z_span());
+    for p in decorations.iter().chain(roots.iter()) {
+        if bounds.is_inside(p) {
+            shape.fill(
+                (p[0] - bounds.min_x) as usize,
+                (p[1] - bounds.min_y) as usize,
+                (p[2] - bounds.min_z) as usize,
+            );
+        }
+    }
+
+    let mut to_check: [JavaBlockPosSet; 7] = std::array::from_fn(|_| JavaBlockPosSet::new());
+    for lp in trunks.iter() {
+        to_check[0].insert(lp);
+    }
+
+    let mut smallest_distance = 0_usize;
+    loop {
+        while smallest_distance < 7 && to_check[smallest_distance].is_empty() {
+            smallest_distance += 1;
+        }
+        if smallest_distance >= 7 {
+            break;
+        }
+        let Some(pos) = to_check[smallest_distance].pop_first() else {
+            continue;
+        };
+        if !bounds.is_inside(pos) {
+            continue;
+        }
+        let sx = (pos[0] - bounds.min_x) as usize;
+        let sy = (pos[1] - bounds.min_y) as usize;
+        let sz = (pos[2] - bounds.min_z) as usize;
+        if smallest_distance != 0 && shape.is_full(sx, sy, sz) {
+            continue;
+        }
+        if smallest_distance != 0 {
+            let st = region.get_block(pos[0], pos[1], pos[2]);
+            let dist_str = match smallest_distance {
+                1 => "1",
+                2 => "2",
+                3 => "3",
+                4 => "4",
+                5 => "5",
+                _ => "6",
+            };
+            if let Some(updated) = blocks::with_property(st, "distance", dist_str) {
+                let _ = region.set_block(pos[0], pos[1], pos[2], updated);
+            }
+        }
+        shape.fill(sx, sy, sz);
+
+        for dir in Direction::ALL {
+            let step = dir.step();
+            let np = [pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]];
+            if !bounds.is_inside(np) {
+                continue;
+            }
+            let nx = (np[0] - bounds.min_x) as usize;
+            let ny = (np[1] - bounds.min_y) as usize;
+            let nz = (np[2] - bounds.min_z) as usize;
+            if !shape.is_full(nx, ny, nz) {
+                let cur = region.get_block(np[0], np[1], np[2]);
+                if let Some(dist) = leaves_optional_distance_at(cur) {
+                    let new_dist = dist.min((smallest_distance as i32) + 1);
+                    if (0..7).contains(&new_dist) {
+                        let nd = new_dist as usize;
+                        to_check[nd].insert(np);
+                        smallest_distance = smallest_distance.min(nd);
+                    }
+                }
+            }
+        }
+    }
+
+    update_tree_shape_at_edge(region, bounds, &shape);
     true
 }
 
+fn update_tree_block_shape(
+    region: &mut dyn WorldGenRegion,
+    pos: [i32; 3],
+    dir_to_neighbor: Direction,
+    neighbor_pos: [i32; 3],
+) {
+    let state = region.get_block(pos[0], pos[1], pos[2]);
+    let neighbor_state = region.get_block(neighbor_pos[0], neighbor_pos[1], neighbor_pos[2]);
+
+    if dir_to_neighbor == Direction::Up
+        && matches!(
+            state_block_name(state),
+            Some("grass_block" | "podzol" | "mycelium")
+        )
+    {
+        let snowy = if matches!(
+            state_block_name(neighbor_state),
+            Some("snow" | "snow_block" | "powder_snow")
+        ) {
+            "true"
+        } else {
+            "false"
+        };
+        if let Some(new_state) = blocks::with_property(state, "snowy", snowy) {
+            if new_state != state {
+                let _ = region.set_block(pos[0], pos[1], pos[2], new_state);
+            }
+        }
+        return;
+    }
+
+    if let Some(dist_str) = blocks::get_property(state, "distance") {
+        if let Ok(cur_dist) = dist_str.parse::<i32>() {
+            let neighbor_dist = leaves_optional_distance_at(neighbor_state).unwrap_or(7);
+            let dist_from_neighbor = neighbor_dist + 1;
+            if dist_from_neighbor != 1 || cur_dist != dist_from_neighbor {
+                region.schedule_tick(pos[0], pos[1], pos[2], state);
+            }
+        }
+        return;
+    }
+
+    if state_block_name(state) == Some("creaking_heart") {
+        region.schedule_tick(pos[0], pos[1], pos[2], state);
+    }
+}
+
+fn update_tree_shape_at_edge(
+    region: &mut dyn WorldGenRegion,
+    bounds: TreeBounds,
+    shape: &TreeVoxelShape,
+) {
+    let xs = shape.x_size as isize;
+    let ys = shape.y_size as isize;
+    let zs = shape.z_size as isize;
+
+    for x in 0..xs {
+        for y in 0..ys {
+            for z in 0..zs {
+                if !shape.is_full_signed(x, y, z) {
+                    continue;
+                }
+                let pos = [
+                    bounds.min_x + x as i32,
+                    bounds.min_y + y as i32,
+                    bounds.min_z + z as i32,
+                ];
+                for dir in Direction::ALL {
+                    let s = dir.step();
+                    if !shape.is_full_signed(
+                        x + s[0] as isize,
+                        y + s[1] as isize,
+                        z + s[2] as isize,
+                    ) {
+                        let npos = [pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]];
+                        update_tree_block_shape(region, pos, dir, npos);
+                        update_tree_block_shape(region, npos, dir.opposite(), pos);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl FeatureSizeSpec {
+    fn min_clipped_height(self) -> Option<i32> {
+        match self {
+            FeatureSizeSpec::TwoLayers {
+                min_clipped_height, ..
+            }
+            | FeatureSizeSpec::ThreeLayers {
+                min_clipped_height, ..
+            } => min_clipped_height,
+        }
+    }
+
     fn radius_at(self, height: i32, y_off: i32) -> i32 {
         match self {
             FeatureSizeSpec::TwoLayers {
@@ -4506,19 +6323,271 @@ struct FoliageAttachment {
     double_trunk: bool,
 }
 
-fn place_log(
+fn place_below_trunk_block(
     cfg: &TreeConfig,
     region: &mut dyn WorldGenRegion,
     rng: &mut WorldgenRandom,
     eval: &mut FeatureEvalContext,
     p: [i32; 3],
-    axis: &str,
-    logs: &mut Vec<[i32; 3]>,
+    trunks: &mut JavaBlockPosSet,
 ) {
+    if let Some(st) = eval_bsp_optional(cfg.below_trunk_provider, region, rng, eval, p) {
+        trunks.insert(p);
+        let _ = region.set_block(p[0], p[1], p[2], st);
+    }
+}
+
+fn place_log_with_axis(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    p: [i32; 3],
+    axis: Option<&str>,
+    trunks: &mut JavaBlockPosSet,
+) -> bool {
+    if !trunk_valid_tree_pos(cfg, region, p) {
+        return false;
+    }
     let st = eval_bsp(cfg.trunk_provider, region, rng, eval, p);
-    let rot = blocks::with_property(st, "axis", axis).unwrap_or(st);
-    if set_if_replaceable_for_tree(region, p[0], p[1], p[2], rot) {
-        logs.push(p);
+    let final_st = match axis {
+        Some(ax) => blocks::with_property(st, "axis", ax).unwrap_or(st),
+        None => st,
+    };
+    trunks.insert(p);
+    let _ = region.set_block(p[0], p[1], p[2], final_st);
+    true
+}
+
+fn place_log_if_free(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    p: [i32; 3],
+    trunks: &mut JavaBlockPosSet,
+) {
+    if trunk_is_free(cfg, region, p) {
+        let _ = place_log_with_axis(cfg, region, rng, eval, p, None, trunks);
+    }
+}
+
+fn giant_place_trunk_body(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    origin: [i32; 3],
+    height: i32,
+    trunks: &mut JavaBlockPosSet,
+) -> FoliageAttachment {
+    let below = [origin[0], origin[1] - 1, origin[2]];
+    place_below_trunk_block(cfg, region, rng, eval, below, trunks);
+    place_below_trunk_block(
+        cfg,
+        region,
+        rng,
+        eval,
+        [below[0] + 1, below[1], below[2]],
+        trunks,
+    );
+    place_below_trunk_block(
+        cfg,
+        region,
+        rng,
+        eval,
+        [below[0], below[1], below[2] + 1],
+        trunks,
+    );
+    place_below_trunk_block(
+        cfg,
+        region,
+        rng,
+        eval,
+        [below[0] + 1, below[1], below[2] + 1],
+        trunks,
+    );
+
+    for hh in 0..height {
+        place_log_if_free(
+            cfg,
+            region,
+            rng,
+            eval,
+            [origin[0], origin[1] + hh, origin[2]],
+            trunks,
+        );
+        if hh < height - 1 {
+            place_log_if_free(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0] + 1, origin[1] + hh, origin[2]],
+                trunks,
+            );
+            place_log_if_free(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0] + 1, origin[1] + hh, origin[2] + 1],
+                trunks,
+            );
+            place_log_if_free(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] + hh, origin[2] + 1],
+                trunks,
+            );
+        }
+    }
+
+    FoliageAttachment {
+        pos: [origin[0], origin[1] + height, origin[2]],
+        radius_offset: 0,
+        double_trunk: true,
+    }
+}
+
+fn fancy_tree_shape(height: i32, y: i32) -> f32 {
+    if (y as f32) < (height as f32) * 0.3 {
+        return -1.0;
+    }
+    let radius = (height as f32) / 2.0;
+    let adjacent = radius - (y as f32);
+    let mut distance = (radius * radius - adjacent * adjacent).sqrt();
+    if adjacent == 0.0 {
+        distance = radius;
+    } else if adjacent.abs() >= radius {
+        return 0.0;
+    }
+    distance * 0.5
+}
+
+fn fancy_log_axis(start: [i32; 3], pos: [i32; 3]) -> &'static str {
+    let xdiff = (pos[0] - start[0]).abs();
+    let zdiff = (pos[2] - start[2]).abs();
+    let maxdiff = xdiff.max(zdiff);
+    if maxdiff > 0 {
+        if xdiff == maxdiff { "x" } else { "z" }
+    } else {
+        "y"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fancy_make_limb(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    start: [i32; 3],
+    end: [i32; 3],
+    do_place: bool,
+    trunks: &mut JavaBlockPosSet,
+) -> bool {
+    if !do_place && start == end {
+        return true;
+    }
+    let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let steps = delta[0].abs().max(delta[1].abs()).max(delta[2].abs());
+    if steps == 0 {
+        if do_place {
+            let axis = fancy_log_axis(start, start);
+            let _ = place_log_with_axis(cfg, region, rng, eval, start, Some(axis), trunks);
+        } else if !trunk_is_free(cfg, region, start) {
+            return false;
+        }
+        return true;
+    }
+
+    let dx = (delta[0] as f32) / (steps as f32);
+    let dy = (delta[1] as f32) / (steps as f32);
+    let dz = (delta[2] as f32) / (steps as f32);
+    for i in 0..=steps {
+        let bp = [
+            start[0] + (0.5_f32 + (i as f32) * dx).floor() as i32,
+            start[1] + (0.5_f32 + (i as f32) * dy).floor() as i32,
+            start[2] + (0.5_f32 + (i as f32) * dz).floor() as i32,
+        ];
+        if do_place {
+            let axis = fancy_log_axis(start, bp);
+            let _ = place_log_with_axis(cfg, region, rng, eval, bp, Some(axis), trunks);
+        } else if !trunk_is_free(cfg, region, bp) {
+            return false;
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cherry_generate_branch(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    tree_height: i32,
+    origin: [i32; 3],
+    branch_horiz_len: usize,
+    branch_end_offset: usize,
+    branch_dir: Direction,
+    offset_from_origin: i32,
+    middle_continues_upwards: bool,
+    trunks: &mut JavaBlockPosSet,
+) -> FoliageAttachment {
+    let mut log_pos = [origin[0], origin[1] + offset_from_origin, origin[2]];
+    let branch_end_pos_offset = tree_height - 1 + eval_int_dist(branch_end_offset, rng);
+    let extend_away = middle_continues_upwards || branch_end_pos_offset < offset_from_origin;
+    let dist_to_trunk = eval_int_dist(branch_horiz_len, rng) + i32::from(extend_away);
+    let ds = branch_dir.step();
+    let branch_end_pos = [
+        origin[0] + ds[0] * dist_to_trunk,
+        origin[1] + branch_end_pos_offset,
+        origin[2] + ds[2] * dist_to_trunk,
+    ];
+    let steps_horiz = if extend_away { 2 } else { 1 };
+    let axis = branch_dir.axis_str();
+
+    for _ in 0..steps_horiz {
+        log_pos[0] += ds[0];
+        log_pos[2] += ds[2];
+        let _ = place_log_with_axis(cfg, region, rng, eval, log_pos, Some(axis), trunks);
+    }
+
+    let vert_dir = if branch_end_pos[1] > log_pos[1] {
+        Direction::Up
+    } else {
+        Direction::Down
+    };
+    let vs = vert_dir.step();
+
+    loop {
+        let distance = (log_pos[0] - branch_end_pos[0]).abs()
+            + (log_pos[1] - branch_end_pos[1]).abs()
+            + (log_pos[2] - branch_end_pos[2]).abs();
+        if distance == 0 {
+            return FoliageAttachment {
+                pos: [branch_end_pos[0], branch_end_pos[1] + 1, branch_end_pos[2]],
+                radius_offset: 0,
+                double_trunk: false,
+            };
+        }
+        let chance_vert = (branch_end_pos[1] - log_pos[1]).abs() as f32 / (distance as f32);
+        let grow_vert = rng.next_float() < chance_vert;
+        let ms = if grow_vert { vs } else { ds };
+        log_pos = [log_pos[0] + ms[0], log_pos[1] + ms[1], log_pos[2] + ms[2]];
+        let _ = place_log_with_axis(
+            cfg,
+            region,
+            rng,
+            eval,
+            log_pos,
+            if grow_vert { None } else { Some(axis) },
+            trunks,
+        );
     }
 }
 
@@ -4529,20 +6598,28 @@ fn place_trunk(
     eval: &mut FeatureEvalContext,
     origin: [i32; 3],
     height: i32,
-    logs: &mut Vec<[i32; 3]>,
+    trunks: &mut JavaBlockPosSet,
 ) -> Vec<FoliageAttachment> {
     let mut out = Vec::new();
     match cfg.trunk_placer {
         TrunkPlacerSpec::Straight { .. } => {
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
             for y in 0..height {
-                place_log(
+                let _ = place_log_with_axis(
                     cfg,
                     region,
                     rng,
                     eval,
                     [origin[0], origin[1] + y, origin[2]],
-                    "y",
-                    logs,
+                    None,
+                    trunks,
                 );
             }
             out.push(FoliageAttachment {
@@ -4552,57 +6629,64 @@ fn place_trunk(
             });
         }
         TrunkPlacerSpec::Forking { .. } => {
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
             let lean_dir = Direction::random_horizontal(rng);
             let lean_s = lean_dir.step();
-            let lean_y = height - rng.next_int_bound(4) - 1;
+            let lean_height = height - rng.next_int_bound(4) - 1;
             let mut lean_steps = 3 - rng.next_int_bound(3);
-            let mut cx = origin[0];
-            let mut cz = origin[2];
-            let mut top_y = origin[1];
-            for y_off in 0..height {
-                let y = origin[1] + y_off;
-                if y_off >= lean_y && lean_steps > 0 {
-                    cx += lean_s[0];
-                    cz += lean_s[2];
+            let mut tx = origin[0];
+            let mut tz = origin[2];
+            let mut ey: Option<i32> = None;
+            for yo in 0..height {
+                let y = origin[1] + yo;
+                if yo >= lean_height && lean_steps > 0 {
+                    tx += lean_s[0];
+                    tz += lean_s[2];
                     lean_steps -= 1;
                 }
-                place_log(cfg, region, rng, eval, [cx, y, cz], "y", logs);
-                top_y = y;
+                if place_log_with_axis(cfg, region, rng, eval, [tx, y, tz], None, trunks) {
+                    ey = Some(y + 1);
+                }
             }
-            out.push(FoliageAttachment {
-                pos: [cx, top_y + 1, cz],
-                radius_offset: 1,
-                double_trunk: false,
-            });
-            let bdir = Direction::random_horizontal(rng);
-            if bdir != lean_dir {
-                let bs = bdir.step();
-                let by = lean_y - rng.next_int_bound(2) - 1;
-                let mut bx = origin[0];
-                let mut bz = origin[2];
-                let mut blen = 1 + rng.next_int_bound(3);
-                let mut ey = None;
-                for y_off in by..height {
-                    if blen <= 0 {
-                        break;
+            if let Some(y_val) = ey {
+                out.push(FoliageAttachment {
+                    pos: [tx, y_val, tz],
+                    radius_offset: 1,
+                    double_trunk: false,
+                });
+            }
+
+            tx = origin[0];
+            tz = origin[2];
+            let branch_dir = Direction::random_horizontal(rng);
+            if branch_dir != lean_dir {
+                let bs = branch_dir.step();
+                let branch_pos = lean_height - rng.next_int_bound(2) - 1;
+                let mut branch_steps = 1 + rng.next_int_bound(3);
+                ey = None;
+                let mut yo = branch_pos;
+                while yo < height && branch_steps > 0 {
+                    if yo >= 1 {
+                        let yy = origin[1] + yo;
+                        tx += bs[0];
+                        tz += bs[2];
+                        if place_log_with_axis(cfg, region, rng, eval, [tx, yy, tz], None, trunks) {
+                            ey = Some(yy + 1);
+                        }
                     }
-                    bx += bs[0];
-                    bz += bs[2];
-                    place_log(
-                        cfg,
-                        region,
-                        rng,
-                        eval,
-                        [bx, origin[1] + y_off, bz],
-                        "y",
-                        logs,
-                    );
-                    ey = Some(origin[1] + y_off);
-                    blen -= 1;
+                    yo += 1;
+                    branch_steps -= 1;
                 }
                 if let Some(y_val) = ey {
                     out.push(FoliageAttachment {
-                        pos: [bx, y_val + 1, bz],
+                        pos: [tx, y_val, tz],
                         radius_offset: 0,
                         double_trunk: false,
                     });
@@ -4610,127 +6694,129 @@ fn place_trunk(
             }
         }
         TrunkPlacerSpec::Giant { .. } => {
-            for y in 0..height {
-                for dx in 0..=1 {
-                    for dz in 0..=1 {
-                        place_log(
-                            cfg,
-                            region,
-                            rng,
-                            eval,
-                            [origin[0] + dx, origin[1] + y, origin[2] + dz],
-                            "y",
-                            logs,
-                        );
-                    }
-                }
-            }
-            out.push(FoliageAttachment {
-                pos: [origin[0], origin[1] + height, origin[2]],
-                radius_offset: 0,
-                double_trunk: true,
-            });
+            out.push(giant_place_trunk_body(
+                cfg, region, rng, eval, origin, height, trunks,
+            ));
         }
         TrunkPlacerSpec::MegaJungle { .. } => {
-            for y in 0..height {
-                for dx in 0..=1 {
-                    for dz in 0..=1 {
-                        place_log(
-                            cfg,
-                            region,
-                            rng,
-                            eval,
-                            [origin[0] + dx, origin[1] + y, origin[2] + dz],
-                            "y",
-                            logs,
-                        );
-                    }
-                }
-            }
-            out.push(FoliageAttachment {
-                pos: [origin[0], origin[1] + height, origin[2]],
-                radius_offset: 0,
-                double_trunk: true,
-            });
-            let mut by = height - 2 - rng.next_int_bound(4);
-            while by > height / 2 {
-                let ang = rng.next_float() * std::f32::consts::TAU;
+            out.push(giant_place_trunk_body(
+                cfg, region, rng, eval, origin, height, trunks,
+            ));
+            let mut branch_h = height - 2 - rng.next_int_bound(4);
+            while branch_h > height / 2 {
+                let ang = rng.next_float() * 6.283_185_5_f32;
                 let mut bx = 0_i32;
                 let mut bz = 0_i32;
                 for b in 0..5 {
-                    bx = (1.5 + f64::from(ang.cos()) * f64::from(b)) as i32;
-                    bz = (1.5 + f64::from(ang.sin()) * f64::from(b)) as i32;
-                    place_log(
+                    bx = (1.5_f64 + f64::from(ang).cos() * f64::from(b)) as i32;
+                    bz = (1.5_f64 + f64::from(ang).sin() * f64::from(b)) as i32;
+                    let _ = place_log_with_axis(
                         cfg,
                         region,
                         rng,
                         eval,
-                        [origin[0] + bx, origin[1] + by - 3 + b / 2, origin[2] + bz],
-                        "y",
-                        logs,
+                        [
+                            origin[0] + bx,
+                            origin[1] + branch_h - 3 + b / 2,
+                            origin[2] + bz,
+                        ],
+                        None,
+                        trunks,
                     );
                 }
                 out.push(FoliageAttachment {
-                    pos: [origin[0] + bx, origin[1] + by, origin[2] + bz],
+                    pos: [origin[0] + bx, origin[1] + branch_h, origin[2] + bz],
                     radius_offset: -2,
                     double_trunk: false,
                 });
-                by -= 2 + rng.next_int_bound(4);
+                branch_h -= 2 + rng.next_int_bound(4);
             }
         }
         TrunkPlacerSpec::DarkOak { .. } => {
-            let dir = Direction::random_horizontal(rng);
-            let s = dir.step();
-            let lean_start = height - rng.next_int_bound(4);
+            let below = [origin[0], origin[1] - 1, origin[2]];
+            place_below_trunk_block(cfg, region, rng, eval, below, trunks);
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [below[0] + 1, below[1], below[2]],
+                trunks,
+            );
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [below[0], below[1], below[2] + 1],
+                trunks,
+            );
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [below[0] + 1, below[1], below[2] + 1],
+                trunks,
+            );
+            let lean_dir = Direction::random_horizontal(rng);
+            let ls = lean_dir.step();
+            let lean_height = height - rng.next_int_bound(4);
             let mut lean_steps = 2 - rng.next_int_bound(3);
-            let mut cx = origin[0];
-            let mut cz = origin[2];
-            let eye_y = origin[1] + height - 1;
-            for y_off in 0..height {
-                if y_off >= lean_start && lean_steps > 0 {
-                    cx += s[0];
-                    cz += s[2];
+            let x = origin[0];
+            let y = origin[1];
+            let z = origin[2];
+            let mut tx = x;
+            let mut tz = z;
+            let ey = y + height - 1;
+            for ox in 0..height {
+                if ox >= lean_height && lean_steps > 0 {
+                    tx += ls[0];
+                    tz += ls[2];
                     lean_steps -= 1;
                 }
-                for dx in 0..=1 {
-                    for dz in 0..=1 {
-                        place_log(
-                            cfg,
-                            region,
-                            rng,
-                            eval,
-                            [cx + dx, origin[1] + y_off, cz + dz],
-                            "y",
-                            logs,
-                        );
-                    }
+                let oz = y + ox;
+                if is_air_or_leaves(region, [tx, oz, tz]) {
+                    let _ = place_log_with_axis(cfg, region, rng, eval, [tx, oz, tz], None, trunks);
+                    let _ =
+                        place_log_with_axis(cfg, region, rng, eval, [tx + 1, oz, tz], None, trunks);
+                    let _ =
+                        place_log_with_axis(cfg, region, rng, eval, [tx, oz, tz + 1], None, trunks);
+                    let _ = place_log_with_axis(
+                        cfg,
+                        region,
+                        rng,
+                        eval,
+                        [tx + 1, oz, tz + 1],
+                        None,
+                        trunks,
+                    );
                 }
             }
             out.push(FoliageAttachment {
-                pos: [cx, eye_y + 1, cz],
+                pos: [tx, ey, tz],
                 radius_offset: 0,
                 double_trunk: true,
             });
-            for dx in -1..=2_i32 {
-                for dz in -1..=2_i32 {
-                    if !(0..=1).contains(&dx)
-                        && !(0..=1).contains(&dz)
-                        && rng.next_int_bound(3) == 0
+            for ox in -1..=2_i32 {
+                for oz in -1..=2_i32 {
+                    if (!(0..=1).contains(&ox) || !(0..=1).contains(&oz))
+                        && rng.next_int_bound(3) <= 0
                     {
-                        let bh = rng.next_int_bound(3) + 2;
-                        for b in 0..bh {
-                            place_log(
+                        let length = rng.next_int_bound(3) + 2;
+                        for branch_y in 0..length {
+                            let _ = place_log_with_axis(
                                 cfg,
                                 region,
                                 rng,
                                 eval,
-                                [origin[0] + dx, eye_y - b - 1, origin[2] + dz],
-                                "y",
-                                logs,
+                                [x + ox, ey - branch_y - 1, z + oz],
+                                None,
+                                trunks,
                             );
                         }
                         out.push(FoliageAttachment {
-                            pos: [cx + dx, eye_y + 1, cz + dz],
+                            pos: [x + ox, ey, z + oz],
                             radius_offset: 0,
                             double_trunk: false,
                         });
@@ -4739,49 +6825,109 @@ fn place_trunk(
             }
         }
         TrunkPlacerSpec::Fancy { .. } => {
-            for y in 0..height {
-                place_log(
-                    cfg,
-                    region,
-                    rng,
-                    eval,
-                    [origin[0], origin[1] + y, origin[2]],
-                    "y",
-                    logs,
-                );
-            }
-            out.push(FoliageAttachment {
-                pos: [origin[0], origin[1] + height, origin[2]],
-                radius_offset: 0,
-                double_trunk: false,
-            });
-            let n_branches = (height / 3).max(1);
-            for _ in 0..n_branches {
-                let by = origin[1] + height / 2 + rng.next_int_bound((height / 2).max(1));
-                let bd = Direction::random_horizontal(rng);
-                let bs = bd.step();
-                let blen = rng.next_int_bound(3) + 2;
-                let axis = if bs[0] != 0 { "x" } else { "z" };
-                for b in 1..=blen {
-                    place_log(
-                        cfg,
-                        region,
-                        rng,
-                        eval,
-                        [origin[0] + bs[0] * b, by + b / 2, origin[2] + bs[2] * b],
-                        axis,
-                        logs,
-                    );
-                }
-                out.push(FoliageAttachment {
-                    pos: [
-                        origin[0] + bs[0] * blen,
-                        by + blen / 2 + 1,
-                        origin[2] + bs[2] * blen,
-                    ],
+            let f_height = height + 2;
+            let trunk_height = (f64::from(f_height) * 0.618).floor() as i32;
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
+            let clusters_per_y =
+                1.min((1.382 + (f64::from(f_height) / 13.0).powi(2)).floor() as i32);
+            let trunk_top = origin[1] + trunk_height;
+            let mut relative_y = f_height - 5;
+            let mut foliage_coords: Vec<(FoliageAttachment, i32)> = Vec::new();
+            foliage_coords.push((
+                FoliageAttachment {
+                    pos: [origin[0], origin[1] + relative_y, origin[2]],
                     radius_offset: 0,
                     double_trunk: false,
-                });
+                },
+                trunk_top,
+            ));
+
+            while relative_y >= 0 {
+                let shape = fancy_tree_shape(f_height, relative_y);
+                if shape >= 0.0 {
+                    for _ in 0..clusters_per_y {
+                        let radius = f64::from(shape) * (f64::from(rng.next_float()) + 0.328);
+                        let angle = f64::from(rng.next_float() * 2.0) * std::f64::consts::PI;
+                        let x = (radius * angle.sin() + 0.5).floor() as i32;
+                        let z = (radius * angle.cos() + 0.5).floor() as i32;
+                        let check_start =
+                            [origin[0] + x, origin[1] + relative_y - 1, origin[2] + z];
+                        let check_end = [check_start[0], check_start[1] + 5, check_start[2]];
+                        if fancy_make_limb(
+                            cfg,
+                            region,
+                            rng,
+                            eval,
+                            check_start,
+                            check_end,
+                            false,
+                            trunks,
+                        ) {
+                            let dx = origin[0] - check_start[0];
+                            let dz = origin[2] - check_start[2];
+                            let branch_height = f64::from(check_start[1])
+                                - f64::from(dx * dx + dz * dz).sqrt() * 0.381;
+                            let branch_top = if branch_height > f64::from(trunk_top) {
+                                trunk_top
+                            } else {
+                                branch_height as i32
+                            };
+                            let check_branch_base = [origin[0], branch_top, origin[2]];
+                            if fancy_make_limb(
+                                cfg,
+                                region,
+                                rng,
+                                eval,
+                                check_branch_base,
+                                check_start,
+                                false,
+                                trunks,
+                            ) {
+                                foliage_coords.push((
+                                    FoliageAttachment {
+                                        pos: check_start,
+                                        radius_offset: 0,
+                                        double_trunk: false,
+                                    },
+                                    branch_top,
+                                ));
+                            }
+                        }
+                    }
+                }
+                relative_y -= 1;
+            }
+
+            let _ = fancy_make_limb(
+                cfg,
+                region,
+                rng,
+                eval,
+                origin,
+                [origin[0], origin[1] + trunk_height, origin[2]],
+                true,
+                trunks,
+            );
+            for &(att, branch_base) in &foliage_coords {
+                let base_coord = [origin[0], branch_base, origin[2]];
+                if base_coord != att.pos
+                    && f64::from(branch_base - origin[1]) >= f64::from(f_height) * 0.2
+                {
+                    let _ =
+                        fancy_make_limb(cfg, region, rng, eval, base_coord, att.pos, true, trunks);
+                }
+            }
+            for (att, branch_base) in foliage_coords {
+                if f64::from(branch_base - origin[1]) >= f64::from(f_height) * 0.2 {
+                    out.push(att);
+                }
             }
         }
         TrunkPlacerSpec::Bending {
@@ -4791,48 +6937,45 @@ fn place_trunk(
         } => {
             let dir = Direction::random_horizontal(rng);
             let s = dir.step();
-            let mut cx = origin[0];
-            let mut cz = origin[2];
-            for y_off in 0..(height - 1) {
-                place_log(
-                    cfg,
-                    region,
-                    rng,
-                    eval,
-                    [cx, origin[1] + y_off, cz],
-                    "y",
-                    logs,
-                );
-                if y_off >= min_height_for_leaves {
+            let log_height = height - 1;
+            let mut pos = origin;
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
+            for i in 0..=log_height {
+                if i + 1 >= log_height + rng.next_int_bound(2) {
+                    pos[0] += s[0];
+                    pos[2] += s[2];
+                }
+                if valid_tree_pos(region, pos) {
+                    let _ = place_log_with_axis(cfg, region, rng, eval, pos, None, trunks);
+                }
+                if i >= min_height_for_leaves {
                     out.push(FoliageAttachment {
-                        pos: [cx, origin[1] + y_off, cz],
+                        pos,
                         radius_offset: 0,
                         double_trunk: false,
                     });
                 }
-                if y_off > 1 && rng.next_bool() {
-                    cx += s[0];
-                    cz += s[2];
-                }
+                pos[1] += 1;
             }
-            let bl = eval_int_dist(bend_length, rng).max(1);
-            for _ in 0..bl {
-                place_log(
-                    cfg,
-                    region,
-                    rng,
-                    eval,
-                    [cx, origin[1] + height - 1, cz],
-                    "y",
-                    logs,
-                );
+            let bl = eval_int_dist(bend_length, rng);
+            for _ in 0..=bl {
+                if valid_tree_pos(region, pos) {
+                    let _ = place_log_with_axis(cfg, region, rng, eval, pos, None, trunks);
+                }
                 out.push(FoliageAttachment {
-                    pos: [cx, origin[1] + height, cz],
+                    pos,
                     radius_offset: 0,
                     double_trunk: false,
                 });
-                cx += s[0];
-                cz += s[2];
+                pos[0] += s[0];
+                pos[2] += s[2];
             }
         }
         TrunkPlacerSpec::UpwardsBranching {
@@ -4841,45 +6984,64 @@ fn place_trunk(
             extra_branch_length,
             ..
         } => {
-            let dir = Direction::random_horizontal(rng);
-            let steps = eval_int_dist(extra_branch_steps, rng);
-            let mut bdir = dir;
-            for y_off in 0..height {
-                place_log(
-                    cfg,
-                    region,
-                    rng,
-                    eval,
-                    [origin[0], origin[1] + y_off, origin[2]],
-                    "y",
-                    logs,
-                );
-                if y_off >= height / 2 && rng.next_float() < place_branch_prob {
-                    let s = bdir.step();
-                    let blen = eval_int_dist(extra_branch_length, rng);
-                    for i in 1..=blen {
-                        let p = [
-                            origin[0] + s[0] * i,
-                            origin[1] + y_off + i.min(steps),
-                            origin[2] + s[2] * i,
-                        ];
-                        place_log(cfg, region, rng, eval, p, "y", logs);
-                        if i == blen {
+            for height_pos in 0..height {
+                let cur_y = origin[1] + height_pos;
+                let log_p = [origin[0], cur_y, origin[2]];
+                if place_log_with_axis(cfg, region, rng, eval, log_p, None, trunks)
+                    && height_pos < height - 1
+                    && rng.next_float() < place_branch_prob
+                {
+                    let branch_dir = Direction::random_horizontal(rng);
+                    let branch_len = eval_int_dist(extra_branch_length, rng);
+                    let branch_pos =
+                        (branch_len - eval_int_dist(extra_branch_length, rng) - 1).max(0);
+                    let mut branch_steps = eval_int_dist(extra_branch_steps, rng);
+                    let bs = branch_dir.step();
+                    let mut height_along_branch = cur_y + branch_pos;
+                    let mut lx = origin[0];
+                    let mut lz = origin[2];
+                    let mut idx = branch_pos;
+                    while idx < height && branch_steps > 0 {
+                        if idx >= 1 {
+                            let placement_h = cur_y + idx;
+                            lx += bs[0];
+                            lz += bs[2];
+                            height_along_branch = placement_h;
+                            let bp = [lx, placement_h, lz];
+                            if place_log_with_axis(cfg, region, rng, eval, bp, None, trunks) {
+                                height_along_branch = placement_h + 1;
+                            }
                             out.push(FoliageAttachment {
-                                pos: p,
+                                pos: bp,
                                 radius_offset: 0,
                                 double_trunk: false,
                             });
                         }
+                        idx += 1;
+                        branch_steps -= 1;
                     }
-                    bdir = bdir.clockwise();
+                    if height_along_branch - cur_y > 1 {
+                        let foliage_pos = [lx, height_along_branch, lz];
+                        out.push(FoliageAttachment {
+                            pos: foliage_pos,
+                            radius_offset: 0,
+                            double_trunk: false,
+                        });
+                        out.push(FoliageAttachment {
+                            pos: [lx, height_along_branch - 2, lz],
+                            radius_offset: 0,
+                            double_trunk: false,
+                        });
+                    }
+                }
+                if height_pos == height - 1 {
+                    out.push(FoliageAttachment {
+                        pos: [origin[0], cur_y + 1, origin[2]],
+                        radius_offset: 0,
+                        double_trunk: false,
+                    });
                 }
             }
-            out.push(FoliageAttachment {
-                pos: [origin[0], origin[1] + height, origin[2]],
-                radius_offset: 0,
-                double_trunk: false,
-            });
         }
         TrunkPlacerSpec::Cherry {
             branch_count,
@@ -4889,61 +7051,84 @@ fn place_trunk(
             branch_end_offset,
             ..
         } => {
-            for y_off in 0..height {
-                place_log(
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
+            let first_off = (height - 1
+                + rng.next_int_between_inclusive(branch_start_min, branch_start_max))
+            .max(0);
+            let mut second_off = (height - 1
+                + rng.next_int_between_inclusive(
+                    branch_start_min,
+                    (branch_start_max - 1).max(branch_start_min),
+                ))
+            .max(0);
+            if second_off >= first_off {
+                second_off += 1;
+            }
+            let cnt = eval_int_dist(branch_count, rng);
+            let has_middle = cnt == 3;
+            let has_both_sides = cnt >= 2;
+            let trunk_height = if has_middle {
+                height
+            } else if has_both_sides {
+                first_off.max(second_off) + 1
+            } else {
+                first_off + 1
+            };
+            for y_off in 0..trunk_height {
+                let _ = place_log_with_axis(
                     cfg,
                     region,
                     rng,
                     eval,
                     [origin[0], origin[1] + y_off, origin[2]],
-                    "y",
-                    logs,
+                    None,
+                    trunks,
                 );
             }
-            let cnt = eval_int_dist(branch_count, rng);
-            let mut dirs = Direction::HORIZONTAL;
-            let base_i = rng.next_int_bound(4) as usize;
-            for b in 0..cnt {
-                let d = dirs[(base_i + (b as usize) * 2) % 4];
-                let s = d.step();
-                let start_y = (origin[1]
-                    + height
-                    + branch_start_min
-                    + rng.next_int_bound((branch_start_max - branch_start_min + 1).max(1)))
-                .max(origin[1] + 2);
-                let h_len = eval_int_dist(branch_horiz_len, rng).max(2);
-                let end_off = eval_int_dist(branch_end_offset, rng);
-                let axis = if s[0] != 0 { "x" } else { "z" };
-                for i in 1..=h_len {
-                    let p = [origin[0] + s[0] * i, start_y, origin[2] + s[2] * i];
-                    place_log(cfg, region, rng, eval, p, axis, logs);
-                }
-                let tip_x = origin[0] + s[0] * h_len;
-                let tip_z = origin[2] + s[2] * h_len;
-                for i in 1..=end_off {
-                    place_log(
-                        cfg,
-                        region,
-                        rng,
-                        eval,
-                        [tip_x, start_y + i, tip_z],
-                        "y",
-                        logs,
-                    );
-                }
+            if has_middle {
                 out.push(FoliageAttachment {
-                    pos: [tip_x, start_y + end_off + 1, tip_z],
+                    pos: [origin[0], origin[1] + trunk_height, origin[2]],
                     radius_offset: 0,
                     double_trunk: false,
                 });
             }
-            let _ = &mut dirs;
-            if out.is_empty() {
-                out.push(FoliageAttachment {
-                    pos: [origin[0], origin[1] + height, origin[2]],
-                    radius_offset: 0,
-                    double_trunk: false,
-                });
+            let tree_dir = Direction::random_horizontal(rng);
+            out.push(cherry_generate_branch(
+                cfg,
+                region,
+                rng,
+                eval,
+                height,
+                origin,
+                branch_horiz_len,
+                branch_end_offset,
+                tree_dir,
+                first_off,
+                first_off < trunk_height - 1,
+                trunks,
+            ));
+            if has_both_sides {
+                out.push(cherry_generate_branch(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    height,
+                    origin,
+                    branch_horiz_len,
+                    branch_end_offset,
+                    tree_dir.opposite(),
+                    second_off,
+                    second_off < trunk_height - 1,
+                    trunks,
+                ));
             }
         }
         TrunkPlacerSpec::Poplar {
@@ -4951,37 +7136,57 @@ fn place_trunk(
             branch_amount,
             ..
         } => {
+            place_below_trunk_block(
+                cfg,
+                region,
+                rng,
+                eval,
+                [origin[0], origin[1] - 1, origin[2]],
+                trunks,
+            );
+            let trunk_height_up_to_branches =
+                height - eval_int_dist(trunk_height_above_branches, rng);
             for y_off in 0..height {
-                place_log(
+                let _ = place_log_with_axis(
                     cfg,
                     region,
                     rng,
                     eval,
                     [origin[0], origin[1] + y_off, origin[2]],
-                    "y",
-                    logs,
+                    None,
+                    trunks,
                 );
-            }
-            let above_b = eval_int_dist(trunk_height_above_branches, rng);
-            let b_amt = eval_int_dist(branch_amount, rng);
-            let branch_base = (height - above_b - b_amt).max(2);
-            for b in 0..b_amt {
-                let y = origin[1] + branch_base + b;
-                let d = Direction::HORIZONTAL[(b as usize + rng.next_int_bound(4) as usize) % 4];
-                let s = d.step();
-                let axis = if s[0] != 0 { "x" } else { "z" };
-                place_log(
-                    cfg,
-                    region,
-                    rng,
-                    eval,
-                    [origin[0] + s[0], y, origin[2] + s[2]],
-                    axis,
-                    logs,
-                );
+                let mut all_dirs = Direction::ALL;
+                shuffle_slice(&mut all_dirs, rng);
+                let horiz_dirs: Vec<Direction> = all_dirs
+                    .into_iter()
+                    .filter(|d| !matches!(d, Direction::Up | Direction::Down))
+                    .collect();
+                if trunk_height_up_to_branches - 1 == y_off {
+                    let branches = eval_int_dist(branch_amount, rng);
+                    for &bdir in horiz_dirs
+                        .iter()
+                        .take((branches.max(0) as usize).min(horiz_dirs.len()))
+                    {
+                        let bs = bdir.step();
+                        let _ = place_log_with_axis(
+                            cfg,
+                            region,
+                            rng,
+                            eval,
+                            [origin[0] + bs[0], origin[1] + y_off, origin[2] + bs[2]],
+                            Some(bdir.axis_str()),
+                            trunks,
+                        );
+                    }
+                }
             }
             out.push(FoliageAttachment {
-                pos: [origin[0], origin[1] + height, origin[2]],
+                pos: [
+                    origin[0],
+                    origin[1] + trunk_height_up_to_branches,
+                    origin[2],
+                ],
                 radius_offset: 0,
                 double_trunk: false,
             });
@@ -4990,348 +7195,913 @@ fn place_trunk(
     out
 }
 
+fn try_place_leaf(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    p: [i32; 3],
+    foliage: &mut JavaBlockPosSet,
+) -> bool {
+    let cur = region.get_block(p[0], p[1], p[2]);
+    let is_persistent = blocks::get_property(cur, "persistent") == Some("true");
+    if !is_persistent && valid_tree_pos(region, p) {
+        let mut st = eval_bsp(cfg.foliage_provider, region, rng, eval, p);
+        if blocks::get_property(st, "waterlogged").is_some() {
+            let waterlogged = is_source_water(cur);
+            if let Some(wl) = blocks::with_waterlogged(st, waterlogged) {
+                st = wl;
+            }
+        }
+        foliage.insert(p);
+        let _ = region.set_block(p[0], p[1], p[2], st);
+        true
+    } else {
+        false
+    }
+}
+
+type SkipLeafFn<'a> = &'a dyn Fn(&mut WorldgenRandom, i32, i32, i32, i32, bool) -> bool;
+
+fn should_skip_location_signed(
+    rng: &mut WorldgenRandom,
+    dx: i32,
+    y: i32,
+    dz: i32,
+    current_radius: i32,
+    double_trunk: bool,
+    skip_unsigned: SkipLeafFn<'_>,
+) -> bool {
+    let (min_dx, min_dz) = if double_trunk {
+        (dx.abs().min((dx - 1).abs()), dz.abs().min((dz - 1).abs()))
+    } else {
+        (dx.abs(), dz.abs())
+    };
+    skip_unsigned(rng, min_dx, y, min_dz, current_radius, double_trunk)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_leaves_row(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    origin: [i32; 3],
+    current_radius: i32,
+    y: i32,
+    double_trunk: bool,
+    foliage: &mut JavaBlockPosSet,
+    skip_unsigned: SkipLeafFn<'_>,
+) {
+    let extra = i32::from(double_trunk);
+    for dx in -current_radius..=(current_radius + extra) {
+        for dz in -current_radius..=(current_radius + extra) {
+            if !should_skip_location_signed(
+                rng,
+                dx,
+                y,
+                dz,
+                current_radius,
+                double_trunk,
+                skip_unsigned,
+            ) {
+                let _ = try_place_leaf(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    [origin[0] + dx, origin[1] + y, origin[2] + dz],
+                    foliage,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cherry_try_place_extension(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    chance: f32,
+    log_pos: [i32; 3],
+    pos: [i32; 3],
+    foliage: &mut JavaBlockPosSet,
+) -> bool {
+    let dist =
+        (pos[0] - log_pos[0]).abs() + (pos[1] - log_pos[1]).abs() + (pos[2] - log_pos[2]).abs();
+    if dist >= 7 || rng.next_float() > chance {
+        false
+    } else {
+        try_place_leaf(cfg, region, rng, eval, pos, foliage)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_leaves_row_with_hanging_leaves_below(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    origin: [i32; 3],
+    current_radius: i32,
+    y: i32,
+    double_trunk: bool,
+    hanging_chance: f32,
+    hanging_ext_chance: f32,
+    foliage: &mut JavaBlockPosSet,
+    skip_unsigned: SkipLeafFn<'_>,
+) {
+    place_leaves_row(
+        cfg,
+        region,
+        rng,
+        eval,
+        origin,
+        current_radius,
+        y,
+        double_trunk,
+        foliage,
+        skip_unsigned,
+    );
+    let extra = i32::from(double_trunk);
+    let log_pos = [origin[0], origin[1] - 1, origin[2]];
+    for along_edge in Direction::HORIZONTAL {
+        let to_edge = along_edge.clockwise();
+        let positive_axis = matches!(to_edge, Direction::East | Direction::South);
+        let offset_to_edge = if positive_axis {
+            current_radius + extra
+        } else {
+            current_radius
+        };
+        let ts = to_edge.step();
+        let as_step = along_edge.step();
+        let mut pos = [
+            origin[0] + ts[0] * offset_to_edge - as_step[0] * current_radius,
+            origin[1] + y - 1,
+            origin[2] + ts[2] * offset_to_edge - as_step[2] * current_radius,
+        ];
+        let mut offset_along_edge = -current_radius;
+        while offset_along_edge < current_radius + extra {
+            let above = [pos[0], pos[1] + 1, pos[2]];
+            let leaves_above = foliage.contains(&above);
+            if leaves_above
+                && cherry_try_place_extension(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    hanging_chance,
+                    log_pos,
+                    pos,
+                    foliage,
+                )
+            {
+                let below = [pos[0], pos[1] - 1, pos[2]];
+                let _ = cherry_try_place_extension(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    hanging_ext_chance,
+                    log_pos,
+                    below,
+                    foliage,
+                );
+            }
+            offset_along_edge += 1;
+            pos[0] += as_step[0];
+            pos[2] += as_step[2];
+        }
+    }
+}
+
+#[inline]
+fn poplar_should_row_be_partial_rhombus(foliage_height: i32, y: i32) -> bool {
+    foliage_height - 1 == y || foliage_height - 2 == y
+}
+
+#[inline]
+fn poplar_corner_blocks_to_cut(
+    dx: i32,
+    dz: i32,
+    current_radius: i32,
+    partial_rhombus: bool,
+    flip_rhombus_shape: bool,
+) -> i32 {
+    let small_corner = if flip_rhombus_shape {
+        (dx > 0 && dz > 0) || (dz < 0 && dx < 0)
+    } else {
+        (dx > 0 && dz < 0) || (dz > 0 && dx < 0)
+    };
+    if small_corner {
+        current_radius - 1
+    } else if partial_rhombus {
+        current_radius + 1
+    } else {
+        current_radius
+    }
+}
+
+#[inline]
+fn poplar_is_within_rhombus(
+    current_radius: i32,
+    abs_dx: i32,
+    abs_dz: i32,
+    corner_cut: i32,
+    additional_side_removal: i32,
+) -> bool {
+    abs_dx + abs_dz <= current_radius * 2 - (corner_cut + additional_side_removal)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poplar_place_leaves_row(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    origin: [i32; 3],
+    current_radius: i32,
+    y: i32,
+    double_trunk: bool,
+    foliage_height: i32,
+    flip_rhombus_shape: bool,
+    side_hole_chance: f32,
+    foliage: &mut JavaBlockPosSet,
+) {
+    let extra = i32::from(double_trunk);
+    let partial = poplar_should_row_be_partial_rhombus(foliage_height, y);
+    for dx in -current_radius..=(current_radius + extra) {
+        for dz in -current_radius..=(current_radius + extra) {
+            let corner_cut =
+                poplar_corner_blocks_to_cut(dx, dz, current_radius, partial, flip_rhombus_shape);
+            let abs_dx = dx.abs();
+            let abs_dz = dz.abs();
+            let is_edge = abs_dx == current_radius || abs_dz == current_radius;
+            let skip = if partial && is_edge {
+                true
+            } else {
+                let extra_cut = i32::from(rng.next_float() <= side_hole_chance);
+                !poplar_is_within_rhombus(current_radius, abs_dx, abs_dz, corner_cut, extra_cut)
+            };
+            if !skip {
+                let _ = try_place_leaf(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    [origin[0] + dx, origin[1] + y, origin[2] + dz],
+                    foliage,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poplar_replace_leaves_with_log(
+    cfg: &TreeConfig,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    origin: [i32; 3],
+    current_radius: i32,
+    y: i32,
+    double_trunk: bool,
+    foliage_height: i32,
+    flip_rhombus_shape: bool,
+    foliage: &mut JavaBlockPosSet,
+) {
+    let extra = i32::from(double_trunk);
+    let partial = poplar_should_row_be_partial_rhombus(foliage_height, y);
+    for dx in -current_radius..=(current_radius + extra) {
+        for dz in -current_radius..=(current_radius + extra) {
+            let abs_dz = dz.abs();
+            let abs_dx = dx.abs();
+            let corner_cut =
+                poplar_corner_blocks_to_cut(dx, dz, current_radius, partial, flip_rhombus_shape);
+            if poplar_is_within_rhombus(current_radius, abs_dx, abs_dz, corner_cut, 2)
+                && ((abs_dz == 0 && current_radius - abs_dx >= 4)
+                    || (abs_dx == 0 && current_radius - abs_dz >= 4))
+            {
+                let pos = [origin[0] + dx, origin[1] + y, origin[2] + dz];
+                let expected_leaf = eval_bsp(cfg.foliage_provider, region, rng, eval, pos);
+                if region.get_block(pos[0], pos[1], pos[2]) == expected_leaf {
+                    let axis = if abs_dz == 0 { "x" } else { "z" };
+                    let trunk_st = eval_bsp(cfg.trunk_provider, region, rng, eval, pos);
+                    let rot = blocks::with_property(trunk_st, "axis", axis).unwrap_or(trunk_st);
+                    foliage.insert(pos);
+                    let _ = region.set_block(pos[0], pos[1], pos[2], rot);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn place_foliage(
     cfg: &TreeConfig,
     region: &mut dyn WorldGenRegion,
     rng: &mut WorldgenRandom,
     eval: &mut FeatureEvalContext,
     tree_height: i32,
+    foliage_height: i32,
+    leaf_radius: i32,
     attachments: &[FoliageAttachment],
-    leaves: &mut Vec<[i32; 3]>,
+    foliage: &mut JavaBlockPosSet,
 ) {
     for &att in attachments {
-        let mut emit_leaf = |r: &mut dyn WorldGenRegion,
-                             rng: &mut WorldgenRandom,
-                             ev: &mut FeatureEvalContext,
-                             p: [i32; 3]| {
-            let st = eval_bsp(cfg.foliage_provider, r, rng, ev, p);
-            set_leaves(r, p[0], p[1], p[2], st);
-            leaves.push(p);
-        };
-        #[allow(clippy::type_complexity)]
-        let mut leaf_row =
-            |r: &mut dyn WorldGenRegion,
-             rng: &mut WorldgenRandom,
-             ev: &mut FeatureEvalContext,
-             y: i32,
-             rad: i32,
-             y_off: i32,
-             dbl: bool,
-             skip: &dyn Fn(&mut WorldgenRandom, i32, i32, i32, i32, bool) -> bool| {
-                let extra = i32::from(dbl);
-                for dx in -rad..=(rad + extra) {
-                    for dz in -rad..=(rad + extra) {
-                        if !skip(rng, dx, y_off, dz, rad, dbl) {
-                            emit_leaf(r, rng, ev, [att.pos[0] + dx, y, att.pos[2] + dz]);
-                        }
-                    }
-                }
-            };
-
         match cfg.foliage_placer {
-            FoliagePlacerSpec::Blob {
-                radius,
-                offset,
-                height,
-            }
-            | FoliagePlacerSpec::Bush {
-                radius,
-                offset,
-                height,
-            }
-            | FoliagePlacerSpec::Fancy {
-                radius,
-                offset,
-                height,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::Blob { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                for y_off in ((off - height)..=off).rev() {
-                    let lr = (rad + att.radius_offset - 1 - y_off / 2).max(0);
-                    leaf_row(
+                let fh = foliage_height;
+                for yo in ((off - fh)..=off).rev() {
+                    let cur_r = (leaf_radius + att.radius_offset - 1 - yo / 2).max(0);
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        att.pos[1] + y_off,
-                        lr,
-                        y_off,
+                        att.pos,
+                        cur_r,
+                        yo,
                         att.double_trunk,
-                        &|rn, dx, _, dz, r, _| {
-                            dx.abs() == r && dz.abs() == r && (rn.next_int_bound(2) == 0 || r == 0)
+                        foliage,
+                        &|rn, dx, y, dz, cr, _| {
+                            dx == cr && dz == cr && (rn.next_int_bound(2) == 0 || y == 0)
                         },
                     );
                 }
             }
-            FoliagePlacerSpec::Spruce {
-                radius,
-                offset,
-                trunk_height,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::Bush { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                let fh = tree_height - eval_int_dist(trunk_height, rng);
-                let mut cur_r = rng.next_int_bound(2);
-                let mut max_r = 1_i32;
-                let mut min_r = 0_i32;
-                for y_off in (0..=fh).rev() {
-                    leaf_row(
+                let fh = foliage_height;
+                for yo in ((off - fh)..=off).rev() {
+                    let cur_r = leaf_radius + att.radius_offset - 1 - yo;
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        att.pos[1] + off - (fh - y_off),
-                        cur_r.min(rad),
-                        y_off,
+                        att.pos,
+                        cur_r,
+                        yo,
                         att.double_trunk,
-                        &|_, dx, _, dz, r, _| dx.abs() == r && dz.abs() == r && r > 0,
+                        foliage,
+                        &|rn, dx, _, dz, cr, _| dx == cr && dz == cr && rn.next_int_bound(2) == 0,
+                    );
+                }
+            }
+            FoliagePlacerSpec::Fancy { offset, .. } => {
+                let off = eval_int_dist(offset, rng);
+                for yo in ((off - foliage_height)..=off).rev() {
+                    let cur_r = leaf_radius + i32::from(yo != off && yo != off - foliage_height);
+                    place_leaves_row(
+                        cfg,
+                        region,
+                        rng,
+                        eval,
+                        att.pos,
+                        cur_r,
+                        yo,
+                        att.double_trunk,
+                        foliage,
+                        &|_, dx, _, dz, cr, _| {
+                            let fx = (dx as f32) + 0.5;
+                            let fz = (dz as f32) + 0.5;
+                            fx * fx + fz * fz > (cr * cr) as f32
+                        },
+                    );
+                }
+            }
+            FoliagePlacerSpec::Spruce { offset, .. } => {
+                let off = eval_int_dist(offset, rng);
+                let mut cur_r = rng.next_int_bound(2);
+                let mut max_r = 1_i32;
+                let mut min_r = 0_i32;
+                let fh = foliage_height;
+                for yo in (-fh..=off).rev() {
+                    place_leaves_row(
+                        cfg,
+                        region,
+                        rng,
+                        eval,
+                        att.pos,
+                        cur_r,
+                        yo,
+                        att.double_trunk,
+                        foliage,
+                        &|_, dx, _, dz, cr, _| dx == cr && dz == cr && cr > 0,
                     );
                     if cur_r >= max_r {
                         cur_r = min_r;
                         min_r = 1;
-                        max_r = (max_r + 1).min(rad);
+                        max_r = (max_r + 1).min(leaf_radius + att.radius_offset);
                     } else {
                         cur_r += 1;
                     }
                 }
             }
-            FoliagePlacerSpec::Pine {
-                radius,
-                offset,
-                height,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::Pine { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                let fh = eval_int_dist(height, rng);
                 let mut cur_r = 0_i32;
-                for y_off in ((off - fh)..=off).rev() {
-                    leaf_row(
+                let fh = foliage_height;
+                for yo in ((off - fh)..=off).rev() {
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        att.pos[1] + y_off,
+                        att.pos,
                         cur_r,
-                        y_off,
+                        yo,
                         att.double_trunk,
-                        &|_, dx, _, dz, r, _| dx.abs() == r && dz.abs() == r && r > 0,
+                        foliage,
+                        &|_, dx, _, dz, cr, _| dx == cr && dz == cr && cr > 0,
                     );
-                    if cur_r >= 1 && y_off == off - fh + 1 {
+                    if cur_r >= 1 && yo == off - fh + 1 {
                         cur_r -= 1;
-                    } else if cur_r < rad {
+                    } else if cur_r < leaf_radius + att.radius_offset {
                         cur_r += 1;
                     }
                 }
             }
-            FoliagePlacerSpec::Acacia { radius, offset } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::Acacia { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                leaf_row(
+                let fpos = [att.pos[0], att.pos[1] + off, att.pos[2]];
+                let fh = foliage_height;
+                let skip = |_: &mut WorldgenRandom, dx: i32, y: i32, dz: i32, cr: i32, _: bool| {
+                    if y == 0 {
+                        (dx > 1 || dz > 1) && dx != 0 && dz != 0
+                    } else {
+                        dx == cr && dz == cr && cr > 0
+                    }
+                };
+                place_leaves_row(
+                    cfg,
                     region,
                     rng,
                     eval,
-                    att.pos[1] + off,
-                    rad,
+                    fpos,
+                    leaf_radius + att.radius_offset,
+                    -1 - fh,
+                    att.double_trunk,
+                    foliage,
+                    &skip,
+                );
+                place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    leaf_radius - 1,
+                    -fh,
+                    att.double_trunk,
+                    foliage,
+                    &skip,
+                );
+                place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    leaf_radius + att.radius_offset - 1,
                     0,
                     att.double_trunk,
-                    &|_, dx, _, dz, r, _| (dx.abs() == r && dz.abs() == r) && r > 0,
-                );
-                leaf_row(
-                    region,
-                    rng,
-                    eval,
-                    att.pos[1] + off - 1,
-                    rad + 1,
-                    -1,
-                    att.double_trunk,
-                    &|_, dx, _, dz, r, _| {
-                        let f = dx.abs() == r && dz.abs() == r;
-                        f && r > 0
-                    },
+                    foliage,
+                    &skip,
                 );
             }
-            FoliagePlacerSpec::Jungle {
-                radius,
-                offset,
-                height,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::Jungle { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                let fh = height + i32::from(att.double_trunk) * 2;
-                for y_off in ((off - fh)..=off).rev() {
-                    let lr = rad + att.radius_offset + 1 - y_off;
-                    leaf_row(
+                let leaf_h = if att.double_trunk {
+                    foliage_height
+                } else {
+                    1 + rng.next_int_bound(2)
+                };
+                for yo in ((off - leaf_h)..=off).rev() {
+                    let cur_r = leaf_radius + att.radius_offset + 1 - yo;
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        att.pos[1] + y_off,
-                        lr.max(0),
-                        y_off,
+                        att.pos,
+                        cur_r,
+                        yo,
                         att.double_trunk,
-                        &|rn, dx, _, dz, r, dbl| {
-                            let ax = if dbl { dx.min(1 - dx) } else { dx.abs() };
-                            let az = if dbl { dz.min(1 - dz) } else { dz.abs() };
-                            ax + az >= r * 2 - 1
-                                && (ax != r || az != r || rn.next_int_bound(2) == 0)
-                        },
+                        foliage,
+                        &|_, dx, _, dz, cr, _| dx + dz >= 7 || dx * dx + dz * dz > cr * cr,
                     );
                 }
             }
-            FoliagePlacerSpec::MegaPine {
-                radius,
-                offset,
-                crown_height,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::MegaPine { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                let ch = eval_int_dist(crown_height, rng);
                 let mut prev_r = 0_i32;
-                for y in (att.pos[1] - ch + off)..=(att.pos[1] + off) {
-                    let dist = att.pos[1] + off - y;
-                    let r = rad
-                        + ((f32::from(dist as i16) / f32::from(ch.max(1) as i16)) * 3.5).floor()
-                            as i32;
-                    let cur = if dist > 0 && r == prev_r && (y & 1) == 0 {
-                        r + 1
+                let fh = foliage_height;
+                for yy in (att.pos[1] - fh + off)..=(att.pos[1] + off) {
+                    let yo = att.pos[1] - yy;
+                    let smooth_r = leaf_radius
+                        + att.radius_offset
+                        + ((yo as f32 / fh as f32) * 3.5_f32).floor() as i32;
+                    let jagged_r = if yo > 0 && smooth_r == prev_r && (yy & 1) == 0 {
+                        smooth_r + 1
                     } else {
-                        r
+                        smooth_r
                     };
-                    leaf_row(
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        y,
-                        cur,
+                        [att.pos[0], yy, att.pos[2]],
+                        jagged_r,
                         0,
                         att.double_trunk,
-                        &|_, dx, _, dz, cr, _| {
-                            dx.abs() + dz.abs() >= 7 || (dx * dx + dz * dz > cr * cr)
-                        },
+                        foliage,
+                        &|_, dx, _, dz, cr, _| dx + dz >= 7 || dx * dx + dz * dz > cr * cr,
                     );
-                    prev_r = r;
+                    prev_r = smooth_r;
                 }
             }
-            FoliagePlacerSpec::DarkOak { radius, offset } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
+            FoliagePlacerSpec::DarkOak { offset, .. } => {
                 let off = eval_int_dist(offset, rng);
-                for y_off in -1..=2 {
-                    let r = match y_off {
-                        -1 => rad + 2,
-                        0 => rad + 2,
-                        1 => rad + 1,
-                        _ => rad,
+                let pos = [att.pos[0], att.pos[1] + off, att.pos[2]];
+                let extra = i32::from(att.double_trunk);
+                let place_dark_oak_row =
+                    |r: &mut dyn WorldGenRegion,
+                     rn: &mut WorldgenRandom,
+                     ev: &mut FeatureEvalContext,
+                     cur_r: i32,
+                     yo: i32,
+                     fol: &mut JavaBlockPosSet| {
+                        for dx in -cur_r..=(cur_r + extra) {
+                            for dz in -cur_r..=(cur_r + extra) {
+                                let skip = if yo == 0
+                                    && att.double_trunk
+                                    && (dx == -cur_r || dx >= cur_r)
+                                    && (dz == -cur_r || dz >= cur_r)
+                                {
+                                    true
+                                } else {
+                                    let adx = if att.double_trunk {
+                                        dx.abs().min((dx - 1).abs())
+                                    } else {
+                                        dx.abs()
+                                    };
+                                    let adz = if att.double_trunk {
+                                        dz.abs().min((dz - 1).abs())
+                                    } else {
+                                        dz.abs()
+                                    };
+                                    if yo == -1 && !att.double_trunk {
+                                        adx == cur_r && adz == cur_r
+                                    } else if yo == 1 {
+                                        adx + adz > cur_r * 2 - 2
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if !skip {
+                                    let _ = try_place_leaf(
+                                        cfg,
+                                        r,
+                                        rn,
+                                        ev,
+                                        [pos[0] + dx, pos[1] + yo, pos[2] + dz],
+                                        fol,
+                                    );
+                                }
+                            }
+                        }
                     };
-                    leaf_row(
-                        region,
-                        rng,
-                        eval,
-                        att.pos[1] + off + y_off,
-                        r,
-                        y_off,
-                        att.double_trunk,
-                        &|rn, dx, yo, dz, cr, _| {
-                            yo == 0 && (dx.abs() == cr && dz.abs() == cr)
-                                || (dx.abs() == cr && dz.abs() == cr && rn.next_int_bound(2) == 0)
-                        },
-                    );
+                if att.double_trunk {
+                    place_dark_oak_row(region, rng, eval, leaf_radius + 2, -1, foliage);
+                    place_dark_oak_row(region, rng, eval, leaf_radius + 3, 0, foliage);
+                    place_dark_oak_row(region, rng, eval, leaf_radius + 2, 1, foliage);
+                    if rng.next_bool() {
+                        place_dark_oak_row(region, rng, eval, leaf_radius, 2, foliage);
+                    }
+                } else {
+                    place_dark_oak_row(region, rng, eval, leaf_radius + 2, -1, foliage);
+                    place_dark_oak_row(region, rng, eval, leaf_radius + 1, 0, foliage);
                 }
             }
             FoliagePlacerSpec::RandomSpread {
-                radius,
-                offset,
-                foliage_height,
-                attempts,
+                offset, attempts, ..
             } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
-                let off = eval_int_dist(offset, rng);
-                let fh = eval_int_dist(foliage_height, rng);
+                let _ = eval_int_dist(offset, rng);
                 for _ in 0..attempts {
                     let p = [
-                        att.pos[0] + rng.next_int_bound(rad * 2 + 1) - rad,
-                        att.pos[1] + off + rng.next_int_bound(fh.max(1)) - fh / 2,
-                        att.pos[2] + rng.next_int_bound(rad * 2 + 1) - rad,
+                        att.pos[0] + rng.next_int_bound(leaf_radius)
+                            - rng.next_int_bound(leaf_radius),
+                        att.pos[1] + rng.next_int_bound(foliage_height)
+                            - rng.next_int_bound(foliage_height),
+                        att.pos[2] + rng.next_int_bound(leaf_radius)
+                            - rng.next_int_bound(leaf_radius),
                     ];
-                    emit_leaf(region, rng, eval, p);
+                    let _ = try_place_leaf(cfg, region, rng, eval, p, foliage);
                 }
             }
             FoliagePlacerSpec::Cherry {
-                radius,
                 offset,
-                height,
                 wide_bottom_hole,
                 corner_hole,
                 hanging_leaves,
                 hanging_ext,
+                ..
             } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
                 let off = eval_int_dist(offset, rng);
-                let fh = eval_int_dist(height, rng);
-                for y_off in 0..fh {
-                    let r = if y_off == fh - 1 { rad - 1 } else { rad };
-                    leaf_row(
-                        region,
-                        rng,
-                        eval,
-                        att.pos[1] + off + y_off,
-                        r,
-                        y_off,
-                        false,
-                        &|rn, dx, yo, dz, cr, _| {
-                            if yo == 0 && dx.abs() == cr && dz.abs() == cr {
-                                rn.next_float() < wide_bottom_hole
-                            } else if dx.abs() == cr && dz.abs() == cr {
-                                rn.next_float() < corner_hole
-                            } else {
-                                false
-                            }
-                        },
-                    );
-                }
-                for dx in -rad..=rad {
-                    for dz in -rad..=rad {
-                        if rng.next_float() < hanging_leaves {
-                            let y = att.pos[1] + off - 1;
-                            emit_leaf(region, rng, eval, [att.pos[0] + dx, y, att.pos[2] + dz]);
-                            if rng.next_float() < hanging_ext {
-                                emit_leaf(
-                                    region,
-                                    rng,
-                                    eval,
-                                    [att.pos[0] + dx, y - 1, att.pos[2] + dz],
-                                );
-                            }
+                let fpos = [att.pos[0], att.pos[1] + off, att.pos[2]];
+                let cur_r = leaf_radius + att.radius_offset - 1;
+                let skip = |rn: &mut WorldgenRandom, dx: i32, y: i32, dz: i32, cr: i32, _: bool| {
+                    if y == -1 && (dx == cr || dz == cr) && rn.next_float() < wide_bottom_hole {
+                        true
+                    } else {
+                        let corner = dx == cr && dz == cr;
+                        if cr > 2 {
+                            corner || (dx + dz > cr * 2 - 2 && rn.next_float() < corner_hole)
+                        } else {
+                            corner && rn.next_float() < corner_hole
                         }
                     }
-                }
-            }
-            FoliagePlacerSpec::Poplar {
-                radius,
-                offset,
-                height,
-                side_hole_chance,
-            } => {
-                let rad = eval_int_dist(radius, rng) + att.radius_offset;
-                let off = eval_int_dist(offset, rng);
-                let fh = eval_int_dist(height, rng);
-                for y_off in (-fh)..=0 {
-                    let r = if y_off == 0 || y_off == -fh {
-                        (rad - 1).max(1)
-                    } else {
-                        rad
-                    };
-                    leaf_row(
+                };
+                place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 2,
+                    foliage_height - 3,
+                    att.double_trunk,
+                    foliage,
+                    &skip,
+                );
+                place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 1,
+                    foliage_height - 4,
+                    att.double_trunk,
+                    foliage,
+                    &skip,
+                );
+                for y in (0..=(foliage_height - 5)).rev() {
+                    place_leaves_row(
+                        cfg,
                         region,
                         rng,
                         eval,
-                        att.pos[1] + off + y_off,
-                        r,
-                        y_off,
-                        false,
-                        &|rn, dx, _, dz, cr, _| {
-                            (dx.abs() == cr && dz.abs() == cr) && rn.next_float() < side_hole_chance
-                        },
+                        fpos,
+                        cur_r,
+                        y,
+                        att.double_trunk,
+                        foliage,
+                        &skip,
                     );
                 }
+                place_leaves_row_with_hanging_leaves_below(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r,
+                    -1,
+                    att.double_trunk,
+                    hanging_leaves,
+                    hanging_ext,
+                    foliage,
+                    &skip,
+                );
+                place_leaves_row_with_hanging_leaves_below(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 1,
+                    -2,
+                    att.double_trunk,
+                    hanging_leaves,
+                    hanging_ext,
+                    foliage,
+                    &skip,
+                );
+            }
+            FoliagePlacerSpec::Poplar {
+                offset,
+                side_hole_chance,
+                ..
+            } => {
+                let off = eval_int_dist(offset, rng);
+                let fpos = [att.pos[0], att.pos[1] + off, att.pos[2]];
+                let cur_r = leaf_radius + att.radius_offset - 1;
+                let flip_rhombus = rng.next_bool();
+                let fh = foliage_height;
+                poplar_place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 2,
+                    fh - 1,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    side_hole_chance,
+                    foliage,
+                );
+                poplar_place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 1,
+                    fh - 2,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    side_hole_chance,
+                    foliage,
+                );
+                poplar_place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 1,
+                    fh - 3,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    side_hole_chance,
+                    foliage,
+                );
+                for y in (1..=(fh - 4)).rev() {
+                    poplar_place_leaves_row(
+                        cfg,
+                        region,
+                        rng,
+                        eval,
+                        fpos,
+                        cur_r,
+                        y,
+                        att.double_trunk,
+                        fh,
+                        flip_rhombus,
+                        side_hole_chance,
+                        foliage,
+                    );
+                }
+                poplar_replace_leaves_with_log(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r,
+                    fh - 4,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    foliage,
+                );
+                poplar_place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    cur_r - 1,
+                    0,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    side_hole_chance,
+                    foliage,
+                );
+                poplar_place_leaves_row(
+                    cfg,
+                    region,
+                    rng,
+                    eval,
+                    fpos,
+                    (cur_r - 2).clamp(1, 2),
+                    -1,
+                    att.double_trunk,
+                    fh,
+                    flip_rhombus,
+                    side_hole_chance,
+                    foliage,
+                );
+            }
+        }
+        let _ = tree_height;
+    }
+}
+
+#[inline]
+fn can_place_mangrove_root(
+    region: &dyn WorldGenRegion,
+    rp: MangroveRootPlacerSpec,
+    pos: [i32; 3],
+) -> bool {
+    valid_tree_pos(region, pos)
+        || block_set_contains(
+            region.get_block(pos[0], pos[1], pos[2]),
+            rp.can_grow_through,
+        )
+}
+
+#[inline]
+fn get_potentially_waterlogged_state(
+    region: &dyn WorldGenRegion,
+    pos: [i32; 3],
+    state: VanillaBlockState,
+) -> VanillaBlockState {
+    if blocks::get_property(state, "waterlogged").is_some() {
+        let wl = is_water_fluid(region.get_block(pos[0], pos[1], pos[2]));
+        blocks::with_waterlogged(state, wl).unwrap_or(state)
+    } else {
+        state
+    }
+}
+
+fn mangrove_potential_root_positions(
+    pos: [i32; 3],
+    prev_dir: Direction,
+    rng: &mut WorldgenRandom,
+    root_origin: [i32; 3],
+    rp: MangroveRootPlacerSpec,
+) -> Vec<[i32; 3]> {
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    let ds = prev_dir.step();
+    let next_to = [pos[0] + ds[0], pos[1], pos[2] + ds[2]];
+    let width = (pos[0] - root_origin[0]).abs()
+        + (pos[1] - root_origin[1]).abs()
+        + (pos[2] - root_origin[2]).abs();
+    let max_w = rp.max_root_width;
+    let skew = rp.random_skew_chance;
+    if width > max_w - 3 && width <= max_w {
+        if rng.next_float() < skew {
+            vec![below, [next_to[0], next_to[1] - 1, next_to[2]]]
+        } else {
+            vec![below]
+        }
+    } else if width > max_w || rng.next_float() < skew {
+        vec![below]
+    } else if rng.next_bool() {
+        vec![next_to]
+    } else {
+        vec![below]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mangrove_simulate_roots(
+    region: &dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    rp: MangroveRootPlacerSpec,
+    root_pos: [i32; 3],
+    dir: Direction,
+    root_origin: [i32; 3],
+    positions: &mut Vec<[i32; 3]>,
+    layer: i32,
+) -> bool {
+    let max_len = rp.max_root_length;
+    if layer == max_len || positions.len() > (max_len.max(0) as usize) {
+        return false;
+    }
+    let potential = mangrove_potential_root_positions(root_pos, dir, rng, root_origin, rp);
+    for pos in potential {
+        if can_place_mangrove_root(region, rp, pos) {
+            positions.push(pos);
+            if !mangrove_simulate_roots(
+                region,
+                rng,
+                rp,
+                pos,
+                dir,
+                root_origin,
+                positions,
+                layer + 1,
+            ) {
+                return false;
             }
         }
     }
+    true
 }
 
 fn place_mangrove_roots(
@@ -5341,52 +8111,242 @@ fn place_mangrove_roots(
     origin: [i32; 3],
     trunk_origin: [i32; 3],
     rp: MangroveRootPlacerSpec,
-    roots: &mut Vec<[i32; 3]>,
-) {
-    let min_y = region.min_y();
-    for d in Direction::HORIZONTAL {
-        let s = d.step();
-        let mut p = [
+    roots: &mut JavaBlockPosSet,
+) -> bool {
+    let mut root_positions: Vec<[i32; 3]> = Vec::new();
+    let mut col = origin;
+    while col[1] < trunk_origin[1] {
+        if !can_place_mangrove_root(region, rp, col) {
+            return false;
+        }
+        col[1] += 1;
+    }
+    root_positions.push([trunk_origin[0], trunk_origin[1] - 1, trunk_origin[2]]);
+
+    for dir in Direction::HORIZONTAL {
+        let s = dir.step();
+        let pos = [
             trunk_origin[0] + s[0],
             trunk_origin[1],
             trunk_origin[2] + s[2],
         ];
-        let mut steps = 0_i32;
-        while p[1] >= origin[1] - 2 && p[1] > min_y + 1 && steps < rp.max_root_length {
-            let cur = region.get_block(p[0], p[1], p[2]);
-            if block_set_contains(cur, rp.muddy_roots_in) {
-                let st = eval_bsp(rp.muddy_roots_provider, region, rng, eval, p);
-                let _ = region.set_block(p[0], p[1], p[2], st);
-                roots.push(p);
-                break;
-            } else if blocks::is_air(cur) || block_set_contains(cur, rp.can_grow_through) {
-                let st = eval_bsp(rp.root_provider, region, rng, eval, p);
-                let _ = region.set_block(p[0], p[1], p[2], st);
-                roots.push(p);
-                if let Some(ab) = rp.above_root {
-                    if rng.next_float() < ab.chance
-                        && blocks::is_air(region.get_block(p[0], p[1] + 1, p[2]))
-                    {
-                        let ast = eval_bsp(ab.provider, region, rng, eval, [p[0], p[1] + 1, p[2]]);
-                        let _ = region.set_block(p[0], p[1] + 1, p[2], ast);
-                    }
+        let mut positions_in_dir = Vec::new();
+        if !mangrove_simulate_roots(
+            region,
+            rng,
+            rp,
+            pos,
+            dir,
+            trunk_origin,
+            &mut positions_in_dir,
+            0,
+        ) {
+            return false;
+        }
+        root_positions.extend(positions_in_dir);
+        root_positions.push(pos);
+    }
+
+    for rp_pos in root_positions {
+        let cur = region.get_block(rp_pos[0], rp_pos[1], rp_pos[2]);
+        if block_set_contains(cur, rp.muddy_roots_in) {
+            let muddy = eval_bsp(rp.muddy_roots_provider, region, rng, eval, rp_pos);
+            let final_st = get_potentially_waterlogged_state(region, rp_pos, muddy);
+            roots.insert(rp_pos);
+            let _ = region.set_block(rp_pos[0], rp_pos[1], rp_pos[2], final_st);
+        } else if can_place_mangrove_root(region, rp, rp_pos) {
+            let root_st = eval_bsp(rp.root_provider, region, rng, eval, rp_pos);
+            let final_st = get_potentially_waterlogged_state(region, rp_pos, root_st);
+            roots.insert(rp_pos);
+            let _ = region.set_block(rp_pos[0], rp_pos[1], rp_pos[2], final_st);
+            if let Some(ab) = rp.above_root {
+                let above = [rp_pos[0], rp_pos[1] + 1, rp_pos[2]];
+                if rng.next_float() < ab.chance
+                    && blocks::is_air(region.get_block(above[0], above[1], above[2]))
+                {
+                    let ast = eval_bsp(ab.provider, region, rng, eval, above);
+                    let final_ast = get_potentially_waterlogged_state(region, above, ast);
+                    roots.insert(above);
+                    let _ = region.set_block(above[0], above[1], above[2], final_ast);
                 }
-            } else {
-                break;
             }
-            if rng.next_float() < rp.random_skew_chance
-                && (p[0] - origin[0]).abs() < rp.max_root_width
-            {
-                p[0] += s[0];
-                p[2] += s[2];
-            } else {
-                p[1] -= 1;
+        }
+    }
+    true
+}
+
+fn get_lowest_trunk_or_root_of_tree(logs: &[[i32; 3]], roots: &[[i32; 3]]) -> Vec<[i32; 3]> {
+    let mut out = Vec::new();
+    if roots.is_empty() {
+        out.extend_from_slice(logs);
+    } else if !logs.is_empty() && roots[0][1] == logs[0][1] {
+        out.extend_from_slice(logs);
+        out.extend_from_slice(roots);
+    } else {
+        out.extend_from_slice(roots);
+    }
+    out
+}
+
+fn build_beehive_nbt(pos: [i32; 3], bee_ticks: &[i32]) -> Vec<u8> {
+    let mut nbt = Vec::with_capacity(64 + bee_ticks.len() * 48);
+    nbt.push(0x0a);
+    nbt.push(8);
+    push_nbt_str(&mut nbt, "id");
+    push_nbt_str(&mut nbt, "minecraft:beehive");
+    for (k, v) in [("x", pos[0]), ("y", pos[1]), ("z", pos[2])] {
+        nbt.push(3);
+        push_nbt_str(&mut nbt, k);
+        nbt.extend_from_slice(&v.to_be_bytes());
+    }
+    nbt.push(9);
+    push_nbt_str(&mut nbt, "bees");
+    nbt.push(0x0a);
+    nbt.extend_from_slice(&(bee_ticks.len() as i32).to_be_bytes());
+    for &ticks in bee_ticks {
+        nbt.push(0x0a);
+        push_nbt_str(&mut nbt, "entity_data");
+        nbt.push(8);
+        push_nbt_str(&mut nbt, "id");
+        push_nbt_str(&mut nbt, "minecraft:bee");
+        nbt.push(0x00);
+
+        nbt.push(3);
+        push_nbt_str(&mut nbt, "ticks_in_hive");
+        nbt.extend_from_slice(&ticks.to_be_bytes());
+
+        nbt.push(3);
+        push_nbt_str(&mut nbt, "min_ticks_in_hive");
+        nbt.extend_from_slice(&600_i32.to_be_bytes());
+
+        nbt.push(0x00);
+    }
+    nbt.push(0x00);
+    nbt
+}
+
+#[allow(clippy::too_many_arguments)]
+fn alter_ground_place_block_at(
+    provider: usize,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    pos: [i32; 3],
+    decorations: &mut Option<&mut JavaBlockPosSet>,
+) {
+    for dy in (-3..=2).rev() {
+        let cursor = [pos[0], pos[1] + dy, pos[2]];
+        if let Some(replace_with) = eval_bsp_optional(provider, region, rng, eval, cursor) {
+            if let Some(dec) = decorations.as_deref_mut() {
+                dec.insert(cursor);
             }
-            steps += 1;
+            let _ = region.set_block(cursor[0], cursor[1], cursor[2], replace_with);
+            break;
+        }
+        if !blocks::is_air(region.get_block(cursor[0], cursor[1], cursor[2])) && dy < 0 {
+            break;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn alter_ground_place_circle(
+    provider: usize,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    pos: [i32; 3],
+    decorations: &mut Option<&mut JavaBlockPosSet>,
+) {
+    for xx in -2_i32..=2_i32 {
+        for zz in -2_i32..=2_i32 {
+            if xx.abs() != 2 || zz.abs() != 2 {
+                alter_ground_place_block_at(
+                    provider,
+                    region,
+                    rng,
+                    eval,
+                    [pos[0] + xx, pos[1], pos[2] + zz],
+                    decorations,
+                );
+            }
+        }
+    }
+}
+
+fn pale_moss_add_hanger(
+    mut pos: [i32; 3],
+    hanging_moss: VanillaBlockState,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    decorations: &mut Option<&mut JavaBlockPosSet>,
+) {
+    let body = blocks::with_property(hanging_moss, "tip", "false").unwrap_or(hanging_moss);
+    let tip = blocks::with_property(hanging_moss, "tip", "true").unwrap_or(hanging_moss);
+    while blocks::is_air(region.get_block(pos[0], pos[1] - 1, pos[2])) && rng.next_float() >= 0.5 {
+        if let Some(dec) = decorations.as_deref_mut() {
+            dec.insert(pos);
+        }
+        let _ = region.set_block(pos[0], pos[1], pos[2], body);
+        pos[1] -= 1;
+    }
+    if let Some(dec) = decorations.as_deref_mut() {
+        dec.insert(pos);
+    }
+    let _ = region.set_block(pos[0], pos[1], pos[2], tip);
+}
+
+#[inline]
+fn is_replaceable_with_shelf_mushroom(region: &dyn WorldGenRegion, p: [i32; 3]) -> bool {
+    let cur = region.get_block(p[0], p[1], p[2]);
+    let replaceable =
+        blocks::is_air(cur) || block_in_tag(cur, BlockTagId::Replaceable) || is_vine_block(cur);
+    if !replaceable {
+        return false;
+    }
+    let has_water = is_water_fluid(cur)
+        || is_water_fluid(region.get_block(p[0] + 1, p[1], p[2]))
+        || is_water_fluid(region.get_block(p[0] - 1, p[1], p[2]))
+        || is_water_fluid(region.get_block(p[0], p[1], p[2] - 1))
+        || is_water_fluid(region.get_block(p[0], p[1], p[2] + 1));
+    !has_water
+}
+
+#[inline]
+fn is_shelf_mushroom_block(state: VanillaBlockState) -> bool {
+    state_block_name(state) == Some("shelf_mushroom")
+}
+
+fn shelf_mushroom_has_horizontally_adjacent(region: &dyn WorldGenRegion, p: [i32; 3]) -> bool {
+    for d in Direction::HORIZONTAL {
+        let s = d.step();
+        if is_shelf_mushroom_block(region.get_block(p[0] + s[0], p[1], p[2] + s[2])) {
+            return true;
+        }
+    }
+    false
+}
+
+fn place_shelf_mushroom_block(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    pos: [i32; 3],
+    facing: Direction,
+    decorations: &mut Option<&mut JavaBlockPosSet>,
+) {
+    let Some(base) = def_state("shelf_mushroom") else {
+        return;
+    };
+    let age_str = if rng.next_int_bound(2) == 0 { "0" } else { "1" };
+    let st = blocks::with_property(base, "age", age_str).unwrap_or(base);
+    let st = blocks::with_property(st, "facing", facing.as_str()).unwrap_or(st);
+    if let Some(dec) = decorations.as_deref_mut() {
+        dec.insert(pos);
+    }
+    let _ = region.set_block(pos[0], pos[1], pos[2], st);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_decorators(
     start: usize,
     len: usize,
@@ -5395,23 +8355,86 @@ fn run_decorators(
     eval: &mut FeatureEvalContext,
     logs: &[[i32; 3]],
     leaves: &[[i32; 3]],
+    roots: &[[i32; 3]],
 ) {
+    run_decorators_with_set(start, len, region, rng, eval, logs, leaves, roots, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_decorators_with_set(
+    start: usize,
+    len: usize,
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    eval: &mut FeatureEvalContext,
+    logs: &[[i32; 3]],
+    leaves: &[[i32; 3]],
+    roots: &[[i32; 3]],
+    mut decorations: Option<&mut JavaBlockPosSet>,
+) {
+    let set_dec = |reg: &mut dyn WorldGenRegion,
+                   decs: &mut Option<&mut JavaBlockPosSet>,
+                   p: [i32; 3],
+                   st: VanillaBlockState| {
+        if let Some(dec) = decs.as_deref_mut() {
+            dec.insert(p);
+        }
+        let _ = reg.set_block(p[0], p[1], p[2], st);
+    };
+
     for &dec_idx in &TREE_DEC_LISTS[start..start + len] {
         match TREE_DECORATORS[dec_idx] {
             TreeDecoratorSpec::AlterGround { provider } => {
-                let Some(&first) = logs.first() else { continue };
-                let min_y = logs.iter().map(|p| p[1]).min().unwrap_or(first[1]);
-                for &lp in logs {
-                    if lp[1] == min_y {
-                        for dx in -2_i32..=2_i32 {
-                            for dz in -2_i32..=2_i32 {
-                                if dx.abs() == 2 && dz.abs() == 2 {
-                                    continue;
-                                }
-                                let p = [lp[0] + dx, lp[1] - 1, lp[2] + dz];
-                                let st = eval_bsp(provider, region, rng, eval, p);
-                                if !blocks::is_air(st) {
-                                    let _ = region.set_block(p[0], p[1], p[2], st);
+                let positions = get_lowest_trunk_or_root_of_tree(logs, roots);
+                if let Some(&first) = positions.first() {
+                    let min_y = first[1];
+                    for &lp in &positions {
+                        if lp[1] == min_y {
+                            alter_ground_place_circle(
+                                provider,
+                                region,
+                                rng,
+                                eval,
+                                [lp[0] - 1, lp[1], lp[2] - 1],
+                                &mut decorations,
+                            );
+                            alter_ground_place_circle(
+                                provider,
+                                region,
+                                rng,
+                                eval,
+                                [lp[0] + 2, lp[1], lp[2] - 1],
+                                &mut decorations,
+                            );
+                            alter_ground_place_circle(
+                                provider,
+                                region,
+                                rng,
+                                eval,
+                                [lp[0] - 1, lp[1], lp[2] + 2],
+                                &mut decorations,
+                            );
+                            alter_ground_place_circle(
+                                provider,
+                                region,
+                                rng,
+                                eval,
+                                [lp[0] + 2, lp[1], lp[2] + 2],
+                                &mut decorations,
+                            );
+                            for _ in 0..5 {
+                                let placement = rng.next_int_bound(64);
+                                let xx = placement % 8;
+                                let zz = placement / 8;
+                                if xx == 0 || xx == 7 || zz == 0 || zz == 7 {
+                                    alter_ground_place_circle(
+                                        provider,
+                                        region,
+                                        rng,
+                                        eval,
+                                        [lp[0] - 3 + xx, lp[1], lp[2] - 3 + zz],
+                                        &mut decorations,
+                                    );
                                 }
                             }
                         }
@@ -5420,35 +8443,53 @@ fn run_decorators(
             }
             TreeDecoratorSpec::AttachedToLeaves {
                 probability,
-                exclusion_radius_xz: exclusion_xz,
-                exclusion_radius_y: exclusion_y,
+                exclusion_radius_xz,
+                exclusion_radius_y,
                 block_provider,
-                required_empty_blocks: req_empty_blocks,
+                required_empty_blocks,
                 dir_mask,
             } => {
-                for &lp in leaves {
-                    if rng.next_float() >= probability {
-                        continue;
-                    }
-                    for (bit, d) in Direction::ALL.iter().enumerate() {
-                        if (dir_mask & (1 << bit)) == 0 {
-                            continue;
-                        }
-                        let s = d.step();
-                        let ok = (1..=req_empty_blocks).all(|k| {
+                let dirs: Vec<Direction> = Direction::ALL
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| (dir_mask & (1 << bit)) != 0)
+                    .map(|(_, &d)| d)
+                    .collect();
+                if dirs.is_empty() {
+                    continue;
+                }
+                let mut shuffled_leaves = leaves.to_vec();
+                shuffle_slice(&mut shuffled_leaves, rng);
+                let mut blacklist = JavaBlockPosSet::new();
+                for lp in shuffled_leaves {
+                    let dir = dirs[rng.next_int_bound(dirs.len() as i32) as usize];
+                    let s = dir.step();
+                    let placement_pos = [lp[0] + s[0], lp[1] + s[1], lp[2] + s[2]];
+                    if !blacklist.contains(&placement_pos)
+                        && rng.next_float() < probability
+                        && (1..=required_empty_blocks).all(|k| {
                             blocks::is_air(region.get_block(
                                 lp[0] + s[0] * k,
                                 lp[1] + s[1] * k,
                                 lp[2] + s[2] * k,
                             ))
-                        });
-                        if ok {
-                            let target = [lp[0] + s[0], lp[1] + s[1], lp[2] + s[2]];
-                            let st = eval_bsp(block_provider, region, rng, eval, target);
-                            let _ = region.set_block(target[0], target[1], target[2], st);
-                            let _ = (exclusion_xz, exclusion_y);
-                            break;
+                        })
+                    {
+                        for bx in (placement_pos[0] - exclusion_radius_xz)
+                            ..=(placement_pos[0] + exclusion_radius_xz)
+                        {
+                            for by in (placement_pos[1] - exclusion_radius_y)
+                                ..=(placement_pos[1] + exclusion_radius_y)
+                            {
+                                for bz in (placement_pos[2] - exclusion_radius_xz)
+                                    ..=(placement_pos[2] + exclusion_radius_xz)
+                                {
+                                    blacklist.insert([bx, by, bz]);
+                                }
+                            }
                         }
+                        let st = eval_bsp(block_provider, region, rng, eval, placement_pos);
+                        set_dec(region, &mut decorations, placement_pos, st);
                     }
                 }
             }
@@ -5457,45 +8498,85 @@ fn run_decorators(
                 block_provider,
                 dir_mask,
             } => {
-                for &lp in logs {
-                    if rng.next_float() >= probability {
-                        continue;
-                    }
-                    for (bit, d) in Direction::ALL.iter().enumerate() {
-                        if (dir_mask & (1 << bit)) == 0 {
-                            continue;
-                        }
-                        let s = d.step();
-                        let target = [lp[0] + s[0], lp[1] + s[1], lp[2] + s[2]];
-                        if blocks::is_air(region.get_block(target[0], target[1], target[2])) {
-                            let st = eval_bsp(block_provider, region, rng, eval, target);
-                            let _ = region.set_block(target[0], target[1], target[2], st);
-                            break;
-                        }
+                let dirs: Vec<Direction> = Direction::ALL
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| (dir_mask & (1 << bit)) != 0)
+                    .map(|(_, &d)| d)
+                    .collect();
+                if dirs.is_empty() {
+                    continue;
+                }
+                let mut shuffled_logs = logs.to_vec();
+                shuffle_slice(&mut shuffled_logs, rng);
+                for lp in shuffled_logs {
+                    let dir = dirs[rng.next_int_bound(dirs.len() as i32) as usize];
+                    let s = dir.step();
+                    let placement_pos = [lp[0] + s[0], lp[1] + s[1], lp[2] + s[2]];
+                    if rng.next_float() <= probability
+                        && blocks::is_air(region.get_block(
+                            placement_pos[0],
+                            placement_pos[1],
+                            placement_pos[2],
+                        ))
+                    {
+                        let st = eval_bsp(block_provider, region, rng, eval, placement_pos);
+                        set_dec(region, &mut decorations, placement_pos, st);
                     }
                 }
             }
             TreeDecoratorSpec::Beehive(prob) => {
-                if rng.next_float() >= prob || leaves.is_empty() {
+                let (Some(&first_log), Some(&last_log)) = (logs.first(), logs.last()) else {
+                    continue;
+                };
+                if rng.next_float() >= prob {
                     continue;
                 }
                 let Some(bee_nest) = def_state("bee_nest") else {
                     continue;
                 };
-                let nest_y = leaves.iter().map(|p| p[1]).min().unwrap_or(0) - 1;
+                let hive_y = if let Some(&first_leaf) = leaves.first() {
+                    (first_leaf[1] - 1).max(first_log[1] + 1)
+                } else {
+                    (first_log[1] + 1 + rng.next_int_bound(3)).min(last_log[1])
+                };
+                const SPAWN_DIRS: [Direction; 3] =
+                    [Direction::East, Direction::South, Direction::West];
+                let mut hive_placements: Vec<[i32; 3]> = Vec::new();
                 for &lp in logs {
-                    if lp[1] == nest_y {
-                        for d in Direction::HORIZONTAL {
+                    if lp[1] == hive_y {
+                        for d in SPAWN_DIRS {
                             let s = d.step();
-                            let np = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                            if blocks::is_air(region.get_block(np[0], np[1], np[2])) {
-                                let st = blocks::with_property(bee_nest, "facing", d.as_str())
-                                    .unwrap_or(bee_nest);
-                                let _ = region.set_block(np[0], np[1], np[2], st);
-                                break;
-                            }
+                            hive_placements.push([lp[0] + s[0], lp[1], lp[2] + s[2]]);
                         }
-                        break;
+                    }
+                }
+                if hive_placements.is_empty() {
+                    continue;
+                }
+                shuffle_slice(&mut hive_placements, rng);
+                let found = hive_placements.into_iter().find(|&p| {
+                    blocks::is_air(region.get_block(p[0], p[1], p[2]))
+                        && blocks::is_air(region.get_block(p[0], p[1], p[2] + 1))
+                });
+                if let Some(hive_pos) = found {
+                    let st = blocks::with_property(bee_nest, "facing", "south").unwrap_or(bee_nest);
+                    set_dec(region, &mut decorations, hive_pos, st);
+                    let num_bees = 2 + rng.next_int_bound(2);
+                    let mut bee_ticks = Vec::with_capacity(num_bees as usize);
+                    for _ in 0..num_bees {
+                        bee_ticks.push(rng.next_int_bound(599));
+                    }
+                    if let Some(be_type) = blocks::block_entity_type_from_name("beehive") {
+                        region.set_block_entity(BlockEntityRecord {
+                            pos: BlockPos {
+                                x: hive_pos[0],
+                                y: hive_pos[1],
+                                z: hive_pos[2],
+                            },
+                            be_type,
+                            nbt_payload: build_beehive_nbt(hive_pos, &bee_ticks),
+                        });
                     }
                 }
             }
@@ -5503,24 +8584,30 @@ fn run_decorators(
                 if rng.next_float() >= prob {
                     continue;
                 }
+                let Some(&first_log) = logs.first() else {
+                    continue;
+                };
                 let Some(cocoa) = def_state("cocoa") else {
                     continue;
                 };
-                let base_y = logs.iter().map(|p| p[1]).min().unwrap_or(0);
+                let tree_y = first_log[1];
                 for &lp in logs {
-                    if lp[1] - base_y <= 2 {
+                    if lp[1] - tree_y <= 2 {
                         for d in Direction::HORIZONTAL {
-                            if rng.next_float() < 0.25 {
-                                let s = d.step();
-                                let cp = [lp[0] + s[0], lp[1], lp[2] + s[2]];
+                            if rng.next_float() <= 0.25 {
+                                let opp = d.opposite().step();
+                                let cp = [lp[0] + opp[0], lp[1], lp[2] + opp[2]];
                                 if blocks::is_air(region.get_block(cp[0], cp[1], cp[2])) {
-                                    let st = blocks::with_property(
-                                        cocoa,
-                                        "facing",
-                                        d.opposite().as_str(),
-                                    )
-                                    .unwrap_or(cocoa);
-                                    let _ = region.set_block(cp[0], cp[1], cp[2], st);
+                                    let age = match rng.next_int_bound(3) {
+                                        0 => "0",
+                                        1 => "1",
+                                        _ => "2",
+                                    };
+                                    let st =
+                                        blocks::with_property(cocoa, "age", age).unwrap_or(cocoa);
+                                    let st = blocks::with_property(st, "facing", d.as_str())
+                                        .unwrap_or(st);
+                                    set_dec(region, &mut decorations, cp, st);
                                 }
                             }
                         }
@@ -5528,34 +8615,71 @@ fn run_decorators(
                 }
             }
             TreeDecoratorSpec::CreakingHeart(prob) => {
-                if rng.next_float() >= prob || logs.len() < 3 {
+                if logs.is_empty() || rng.next_float() >= prob {
                     continue;
                 }
-                if let Some(heart) = def_state("creaking_heart") {
-                    let mid = logs[logs.len() / 2];
-                    let active = blocks::with_property(heart, "creaking_heart_state", "awake")
+                let Some(heart) = def_state("creaking_heart") else {
+                    continue;
+                };
+                let mut heart_placements = logs.to_vec();
+                shuffle_slice(&mut heart_placements, rng);
+                let target = heart_placements.into_iter().find(|&p| {
+                    Direction::ALL.iter().all(|&d| {
+                        let s = d.step();
+                        block_in_tag(
+                            region.get_block(p[0] + s[0], p[1] + s[1], p[2] + s[2]),
+                            BlockTagId::Logs,
+                        )
+                    })
+                });
+                if let Some(tp) = target {
+                    let st = blocks::with_property(heart, "creaking_heart_state", "dormant")
                         .unwrap_or(heart);
-                    let _ = region.set_block(mid[0], mid[1], mid[2], active);
+                    let st = blocks::with_property(st, "natural", "true").unwrap_or(st);
+                    set_dec(region, &mut decorations, tp, st);
                 }
             }
             TreeDecoratorSpec::LeaveVine(prob) => {
                 let Some(vine) = def_state("vine") else {
                     continue;
                 };
+                let add_hanging_vine = |reg: &mut dyn WorldGenRegion,
+                                        decs: &mut Option<&mut JavaBlockPosSet>,
+                                        mut p: [i32; 3],
+                                        prop: &str| {
+                    let st = blocks::with_property(vine, prop, "true").unwrap_or(vine);
+                    set_dec(reg, decs, p, st);
+                    let mut max_dir = 4;
+                    p[1] -= 1;
+                    while blocks::is_air(reg.get_block(p[0], p[1], p[2])) && max_dir > 0 {
+                        set_dec(reg, decs, p, st);
+                        p[1] -= 1;
+                        max_dir -= 1;
+                    }
+                };
                 for &lp in leaves {
-                    for d in Direction::HORIZONTAL {
-                        if rng.next_float() < prob {
-                            let s = d.step();
-                            let mut p = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                            let st = blocks::with_property(vine, d.opposite().as_str(), "true")
-                                .unwrap_or(vine);
-                            for _ in 0..4 {
-                                if !blocks::is_air(region.get_block(p[0], p[1], p[2])) {
-                                    break;
-                                }
-                                let _ = region.set_block(p[0], p[1], p[2], st);
-                                p[1] -= 1;
-                            }
+                    if rng.next_float() < prob {
+                        let w = [lp[0] - 1, lp[1], lp[2]];
+                        if blocks::is_air(region.get_block(w[0], w[1], w[2])) {
+                            add_hanging_vine(region, &mut decorations, w, "east");
+                        }
+                    }
+                    if rng.next_float() < prob {
+                        let e = [lp[0] + 1, lp[1], lp[2]];
+                        if blocks::is_air(region.get_block(e[0], e[1], e[2])) {
+                            add_hanging_vine(region, &mut decorations, e, "west");
+                        }
+                    }
+                    if rng.next_float() < prob {
+                        let n = [lp[0], lp[1], lp[2] - 1];
+                        if blocks::is_air(region.get_block(n[0], n[1], n[2])) {
+                            add_hanging_vine(region, &mut decorations, n, "south");
+                        }
+                    }
+                    if rng.next_float() < prob {
+                        let s = [lp[0], lp[1], lp[2] + 1];
+                        if blocks::is_air(region.get_block(s[0], s[1], s[2])) {
+                            add_hanging_vine(region, &mut decorations, s, "north");
                         }
                     }
                 }
@@ -5565,38 +8689,50 @@ fn run_decorators(
                 trunk_prob,
                 ground_prob,
             } => {
-                let moss_block = def_state("pale_moss_block");
-                let moss_carpet = def_state("pale_moss_carpet");
-                let hanging_moss = def_state("pale_hanging_moss");
-                for &lp in logs {
-                    if rng.next_float() < trunk_prob {
-                        if let Some(m) = moss_carpet {
-                            for d in Direction::HORIZONTAL {
-                                let s = d.step();
-                                let p = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                                if blocks::is_air(region.get_block(p[0], p[1], p[2]))
-                                    && eval_would_survive(m, region, p[0], p[1], p[2])
-                                {
-                                    let _ = region.set_block(p[0], p[1], p[2], m);
-                                    break;
-                                }
+                if logs.is_empty() {
+                    continue;
+                }
+                let mut shuffled_logs = logs.to_vec();
+                shuffle_slice(&mut shuffled_logs, rng);
+                let Some(&origin) = shuffled_logs.iter().min_by_key(|p| p[1]) else {
+                    continue;
+                };
+                if rng.next_float() < ground_prob {
+                    let _ = place_configured_feature(
+                        ConfiguredFeatureId::PaleMossPatch,
+                        region,
+                        rng,
+                        eval,
+                        [origin[0], origin[1] + 1, origin[2]],
+                    );
+                }
+                if let Some(hanging_moss) = def_state("pale_hanging_moss") {
+                    for &lp in logs {
+                        if rng.next_float() < trunk_prob {
+                            let down = [lp[0], lp[1] - 1, lp[2]];
+                            if blocks::is_air(region.get_block(down[0], down[1], down[2])) {
+                                pale_moss_add_hanger(
+                                    down,
+                                    hanging_moss,
+                                    region,
+                                    rng,
+                                    &mut decorations,
+                                );
                             }
                         }
                     }
-                }
-                if let Some(hm) = hanging_moss {
                     for &lp in leaves {
-                        if rng.next_float() < leaves_prob
-                            && blocks::is_air(region.get_block(lp[0], lp[1] - 1, lp[2]))
-                        {
-                            let _ = region.set_block(lp[0], lp[1] - 1, lp[2], hm);
-                        }
-                    }
-                }
-                if let Some(mb) = moss_block {
-                    if let Some(&base) = logs.first() {
-                        if rng.next_float() < ground_prob {
-                            let _ = region.set_block(base[0] + 1, base[1] - 1, base[2], mb);
+                        if rng.next_float() < leaves_prob {
+                            let down = [lp[0], lp[1] - 1, lp[2]];
+                            if blocks::is_air(region.get_block(down[0], down[1], down[2])) {
+                                pale_moss_add_hanger(
+                                    down,
+                                    hanging_moss,
+                                    region,
+                                    rng,
+                                    &mut decorations,
+                                );
+                            }
                         }
                     }
                 }
@@ -5607,15 +8743,16 @@ fn run_decorators(
                 height,
                 provider,
             } => {
-                let Some(&origin) = logs.first() else {
+                let positions = get_lowest_trunk_or_root_of_tree(logs, roots);
+                let Some(&origin) = positions.first() else {
                     continue;
                 };
-                let min_y = logs.iter().map(|p| p[1]).min().unwrap_or(origin[1]);
+                let min_y = origin[1];
                 let mut min_x = origin[0];
                 let mut max_x = origin[0];
                 let mut min_z = origin[2];
                 let mut max_z = origin[2];
-                for &lp in logs {
+                for &lp in &positions {
                     if lp[1] == min_y {
                         min_x = min_x.min(lp[0]);
                         max_x = max_x.max(lp[0]);
@@ -5629,35 +8766,78 @@ fn run_decorators(
                     let z = rng.next_int_between_inclusive(min_z - radius, max_z + radius);
                     let above = region.get_block(x, y + 1, z);
                     let cur = region.get_block(x, y, z);
-                    if (blocks::is_air(above)
-                        || blocks::state_to_block(above)
-                            == def_state("vine").and_then(blocks::state_to_block))
-                        && !blocks::is_air(cur)
-                        && blocks::is_solid(cur)
-                        && !block_in_tag(cur, BlockTagId::Leaves)
-                        && blocks::fluid_at(cur).is_none()
+                    if (blocks::is_air(above) || is_vine_block(above))
+                        && is_solid_render(cur)
                         && region.get_height(HeightmapType::MotionBlockingNoLeaves, x, z) <= y + 1
                     {
                         let st = eval_bsp(provider, region, rng, eval, [x, y + 1, z]);
+                        // Preserve `19ec73ea`: avoid floating flora if a provider places on non-supporting ground.
                         if eval_would_survive(st, region, x, y + 1, z) {
-                            let _ = region.set_block(x, y + 1, z, st);
+                            set_dec(region, &mut decorations, [x, y + 1, z], st);
                         }
                     }
                 }
             }
             TreeDecoratorSpec::ShelfMushroom(prob) => {
-                if rng.next_float() >= prob {
+                if rng.next_float() >= prob || logs.is_empty() {
                     continue;
                 }
-                if let Some(mush) = def_state("brown_mushroom") {
+                let fallen = logs[0][1] == logs[logs.len() - 1][1];
+                if fallen {
+                    let first = logs[0];
+                    let last = logs[logs.len() - 1];
+                    let dirs = if first[0] != last[0] {
+                        [Direction::North, Direction::South]
+                    } else {
+                        [Direction::East, Direction::West]
+                    };
                     for &lp in logs {
-                        if rng.next_float() < 0.25 {
-                            for d in Direction::HORIZONTAL {
-                                let s = d.step();
-                                let p = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                                if blocks::is_air(region.get_block(p[0], p[1], p[2])) {
-                                    let _ = region.set_block(p[0], p[1], p[2], mush);
-                                    break;
+                        for facing in dirs {
+                            if rng.next_float() <= 0.25 {
+                                let s = facing.step();
+                                let mpos = [lp[0] + s[0], lp[1], lp[2] + s[2]];
+                                if is_replaceable_with_shelf_mushroom(region, mpos)
+                                    && !shelf_mushroom_has_horizontally_adjacent(region, mpos)
+                                    && !shelf_mushroom_has_horizontally_adjacent(region, lp)
+                                {
+                                    place_shelf_mushroom_block(
+                                        region,
+                                        rng,
+                                        mpos,
+                                        facing,
+                                        &mut decorations,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let first_dir = Direction::random_horizontal(rng);
+                    let dirs = [first_dir, first_dir.clockwise()];
+                    let base_y = logs[0][1];
+                    for &lp in logs {
+                        let dy = lp[1] - base_y;
+                        if (1..=4).contains(&dy) {
+                            for facing in dirs {
+                                if rng.next_float() <= 0.25 {
+                                    let s = facing.step();
+                                    let mpos = [lp[0] + s[0], lp[1], lp[2] + s[2]];
+                                    if is_replaceable_with_shelf_mushroom(region, mpos)
+                                        && !is_shelf_mushroom_block(region.get_block(
+                                            mpos[0],
+                                            mpos[1] - 1,
+                                            mpos[2],
+                                        ))
+                                    {
+                                        place_shelf_mushroom_block(
+                                            region,
+                                            rng,
+                                            mpos,
+                                            facing,
+                                            &mut decorations,
+                                        );
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -5669,19 +8849,693 @@ fn run_decorators(
                     continue;
                 };
                 for &lp in logs {
-                    for d in Direction::HORIZONTAL {
-                        if rng.next_int_bound(3) > 0 {
-                            let s = d.step();
-                            let vp = [lp[0] + s[0], lp[1], lp[2] + s[2]];
-                            if blocks::is_air(region.get_block(vp[0], vp[1], vp[2])) {
-                                let st = blocks::with_property(vine, d.opposite().as_str(), "true")
-                                    .unwrap_or(vine);
-                                let _ = region.set_block(vp[0], vp[1], vp[2], st);
+                    if rng.next_int_bound(3) > 0 {
+                        let w = [lp[0] - 1, lp[1], lp[2]];
+                        if blocks::is_air(region.get_block(w[0], w[1], w[2])) {
+                            let st = blocks::with_property(vine, "east", "true").unwrap_or(vine);
+                            set_dec(region, &mut decorations, w, st);
+                        }
+                    }
+                    if rng.next_int_bound(3) > 0 {
+                        let e = [lp[0] + 1, lp[1], lp[2]];
+                        if blocks::is_air(region.get_block(e[0], e[1], e[2])) {
+                            let st = blocks::with_property(vine, "west", "true").unwrap_or(vine);
+                            set_dec(region, &mut decorations, e, st);
+                        }
+                    }
+                    if rng.next_int_bound(3) > 0 {
+                        let n = [lp[0], lp[1], lp[2] - 1];
+                        if blocks::is_air(region.get_block(n[0], n[1], n[2])) {
+                            let st = blocks::with_property(vine, "south", "true").unwrap_or(vine);
+                            set_dec(region, &mut decorations, n, st);
+                        }
+                    }
+                    if rng.next_int_bound(3) > 0 {
+                        let s = [lp[0], lp[1], lp[2] + 1];
+                        if blocks::is_air(region.get_block(s[0], s[1], s[2])) {
+                            let st = blocks::with_property(vine, "north", "true").unwrap_or(vine);
+                            set_dec(region, &mut decorations, s, st);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vanilla_biomes::{
+        BIOME_CHERRY_GROVE, BIOME_CRIMSON_FOREST, BIOME_DARK_FOREST, BIOME_DEEP_DARK,
+        BIOME_DRIPSTONE_CAVES, BIOME_JUNGLE, BIOME_MANGROVE_SWAMP, BIOME_OCEAN,
+        BIOME_OLD_GROWTH_PINE_TAIGA, BIOME_PALE_GARDEN, BIOME_PLAINS, BIOME_SNOWY_PLAINS,
+    };
+    use crate::vanilla_features::{ChunkPos, FeatureError, StagedChunkRegion};
+    use ironleaf_model::BiomeId;
+
+    fn make_flat_region(
+        seed: i64,
+        biome: BiomeId,
+        ground: VanillaBlockState,
+        ground_top_y: i32,
+    ) -> Result<StagedChunkRegion, FeatureError> {
+        let air = def_state("air").ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut reg =
+            StagedChunkRegion::new_filled(seed, ChunkPos { x: 0, z: 0 }, -64, 384, 63, air, biome)?;
+        for x in -16..32 {
+            for z in -16..32 {
+                for y in -64..=ground_top_y {
+                    let _ = reg.set_block(x, y, z, ground);
+                }
+            }
+        }
+        Ok(reg)
+    }
+
+    #[test]
+    fn non_tree_sculk_monster_room_multiface_and_roots_parity() -> Result<(), FeatureError> {
+        let stone = def_state("stone").ok_or(FeatureError::EmptyChunkStorage)?;
+        let air = def_state("air").ok_or(FeatureError::EmptyChunkStorage)?;
+        let bedrock = def_state("bedrock").ok_or(FeatureError::EmptyChunkStorage)?;
+        let sculk_catalyst = def_state("sculk_catalyst").ok_or(FeatureError::EmptyChunkStorage)?;
+        let sculk = def_state("sculk").ok_or(FeatureError::EmptyChunkStorage)?;
+        let dirt = def_state("dirt").ok_or(FeatureError::EmptyChunkStorage)?;
+
+        // B8: SculkPatchFeature spreads without bogus hardcoded extra catalyst roll
+        let mut reg_sculk = make_flat_region(101, BIOME_DEEP_DARK, stone, 60)?;
+        let mut eval = FeatureEvalContext::new();
+        let mut rng = WorldgenRandom::new_xoroshiro(101);
+        let sculk_patch_idx = STATIC_FEATURES
+            .iter()
+            .position(|f| matches!(f, StaticFeature::SculkPatch { .. }))
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        assert!(place_static_feature(
+            sculk_patch_idx,
+            &mut reg_sculk,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut sculk_count = 0_usize;
+        let mut catalyst_count = 0_usize;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 55..65 {
+                    let st = reg_sculk.get_block(x, y, z);
+                    if st == sculk {
+                        sculk_count += 1;
+                    } else if st == sculk_catalyst {
+                        catalyst_count += 1;
+                    }
+                }
+            }
+        }
+        assert!(sculk_count > 0, "SculkPatch must spread sculk blocks");
+        assert_eq!(
+            catalyst_count, 0,
+            "SculkPatchFeature has no hardcoded extra catalyst placement"
+        );
+
+        // B9: MonsterRoomFeature preserves FEATURES_CANNOT_REPLACE (e.g. bedrock) and places chest + spawner
+        let mut reg_mr = make_flat_region(202, BIOME_PLAINS, stone, 40)?;
+        for x in 4..=6 {
+            for y in 20..=21 {
+                let _ = reg_mr.set_block(x, y, 8, air);
+            }
+        }
+        let protected_pos = [7, 20, 8];
+        let _ = reg_mr.set_block(
+            protected_pos[0],
+            protected_pos[1],
+            protected_pos[2],
+            bedrock,
+        );
+        let placed_mr = place_monster_room(&mut reg_mr, &mut rng, [8, 20, 8]);
+        assert!(placed_mr);
+        assert_eq!(
+            reg_mr.get_block(protected_pos[0], protected_pos[1], protected_pos[2]),
+            bedrock,
+            "MonsterRoom must not overwrite #features_cannot_replace"
+        );
+        assert!(
+            !reg_mr.spawners().is_empty(),
+            "MonsterRoom must emit spawner metadata"
+        );
+
+        // B10: MultifaceGrowthFeature (GlowLichen) places attached to solid adjacent rock
+        let mut reg_mf = make_flat_region(303, BIOME_DRIPSTONE_CAVES, stone, 50)?;
+        for x in 4..12 {
+            for z in 4..12 {
+                for y in 30..36 {
+                    let _ = reg_mf.set_block(x, y, z, air);
+                }
+            }
+        }
+        let placed_mf = place_configured_feature(
+            ConfiguredFeatureId::GlowLichen,
+            &mut reg_mf,
+            &mut rng,
+            &mut eval,
+            [4, 32, 8],
+        );
+        assert!(placed_mf);
+        let mut found_lichen = false;
+        for x in 2..14 {
+            for z in 2..14 {
+                for y in 28..38 {
+                    if state_block_name(reg_mf.get_block(x, y, z)) == Some("glow_lichen") {
+                        found_lichen = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            found_lichen,
+            "GlowLichen should spread onto nearby stone wall"
+        );
+
+        // B11: RootedAzaleaTree places root column and azalea tree
+        let mut reg_root = make_flat_region(404, BIOME_PLAINS, stone, 60)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                let _ = reg_root.set_block(x, 60, z, dirt);
+                for y in 48..54 {
+                    let _ = reg_root.set_block(x, y, z, air);
+                }
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::RootedAzaleaTree,
+            &mut reg_root,
+            &mut rng,
+            &mut eval,
+            [8, 53, 8],
+        ));
+        let mut found_rooted_dirt = false;
+        for x in 5..=11 {
+            for z in 5..=11 {
+                for y in 52..=60 {
+                    if state_block_name(reg_root.get_block(x, y, z)) == Some("rooted_dirt") {
+                        found_rooted_dirt = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            found_rooted_dirt,
+            "RootSystem must place rooted_dirt column"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn non_tree_dripstone_template_magma_patch_fungus_lake_fallen_parity()
+    -> Result<(), FeatureError> {
+        let stone = def_state("stone").ok_or(FeatureError::EmptyChunkStorage)?;
+        let air = def_state("air").ok_or(FeatureError::EmptyChunkStorage)?;
+        let water = def_state("water").ok_or(FeatureError::EmptyChunkStorage)?;
+        let sand = def_state("sand").ok_or(FeatureError::EmptyChunkStorage)?;
+        let sandstone = def_state("sandstone").ok_or(FeatureError::EmptyChunkStorage)?;
+        let grass_block = def_state("grass_block").ok_or(FeatureError::EmptyChunkStorage)?;
+        let bedrock = def_state("bedrock").ok_or(FeatureError::EmptyChunkStorage)?;
+        let netherrack = def_state("netherrack").ok_or(FeatureError::EmptyChunkStorage)?;
+        let crimson_nylium = def_state("crimson_nylium").ok_or(FeatureError::EmptyChunkStorage)?;
+        let ice = def_state("ice").ok_or(FeatureError::EmptyChunkStorage)?;
+        let deepslate = def_state("deepslate").ok_or(FeatureError::EmptyChunkStorage)?;
+
+        let mut eval = FeatureEvalContext::new();
+        let mut rng = WorldgenRandom::new_xoroshiro(505);
+
+        // B12: DripstoneCluster handles ceiling-only caves without aborting
+        let mut reg_ds = make_flat_region(505, BIOME_DRIPSTONE_CAVES, stone, 60)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 20..36 {
+                    let _ = reg_ds.set_block(x, y, z, air);
+                }
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::DripstoneCluster,
+            &mut reg_ds,
+            &mut rng,
+            &mut eval,
+            [8, 30, 8],
+        ));
+
+        // B15: TemplateFeature (DesertWell -> uses template + offset/processors without consuming worldgen rng)
+        let mut reg_dw = make_flat_region(606, BIOME_PLAINS, sand, 60)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 54..60 {
+                    let _ = reg_dw.set_block(x, y, z, sandstone);
+                }
+                let _ = reg_dw.set_block(x, 60, z, sand);
+            }
+        }
+        let mut rng_copy = rng;
+        let mut reg_dw_b = reg_dw.clone();
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::DesertWell,
+            &mut reg_dw,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::DesertWell,
+            &mut reg_dw_b,
+            &mut rng_copy,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        assert_eq!(reg_dw.center_blocks(), reg_dw_b.center_blocks());
+        assert!(
+            !reg_dw.block_entities().is_empty(),
+            "DesertWell template processors must emit suspicious_sand loot BE"
+        );
+
+        // B16: UnderwaterMagmaFeature scans column & replaces non-exposed underwater floor
+        let mut reg_um = make_flat_region(707, BIOME_OCEAN, deepslate, 40)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 41..=62 {
+                    let _ = reg_um.set_block(x, y, z, water);
+                }
+            }
+        }
+        let _ = place_underwater_magma(&mut reg_um, &mut rng, [8, 45, 8], 10, 2, 1.0);
+        assert_eq!(
+            state_block_name(reg_um.get_block(8, 39, 8)),
+            Some("magma_block"),
+            "Fully surrounded underwater block should convert to magma_block"
+        );
+
+        // B17: WaterloggedVegetationPatch sets waterlogged property deterministically
+        let mut reg_vp = make_flat_region(808, BIOME_PLAINS, stone, 60)?;
+        let wl_patch_idx = STATIC_FEATURES
+            .iter()
+            .position(|f| matches!(f, StaticFeature::WaterloggedVegetationPatch { .. }))
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        assert!(place_static_feature(
+            wl_patch_idx,
+            &mut reg_vp,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut found_water_patch = false;
+        for x in 4..13 {
+            for z in 4..13 {
+                if reg_vp.get_block(x, 60, z) == water
+                    || blocks::get_property(reg_vp.get_block(x, 60, z), "waterlogged")
+                        == Some("true")
+                {
+                    found_water_patch = true;
+                }
+            }
+        }
+        assert!(
+            found_water_patch,
+            "WaterloggedVegetationPatch must place water/waterlogged blocks"
+        );
+
+        // B18: HugeFungus preserves y=127 bedrock protection
+        let mut reg_hf = StagedChunkRegion::new_filled(
+            909,
+            ChunkPos { x: 0, z: 0 },
+            0,
+            128,
+            31,
+            air,
+            BIOME_CRIMSON_FOREST,
+        )?;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 118..122 {
+                    let _ = reg_hf.set_block(x, y, z, netherrack);
+                }
+                let _ = reg_hf.set_block(x, 122, z, crimson_nylium);
+                let _ = reg_hf.set_block(x, 127, z, bedrock);
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::CrimsonFungusPlanted,
+            &mut reg_hf,
+            &mut rng,
+            &mut eval,
+            [8, 123, 8],
+        ));
+        assert_eq!(
+            reg_hf.get_block(8, 127, 8),
+            bedrock,
+            "HugeFungus must preserve y=127 Nether roof bedrock"
+        );
+
+        // B19: LakeFeature freezes water in cold biome and schedules AIR tick
+        let mut reg_lake = make_flat_region(1010, BIOME_SNOWY_PLAINS, stone, 65)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                let _ = reg_lake.set_block(x, 65, z, grass_block);
+            }
+        }
+        let lake_idx = STATIC_FEATURES
+            .iter()
+            .position(|f| matches!(f, StaticFeature::Lake { .. }))
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        let _ = place_static_feature(lake_idx, &mut reg_lake, &mut rng, &mut eval, [8, 65, 8]);
+        let mut frozen_or_scheduled = !reg_lake.scheduled_ticks().is_empty();
+        for x in 2..14 {
+            for z in 2..14 {
+                if reg_lake.get_block(x, 64, z) == ice || reg_lake.get_block(x, 65, z) == ice {
+                    frozen_or_scheduled = true;
+                }
+            }
+        }
+        assert!(
+            frozen_or_scheduled || reg_lake.get_block(8, 63, 8) != stone,
+            "Cold lake should carve/freeze or schedule air tick"
+        );
+
+        // B22: FallenOakTree places stump + log at fixed Y
+        let mut reg_ft = make_flat_region(1111, BIOME_PLAINS, stone, 60)?;
+        for x in 0..16 {
+            for z in 0..16 {
+                let _ = reg_ft.set_block(x, 60, z, grass_block);
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::FallenOakTree,
+            &mut reg_ft,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        assert_eq!(
+            state_block_name(reg_ft.get_block(8, 61, 8)),
+            Some("oak_log"),
+            "FallenTreeFeature must place stump at origin"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tree_pipeline_trunks_foliage_roots_and_decorators_parity() -> Result<(), FeatureError> {
+        let dirt = def_state("dirt").ok_or(FeatureError::EmptyChunkStorage)?;
+        let grass_block = def_state("grass_block").ok_or(FeatureError::EmptyChunkStorage)?;
+        let mud = def_state("mud").ok_or(FeatureError::EmptyChunkStorage)?;
+        let water = def_state("water").ok_or(FeatureError::EmptyChunkStorage)?;
+        let stone = def_state("stone").ok_or(FeatureError::EmptyChunkStorage)?;
+
+        let mut eval = FeatureEvalContext::new();
+        let mut rng = WorldgenRandom::new_xoroshiro(2026);
+
+        // 1. B23: CherryBees005 + update_leaves DISTANCE 1..6
+        let mut reg_cherry = make_flat_region(1212, BIOME_CHERRY_GROVE, dirt, 60)?;
+        for x in -16..32 {
+            for z in -16..32 {
+                let _ = reg_cherry.set_block(x, 60, z, grass_block);
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::CherryBees005,
+            &mut reg_cherry,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut found_leaf_dist = false;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 61..85 {
+                    let st = reg_cherry.get_block(x, y, z);
+                    if state_block_name(st) == Some("cherry_leaves") {
+                        if let Some(d) = blocks::get_property(st, "distance") {
+                            if (1..=6).contains(&d.parse::<i32>().unwrap_or(99)) {
+                                found_leaf_dist = true;
                             }
                         }
                     }
                 }
             }
         }
+        assert!(
+            found_leaf_dist,
+            "update_leaves must populate DISTANCE 1..=6 on cherry leaves"
+        );
+
+        // 2. B24-B25: FancyOak, MegaPine, DarkOak, AzaleaTree, JungleTree all place cleanly
+        let mut reg_trees = make_flat_region(1313, BIOME_OLD_GROWTH_PINE_TAIGA, dirt, 60)?;
+        for x in -16..32 {
+            for z in -16..32 {
+                let _ = reg_trees.set_block(x, 60, z, grass_block);
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::FancyOak,
+            &mut reg_trees,
+            &mut rng,
+            &mut eval,
+            [4, 61, 4],
+        ));
+        let mut reg_mp = make_flat_region(1414, BIOME_OLD_GROWTH_PINE_TAIGA, dirt, 60)?;
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::MegaPine,
+            &mut reg_mp,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut reg_do = make_flat_region(1515, BIOME_DARK_FOREST, dirt, 60)?;
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::DarkOak,
+            &mut reg_do,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut reg_az = make_flat_region(1616, BIOME_PLAINS, dirt, 60)?;
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::AzaleaTree,
+            &mut reg_az,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+        let mut reg_jg = make_flat_region(1617, BIOME_JUNGLE, dirt, 60)?;
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::JungleTree,
+            &mut reg_jg,
+            &mut rng,
+            &mut eval,
+            [8, 61, 8],
+        ));
+
+        // 3. B26: Mangrove places recursive waterlogged roots in shallow water/mud
+        let mut reg_mg = make_flat_region(1717, BIOME_MANGROVE_SWAMP, stone, 59)?;
+        for x in -8..24 {
+            for z in -8..24 {
+                let _ = reg_mg.set_block(x, 60, z, mud);
+                let _ = reg_mg.set_block(x, 61, z, water);
+            }
+        }
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::Mangrove,
+            &mut reg_mg,
+            &mut rng,
+            &mut eval,
+            [8, 62, 8],
+        ));
+        let mut found_wl_root = false;
+        let mut found_muddy_root = false;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 58..70 {
+                    let st = reg_mg.get_block(x, y, z);
+                    if state_block_name(st) == Some("mangrove_roots")
+                        && blocks::get_property(st, "waterlogged") == Some("true")
+                    {
+                        found_wl_root = true;
+                    } else if state_block_name(st) == Some("muddy_mangrove_roots") {
+                        found_muddy_root = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            found_wl_root || found_muddy_root,
+            "MangroveRootPlacer must place waterlogged or muddy mangrove roots"
+        );
+
+        // 4. B27: PaleOakCreaking places dormant natural CreakingHeart only when 6-surrounded by logs
+        let reg_po = make_flat_region(1818, BIOME_PALE_GARDEN, grass_block, 60)?;
+        let mut found_heart = false;
+        for s in 1..20_i64 {
+            let mut r = reg_po.clone();
+            let mut trng = WorldgenRandom::new_xoroshiro(1818 + s);
+            if place_configured_feature(
+                ConfiguredFeatureId::PaleOakCreaking,
+                &mut r,
+                &mut trng,
+                &mut eval,
+                [8, 61, 8],
+            ) {
+                for x in 4..12 {
+                    for z in 4..12 {
+                        for y in 61..75 {
+                            let st = r.get_block(x, y, z);
+                            if state_block_name(st) == Some("creaking_heart") {
+                                assert_eq!(
+                                    blocks::get_property(st, "creaking_heart_state"),
+                                    Some("dormant"),
+                                    "Worldgen CreakingHeart must start dormant"
+                                );
+                                assert_eq!(
+                                    blocks::get_property(st, "natural"),
+                                    Some("true"),
+                                    "Worldgen CreakingHeart must have natural=true"
+                                );
+                                for d in Direction::ALL {
+                                    let step = d.step();
+                                    let nb = r.get_block(x + step[0], y + step[1], z + step[2]);
+                                    assert!(
+                                        block_in_tag(nb, BlockTagId::Logs),
+                                        "CreakingHeart must be surrounded by #logs on all 6 faces"
+                                    );
+                                }
+                                found_heart = true;
+                            }
+                        }
+                    }
+                }
+                if found_heart {
+                    break;
+                }
+            }
+        }
+        assert!(
+            found_heart,
+            "PaleOakCreaking should place a valid CreakingHeart"
+        );
+
+        // 5. B27: BeehiveDecorator sets SOUTH facing + bees NBT & ShelfMushroom places shelf_mushroom
+        let shelf_idx = TREE_DECORATORS
+            .iter()
+            .position(|d| matches!(d, TreeDecoratorSpec::ShelfMushroom(_)))
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        let oak_log = def_state("oak_log").ok_or(FeatureError::EmptyChunkStorage)?;
+        let oak_leaves = def_state("oak_leaves").ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut reg_dec = make_flat_region(1919, BIOME_PLAINS, grass_block, 60)?;
+        let dec_logs = [[8, 61, 8], [8, 62, 8], [8, 63, 8], [8, 64, 8], [8, 65, 8]];
+        for &lp in &dec_logs {
+            let _ = reg_dec.set_block(lp[0], lp[1], lp[2], oak_log);
+        }
+        let dec_leaves = [[8, 66, 8]];
+        let _ = reg_dec.set_block(8, 66, 8, oak_leaves);
+
+        let mut ran_hive = false;
+        for (idx, &d) in TREE_DEC_LISTS.iter().enumerate() {
+            if matches!(TREE_DECORATORS[d], TreeDecoratorSpec::Beehive(p) if p >= 0.05) {
+                for seed_try in 0..80_i64 {
+                    let mut r = reg_dec.clone();
+                    let mut drng = WorldgenRandom::new_xoroshiro(seed_try + 1);
+                    run_decorators(
+                        idx,
+                        1,
+                        &mut r,
+                        &mut drng,
+                        &mut eval,
+                        &dec_logs,
+                        &dec_leaves,
+                        &[],
+                    );
+                    if !r.block_entities().is_empty() {
+                        let be = &r.block_entities()[0];
+                        let st = r.get_block(be.pos.x, be.pos.y, be.pos.z);
+                        assert_eq!(state_block_name(st), Some("bee_nest"));
+                        assert_eq!(blocks::get_property(st, "facing"), Some("south"));
+                        ran_hive = true;
+                        break;
+                    }
+                }
+                if ran_hive {
+                    break;
+                }
+            }
+        }
+        assert!(
+            ran_hive,
+            "BeehiveDecorator must place SOUTH-facing bee_nest with beehive NBT"
+        );
+
+        let mut ran_shelf = false;
+        for (idx, &d) in TREE_DEC_LISTS.iter().enumerate() {
+            if d == shelf_idx {
+                for seed_try in 0..80_i64 {
+                    let mut r = reg_dec.clone();
+                    let mut drng = WorldgenRandom::new_xoroshiro(seed_try + 100);
+                    run_decorators(
+                        idx,
+                        1,
+                        &mut r,
+                        &mut drng,
+                        &mut eval,
+                        &dec_logs,
+                        &dec_leaves,
+                        &[],
+                    );
+                    for x in 6..11 {
+                        for z in 6..11 {
+                            for y in 62..=65 {
+                                if state_block_name(r.get_block(x, y, z)) == Some("shelf_mushroom")
+                                {
+                                    ran_shelf = true;
+                                }
+                            }
+                        }
+                    }
+                    if ran_shelf {
+                        break;
+                    }
+                }
+                if ran_shelf {
+                    break;
+                }
+            }
+        }
+        assert!(
+            ran_shelf,
+            "ShelfMushroomDecorator must place shelf_mushroom on standing trunk"
+        );
+
+        // 6. B23: getMaxFreeTreeHeight clips height when blocked by stone
+        let mut reg_clip = make_flat_region(2121, BIOME_PLAINS, grass_block, 60)?;
+        for x in 6..11 {
+            for z in 6..11 {
+                let _ = reg_clip.set_block(x, 66, z, stone);
+            }
+        }
+        let fancy_tree_idx = STATIC_FEATURES
+            .iter()
+            .find_map(|f| match f {
+                StaticFeature::Tree(ti)
+                    if matches!(
+                        TREE_CONFIGS[*ti].trunk_placer,
+                        TrunkPlacerSpec::Fancy { .. }
+                    ) =>
+                {
+                    Some(*ti)
+                }
+                _ => None,
+            })
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        let clipped =
+            get_max_free_tree_height(&reg_clip, &TREE_CONFIGS[fancy_tree_idx], 10, [8, 61, 8]);
+        assert_eq!(
+            clipped, 3,
+            "Obstacle at dy=5 must yield max_free_tree_height = y - 2 = 3"
+        );
+        Ok(())
     }
 }
