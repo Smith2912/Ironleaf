@@ -29,25 +29,29 @@ use ironleaf_model::{
 use ironleaf_sim::{
     combat_effects::{
         self, ActiveEffect, AnvilError, AnvilItem, AnvilOutcome, AttackerState, BedUseOutcome,
-        DefenderState, ENCHANTMENT_COUNT, EffectId, EffectSet, EnchantOption, EnchantmentId,
-        PotionId, SHIELD_AXE_DISABLE_TICKS, TargetKind, melee_attack, should_consume_durability,
+        DamageKind, DefenderState, ENCHANTMENT_COUNT, EffectId, EffectSet, EnchantOption,
+        EnchantmentId, JavaLcg, PotionId, SHIELD_AXE_DISABLE_TICKS, TargetKind, ThornsPieceOutcome,
+        damage_after_armor, damage_after_magic_absorb, is_shield_warmed_up,
+        melee_attack_with_shield_delay, should_consume_durability, thorns_retaliation_per_piece,
+        try_totem_rescue,
     },
     ender_dragon::{
         CRYSTAL_BEAM_BREAK_DAMAGE, DragonPhase, DragonRespawnStage, DragonRespawnState,
         EndDragonFight, EnderDragonPartKind, EnderDragonState, destroy_end_crystal,
     },
     entities::{
-        BoatState, BoatWoodType, EntityCategory, EntityDataValue, EntityInstance, EntityKindState,
-        EntityManagerError, EntityPose, EntityShardManager, EntityTypeId, GossipKind, GossipRecord,
-        MinecartKind, MinecartState, MobBrainState, MountState, ProjectileKind, ProjectileState,
-        VillagerOffer, VillagerState, data_idx, entity_meta,
+        BoatState, BoatWoodType, EntityCategory, EntityData, EntityDataValue, EntityInstance,
+        EntityKindState, EntityManagerError, EntityPose, EntityShardManager, EntityTypeId,
+        GossipKind, GossipRecord, MinecartKind, MinecartState, MobBrainState, MountState,
+        ProjectileKind, ProjectileState, VillagerOffer, VillagerState, data_idx, entity_meta,
         villager_trades::{VillagerBiomeType, VillagerProfession},
     },
     fluids::{
-        CardinalDirection, FlowingFluidSimulator, FluidRuleConfig, FluidTickQueue, use_bucket,
+        CardinalDirection, FlowingFluidSimulator, FluidRuleConfig, FluidState, FluidTickQueue,
+        SpongeBlock, WetSpongeBlock, use_bucket,
     },
     inventory::ItemId as LegacyItemId,
-    loot_tables::{LootContext, SplitMixLootRng, evaluate_loot_table_by_name},
+    loot_tables::{LootContext, LootDrop, SplitMixLootRng, evaluate_loot_table_by_name},
     mob_behaviors::{
         self, RiderVehicleInput, TradeError, TradeResult, apply_paddle_boat, barter_piglin_gold,
         claim_workstation, dye_wolf_collar, execute_villager_trade, interact_mount,
@@ -60,7 +64,8 @@ use ironleaf_sim::{
         PortalAxis, PortalForcer, enter_end_gateway, enter_end_portal, insert_eye_of_ender,
         travel_nether_portal, try_ignite_nether_portal,
     },
-    redstone::{ContainerSlot, ContainerState, RedstoneEngine},
+    redstone::{ContainerSlot, ContainerState, CopperBulbBlock, RedstoneEngine},
+    survival_mechanics::SurvivalVitals,
     vanilla_recipes::{
         BLAZE_POWDER_FUEL_POINTS, BrewingBottle, BrewingStandState, CraftingGrid, CraftingOutput,
         CraftingSlotItem, RECIPE_INDEX, RecipeType, SHAPED_RECIPES, SHAPELESS_INGREDIENTS,
@@ -80,12 +85,13 @@ use ironleaf_storage::{
         RegionCheckpointV3, StoredBlockEntityRecord, StoredBoatV3, StoredBrewingBottleV3,
         StoredBrewingStandV3, StoredChestV3, StoredDimensionData, StoredDragonFightV3,
         StoredDragonRespawnV3, StoredDragonStateV3, StoredEffectV3, StoredEndGatewayV3,
-        StoredEntityInstanceV3, StoredEntityKindV3, StoredEntityRecord, StoredFurnaceV3,
-        StoredItemSlotV3, StoredMinecartV3, StoredMobBrainV3, StoredMountV3, StoredMovingPistonV3,
-        StoredPlayerV3, StoredProjectileV3, StoredRedstoneStateV3, StoredRegionGround,
-        StoredRegionLedger, StoredStackV3, StoredTickKindV3, StoredVillagerGossipV3,
-        StoredVillagerOfferV3, StoredVillagerV3, StoredWeatherV3,
-        decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
+        StoredEntityInstanceV3, StoredEntityKindV3, StoredEntityRecord, StoredFluidTickV3,
+        StoredFurnaceV3, StoredItemSlotV3, StoredMinecartV3, StoredMobBrainV3, StoredMountV3,
+        StoredMovingPistonV3, StoredPlayerV3, StoredProjectileV3, StoredRedstoneBlockEventV3,
+        StoredRedstoneStateV3, StoredRedstoneTickV3, StoredRegionGround, StoredRegionGroundItem,
+        StoredRegionLedger, StoredScheduledTickV3, StoredStackV3, StoredTickKindV3,
+        StoredTorchToggleV3, StoredVillagerGossipV3, StoredVillagerOfferV3, StoredVillagerV3,
+        StoredWeatherV3, decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
     },
 };
 use ironleaf_world::{
@@ -778,6 +784,13 @@ pub struct RuntimePlayer {
     pub fall_distance: f32,
     pub shield_blocking: bool,
     pub shield_disable_ticks: u32,
+    pub shield_use_ticks: u32,
+    pub main_hand_right: bool,
+    pub skin_customisation: u8,
+    pub absorption: f32,
+    pub score: i32,
+    pub shoulder_left: Option<u32>,
+    pub shoulder_right: Option<u32>,
 }
 
 impl RuntimePlayer {
@@ -820,6 +833,13 @@ impl RuntimePlayer {
             fall_distance: 0.0,
             shield_blocking: false,
             shield_disable_ticks: 0,
+            shield_use_ticks: 0,
+            main_hand_right: true,
+            skin_customisation: 0,
+            absorption: 0.0,
+            score: 0,
+            shoulder_left: None,
+            shoulder_right: None,
         }
     }
 
@@ -1002,7 +1022,7 @@ impl RuntimePlayer {
                 .respawn
                 .as_ref()
                 .and_then(|(d, p, f)| DimensionId::from_key(d).map(|dim| (dim, *p, *f))),
-            effects,
+            effects: effects.clone(),
             slots: std::array::from_fn(|i| {
                 stored.slots[i]
                     .as_ref()
@@ -1021,6 +1041,13 @@ impl RuntimePlayer {
             fall_distance: 0.0,
             shield_blocking: false,
             shield_disable_ticks: 0,
+            shield_use_ticks: 0,
+            main_hand_right: true,
+            skin_customisation: 0,
+            absorption: effects.absorption_amount(),
+            score: 0,
+            shoulder_left: None,
+            shoulder_right: None,
         }
     }
 }
@@ -1264,6 +1291,13 @@ pub struct DimensionRuntime {
     pub dropped_stacks: BTreeMap<i32, RuntimeItemStack>,
     pub end_gateways: BTreeMap<BlockPos, EndGatewayState>,
     pub entities: EntityShardManager,
+    scheduled_ticks_shadow: BTreeMap<(BlockPos, TickKind, u64), StoredScheduledTickV3>,
+    redstone_ticks_shadow: Vec<StoredRedstoneTickV3>,
+    redstone_block_events_shadow: Vec<StoredRedstoneBlockEventV3>,
+    redstone_torch_toggles_shadow: Vec<StoredTorchToggleV3>,
+    redstone_base_tick: u64,
+    next_scheduled_seq: u64,
+    next_redstone_seq: u64,
 }
 
 impl DimensionRuntime {
@@ -1285,6 +1319,13 @@ impl DimensionRuntime {
             dropped_stacks: BTreeMap::new(),
             end_gateways: BTreeMap::new(),
             entities: EntityShardManager::new(),
+            scheduled_ticks_shadow: BTreeMap::new(),
+            redstone_ticks_shadow: Vec::new(),
+            redstone_block_events_shadow: Vec::new(),
+            redstone_torch_toggles_shadow: Vec::new(),
+            redstone_base_tick: 0,
+            next_scheduled_seq: 0,
+            next_redstone_seq: 0,
         }
     }
 }
@@ -1493,9 +1534,13 @@ struct DimWorldBridge<'a> {
     block_entities: &'a mut BTreeMap<BlockPos, BlockEntityRecord>,
     edited_positions: Vec<(BlockPos, VanillaBlockState)>,
     edited_block_entities: Vec<BlockEntityRecord>,
+    queued_block_ticks: Vec<(BlockPos, u32, i8)>,
+    queued_fluid_ticks: Vec<(BlockPos, u32, i8)>,
     world_tick: u64,
     day_time: u64,
     sky_darkness: u8,
+    is_raining: bool,
+    is_thundering: bool,
 }
 
 impl<'a> DimWorldBridge<'a> {
@@ -1518,10 +1563,20 @@ impl<'a> DimWorldBridge<'a> {
             block_entities,
             edited_positions: Vec::new(),
             edited_block_entities: Vec::new(),
+            queued_block_ticks: Vec::new(),
+            queued_fluid_ticks: Vec::new(),
             world_tick,
             day_time,
             sky_darkness,
+            is_raining: false,
+            is_thundering: false,
         }
+    }
+
+    fn with_weather(mut self, is_raining: bool, is_thundering: bool) -> Self {
+        self.is_raining = is_raining;
+        self.is_thundering = is_thundering;
+        self
     }
 
     fn flush_to_adapter_and_relight(mut self, events: &mut Vec<RuntimeEvent>) -> Vec<ChunkPos> {
@@ -1673,12 +1728,28 @@ impl WorldAccess for DimWorldBridge<'_> {
         self.block_entities.remove(&pos)
     }
 
+    fn schedule_block_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
+        self.queued_block_ticks.push((pos, delay, priority));
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
+        self.queued_fluid_ticks.push((pos, delay, priority));
+    }
+
     fn world_tick(&self) -> u64 {
         self.world_tick
     }
 
     fn day_time(&self) -> u64 {
         self.day_time
+    }
+
+    fn is_raining(&self) -> bool {
+        self.is_raining
+    }
+
+    fn is_thundering(&self) -> bool {
+        self.is_thundering
     }
 
     fn sky_darkness(&self) -> u8 {
@@ -2017,145 +2088,246 @@ impl WorldRuntime {
         self.ensure_chunk(dim, chunk)?;
         let old_state = self.get_block(dim, pos)?;
         let sky_darkness = weather_sky_darkness(&self.weather);
+        let is_raining = self.weather.is_raining();
+        let is_thundering = self.weather.is_thundering();
+        let world_tick = self.world_tick;
+        let day_time = self.day_time;
 
-        let dim_state = self.dimensions.dimension_mut(dim);
-        let rt = match dim {
-            DimensionId::Overworld => &mut self.overworld,
-            DimensionId::Nether => &mut self.nether,
-            DimensionId::End => &mut self.end,
-        };
-
-        let mut bridge = DimWorldBridge::new(
-            dim,
-            dim_state,
-            rt.adapter.as_mut(),
-            &mut rt.block_deltas,
-            &mut rt.block_entities,
-            self.world_tick,
-            self.day_time,
-            sky_darkness,
-        );
-        bridge.set_block(pos, new_state)?;
-        if let Some(bname) = block_name(new_state)
-            && bname.ends_with("_bed")
-            && get_property(new_state, "part") == Some("foot")
-            && let Some(head_pos) = horizontal_offset(get_property(new_state, "facing"), 1, pos)
-            && bridge
-                .get_block(head_pos)
-                .is_ok_and(|s| blocks::is_air(s) || blocks::is_replaceable(s))
+        if old_state != new_state
+            && state_to_block(old_state) != state_to_block(new_state)
+            && !(block_name(old_state).is_some_and(|n| n.contains("anvil"))
+                && block_name(new_state).is_some_and(|n| n.contains("anvil")))
         {
-            let head_state = with_property(new_state, "part", "head").unwrap_or(new_state);
-            let _ = bridge.set_block(head_pos, head_state);
-        }
-        if let Some(old_name) = block_name(old_state)
-            && old_name.ends_with("_bed")
-            && block_name(new_state) != Some(old_name)
-        {
-            let sign = if get_property(old_state, "part") == Some("head") {
-                -1
-            } else {
-                1
-            };
-            if let Some(partner_pos) =
-                horizontal_offset(get_property(old_state, "facing"), sign, pos)
-                && bridge
-                    .get_block(partner_pos)
-                    .is_ok_and(|s| state_to_block(s) == state_to_block(old_state))
-            {
-                let _ = bridge.set_block(partner_pos, VanillaBlockState::AIR);
+            let affected_players: Vec<[u8; 16]> = self
+                .players
+                .iter()
+                .filter_map(|(&uid, p)| {
+                    (p.dimension == dim
+                        && matches!(
+                            p.open_container,
+                            Some((_, ref k, Some(op)))
+                                if op == pos
+                                    || matches!(k, RuntimeContainerKind::DoubleChest { partner_pos } if *partner_pos == pos)
+                        ))
+                    .then_some(uid)
+                })
+                .collect();
+            for uid in affected_players {
+                let _ = self.close_container(uid);
             }
         }
-        let _ = propagate_neighbor_updates(&mut bridge, pos, true);
 
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
-        {
-            let mut ev = RuntimeEntityEvents {
-                dimension: dim,
-                entities: &mut rt.entities,
-                events: &mut self.pending_events,
-                pending_explosions: &mut pending_explosions,
-                pending_falling: &mut pending_falling,
-                explosions_this_tick: &mut self.explosions_this_tick,
+        let affected = {
+            let dim_state = self.dimensions.dimension_mut(dim);
+            let rt = match dim {
+                DimensionId::Overworld => &mut self.overworld,
+                DimensionId::Nether => &mut self.nether,
+                DimensionId::End => &mut self.end,
             };
-            if old_state != new_state {
-                if !blocks::is_air(old_state) {
-                    if vanilla_block_entity_type(new_state).is_none() {
-                        rt.chest_slots.remove(&pos);
-                        rt.small_containers.remove(&pos);
-                        rt.furnaces.remove(&pos);
-                        rt.brewing_stands.remove(&pos);
-                        rt.redstone.remove_container(pos);
+
+            let mut bridge = DimWorldBridge::new(
+                dim,
+                dim_state,
+                rt.adapter.as_mut(),
+                &mut rt.block_deltas,
+                &mut rt.block_entities,
+                world_tick,
+                day_time,
+                sky_darkness,
+            )
+            .with_weather(is_raining, is_thundering);
+            bridge.set_block(pos, new_state)?;
+            if let Some(bname) = block_name(new_state)
+                && bname.ends_with("_bed")
+                && get_property(new_state, "part") == Some("foot")
+                && let Some(head_pos) = horizontal_offset(get_property(new_state, "facing"), 1, pos)
+                && bridge
+                    .get_block(head_pos)
+                    .is_ok_and(|s| blocks::is_air(s) || blocks::is_replaceable(s))
+            {
+                let head_state = with_property(new_state, "part", "head").unwrap_or(new_state);
+                let _ = bridge.set_block(head_pos, head_state);
+            }
+            if let Some(old_name) = block_name(old_state)
+                && old_name.ends_with("_bed")
+                && block_name(new_state) != Some(old_name)
+            {
+                let sign = if get_property(old_state, "part") == Some("head") {
+                    -1
+                } else {
+                    1
+                };
+                if let Some(partner_pos) =
+                    horizontal_offset(get_property(old_state, "facing"), sign, pos)
+                    && bridge
+                        .get_block(partner_pos)
+                        .is_ok_and(|s| state_to_block(s) == state_to_block(old_state))
+                {
+                    let _ = bridge.set_block(partner_pos, VanillaBlockState::AIR);
+                }
+            }
+            let _ = propagate_neighbor_updates(&mut bridge, pos, true);
+
+            let rs_before = rt.redstone.pending_ticks_len();
+            let edited_start = bridge.edited_positions.len();
+            {
+                let mut ev = RuntimeEntityEvents {
+                    dimension: dim,
+                    entities: &mut rt.entities,
+                    events: &mut self.pending_events,
+                    pending_explosions: &mut pending_explosions,
+                    pending_falling: &mut pending_falling,
+                    explosions_this_tick: &mut self.explosions_this_tick,
+                };
+                if old_state != new_state {
+                    if !blocks::is_air(old_state) {
+                        if vanilla_block_entity_type(new_state).is_none() {
+                            rt.chest_slots.remove(&pos);
+                            rt.small_containers.remove(&pos);
+                            rt.furnaces.remove(&pos);
+                            rt.brewing_stands.remove(&pos);
+                            rt.redstone.remove_container(pos);
+                        }
+                        if matches!(
+                            block_name(old_state),
+                            Some("redstone_torch" | "redstone_wall_torch")
+                        ) {
+                            rt.redstone_torch_toggles_shadow.retain(|t| t.pos != pos);
+                        }
+                        let _ = rt
+                            .redstone
+                            .on_block_removed(&mut bridge, &mut ev, pos, old_state);
                     }
-                    let _ = rt
-                        .redstone
-                        .on_block_removed(&mut bridge, &mut ev, pos, old_state);
-                }
-                if !blocks::is_air(new_state) {
-                    let _ = rt
-                        .redstone
-                        .on_block_placed(&mut bridge, &mut ev, pos, old_state);
-                }
-            }
-        }
+                    if !blocks::is_air(new_state) {
+                        let _ = rt
+                            .redstone
+                            .on_block_placed(&mut bridge, &mut ev, pos, old_state);
+                    }
 
-        for check_pos in [
-            pos,
-            BlockPos {
-                x: pos.x,
-                y: pos.y + 1,
-                z: pos.z,
-            },
-            BlockPos {
-                x: pos.x,
-                y: pos.y - 1,
-                z: pos.z,
-            },
-            BlockPos {
-                x: pos.x + 1,
-                y: pos.y,
-                z: pos.z,
-            },
-            BlockPos {
-                x: pos.x - 1,
-                y: pos.y,
-                z: pos.z,
-            },
-            BlockPos {
-                x: pos.x,
-                y: pos.y,
-                z: pos.z + 1,
-            },
-            BlockPos {
-                x: pos.x,
-                y: pos.y,
-                z: pos.z - 1,
-            },
-        ] {
-            if let Ok(st) = bridge.get_block(check_pos) {
-                if let Some((fid, _, _)) = fluid_at(st) {
-                    let delay = if fid == FluidId::LAVA && dim == DimensionId::Nether {
-                        10_u32
-                    } else if fid == FluidId::LAVA {
-                        30_u32
-                    } else {
-                        5_u32
-                    };
-                    rt.fluid_queue
-                        .schedule(check_pos, fid, delay, self.world_tick, 0);
-                } else if is_falling_block(st) {
-                    let _ = rt
-                        .falling_blocks
-                        .spawn_if_unsupported(&mut bridge, check_pos);
+                    match block_name(new_state) {
+                        Some("sponge") => {
+                            let _ = SpongeBlock::try_absorb_water(&mut bridge, &mut ev, pos);
+                        }
+                        Some("wet_sponge") => {
+                            let _ = WetSpongeBlock::on_place(&mut bridge, &mut ev, pos);
+                        }
+                        _ => {}
+                    }
+                    if fluid_at(new_state).is_some_and(|(f, _, _)| f.is_water()) {
+                        for dir in CardinalDirection::LIQUID_INTERACTION_ORDER {
+                            let npos = dir.offset(pos);
+                            if bridge.get_block(npos).ok().and_then(block_name) == Some("sponge") {
+                                let _ = SpongeBlock::try_absorb_water(&mut bridge, &mut ev, npos);
+                            }
+                        }
+                    }
                 }
             }
-        }
+            let edited_end = bridge.edited_positions.len();
+            let mut watch_positions = vec![pos];
+            for &(ep, _) in &bridge.edited_positions[edited_start..edited_end] {
+                watch_positions.push(ep);
+            }
+            let watch_states =
+                collect_redstone_watch_states(&bridge, &watch_positions, edited_start);
 
-        for (fpos, fstate) in pending_falling {
-            let _ = rt.falling_blocks.spawn_falling(&mut bridge, fpos, fstate);
-        }
+            let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
+            let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
 
-        let affected = bridge.flush_to_adapter_and_relight(&mut self.pending_events);
+            let mut pending_fire_tick: Option<(BlockPos, u32)> = None;
+            if old_state != new_state && matches!(block_name(new_state), Some("fire" | "soul_fire"))
+            {
+                let delay = if block_name(new_state) == Some("soul_fire") {
+                    1
+                } else {
+                    let roll = mob_behaviors::splitmix64(
+                        self.rng_seed ^ world_tick ^ (pos.x as u64) ^ ((pos.z as u64) << 16),
+                    );
+                    30 + ((roll % 10) as u32)
+                };
+                pending_fire_tick = Some((pos, delay));
+            }
+
+            let roll_4 =
+                ((mob_behaviors::splitmix64(world_tick ^ (pos.x as u64) ^ ((pos.z as u64) << 16)))
+                    & 3) as u8;
+            for check_pos in [
+                pos,
+                BlockPos {
+                    x: pos.x,
+                    y: pos.y + 1,
+                    z: pos.z,
+                },
+                BlockPos {
+                    x: pos.x,
+                    y: pos.y - 1,
+                    z: pos.z,
+                },
+                BlockPos {
+                    x: pos.x + 1,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                BlockPos {
+                    x: pos.x - 1,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                BlockPos {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z + 1,
+                },
+                BlockPos {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z - 1,
+                },
+            ] {
+                if let Ok(st) = bridge.get_block(check_pos) {
+                    if let Some((fid, _, _)) = fluid_at(st) {
+                        let old_fluid = if check_pos == pos {
+                            FluidState::from_block_state(old_state)
+                        } else {
+                            FluidState::EMPTY
+                        };
+                        let new_fluid = FluidState::from_block_state(st);
+                        let computed = FlowingFluidSimulator::get_spread_delay(
+                            &bridge, check_pos, old_fluid, new_fluid, roll_4,
+                        );
+                        let delay = if computed > 0 {
+                            computed
+                        } else if fid == FluidId::LAVA && dim == DimensionId::Nether {
+                            10_u32
+                        } else if fid == FluidId::LAVA {
+                            30_u32
+                        } else {
+                            5_u32
+                        };
+                        rt.fluid_queue
+                            .schedule(check_pos, fid, delay, world_tick, 0);
+                    } else if is_falling_block(st) {
+                        let _ = rt
+                            .falling_blocks
+                            .spawn_if_unsupported(&mut bridge, check_pos);
+                    }
+                }
+            }
+
+            for (fpos, fstate) in pending_falling {
+                let _ = rt.falling_blocks.spawn_falling(&mut bridge, fpos, fstate);
+            }
+
+            let affected = bridge.flush_to_adapter_and_relight(&mut self.pending_events);
+            sync_redstone_shadows_after_call(rt, rs_before, &watch_states);
+            flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
+            if let Some((fpos, fdelay)) = pending_fire_tick {
+                schedule_tick_tracked(rt, fpos, TickKind::Fire, fdelay, world_tick, 0);
+            }
+            affected
+        };
         for (edim, epos, power, fire, brk) in pending_explosions {
             let _ = self.apply_explosion(edim, epos, power, fire, brk);
         }
@@ -2339,7 +2511,8 @@ impl WorldRuntime {
             } else {
                 for drop in loot {
                     if drop.count > 0 && drop.item.is_valid() {
-                        let _ = self.spawn_item_entity(dim, drop_pos, drop.item, drop.count);
+                        let stack = runtime_stack_from_loot_drop(&drop);
+                        let _ = self.spawn_item_stack_entity(dim, drop_pos, stack);
                     }
                 }
             }
@@ -2781,6 +2954,10 @@ impl WorldRuntime {
         }
 
         // 5. Redstone interactive blocks
+        let world_tick = self.world_tick;
+        let day_time = self.day_time;
+        let is_raining = self.weather.is_raining();
+        let is_thundering = self.weather.is_thundering();
         let dim_state = self.dimensions.dimension_mut(dim);
         let rt = match dim {
             DimensionId::Overworld => &mut self.overworld,
@@ -2793,12 +2970,15 @@ impl WorldRuntime {
             rt.adapter.as_mut(),
             &mut rt.block_deltas,
             &mut rt.block_entities,
-            self.world_tick,
-            self.day_time,
+            world_tick,
+            day_time,
             sky_darkness,
-        );
+        )
+        .with_weather(is_raining, is_thundering);
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
+        let rs_before = rt.redstone.pending_ticks_len();
+        let edited_start = bridge.edited_positions.len();
         let handled = {
             let mut ev = RuntimeEntityEvents {
                 dimension: dim,
@@ -2842,7 +3022,17 @@ impl WorldRuntime {
                 false
             }
         };
+        let edited_end = bridge.edited_positions.len();
+        let mut watch_positions = vec![pos];
+        for &(ep, _) in &bridge.edited_positions[edited_start..edited_end] {
+            watch_positions.push(ep);
+        }
+        let watch_states = collect_redstone_watch_states(&bridge, &watch_positions, edited_start);
+        let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
+        let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
         bridge.flush_to_adapter_and_relight(&mut self.pending_events);
+        sync_redstone_shadows_after_call(rt, rs_before, &watch_states);
+        flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
         Ok(handled)
     }
 
@@ -3050,12 +3240,17 @@ impl WorldRuntime {
         target_id: i32,
         item: Option<VanillaItemId>,
     ) -> Result<bool, WorldRuntimeError> {
-        let (dim, held, player_eid) = {
+        let (dim, held, player_eid, player_effects) = {
             let p = self
                 .players
                 .get(&player_uuid)
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
-            (p.dimension, item.or_else(|| p.held_item_id()), p.entity_id)
+            (
+                p.dimension,
+                item.or_else(|| p.held_item_id()),
+                p.entity_id,
+                p.effects.clone(),
+            )
         };
         let seed = mob_behaviors::splitmix64(self.rng_seed ^ self.world_tick ^ (target_id as u64));
         self.rng_seed = seed;
@@ -3074,6 +3269,16 @@ impl WorldRuntime {
                 DimensionId::Nether => &mut self.nether,
                 DimensionId::End => &mut self.end,
             };
+            // Sync player's live EffectSet into shard so Hero of the Village discount applies.
+            if player_eid > 0 {
+                if let Some(set) = rt.entities.entity_effects_mut(player_eid) {
+                    *set = player_effects.clone();
+                } else {
+                    for eff in player_effects.as_slice() {
+                        rt.entities.apply_effect(player_eid, *eff);
+                    }
+                }
+            }
             // Split entity borrows via temp Vec lookup or index
             let idx = rt
                 .entities
@@ -3086,6 +3291,7 @@ impl WorldRuntime {
                     type_id,
                     EntityTypeId::VILLAGER | EntityTypeId::WANDERING_TRADER
                 ) {
+                    let mut should_update_special = false;
                     if let Some(ent) = rt.entities.get_mut(target_id)
                         && let EntityKindState::Mob(ref mut brain) = ent.kind
                         && let Some(ref mut villager) = brain.villager
@@ -3109,19 +3315,31 @@ impl WorldRuntime {
                                 });
                                 handled = true;
                             } else {
-                                mob_behaviors::update_special_prices(villager, player_uuid);
-                                merchant_to_open = Some((
-                                    target_id,
-                                    villager.offers.clone(),
-                                    villager.level,
-                                    villager.xp,
-                                    !villager.is_wandering_trader,
-                                ));
-                                handled = true;
+                                should_update_special = true;
                             }
                         }
                     } else {
                         handled = true;
+                    }
+                    if should_update_special {
+                        let _ = mob_behaviors::update_villager_special_prices_for_player(
+                            &mut rt.entities,
+                            target_id,
+                            player_eid,
+                        );
+                        if let Some(ent) = rt.entities.get(target_id)
+                            && let EntityKindState::Mob(ref brain) = ent.kind
+                            && let Some(ref villager) = brain.villager
+                        {
+                            merchant_to_open = Some((
+                                target_id,
+                                villager.offers.clone(),
+                                villager.level,
+                                villager.xp,
+                                !villager.is_wandering_trader,
+                            ));
+                            handled = true;
+                        }
                     }
                 } else if type_id == EntityTypeId::SHEEP
                     && let Some(it) = held
@@ -3231,6 +3449,7 @@ impl WorldRuntime {
         if let Some((villager_entity_id, offers, villager_level, villager_xp, is_normal_villager)) =
             merchant_to_open
         {
+            let _ = self.close_container(player_uuid);
             let cid = self.allocate_player_container_id(player_uuid);
             let kind = RuntimeContainerKind::Merchant { villager_entity_id };
             if let Some(p) = self.players.get_mut(&player_uuid) {
@@ -3320,14 +3539,28 @@ impl WorldRuntime {
         step_mount_control(vehicle, input)
     }
 
-    /// Attacks an entity (including `EnderDragon` parts or `EndCrystal`s) with player weapon/potion/enchantments.
+    /// Attacks an entity (including `EnderDragon` parts, `EndCrystal`s, or players)
+    /// with live attacker/defender combat modifiers, 5-tick shield warm-up, Thorns, and Totem rescue.
     pub fn attack_entity(
         &mut self,
         player_uuid: [u8; 16],
         target_id: i32,
         damage_override: Option<f32>,
     ) -> Result<bool, WorldRuntimeError> {
-        let (dim, player_eid, held_item, weapon_enchants, attacker_state, ticks_since_attack) = {
+        let (
+            dim,
+            player_eid,
+            attacker_pos,
+            held_item,
+            weapon_enchants,
+            ticks_since_attack,
+            attacker_effects,
+            on_ground,
+            fall_distance,
+            sprinting,
+            yaw,
+            pitch,
+        ) = {
             let p = self
                 .players
                 .get_mut(&player_uuid)
@@ -3336,76 +3569,170 @@ impl WorldRuntime {
                 u32::try_from(self.world_tick.saturating_sub(t)).unwrap_or(u32::MAX)
             });
             p.last_attack_tick = Some(self.world_tick);
-            let yaw_rad = p.yaw.to_radians();
-            let pitch_rad = p.pitch.to_radians();
-            let cos_p = pitch_rad.cos();
-            let look_dir = [
-                -yaw_rad.sin() * cos_p,
-                -pitch_rad.sin(),
-                yaw_rad.cos() * cos_p,
-            ];
             let held_stack = p.held_item();
             let held_id = held_stack.map(|s| s.item);
             let enchants = held_stack
                 .map(RuntimeItemStack::enchantments)
                 .unwrap_or_default();
-            let attacker = AttackerState {
-                on_ground: p.on_ground,
-                fall_distance: p.fall_distance,
-                is_climbing: false,
-                in_water: false,
-                is_sprinting: p.sprinting,
-                has_vehicle: false,
-                look_dir,
-                pos: p.position,
-                effects: p.effects.clone(),
-            };
             (
                 dim_from_player(p),
                 p.entity_id,
+                p.position,
                 held_id,
                 enchants,
-                attacker,
                 ticks_since,
+                p.effects.clone(),
+                p.on_ground,
+                p.fall_distance,
+                p.sprinting,
+                p.yaw,
+                p.pitch,
             )
         };
+        let yaw_rad = yaw.to_radians();
+        let pitch_rad = pitch.to_radians();
+        let cos_p = pitch_rad.cos();
+        let look_dir = [
+            -yaw_rad.sin() * cos_p,
+            -pitch_rad.sin(),
+            yaw_rad.cos() * cos_p,
+        ];
+        let in_water = self.is_in_water_at(dim, attacker_pos, player_eid);
+        let is_climbing = self.is_climbing_at(dim, attacker_pos);
+        let has_vehicle = self
+            .dim_runtime(dim)
+            .entities
+            .get(player_eid)
+            .is_some_and(|e| e.riding_entity_id.is_some());
+        let attacker_state = AttackerState {
+            on_ground,
+            fall_distance,
+            is_climbing,
+            in_water,
+            is_sprinting: sprinting,
+            has_vehicle,
+            look_dir,
+            pos: attacker_pos,
+            effects: attacker_effects,
+        };
 
-        let defender_snapshot = {
-            let rt = self.dim_runtime(dim);
-            rt.entities.get(target_id).map(|ent| {
-                let kind = entity_target_kind(ent.type_id);
-                let dyaw = ent.yaw.to_radians();
-                let dpitch = ent.pitch.to_radians();
+        let defender_player_uuid = self
+            .players
+            .values()
+            .find(|pl| pl.dimension == dim && pl.entity_id == target_id)
+            .map(|pl| pl.uuid);
+
+        let defender_snapshot: Option<(DefenderState, Vec<ArmorPieceEnchants>, u32)> =
+            if let Some(def_uuid) = defender_player_uuid
+                && let Some(def_pl) = self.players.get(&def_uuid)
+            {
+                let (armor, toughness, kb_res, armor_enchants) = player_armor_defense(def_pl);
+                let dyaw = def_pl.yaw.to_radians();
+                let dpitch = def_pl.pitch.to_radians();
                 let dcos = dpitch.cos();
-                DefenderState {
-                    kind,
-                    in_water_or_rain: ent.in_water,
-                    armor: entity_base_armor(ent.type_id),
-                    armor_toughness: 0.0,
-                    knockback_resistance: if ent.type_id == EntityTypeId::IRON_GOLEM {
-                        1.0
-                    } else {
-                        0.0
+                let def_in_water = self.is_in_water_at(dim, def_pl.position, def_pl.entity_id);
+                let shield_blocking = def_pl.shield_blocking
+                    && def_pl.shield_disable_ticks == 0
+                    && player_has_shield(def_pl);
+                Some((
+                    DefenderState {
+                        kind: TargetKind::Normal,
+                        in_water_or_rain: def_in_water
+                            || (dim == DimensionId::Overworld && self.weather.is_raining()),
+                        armor,
+                        armor_toughness: toughness,
+                        knockback_resistance: kb_res,
+                        shield_blocking,
+                        shield_disable_ticks: def_pl.shield_disable_ticks,
+                        look_dir: [-dyaw.sin() * dcos, -dpitch.sin(), dyaw.cos() * dcos],
+                        pos: def_pl.position,
+                        effects: def_pl.effects.clone(),
                     },
-                    shield_blocking: false,
-                    shield_disable_ticks: 0,
-                    look_dir: [-dyaw.sin() * dcos, -dpitch.sin(), dyaw.cos() * dcos],
-                    pos: ent.pos,
-                    effects: EffectSet::new(),
-                }
-            })
-        };
+                    armor_enchants,
+                    def_pl.shield_use_ticks,
+                ))
+            } else {
+                let rt = self.dim_runtime(dim);
+                rt.entities.get(target_id).map(|ent| {
+                    let kind = entity_target_kind(ent.type_id);
+                    let dyaw = ent.yaw.to_radians();
+                    let dpitch = ent.pitch.to_radians();
+                    let dcos = dpitch.cos();
+                    let effects = rt
+                        .entities
+                        .entity_effects(target_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let ent_in_water = ent.in_water
+                        || (dim == DimensionId::Overworld && self.weather.is_raining());
+                    (
+                        DefenderState {
+                            kind,
+                            in_water_or_rain: ent_in_water,
+                            armor: entity_base_armor(ent.type_id),
+                            armor_toughness: entity_base_toughness(ent.type_id),
+                            knockback_resistance: if ent.type_id == EntityTypeId::IRON_GOLEM {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            shield_blocking: false,
+                            shield_disable_ticks: 0,
+                            look_dir: [-dyaw.sin() * dcos, -dpitch.sin(), dyaw.cos() * dcos],
+                            pos: ent.pos,
+                            effects,
+                        },
+                        Vec::new(),
+                        0,
+                    )
+                })
+            };
 
-        let outcome = defender_snapshot.as_ref().map(|def| {
-            melee_attack(
-                &attacker_state,
-                def,
-                &[],
-                held_item,
-                &weapon_enchants,
-                ticks_since_attack,
-            )
-        });
+        let outcome = defender_snapshot
+            .as_ref()
+            .map(|(def, armor_enchants, shield_use_ticks)| {
+                let ench_refs: Vec<&[(EnchantmentId, u8)]> = armor_enchants
+                    .iter()
+                    .map(|(_, list)| list.as_slice())
+                    .collect();
+                melee_attack_with_shield_delay(
+                    &attacker_state,
+                    def,
+                    &ench_refs,
+                    held_item,
+                    &weapon_enchants,
+                    ticks_since_attack,
+                    *shield_use_ticks,
+                )
+            });
+
+        if damage_override.is_none()
+            && let Some(out) = outcome
+            && out.blocked_by_shield
+        {
+            if let Some(def_uuid) = defender_player_uuid
+                && let Some(def_pl) = self.players.get_mut(&def_uuid)
+            {
+                let mut inv_changed = false;
+                if out.shield_disabled_ticks > 0 {
+                    def_pl.shield_disable_ticks = out.shield_disabled_ticks;
+                    def_pl.shield_blocking = false;
+                    def_pl.shield_use_ticks = 0;
+                }
+                if out.shield_durability_damage > 0 {
+                    inv_changed = damage_player_shield(def_pl, out.shield_durability_damage);
+                }
+                if inv_changed {
+                    self.pending_events
+                        .push(RuntimeEvent::PlayerInventoryChanged {
+                            player_uuid: def_uuid,
+                        });
+                }
+                self.sync_player_entity_metadata(def_uuid);
+            }
+            return Ok(true);
+        }
+
         let final_dmg = damage_override
             .or_else(|| outcome.map(|o| o.final_damage))
             .unwrap_or(1.0);
@@ -3474,6 +3801,68 @@ impl WorldRuntime {
                 self.pending_events.push(RuntimeEvent::DragonBossBarUpdated);
                 return Ok(true);
             }
+        }
+
+        if let Some(def_uuid) = defender_player_uuid {
+            let died = if let Some(def_pl) = self.players.get_mut(&def_uuid) {
+                if final_dmg > 0.0 {
+                    let mut rem = final_dmg;
+                    if def_pl.absorption > 0.0 {
+                        let absorbed = def_pl.absorption.min(rem);
+                        def_pl.absorption -= absorbed;
+                        rem -= absorbed;
+                    }
+                    if rem > 0.0 {
+                        def_pl.health = (def_pl.health - rem).max(0.0);
+                    }
+                    self.pending_events.push(RuntimeEvent::PlayerVitalsChanged {
+                        player_uuid: def_uuid,
+                    });
+                }
+                def_pl.health <= 0.0
+            } else {
+                false
+            };
+            let def_health = self.players.get(&def_uuid).map(|def_pl| def_pl.health);
+            if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(target_id) {
+                if let Some(hp) = def_health {
+                    ent.health = hp;
+                    ent.data.set_health(hp);
+                }
+                if let Some(out) = outcome {
+                    if out.knockback_strength > 0.0 {
+                        let dx = ent.pos[0] - attacker_state.pos[0];
+                        let dz = ent.pos[2] - attacker_state.pos[2];
+                        let len = (dx * dx + dz * dz).sqrt().max(1e-4);
+                        let kb = f64::from(out.knockback_strength);
+                        ent.vel[0] += (dx / len) * 0.4 * kb;
+                        ent.vel[1] = ent.vel[1].max(0.36);
+                        ent.vel[2] += (dz / len) * 0.4 * kb;
+                    }
+                    if out.fire_ticks > 0 {
+                        let fire_i16 = i16::try_from(out.fire_ticks).unwrap_or(i16::MAX);
+                        ent.fire_ticks = ent.fire_ticks.max(fire_i16);
+                    }
+                }
+            }
+            if died {
+                let _ = self.try_totem_rescue_player(def_uuid, false);
+            } else {
+                self.sync_player_entity_metadata(def_uuid);
+            }
+            self.apply_thorns_retaliation(
+                player_uuid,
+                Some(def_uuid),
+                target_id,
+                final_dmg,
+                defender_snapshot.as_ref().map(|(_, e, _)| e.as_slice()),
+            );
+            self.pending_events.push(RuntimeEvent::EntityEvent {
+                dimension: dim,
+                entity_id: target_id,
+                status: 2,
+            });
+            return Ok(true);
         }
 
         let mut hit_info: Option<(bool, EntityTypeId, [f64; 3], bool)> = None;
@@ -3599,7 +3988,8 @@ impl WorldRuntime {
                     if let Some(drops) = evaluate_loot_table_by_name(&table_name, &ctx, &mut rng) {
                         for drop in drops {
                             if drop.count > 0 && drop.item.is_valid() {
-                                let _ = self.spawn_item_entity(dim, ent_pos, drop.item, drop.count);
+                                let stack = runtime_stack_from_loot_drop(&drop);
+                                let _ = self.spawn_item_stack_entity(dim, ent_pos, stack);
                             }
                         }
                     }
@@ -3626,6 +4016,13 @@ impl WorldRuntime {
                     }
                 }
             }
+            self.apply_thorns_retaliation(
+                player_uuid,
+                None,
+                target_id,
+                final_dmg,
+                defender_snapshot.as_ref().map(|(_, e, _)| e.as_slice()),
+            );
             let _ = SHIELD_AXE_DISABLE_TICKS;
             return Ok(true);
         }
@@ -3653,6 +4050,7 @@ impl WorldRuntime {
             player.dimension = dim;
             self.players.insert(uuid, player);
         }
+        self.sync_player_entity_metadata(uuid);
         self.players
             .entry(uuid)
             .or_insert_with(|| RuntimePlayer::new(uuid, String::new(), 1, self.default_spawn_pos))
@@ -3676,6 +4074,7 @@ impl WorldRuntime {
         );
         let player = RuntimePlayer::from_stored_v3(stored, username, eid);
         self.players.insert(stored.player_uuid, player);
+        self.sync_player_entity_metadata(stored.player_uuid);
         self.players.entry(stored.player_uuid).or_insert_with(|| {
             RuntimePlayer::new(
                 stored.player_uuid,
@@ -3687,6 +4086,7 @@ impl WorldRuntime {
     }
 
     pub fn remove_player(&mut self, uuid: [u8; 16]) -> Option<StoredPlayerV3> {
+        let _ = self.close_container(uuid);
         let player = self.players.remove(&uuid)?;
         self.dim_runtime_mut(player.dimension)
             .entities
@@ -3754,6 +4154,7 @@ impl WorldRuntime {
         };
         self.ensure_chunk(to_dim, dest_chunk)?;
         if from_dim != to_dim {
+            let _ = self.close_container(player_uuid);
             self.dim_runtime_mut(from_dim)
                 .entities
                 .remove_entity(old_eid);
@@ -3767,6 +4168,7 @@ impl WorldRuntime {
                 p.position = dest_pos;
                 p.velocity = [0.0; 3];
             }
+            self.sync_player_entity_metadata(player_uuid);
         } else {
             let eid = if let Some(p) = self.players.get_mut(&player_uuid) {
                 p.position = dest_pos;
@@ -3792,6 +4194,372 @@ impl WorldRuntime {
                 pitch,
             });
         Ok(())
+    }
+
+    /// Encodes player `EntityData` (`15..=20` avatar/player fields plus living/shared metadata).
+    pub fn player_metadata_bytes(
+        &self,
+        player_uuid: [u8; 16],
+        dirty_only: bool,
+    ) -> Option<Vec<u8>> {
+        let p = self.players.get(&player_uuid)?;
+        let ent = self.dim_runtime(p.dimension).entities.get(p.entity_id)?;
+        Some(ent.data.encode_wire_bytes(dirty_only))
+    }
+
+    /// Returns `true` when the player's shield has finished its 5-tick MC warm-up and is not disabled.
+    pub fn is_player_shield_warmed_up(&self, player_uuid: [u8; 16]) -> bool {
+        self.players.get(&player_uuid).is_some_and(|p| {
+            p.shield_disable_ticks == 0
+                && p.shield_blocking
+                && player_has_shield(p)
+                && is_shield_warmed_up(p.shield_use_ticks)
+        })
+    }
+
+    /// Returns the current End Dragon entity `tick_count`, if spawned.
+    pub fn dragon_tick_count(&self) -> Option<u32> {
+        self.dragon_fight.dragon.as_ref().map(|d| d.tick_count)
+    }
+
+    /// Triggers vanilla `LivingEntity.checkTotemDeathProtection` on a player at `health <= 0.0`.
+    pub fn try_totem_rescue_player(
+        &mut self,
+        player_uuid: [u8; 16],
+        bypasses_invulnerability: bool,
+    ) -> bool {
+        let (rescued, dim, eid) = {
+            let Some(p) = self.players.get_mut(&player_uuid) else {
+                return false;
+            };
+            let main_idx = usize::from(p.selected_slot.min(8));
+            let mut main_id = p.slots[main_idx].as_ref().map(|s| s.item);
+            let mut off_id = p.slots[40].as_ref().map(|s| s.item);
+            let mut vitals = SurvivalVitals {
+                health: p.health,
+                food: p.food,
+                saturation: p.saturation,
+                exhaustion: p.exhaustion,
+                air_ticks: u16::try_from(p.air_ticks.max(0)).unwrap_or(0),
+                regen_timer: 0,
+                starve_timer: 0,
+                drown_timer: 0,
+            };
+            let out = try_totem_rescue(
+                &mut vitals,
+                &mut p.effects,
+                &mut main_id,
+                &mut off_id,
+                bypasses_invulnerability,
+            );
+            if !out.rescued {
+                return false;
+            }
+            if out.consumed_offhand {
+                if let Some(st) = p.slots[40].as_mut() {
+                    if st.count > 1 {
+                        st.count -= 1;
+                    } else {
+                        p.slots[40] = None;
+                    }
+                }
+            } else if out.consumed_mainhand
+                && let Some(st) = p.slots[main_idx].as_mut()
+            {
+                if st.count > 1 {
+                    st.count -= 1;
+                } else {
+                    p.slots[main_idx] = None;
+                }
+            }
+            p.health = vitals.health.max(1.0);
+            p.absorption = p.absorption.max(p.effects.absorption_amount());
+            (true, p.dimension, p.entity_id)
+        };
+        if rescued {
+            self.sync_player_entity_metadata(player_uuid);
+            self.pending_events.push(RuntimeEvent::EntityEvent {
+                dimension: dim,
+                entity_id: eid,
+                status: 35,
+            });
+            self.pending_events
+                .push(RuntimeEvent::PlayerEffectsChanged { player_uuid });
+            self.pending_events
+                .push(RuntimeEvent::PlayerVitalsChanged { player_uuid });
+            self.pending_events
+                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+        }
+        rescued
+    }
+
+    /// Applies damage of `kind` to `player_uuid` with full armor, toughness, enchant EPF,
+    /// Resistance, absorption, Totem of Undying rescue, and Thorns retaliation.
+    pub fn apply_player_damage(
+        &mut self,
+        player_uuid: [u8; 16],
+        raw_damage: f32,
+        kind: DamageKind,
+        attacker_entity_id: Option<i32>,
+    ) -> Result<f32, WorldRuntimeError> {
+        if raw_damage <= 0.0 {
+            return Ok(0.0);
+        }
+        let (dim, final_dmg, died, armor_enchants, abs_changed) = {
+            let p = self
+                .players
+                .get_mut(&player_uuid)
+                .ok_or(WorldRuntimeError::PlayerNotFound)?;
+            if p.health <= 0.0 {
+                return Ok(0.0);
+            }
+            let (armor, toughness, _, enchants) = player_armor_defense(p);
+            let after_armor = if kind.bypasses_armor() {
+                raw_damage
+            } else {
+                damage_after_armor(raw_damage, armor, toughness, 0)
+            };
+            let resistance_lvl = p
+                .effects
+                .amplifier(EffectId::RESISTANCE)
+                .map_or(0, |a| a.saturating_add(1));
+            let ench_slices: Vec<&[(EnchantmentId, u8)]> =
+                enchants.iter().map(|(_, list)| list.as_slice()).collect();
+            let epf = if kind.bypasses_enchantments() {
+                0
+            } else {
+                combat_effects::calculate_epf(&ench_slices, kind)
+            };
+            let mut reduced = damage_after_magic_absorb(after_armor, epf);
+            if resistance_lvl > 0 && kind != DamageKind::Void && kind != DamageKind::Starve {
+                let mult = (1.0 - f32::from(resistance_lvl) * 0.2).max(0.0);
+                reduced *= mult;
+            }
+            let mut rem = reduced.max(0.0);
+            let mut abs_changed = false;
+            if p.absorption > 0.0 && rem > 0.0 {
+                let absorbed = rem.min(p.absorption);
+                p.absorption -= absorbed;
+                rem -= absorbed;
+                abs_changed = true;
+            }
+            let before = p.health;
+            p.health = (p.health - rem).max(0.0);
+            let lost = (before - p.health).max(0.0);
+            (p.dimension, lost, p.health <= 0.0, enchants, abs_changed)
+        };
+        let bypasses_invuln = kind == DamageKind::Void;
+        let rescued = if died {
+            self.try_totem_rescue_player(player_uuid, bypasses_invuln)
+        } else {
+            false
+        };
+        if !rescued {
+            if abs_changed || final_dmg > 0.0 {
+                self.sync_player_entity_metadata(player_uuid);
+            }
+            self.pending_events
+                .push(RuntimeEvent::PlayerVitalsChanged { player_uuid });
+        }
+        if let Some(attacker_eid) = attacker_entity_id
+            && kind == DamageKind::Melee
+        {
+            self.apply_thorns_retaliation(
+                player_uuid,
+                Some(player_uuid),
+                attacker_eid,
+                final_dmg,
+                Some(&armor_enchants),
+            );
+            let _ = dim;
+        }
+        Ok(final_dmg)
+    }
+
+    fn sync_player_entity_metadata(&mut self, player_uuid: [u8; 16]) {
+        self.sync_player_entity_metadata_inner(player_uuid, true, 0.0);
+    }
+
+    fn sync_player_entity_metadata_inner(
+        &mut self,
+        player_uuid: [u8; 16],
+        sync_health: bool,
+        effect_health_delta: f32,
+    ) {
+        let Some((dim, eid, health, max_health, absorption, score, main_right, skin_mask, sl, sr)) =
+            self.players.get(&player_uuid).map(|p| {
+                (
+                    p.dimension,
+                    p.entity_id,
+                    p.health,
+                    p.max_health,
+                    p.absorption,
+                    p.score,
+                    p.main_hand_right,
+                    p.skin_customisation,
+                    p.shoulder_left,
+                    p.shoulder_right,
+                )
+            })
+        else {
+            return;
+        };
+        if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
+            if sync_health {
+                ent.health = health;
+                ent.data.set_health(health);
+            } else if effect_health_delta != 0.0 {
+                ent.health = (ent.health + effect_health_delta).clamp(0.0, max_health);
+                ent.data.set_health(ent.health);
+            } else if ent.health > health {
+                ent.health = health;
+                ent.data.set_health(health);
+            }
+            ent.data.set(
+                data_idx::PLAYER_MAIN_HAND,
+                EntityDataValue::Variant {
+                    type_id: 42,
+                    id: i32::from(u8::from(main_right)),
+                },
+            );
+            ent.data.set(
+                data_idx::PLAYER_MODE_CUSTOMISATION,
+                EntityDataValue::Byte(skin_mask as i8),
+            );
+            ent.data.set(
+                data_idx::PLAYER_ABSORPTION,
+                EntityDataValue::Float(absorption),
+            );
+            ent.data
+                .set(data_idx::PLAYER_SCORE, EntityDataValue::Int(score));
+            ent.data.set(
+                data_idx::PLAYER_SHOULDER_LEFT,
+                EntityDataValue::OptionalUnsignedInt(sl),
+            );
+            ent.data.set(
+                data_idx::PLAYER_SHOULDER_RIGHT,
+                EntityDataValue::OptionalUnsignedInt(sr),
+            );
+        }
+    }
+
+    fn is_in_water_at(&self, dim: DimensionId, pos: [f64; 3], entity_id: i32) -> bool {
+        if self
+            .dim_runtime(dim)
+            .entities
+            .get(entity_id)
+            .is_some_and(|e| e.in_water)
+        {
+            return true;
+        }
+        let feet = BlockPos {
+            x: pos[0].floor() as i32,
+            y: pos[1].floor() as i32,
+            z: pos[2].floor() as i32,
+        };
+        for check in [
+            feet,
+            BlockPos {
+                x: feet.x,
+                y: feet.y + 1,
+                z: feet.z,
+            },
+        ] {
+            if let Ok(st) = self.get_block(dim, check)
+                && let Some(fluid) = fluid_at(st)
+                && fluid.0.is_water()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_climbing_at(&self, dim: DimensionId, pos: [f64; 3]) -> bool {
+        let feet = BlockPos {
+            x: pos[0].floor() as i32,
+            y: pos[1].floor() as i32,
+            z: pos[2].floor() as i32,
+        };
+        for check in [
+            feet,
+            BlockPos {
+                x: feet.x,
+                y: feet.y + 1,
+                z: feet.z,
+            },
+        ] {
+            if let Ok(st) = self.get_block(dim, check)
+                && is_climbable_block(st)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn apply_thorns_retaliation(
+        &mut self,
+        attacker_uuid: [u8; 16],
+        defender_uuid: Option<[u8; 16]>,
+        target_id: i32,
+        _damage_dealt: f32,
+        defender_armor_enchants: Option<&[ArmorPieceEnchants]>,
+    ) {
+        let Some(ench_list) = defender_armor_enchants else {
+            return;
+        };
+        if ench_list.is_empty() {
+            return;
+        }
+        let slices: Vec<&[(EnchantmentId, u8)]> =
+            ench_list.iter().map(|(_, v)| v.as_slice()).collect();
+        let has_thorns = slices.iter().any(|piece| {
+            piece
+                .iter()
+                .any(|&(id, lvl)| id == EnchantmentId::THORNS && lvl > 0)
+        });
+        if !has_thorns {
+            return;
+        }
+        let seed = self.rng_seed
+            ^ self.world_tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (target_id as u64);
+        let mut lcg = JavaLcg::new(seed as i64);
+        let piece_rolls: Vec<(f32, f32)> = (0..slices.len())
+            .map(|_| (lcg.next_float(), lcg.next_float()))
+            .collect();
+        let (retal_dmg, piece_outcomes) = thorns_retaliation_per_piece(&slices, &piece_rolls);
+        if let Some(def_uid) = defender_uuid
+            && !piece_outcomes.is_empty()
+            && let Some(def_pl) = self.players.get_mut(&def_uid)
+            && damage_player_armor_pieces(def_pl, &piece_outcomes)
+        {
+            self.pending_events
+                .push(RuntimeEvent::PlayerInventoryChanged {
+                    player_uuid: def_uid,
+                });
+        }
+        if retal_dmg > 0.0
+            && (defender_uuid != Some(attacker_uuid))
+            && let Some(att) = self.players.get_mut(&attacker_uuid)
+            && att.health > 0.0
+        {
+            let mut rem = retal_dmg;
+            if att.absorption > 0.0 {
+                let absorbed = rem.min(att.absorption);
+                att.absorption -= absorbed;
+                rem -= absorbed;
+            }
+            att.health = (att.health - rem).max(0.0);
+            let died = att.health <= 0.0;
+            if !died || !self.try_totem_rescue_player(attacker_uuid, false) {
+                self.sync_player_entity_metadata(attacker_uuid);
+                self.pending_events.push(RuntimeEvent::PlayerVitalsChanged {
+                    player_uuid: attacker_uuid,
+                });
+            }
+        }
     }
 
     /// Steps all active dimensions (fluids, scheduled ticks, falling blocks, random ticks,
@@ -3843,6 +4611,22 @@ impl WorldRuntime {
             });
         }
 
+        // Sync any externally lowered `p.health` down to the player entity before ticking mobs,
+        // without clobbering prior `ent.health < p.health` mob damage.
+        let player_health_refs: Vec<(DimensionId, i32, f32)> = self
+            .players
+            .values()
+            .map(|p| (p.dimension, p.entity_id, p.health))
+            .collect();
+        for (pdim, peid, phealth) in player_health_refs {
+            if let Some(ent) = self.dim_runtime_mut(pdim).entities.get_mut(peid)
+                && ent.health > phealth
+            {
+                ent.health = phealth;
+                ent.data.set_health(phealth);
+            }
+        }
+
         // 2. Step each active dimension
         for dim in [
             DimensionId::Overworld,
@@ -3861,8 +4645,19 @@ impl WorldRuntime {
         // 3. Player potion/effects, item/XP pickups & portal travel checks
         let uuids: Vec<[u8; 16]> = self.players.keys().copied().collect();
         for uuid in uuids {
+            let mut fatal_effect = false;
+            let mut effect_health_delta = 0.0_f32;
             if let Some(player) = self.players.get_mut(&uuid) {
                 player.shield_disable_ticks = player.shield_disable_ticks.saturating_sub(1);
+                if player.shield_blocking && player.shield_disable_ticks == 0 {
+                    player.shield_use_ticks = player.shield_use_ticks.saturating_add(1);
+                } else {
+                    player.shield_use_ticks = 0;
+                }
+                let abs_cap = player.effects.absorption_amount();
+                if player.absorption > abs_cap {
+                    player.absorption = abs_cap;
+                }
                 let tick_outcome =
                     player
                         .effects
@@ -3871,6 +4666,7 @@ impl WorldRuntime {
                     self.pending_events
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
                 }
+                let health_before_effects = player.health;
                 if tick_outcome.heal > 0.0 && player.health > 0.0 {
                     player.health = (player.health + tick_outcome.heal).min(player.max_health);
                     self.pending_events
@@ -3879,9 +4675,25 @@ impl WorldRuntime {
                 let total_dmg = tick_outcome.damage + tick_outcome.magic_damage;
                 if total_dmg > 0.0 && player.health > 0.0 {
                     player.health = (player.health - total_dmg).max(0.0);
+                    fatal_effect = player.health <= 0.0;
+                    if !fatal_effect {
+                        self.pending_events
+                            .push(RuntimeEvent::PlayerVitalsChanged { player_uuid: uuid });
+                    }
+                }
+                effect_health_delta = player.health - health_before_effects;
+            }
+            let mut rescued_by_totem = false;
+            if fatal_effect {
+                if self.try_totem_rescue_player(uuid, false) {
+                    rescued_by_totem = true;
+                } else {
                     self.pending_events
                         .push(RuntimeEvent::PlayerVitalsChanged { player_uuid: uuid });
                 }
+            }
+            if !rescued_by_totem {
+                self.sync_player_entity_metadata_inner(uuid, false, effect_health_delta);
             }
             self.collect_pickups_for_player(uuid);
             self.check_player_portal(uuid)?;
@@ -3999,7 +4811,15 @@ impl WorldRuntime {
                 world_tick,
                 day_time,
                 sky_dark,
+            )
+            .with_weather(
+                weather_snapshot.is_raining(),
+                weather_snapshot.is_thundering(),
             );
+            let mut scheduled_tnt_positions: Vec<BlockPos> = Vec::new();
+            let mut sponge_check_positions: Vec<BlockPos> = Vec::new();
+            let edited_rs_start = bridge.edited_positions.len();
+            let rs_before_tick = rt.redstone.pending_ticks_len();
             {
                 let mut ev = RuntimeEntityEvents {
                     dimension: dim,
@@ -4023,6 +4843,7 @@ impl WorldRuntime {
                         changed_pos,
                         world_tick,
                     );
+                    sponge_check_positions.push(changed_pos);
                 }
                 report.fluid_ticks += fluid_outcome.changed_blocks.len();
 
@@ -4060,10 +4881,132 @@ impl WorldRuntime {
                     .drain_due_ticks(world_tick, MAX_WORLD_TICKS_PER_STEP);
                 report.scheduled_ticks += due.len();
                 for tick in due {
-                    if let TickKind::FallingBlock = tick.kind {
-                        let _ = rt
-                            .falling_blocks
-                            .spawn_if_unsupported(&mut bridge, tick.pos);
+                    rt.scheduled_ticks_shadow
+                        .remove(&(tick.pos, tick.kind, tick.trigger_tick));
+                    match tick.kind {
+                        TickKind::Block => {
+                            let mut local_q = ScheduledTickQueue::new();
+                            let step = local_q.execute_block_tick(
+                                &mut bridge,
+                                &mut ev,
+                                &mut rt.falling_blocks,
+                                tick.pos,
+                                world_tick,
+                                &mut rng,
+                            );
+                            scheduled_tnt_positions.extend(step.primed_tnt_positions);
+                            if let Ok(st) = bridge.get_block(tick.pos)
+                                && block_name(st) == Some("sponge")
+                            {
+                                let _ =
+                                    SpongeBlock::try_absorb_water(&mut bridge, &mut ev, tick.pos);
+                            }
+                            for sub in local_q.drain_due_ticks(u64::MAX, MAX_WORLD_TICKS_PER_STEP) {
+                                let delay = u32::try_from(
+                                    sub.trigger_tick.saturating_sub(world_tick).max(1),
+                                )
+                                .unwrap_or(u32::MAX);
+                                schedule_tick_parts(
+                                    ScheduledTickSink {
+                                        queue: &mut rt.scheduled_ticks,
+                                        shadow: &mut rt.scheduled_ticks_shadow,
+                                        next_seq: &mut rt.next_scheduled_seq,
+                                    },
+                                    sub.pos,
+                                    sub.kind,
+                                    delay,
+                                    world_tick,
+                                    sub.priority,
+                                );
+                            }
+                        }
+                        TickKind::Fire => {
+                            let mut local_q = ScheduledTickQueue::new();
+                            let step = local_q.execute_fire_tick(
+                                &mut bridge,
+                                tick.pos,
+                                world_tick,
+                                &mut rng,
+                            );
+                            scheduled_tnt_positions.extend(step.primed_tnt_positions);
+                            for sub in local_q.drain_due_ticks(u64::MAX, MAX_WORLD_TICKS_PER_STEP) {
+                                let delay = u32::try_from(
+                                    sub.trigger_tick.saturating_sub(world_tick).max(1),
+                                )
+                                .unwrap_or(u32::MAX);
+                                schedule_tick_parts(
+                                    ScheduledTickSink {
+                                        queue: &mut rt.scheduled_ticks,
+                                        shadow: &mut rt.scheduled_ticks_shadow,
+                                        next_seq: &mut rt.next_scheduled_seq,
+                                    },
+                                    sub.pos,
+                                    sub.kind,
+                                    delay,
+                                    world_tick,
+                                    sub.priority,
+                                );
+                            }
+                        }
+                        TickKind::Fluid(_fid) => {
+                            let f_out = FlowingFluidSimulator::tick_fluid_at(
+                                &mut bridge,
+                                &mut ev,
+                                &mut rt.fluid_queue,
+                                tick.pos,
+                                world_tick,
+                                fluid_cfg,
+                            );
+                            for &(changed_pos, _) in &f_out.changed_blocks {
+                                FlowingFluidSimulator::reschedule_neighbor_fluids(
+                                    &mut bridge,
+                                    &mut rt.fluid_queue,
+                                    changed_pos,
+                                    world_tick,
+                                );
+                                sponge_check_positions.push(changed_pos);
+                            }
+                            report.fluid_ticks += f_out.changed_blocks.len();
+                        }
+                        TickKind::Redstone => {
+                            if let Ok(bs) = bridge.get_block(tick.pos) {
+                                let _ = CopperBulbBlock::check_and_flip(
+                                    &rt.redstone,
+                                    &mut bridge,
+                                    tick.pos,
+                                );
+                                let _ =
+                                    rt.redstone
+                                        .on_block_placed(&mut bridge, &mut ev, tick.pos, bs);
+                            }
+                        }
+                        TickKind::FallingBlock => {
+                            let _ = rt
+                                .falling_blocks
+                                .spawn_if_unsupported(&mut bridge, tick.pos);
+                        }
+                    }
+                }
+
+                for changed_pos in sponge_check_positions {
+                    for (dx, dy, dz) in [
+                        (1, 0, 0),
+                        (-1, 0, 0),
+                        (0, 1, 0),
+                        (0, -1, 0),
+                        (0, 0, 1),
+                        (0, 0, -1),
+                    ] {
+                        let np = BlockPos {
+                            x: changed_pos.x + dx,
+                            y: changed_pos.y + dy,
+                            z: changed_pos.z + dz,
+                        };
+                        if let Ok(ns) = bridge.get_block(np)
+                            && block_name(ns) == Some("sponge")
+                        {
+                            let _ = SpongeBlock::try_absorb_water(&mut bridge, &mut ev, np);
+                        }
                     }
                 }
 
@@ -4245,6 +5188,33 @@ impl WorldRuntime {
                 }
 
                 let mut live_ids_after = BTreeSet::new();
+                for tnt_pos in scheduled_tnt_positions {
+                    let tnt_world = [
+                        f64::from(tnt_pos.x) + 0.5,
+                        f64::from(tnt_pos.y),
+                        f64::from(tnt_pos.z) + 0.5,
+                    ];
+                    if let Ok(eid) = rt.entities.spawn_entity(EntityTypeId::TNT, dim, tnt_world) {
+                        if let Some(ent) = rt.entities.get_mut(eid) {
+                            ent.kind = EntityKindState::PrimedTnt(
+                                ironleaf_sim::entities::PrimedTntState {
+                                    fuse: 80,
+                                    owner_id: None,
+                                    block_state: block_from_name("tnt")
+                                        .and_then(default_state)
+                                        .unwrap_or(VanillaBlockState::AIR),
+                                },
+                            );
+                            ent.data.set(data_idx::TNT_FUSE, EntityDataValue::Int(80));
+                            ent.data.clear_dirty();
+                        }
+                        self.pending_events.push(RuntimeEvent::EntitySpawned {
+                            dimension: dim,
+                            entity_id: eid,
+                        });
+                    }
+                }
+
                 for ent in rt.entities.entities_mut() {
                     if ent.removed || ent.type_id == EntityTypeId::PLAYER {
                         continue;
@@ -4257,7 +5227,11 @@ impl WorldRuntime {
                         });
                     }
                     if ent.data.has_dirty() {
-                        let encoded = ent.data.encode_wire_bytes(true);
+                        let encoded = if ent.type_id == EntityTypeId::ITEM {
+                            encode_item_entity_metadata(ent, rt.dropped_stacks.get(&ent.id), true)
+                        } else {
+                            ent.data.encode_wire_bytes(true)
+                        };
                         ent.data.clear_dirty();
                         self.pending_events
                             .push(RuntimeEvent::EntityMetadataUpdated {
@@ -4284,7 +5258,17 @@ impl WorldRuntime {
                 let _ = rt.falling_blocks.spawn_falling(&mut bridge, fpos, fstate);
             }
 
+            let edited_rs_end = bridge.edited_positions.len();
+            let mut watch_rs = Vec::new();
+            for &(ep, _) in &bridge.edited_positions[edited_rs_start..edited_rs_end] {
+                watch_rs.push(ep);
+            }
+            let watch_states = collect_redstone_watch_states(&bridge, &watch_rs, edited_rs_start);
+            let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
+            let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
+            sync_redstone_shadows_after_call(rt, rs_before_tick, &watch_states);
+            flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
 
             if day_time % 24_000 == 2_000 {
                 let day = day_time / 24_000;
@@ -4579,13 +5563,25 @@ impl WorldRuntime {
                     entity_id: eid,
                 });
             } else if let Some(ent) = rt.entities.get_mut(eid) {
+                let mut picked_item = None;
                 if let EntityKindState::Item(ref mut st) = ent.kind {
                     st.count = rem_count;
+                    picked_item = Some(st.item);
                 }
-                if let Some(rem_stack) = leftover
-                    && let Some(stored) = rt.dropped_stacks.get_mut(&eid)
-                {
-                    stored.count = rem_stack.count;
+                if let Some(rem_stack) = leftover {
+                    picked_item = Some(rem_stack.item);
+                    if let Some(stored) = rt.dropped_stacks.get_mut(&eid) {
+                        stored.count = rem_stack.count;
+                    }
+                }
+                if let Some(it_id) = picked_item {
+                    ent.data.set(
+                        data_idx::ITEM_STACK,
+                        EntityDataValue::ItemStack {
+                            item: Some(it_id),
+                            count: rem_count,
+                        },
+                    );
                 }
             }
         }
@@ -4612,20 +5608,24 @@ impl WorldRuntime {
         dim: DimensionId,
         entity_id: i32,
     ) -> Option<RuntimeEntitySnapshot> {
-        let ent = self.dim_runtime(dim).entities.get(entity_id)?;
+        let rt = self.dim_runtime(dim);
+        let ent = rt.entities.get(entity_id)?;
         if ent.removed {
             return None;
         }
-        Some(entity_instance_to_snapshot(ent))
+        Some(entity_instance_to_snapshot(
+            ent,
+            rt.dropped_stacks.get(&entity_id),
+        ))
     }
 
     pub fn list_dimension_entities(&self, dim: DimensionId) -> Vec<RuntimeEntitySnapshot> {
-        self.dim_runtime(dim)
-            .entities
+        let rt = self.dim_runtime(dim);
+        rt.entities
             .entities()
             .iter()
             .filter(|e| !e.removed && e.type_id != EntityTypeId::PLAYER)
-            .map(entity_instance_to_snapshot)
+            .map(|e| entity_instance_to_snapshot(e, rt.dropped_stacks.get(&e.id)))
             .collect()
     }
 
@@ -4659,6 +5659,7 @@ impl WorldRuntime {
             }
             (player.dimension, player.position, old_level, drops)
         };
+        self.sync_player_entity_metadata(player_uuid);
         self.pending_events
             .push(RuntimeEvent::PlayerEffectsChanged { player_uuid });
         self.pending_events
@@ -4771,7 +5772,7 @@ impl WorldRuntime {
         p.fall_distance = 0.0;
         p.effects = EffectSet::new();
         p.open_container = None;
-        Ok(PlayerRespawnInfo {
+        let respawn_info = PlayerRespawnInfo {
             dimension: target_dim,
             position: dest_pos,
             yaw,
@@ -4779,7 +5780,9 @@ impl WorldRuntime {
             health: p.health,
             food: p.food,
             saturation: p.saturation,
-        })
+        };
+        self.sync_player_entity_metadata(player_uuid);
+        Ok(respawn_info)
     }
 
     fn allocate_player_container_id(&self, player_uuid: [u8; 16]) -> u8 {
@@ -4944,10 +5947,33 @@ impl WorldRuntime {
     }
 
     pub fn close_container(&mut self, player_uuid: [u8; 16]) -> Option<u8> {
+        let open_kind = self
+            .players
+            .get(&player_uuid)
+            .and_then(|p| p.open_container.as_ref().map(|(_, k, _)| k.clone()));
         let mut return_items: Vec<RuntimeItemStack> = Vec::new();
         let closed_id = if let Some(session) = self.player_menus.remove(&player_uuid) {
-            return_items.extend(session.craft_slots.into_iter().flatten());
-            return_items.extend(session.temp_slots.into_iter().flatten());
+            match open_kind {
+                None
+                | Some(RuntimeContainerKind::Inventory | RuntimeContainerKind::CraftingTable) => {
+                    return_items.extend(session.craft_slots.into_iter().flatten());
+                }
+                Some(
+                    RuntimeContainerKind::EnchantingTable
+                    | RuntimeContainerKind::Anvil
+                    | RuntimeContainerKind::Grindstone
+                    | RuntimeContainerKind::Merchant { .. },
+                ) => {
+                    return_items.extend(session.temp_slots.into_iter().take(2).flatten());
+                }
+                Some(RuntimeContainerKind::Stonecutter) => {
+                    return_items.extend(session.temp_slots.into_iter().take(1).flatten());
+                }
+                Some(RuntimeContainerKind::SmithingTable) => {
+                    return_items.extend(session.temp_slots.into_iter().take(3).flatten());
+                }
+                Some(_) => {}
+            }
             Some(session.container_id)
         } else {
             self.players
@@ -7198,22 +8224,60 @@ impl WorldRuntime {
                 progress: mp.progress,
             })
             .collect();
+        let rs_tick = rt.redstone.current_tick();
         let redstone = StoredRedstoneStateV3 {
-            current_tick: rt.redstone.current_tick(),
-            pending_ticks: Vec::new(),
-            pending_block_events: Vec::new(),
-            torch_toggles: Vec::new(),
+            current_tick: rs_tick,
+            pending_ticks: rt
+                .redstone_ticks_shadow
+                .iter()
+                .filter(|t| t.target_tick > rs_tick)
+                .copied()
+                .collect(),
+            pending_block_events: rt.redstone_block_events_shadow.clone(),
+            torch_toggles: rt
+                .redstone_torch_toggles_shadow
+                .iter()
+                .filter(|t| rs_tick.saturating_sub(t.when) <= 60)
+                .copied()
+                .collect(),
             comparator_outputs,
             hopper_cooldowns,
             moving_pistons,
         };
         let mut entities = Vec::new();
+        let mut ground_entries = Vec::new();
         for ent in rt.entities.entities() {
             if ent.removed || ent.type_id == EntityTypeId::PLAYER {
                 continue;
             }
-            entities.push(entity_instance_to_stored_v3(ent));
+            let dropped = rt.dropped_stacks.get(&ent.id);
+            entities.push(entity_instance_to_stored_v3_with_stack(ent, dropped));
+            if let EntityKindState::Item(it) = &ent.kind {
+                let stack_v3 = if let Some(ds) = dropped {
+                    ds.to_stored_v3()
+                } else {
+                    StoredStackV3::plain(it.item.0, u32::from(it.count))
+                };
+                ground_entries.push(StoredRegionGroundItem {
+                    id: u64::try_from(ent.id.max(0)).unwrap_or(0),
+                    position: BlockPos {
+                        x: ent.pos[0].floor() as i32,
+                        y: ent.pos[1].floor() as i32,
+                        z: ent.pos[2].floor() as i32,
+                    },
+                    stack: stack_v3.to_legacy(),
+                    available_at: self.world_tick,
+                });
+            }
         }
+        let next_ground_id = ground_entries
+            .iter()
+            .map(|e| e.id.saturating_add(1))
+            .max()
+            .unwrap_or(1);
+        let scheduled_ticks: Vec<StoredScheduledTickV3> =
+            rt.scheduled_ticks_shadow.values().copied().collect();
+        let fluid_ticks = extract_fluid_ticks_v3(&rt.fluid_queue, self.world_tick);
         StoredDimensionData {
             dimension_key: dim.as_str().to_string(),
             center: rt.center,
@@ -7224,10 +8288,15 @@ impl WorldRuntime {
             chest_slots,
             end_gateways,
             entities,
-            scheduled_ticks: Vec::new(),
-            fluid_ticks: Vec::new(),
+            scheduled_ticks,
+            fluid_ticks,
             redstone,
-            ground: zero_stored_ground(),
+            ground: StoredRegionGround {
+                revision: self.world_tick,
+                tick: self.world_tick,
+                next_id: next_ground_id,
+                entries: ground_entries,
+            },
         }
     }
 
@@ -7294,6 +8363,10 @@ impl WorldRuntime {
             || !stored_dim.chest_slots.is_empty()
             || !stored_dim.end_gateways.is_empty()
             || !stored_dim.entities.is_empty()
+            || !stored_dim.scheduled_ticks.is_empty()
+            || !stored_dim.fluid_ticks.is_empty()
+            || !stored_dim.redstone.pending_ticks.is_empty()
+            || !stored_dim.ground.entries.is_empty()
             || has_player;
         self.dim_runtime_mut(dim).center = stored_dim.center;
         if dim == DimensionId::Overworld || has_state {
@@ -7457,6 +8530,10 @@ impl WorldRuntime {
         {
             let cur_tick = self.world_tick;
             let rt = self.dim_runtime_mut(dim);
+            rt.redstone_base_tick = stored_dim.redstone.current_tick;
+            rt.redstone_ticks_shadow = stored_dim.redstone.pending_ticks.clone();
+            rt.redstone_block_events_shadow = stored_dim.redstone.pending_block_events.clone();
+            rt.redstone_torch_toggles_shadow = stored_dim.redstone.torch_toggles.clone();
             for st in &stored_dim.scheduled_ticks {
                 let delay = u32::try_from(st.trigger_tick.saturating_sub(cur_tick).max(1))
                     .unwrap_or(u32::MAX);
@@ -7467,9 +8544,24 @@ impl WorldRuntime {
                     StoredTickKindV3::Redstone => TickKind::Redstone,
                     StoredTickKindV3::Fire => TickKind::Fire,
                 };
-                let _ = rt
-                    .scheduled_ticks
-                    .schedule(st.pos, kind, delay, cur_tick, st.priority);
+                schedule_tick_tracked(rt, st.pos, kind, delay, cur_tick, st.priority);
+            }
+            for rt_tick in &stored_dim.redstone.pending_ticks {
+                let delay = u32::try_from(
+                    rt_tick
+                        .target_tick
+                        .saturating_sub(stored_dim.redstone.current_tick)
+                        .max(1),
+                )
+                .unwrap_or(u32::MAX);
+                schedule_tick_tracked(
+                    rt,
+                    rt_tick.pos,
+                    TickKind::Redstone,
+                    delay,
+                    cur_tick,
+                    rt_tick.priority,
+                );
             }
             for ft in &stored_dim.fluid_ticks {
                 let delay = u32::try_from(ft.trigger_tick.saturating_sub(cur_tick).max(1))
@@ -7490,22 +8582,81 @@ impl WorldRuntime {
             }
         }
 
+        for be in &stored_dim.redstone.pending_block_events {
+            self.pending_events.push(RuntimeEvent::BlockEvent {
+                dimension: dim,
+                pos: be.pos,
+                event_id: be.event_id,
+                param: be.param,
+            });
+        }
+
+        let mut restored_item_signatures: Vec<(BlockPos, u32, u8)> = Vec::new();
         for ent in &stored_dim.entities {
             let tid = EntityTypeId(ent.type_id);
             if let Ok(eid) = self
                 .dim_runtime_mut(dim)
                 .entities
                 .spawn_entity(tid, dim, ent.position)
-                && let Some(inst) = self.dim_runtime_mut(dim).entities.get_mut(eid)
             {
-                inst.uuid = ent.uuid;
-                inst.vel = ent.velocity;
-                inst.yaw = ent.rotation[0];
-                inst.pitch = ent.rotation[1];
-                inst.health = ent.health;
-                inst.data.set_health(ent.health);
-                restore_entity_from_stored_v3(inst, ent);
+                let mut dropped_restore: Option<RuntimeItemStack> = None;
+                if let Some(inst) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
+                    inst.uuid = ent.uuid;
+                    inst.vel = ent.velocity;
+                    inst.yaw = ent.rotation[0];
+                    inst.pitch = ent.rotation[1];
+                    inst.health = ent.health;
+                    inst.data.set_health(ent.health);
+                    restore_entity_from_stored_v3(inst, ent);
+                    if let EntityKindState::Item(ref it) = inst.kind {
+                        let bpos = BlockPos {
+                            x: inst.pos[0].floor() as i32,
+                            y: inst.pos[1].floor() as i32,
+                            z: inst.pos[2].floor() as i32,
+                        };
+                        restored_item_signatures.push((bpos, it.item.0, it.count));
+                        if let Some((damage, components_nbt)) =
+                            decode_item_stack_trailer(&ent.payload)
+                            && (damage > 0 || !components_nbt.is_empty())
+                        {
+                            dropped_restore = Some(RuntimeItemStack {
+                                item: it.item,
+                                count: it.count,
+                                damage,
+                                components_nbt,
+                            });
+                        }
+                    }
+                }
+                if let Some(ds) = dropped_restore {
+                    self.dim_runtime_mut(dim).dropped_stacks.insert(eid, ds);
+                }
             }
+        }
+
+        for g in &stored_dim.ground.entries {
+            let count_u8 = u8::try_from(g.stack.count.min(99)).unwrap_or(1).max(1);
+            let item_id = VanillaItemId(g.stack.item);
+            if !item_id.is_valid() {
+                continue;
+            }
+            if let Some(pos_idx) = restored_item_signatures
+                .iter()
+                .position(|&(p, it, c)| p == g.position && it == g.stack.item && c == count_u8)
+            {
+                restored_item_signatures.swap_remove(pos_idx);
+                continue;
+            }
+            let pos = [
+                f64::from(g.position.x) + 0.5,
+                f64::from(g.position.y) + 0.25,
+                f64::from(g.position.z) + 0.5,
+            ];
+            let mut stack = RuntimeItemStack::new(item_id, count_u8);
+            if let Some(wear) = g.stack.wear {
+                stack.damage = u16::try_from(wear.damage).unwrap_or(u16::MAX);
+            }
+            let _ = self.spawn_item_stack_entity(dim, pos, stack);
         }
         Ok(())
     }
@@ -7524,6 +8675,7 @@ impl WorldRuntime {
                 eid,
             );
             self.players.insert(sp.player_uuid, player);
+            self.sync_player_entity_metadata(sp.player_uuid);
         }
     }
 
@@ -7736,6 +8888,7 @@ impl EntityWorldAccess for BufferedEntityEvents {
     }
 }
 
+#[cfg(test)]
 fn zero_stored_ground() -> StoredRegionGround {
     StoredRegionGround {
         revision: 0,
@@ -7907,6 +9060,523 @@ fn entity_base_armor(type_id: EntityTypeId) -> f32 {
     }
 }
 
+fn entity_base_toughness(type_id: EntityTypeId) -> f32 {
+    match entity_meta(type_id).map(|m| m.name) {
+        Some("warden") => 0.0,
+        _ => 0.0,
+    }
+}
+
+#[inline]
+fn is_climbable_block(state: VanillaBlockState) -> bool {
+    matches!(
+        block_name(state),
+        Some(
+            "ladder"
+                | "vine"
+                | "scaffolding"
+                | "weeping_vines"
+                | "weeping_vines_plant"
+                | "twisting_vines"
+                | "twisting_vines_plant"
+                | "cave_vines"
+                | "cave_vines_plant"
+        )
+    )
+}
+
+type ArmorPieceEnchants = (usize, Vec<(EnchantmentId, u8)>);
+type PlayerArmorStats = (f32, f32, f32, Vec<ArmorPieceEnchants>);
+
+fn player_armor_defense(p: &RuntimePlayer) -> PlayerArmorStats {
+    let mut armor = 0.0_f32;
+    let mut toughness = 0.0_f32;
+    let mut kb_res = 0.0_f32;
+    let mut enchants = Vec::with_capacity(4);
+    for slot_idx in 36..=39_usize {
+        if let Some(stack) = p.slots.get(slot_idx).and_then(|s| s.as_ref()) {
+            if let Some(meta) = items::item_meta(stack.item) {
+                armor += meta.armor;
+                toughness += meta.armor_toughness;
+                kb_res += meta.knockback_resistance;
+            }
+            enchants.push((slot_idx - 36, stack.enchantments()));
+        } else {
+            enchants.push((slot_idx - 36, Vec::new()));
+        }
+    }
+    (armor, toughness, kb_res, enchants)
+}
+
+fn player_has_shield(p: &RuntimePlayer) -> bool {
+    let Some(shield_id) = items::item_from_name("shield") else {
+        return false;
+    };
+    let main_idx = usize::from(p.selected_slot.min(8));
+    p.slots[40].as_ref().is_some_and(|s| s.item == shield_id)
+        || p.slots[main_idx]
+            .as_ref()
+            .is_some_and(|s| s.item == shield_id)
+}
+
+fn damage_player_shield(p: &mut RuntimePlayer, damage: u32) -> bool {
+    if damage == 0 {
+        return false;
+    }
+    let Some(shield_id) = items::item_from_name("shield") else {
+        return false;
+    };
+    let main_idx = usize::from(p.selected_slot.min(8));
+    let target_idx = if p.slots[40].as_ref().is_some_and(|s| s.item == shield_id) {
+        Some(40)
+    } else if p.slots[main_idx]
+        .as_ref()
+        .is_some_and(|s| s.item == shield_id)
+    {
+        Some(main_idx)
+    } else {
+        None
+    };
+    let Some(idx) = target_idx else {
+        return false;
+    };
+    if let Some(st) = p.slots[idx].as_mut() {
+        let dmg_u16 = u16::try_from(damage).unwrap_or(u16::MAX);
+        st.damage = st.damage.saturating_add(dmg_u16);
+        let max_dmg = items::max_damage(st.item);
+        if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
+            p.slots[idx] = None;
+            p.shield_blocking = false;
+            p.shield_use_ticks = 0;
+        }
+        return true;
+    }
+    false
+}
+
+fn damage_player_armor_pieces(p: &mut RuntimePlayer, outcomes: &[ThornsPieceOutcome]) -> bool {
+    let mut changed = false;
+    for outcome in outcomes {
+        if outcome.durability_cost == 0 || outcome.piece_index >= 4 {
+            continue;
+        }
+        let slot_idx = 36 + outcome.piece_index;
+        if let Some(st) = p.slots[slot_idx].as_mut() {
+            let cost = u16::try_from(outcome.durability_cost).unwrap_or(u16::MAX);
+            st.damage = st.damage.saturating_add(cost);
+            let max_dmg = items::max_damage(st.item);
+            if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
+                p.slots[slot_idx] = None;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn runtime_stack_from_loot_drop(drop: &LootDrop) -> RuntimeItemStack {
+    let mut stack = RuntimeItemStack::new(drop.item, drop.count.max(1));
+    stack.damage = drop.damage;
+    if drop.damage > 0 {
+        let mut java = stack.to_java_stack();
+        java.added_components
+            .retain(|c| !matches!(c, ItemDataComponent::Damage(_)));
+        java.added_components
+            .push(ItemDataComponent::Damage(u32::from(drop.damage)));
+        stack.apply_java_components(&java);
+    }
+    if drop.potion.is_some() {
+        stack.with_potion_id(drop.potion);
+    }
+    if !drop.enchantments.is_empty() {
+        let stored_book = items::item_name(drop.item) == Some("enchanted_book");
+        stack.with_enchantments(&drop.enchantments, stored_book);
+    }
+    if let Some((pat, mat)) = drop.trim {
+        stack.with_armor_trim(pat, mat);
+    }
+    if let Some(name) = drop.custom_name {
+        stack.with_custom_name(Some(name));
+    }
+    stack
+}
+
+fn encode_item_entity_metadata(
+    ent: &EntityInstance,
+    dropped_stack: Option<&RuntimeItemStack>,
+    dirty_only: bool,
+) -> Vec<u8> {
+    let Some(stack) = dropped_stack.filter(|s| s.damage > 0 || !s.components_nbt.is_empty()) else {
+        return ent.data.encode_wire_bytes(dirty_only);
+    };
+    let mut non_item = EntityData::new();
+    let mut item_dirty = false;
+    for entry in ent.data.entries() {
+        if entry.index == data_idx::ITEM_STACK {
+            item_dirty = entry.dirty;
+        } else if !dirty_only || entry.dirty {
+            non_item.set(entry.index, entry.value.clone());
+        }
+    }
+    let mut out = non_item.encode_wire_bytes(false);
+    if out.last() == Some(&0xFF) {
+        out.pop();
+    }
+    if (!dirty_only || item_dirty)
+        && let Ok(stack_bytes) = encode_vanilla_optional_stack(
+            Some(&stack.to_java_stack()),
+            InventoryLimits::vanilla_extended(),
+        )
+    {
+        out.push(data_idx::ITEM_STACK);
+        out.push(7); // EntityDataSerializers::ITEM_STACK
+        out.extend_from_slice(&stack_bytes);
+    }
+    out.push(0xFF);
+    out
+}
+
+#[inline]
+const fn tick_kind_to_stored_v3(kind: TickKind) -> StoredTickKindV3 {
+    match kind {
+        TickKind::Block => StoredTickKindV3::Block,
+        TickKind::Fluid(fid) => StoredTickKindV3::Fluid(fid.0),
+        TickKind::FallingBlock => StoredTickKindV3::FallingBlock,
+        TickKind::Redstone => StoredTickKindV3::Redstone,
+        TickKind::Fire => StoredTickKindV3::Fire,
+    }
+}
+
+struct ScheduledTickSink<'a> {
+    queue: &'a mut ScheduledTickQueue,
+    shadow: &'a mut BTreeMap<(BlockPos, TickKind, u64), StoredScheduledTickV3>,
+    next_seq: &'a mut u64,
+}
+
+fn schedule_tick_parts(
+    sink: ScheduledTickSink<'_>,
+    pos: BlockPos,
+    kind: TickKind,
+    delay: u32,
+    world_tick: u64,
+    priority: i8,
+) {
+    if sink.queue.schedule(pos, kind, delay, world_tick, priority) {
+        let trigger_tick = world_tick.saturating_add(u64::from(delay));
+        let seq = *sink.next_seq;
+        *sink.next_seq = sink.next_seq.wrapping_add(1);
+        sink.shadow.insert(
+            (pos, kind, trigger_tick),
+            StoredScheduledTickV3 {
+                trigger_tick,
+                priority,
+                sequence: seq,
+                pos,
+                kind: tick_kind_to_stored_v3(kind),
+            },
+        );
+    }
+}
+
+fn schedule_tick_tracked(
+    rt: &mut DimensionRuntime,
+    pos: BlockPos,
+    kind: TickKind,
+    delay: u32,
+    world_tick: u64,
+    priority: i8,
+) {
+    schedule_tick_parts(
+        ScheduledTickSink {
+            queue: &mut rt.scheduled_ticks,
+            shadow: &mut rt.scheduled_ticks_shadow,
+            next_seq: &mut rt.next_scheduled_seq,
+        },
+        pos,
+        kind,
+        delay,
+        world_tick,
+        priority,
+    );
+}
+
+fn flush_bridge_ticks(
+    dim_state: &DimensionState,
+    rt: &mut DimensionRuntime,
+    world_tick: u64,
+    queued_block: Vec<(BlockPos, u32, i8)>,
+    queued_fluid: Vec<(BlockPos, u32, i8)>,
+) {
+    for (pos, delay, priority) in queued_block {
+        let state =
+            rt.block_deltas.get(&pos).copied().unwrap_or_else(|| {
+                VanillaBlockState(dim_state.store().block(pos).map_or(0, |b| b.0))
+            });
+        let kind = if matches!(block_name(state), Some("fire" | "soul_fire")) {
+            TickKind::Fire
+        } else if is_falling_block(state) {
+            TickKind::FallingBlock
+        } else {
+            TickKind::Block
+        };
+        schedule_tick_tracked(rt, pos, kind, delay.max(1), world_tick, priority);
+    }
+    for (pos, delay, priority) in queued_fluid {
+        let state =
+            rt.block_deltas.get(&pos).copied().unwrap_or_else(|| {
+                VanillaBlockState(dim_state.store().block(pos).map_or(0, |b| b.0))
+            });
+        let fid = fluid_at(state).map_or(FluidId::WATER, |f| f.0);
+        let _ = rt
+            .fluid_queue
+            .schedule(pos, fid, delay.max(1), world_tick, priority);
+    }
+}
+
+fn collect_redstone_watch_states(
+    bridge: &DimWorldBridge<'_>,
+    watch_positions: &[BlockPos],
+    edited_start: usize,
+) -> Vec<(BlockPos, VanillaBlockState)> {
+    let mut seen = BTreeSet::new();
+    let mut states = Vec::new();
+    let mut push_pos = |p: BlockPos| {
+        if seen.insert(p)
+            && let Ok(st) = bridge.get_block(p)
+        {
+            states.push((p, st));
+        }
+    };
+    for &wp in watch_positions {
+        push_pos(wp);
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            push_pos(BlockPos {
+                x: wp.x + dx,
+                y: wp.y + dy,
+                z: wp.z + dz,
+            });
+        }
+    }
+    for &(ep, _) in bridge.edited_positions.get(edited_start..).unwrap_or(&[]) {
+        push_pos(ep);
+    }
+    states
+}
+
+fn redstone_tick_delay_for_state(state: VanillaBlockState) -> Option<u32> {
+    let name = block_name(state)?;
+    match name {
+        "repeater" => {
+            let delay = get_property(state, "delay")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1)
+                .clamp(1, 4);
+            Some(delay * 2)
+        }
+        "comparator" | "redstone_torch" | "redstone_wall_torch" | "observer" => Some(2),
+        "redstone_lamp" => Some(4),
+        "stone_button" | "polished_blackstone_button" => Some(20),
+        _ if name.ends_with("_button") => Some(30),
+        "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Some(10),
+        _ if name.ends_with("_pressure_plate") => Some(20),
+        _ if name.ends_with("_bulb") || name.contains("copper_bulb") => Some(1),
+        _ => None,
+    }
+}
+
+fn sync_redstone_shadows_after_call(
+    rt: &mut DimensionRuntime,
+    rs_before: usize,
+    watch_states: &[(BlockPos, VanillaBlockState)],
+) {
+    let rs_tick = rt.redstone.current_tick();
+    rt.redstone_base_tick = rs_tick;
+    rt.redstone_ticks_shadow.retain(|t| t.target_tick > rs_tick);
+    rt.redstone_torch_toggles_shadow
+        .retain(|t| rs_tick.saturating_sub(t.when) <= 60);
+
+    let state_for = |pos: BlockPos| -> u32 {
+        watch_states
+            .iter()
+            .find(|&&(p, _)| p == pos)
+            .map_or(0, |&(_, s)| s.0)
+    };
+
+    for ev in rt.redstone.take_events() {
+        match ev {
+            ironleaf_sim::redstone::RedstoneEvent::TorchBurnout { pos } => {
+                rt.redstone_torch_toggles_shadow
+                    .push(StoredTorchToggleV3 { pos, when: rs_tick });
+            }
+            ironleaf_sim::redstone::RedstoneEvent::PistonExtended { pos, direction, .. } => {
+                rt.redstone_block_events_shadow
+                    .push(StoredRedstoneBlockEventV3 {
+                        pos,
+                        block_id: state_for(pos),
+                        event_id: 0,
+                        param: direction.to_3d_data_value(),
+                    });
+            }
+            ironleaf_sim::redstone::RedstoneEvent::PistonRetracted { pos, direction, .. } => {
+                rt.redstone_block_events_shadow
+                    .push(StoredRedstoneBlockEventV3 {
+                        pos,
+                        block_id: state_for(pos),
+                        event_id: 1,
+                        param: direction.to_3d_data_value(),
+                    });
+            }
+            ironleaf_sim::redstone::RedstoneEvent::NotePlayed { pos, note, .. } => {
+                rt.redstone_block_events_shadow
+                    .push(StoredRedstoneBlockEventV3 {
+                        pos,
+                        block_id: state_for(pos),
+                        event_id: 0,
+                        param: note,
+                    });
+            }
+            _ => {}
+        }
+    }
+
+    for &(pos, st) in watch_states {
+        if matches!(
+            block_name(st),
+            Some("redstone_torch" | "redstone_wall_torch")
+        ) && !rt
+            .redstone_torch_toggles_shadow
+            .iter()
+            .any(|t| t.pos == pos && t.when == rs_tick)
+        {
+            rt.redstone_torch_toggles_shadow
+                .push(StoredTorchToggleV3 { pos, when: rs_tick });
+        }
+        if matches!(block_name(st), Some("piston" | "sticky_piston"))
+            && get_property(st, "extended") == Some("true")
+            && !rt.redstone_block_events_shadow.iter().any(|e| e.pos == pos)
+        {
+            rt.redstone_block_events_shadow
+                .push(StoredRedstoneBlockEventV3 {
+                    pos,
+                    block_id: st.0,
+                    event_id: 0,
+                    param: 0,
+                });
+        }
+    }
+
+    let pending_len = rt.redstone.pending_ticks_len();
+    if pending_len == 0 {
+        rt.redstone_ticks_shadow.clear();
+        return;
+    }
+
+    if pending_len <= rs_before && rt.redstone_ticks_shadow.len() >= pending_len {
+        return;
+    }
+
+    for &(pos, st) in watch_states {
+        if let Some(delay) = redstone_tick_delay_for_state(st) {
+            let target_tick = rs_tick.saturating_add(u64::from(delay));
+            if !rt
+                .redstone_ticks_shadow
+                .iter()
+                .any(|t| t.pos == pos && t.target_tick == target_tick)
+            {
+                let seq = rt.next_redstone_seq;
+                rt.next_redstone_seq = rt.next_redstone_seq.wrapping_add(1);
+                rt.redstone_ticks_shadow.push(StoredRedstoneTickV3 {
+                    target_tick,
+                    priority: -1,
+                    seq,
+                    pos,
+                    block_id: st.0,
+                });
+            }
+        }
+    }
+}
+
+fn extract_fluid_ticks_v3(queue: &FluidTickQueue, world_tick: u64) -> Vec<StoredFluidTickV3> {
+    if queue.is_empty() {
+        return Vec::new();
+    }
+    let mut working = queue.clone();
+    let mut out = Vec::new();
+    let mut lo = 0_u64;
+    while !working.is_empty() {
+        let immediate = working.drain_due(lo, MAX_WORLD_TICKS_PER_STEP);
+        if !immediate.is_empty() {
+            for (pos, fid) in immediate {
+                out.push(StoredFluidTickV3 {
+                    trigger_tick: lo,
+                    pos,
+                    fluid_id: fid.0,
+                    priority: 0,
+                });
+            }
+            lo = lo.saturating_add(1);
+            continue;
+        }
+        let anchor = lo.max(world_tick);
+        let mut step = 1_u64;
+        let mut hi = anchor;
+        let mut found_hi = false;
+        for _ in 0..40 {
+            let probe_tick = anchor.saturating_add(step);
+            let mut probe = working.clone();
+            if !probe.drain_due(probe_tick, 1).is_empty() {
+                hi = probe_tick;
+                found_hi = true;
+                break;
+            }
+            if probe_tick == u64::MAX {
+                break;
+            }
+            step = step.saturating_mul(2);
+        }
+        if !found_hi {
+            hi = u64::MAX;
+            let mut probe = working.clone();
+            if probe.drain_due(hi, 1).is_empty() {
+                break;
+            }
+        }
+        let mut l = anchor.saturating_add(1);
+        let mut r = hi;
+        while l < r {
+            let mid = l + (r - l) / 2;
+            let mut probe = working.clone();
+            if probe.drain_due(mid, 1).is_empty() {
+                l = mid + 1;
+            } else {
+                r = mid;
+            }
+        }
+        let batch = working.drain_due(l, MAX_WORLD_TICKS_PER_STEP);
+        if batch.is_empty() {
+            break;
+        }
+        for (pos, fid) in batch {
+            out.push(StoredFluidTickV3 {
+                trigger_tick: l,
+                pos,
+                fluid_id: fid.0,
+                priority: 0,
+            });
+        }
+        lo = l.saturating_add(1);
+    }
+    out
+}
+
 fn sync_containers_to_redstone(rt: &mut DimensionRuntime) -> Vec<BlockPos> {
     let mut changed = Vec::new();
     for (&pos, slots) in &rt.chest_slots {
@@ -8074,13 +9744,21 @@ fn restore_entity_kind_payload(ent: &mut EntityInstance, payload: &[u8]) {
     }
 }
 
-fn entity_instance_to_snapshot(ent: &EntityInstance) -> RuntimeEntitySnapshot {
+fn entity_instance_to_snapshot(
+    ent: &EntityInstance,
+    dropped_stack: Option<&RuntimeItemStack>,
+) -> RuntimeEntitySnapshot {
     let data_value = match &ent.kind {
         EntityKindState::FallingBlock(fb) => fb.block_state.0 as i32,
         EntityKindState::ItemFrame(fr) => i32::from(fr.facing),
         EntityKindState::Projectile(p) => p.owner_id.unwrap_or(0),
         EntityKindState::FishingBobber(f) => f.owner_id,
         _ => 0,
+    };
+    let encoded_metadata = if ent.type_id == EntityTypeId::ITEM {
+        encode_item_entity_metadata(ent, dropped_stack, false)
+    } else {
+        ent.data.encode_wire_bytes(false)
     };
     RuntimeEntitySnapshot {
         entity_id: ent.id,
@@ -8092,7 +9770,7 @@ fn entity_instance_to_snapshot(ent: &EntityInstance) -> RuntimeEntitySnapshot {
         pitch: ent.pitch,
         head_yaw: ent.head_yaw,
         data_value,
-        encoded_metadata: ent.data.encode_wire_bytes(false),
+        encoded_metadata,
     }
 }
 
@@ -8611,6 +10289,7 @@ fn restore_dragon_fight_v3(df: &mut EndDragonFight, stored: &StoredDragonFightV3
         let mut d = EnderDragonState::new(sd.entity_id, sd.target_pos, sd.rng_state);
         d.phase = DragonPhase::from_id(i32::from(sd.phase)).unwrap_or(DragonPhase::HoldingPattern);
         d.phase_ticks = sd.phase_ticks;
+        d.tick_count = sd.phase_ticks;
         d.sitting_damage_received = sd.sitting_damage_received;
         d.flame_cycles = sd.flame_cycles;
         d.death_ticks = sd.death_ticks;
@@ -8774,8 +10453,41 @@ fn decode_region_checkpoint_v3_boxed(
     .map_err(|e| WorldRuntimeError::Storage(format!("{e:?}")))
 }
 
-#[inline(never)]
-fn entity_instance_to_stored_v3(ent: &EntityInstance) -> StoredEntityRecord {
+fn decode_item_stack_trailer(payload: &[u8]) -> Option<(u16, Vec<u8>)> {
+    if payload.len() < 16 || payload[0] != 4 || &payload[6..10] != b"ILST" {
+        return None;
+    }
+    let damage = u16::from_le_bytes([payload[10], payload[11]]);
+    let clen = u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]) as usize;
+    let end = 16_usize.checked_add(clen)?;
+    if payload.len() < end {
+        return None;
+    }
+    Some((damage, payload[16..end].to_vec()))
+}
+
+fn serialize_entity_kind_payload_with_stack(
+    ent: &EntityInstance,
+    dropped_stack: Option<&RuntimeItemStack>,
+) -> Vec<u8> {
+    let mut out = serialize_entity_kind_payload(ent);
+    if matches!(ent.kind, EntityKindState::Item(_))
+        && let Some(st) = dropped_stack
+        && (st.damage > 0 || !st.components_nbt.is_empty())
+    {
+        out.extend_from_slice(b"ILST");
+        out.extend_from_slice(&st.damage.to_le_bytes());
+        let clen = u32::try_from(st.components_nbt.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&clen.to_le_bytes());
+        out.extend_from_slice(&st.components_nbt[..clen as usize]);
+    }
+    out
+}
+
+fn entity_instance_to_stored_v3_with_stack(
+    ent: &EntityInstance,
+    dropped_stack: Option<&RuntimeItemStack>,
+) -> StoredEntityRecord {
     let instance = Some(StoredEntityInstanceV3 {
         entity_id: ent.id,
         head_yaw: ent.head_yaw,
@@ -9040,7 +10752,7 @@ fn entity_instance_to_stored_v3(ent: &EntityInstance) -> StoredEntityRecord {
         velocity: ent.vel,
         rotation: [ent.yaw, ent.pitch],
         health: ent.health,
-        payload: serialize_entity_kind_payload(ent),
+        payload: serialize_entity_kind_payload_with_stack(ent, dropped_stack),
         instance,
         kind: Some(kind),
     }
@@ -9278,11 +10990,19 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
             count,
             pickup_delay,
         } => {
+            let item_id = VanillaItemId(*item);
             ent.kind = EntityKindState::Item(ironleaf_sim::entities::ItemEntityState {
-                item: VanillaItemId(*item),
+                item: item_id,
                 count: *count,
                 pickup_delay: *pickup_delay,
             });
+            ent.data.set(
+                data_idx::ITEM_STACK,
+                EntityDataValue::ItemStack {
+                    item: Some(item_id),
+                    count: *count,
+                },
+            );
         }
         StoredEntityKindV3::XpOrb { value } => {
             ent.kind = EntityKindState::XpOrb(ironleaf_sim::entities::XpOrbState { value: *value });
@@ -10366,6 +12086,982 @@ mod tests {
             .ok_or("missing crafted sticks on cursor")?;
         assert_eq!(cursor.item, stick);
         assert_eq!(cursor.count, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn live_combat_modifiers_shield_delay_thorns_and_totem_rescue() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 101,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let att_uuid = [0x11; 16];
+        let def_uuid = [0x22; 16];
+        rt.admit_or_get_player(att_uuid, "Attacker".to_string());
+        rt.admit_or_get_player(def_uuid, "Defender".to_string());
+
+        let dim = DimensionId::Overworld;
+        let sword = items::item_from_name("diamond_sword").ok_or("missing diamond_sword")?;
+        let axe = items::item_from_name("iron_axe").ok_or("missing iron_axe")?;
+        let shield = items::item_from_name("shield").ok_or("missing shield")?;
+        let totem = items::item_from_name("totem_of_undying").ok_or("missing totem_of_undying")?;
+        let chestplate =
+            items::item_from_name("diamond_chestplate").ok_or("missing diamond_chestplate")?;
+        let water = block_from_name("water")
+            .and_then(default_state)
+            .ok_or("missing water")?;
+        let ladder = block_from_name("ladder")
+            .and_then(default_state)
+            .ok_or("missing ladder")?;
+
+        // 1. Live in_water and is_climbing negate falling sprint crits
+        let mob1 = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [5.5, 64.0, 5.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let mob2 = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [5.5, 64.0, 5.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let mob3 = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [5.5, 64.0, 5.5])
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(att) = rt.players.get_mut(&att_uuid) {
+            att.slots[0] = Some(RuntimeItemStack::new(sword, 1));
+            att.selected_slot = 0;
+            att.position = [5.5, 64.0, 5.5];
+            att.on_ground = false;
+            att.fall_distance = 1.5;
+            att.sprinting = false;
+        }
+        rt.attack_entity(att_uuid, mob1, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let dry_hp = rt
+            .dim_runtime(dim)
+            .entities
+            .get(mob1)
+            .map(|e| e.health)
+            .ok_or("missing mob1")?;
+
+        // Step 10 ticks to recharge attack cooldown, then place attacker in water
+        for _ in 0..15 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        rt.set_block(dim, BlockPos { x: 5, y: 64, z: 5 }, water)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(att) = rt.players.get_mut(&att_uuid) {
+            att.on_ground = false;
+            att.fall_distance = 1.5;
+        }
+        rt.attack_entity(att_uuid, mob2, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let water_hp = rt
+            .dim_runtime(dim)
+            .entities
+            .get(mob2)
+            .map(|e| e.health)
+            .ok_or("missing mob2")?;
+        assert!(
+            water_hp > dry_hp,
+            "in_water must negate crit bonus: dry_hp={dry_hp}, water_hp={water_hp}"
+        );
+
+        for _ in 0..15 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        rt.set_block(dim, BlockPos { x: 5, y: 64, z: 5 }, ladder)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(att) = rt.players.get_mut(&att_uuid) {
+            att.on_ground = false;
+            att.fall_distance = 1.5;
+        }
+        rt.attack_entity(att_uuid, mob3, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let climb_hp = rt
+            .dim_runtime(dim)
+            .entities
+            .get(mob3)
+            .map(|e| e.health)
+            .ok_or("missing mob3")?;
+        assert!(
+            climb_hp > dry_hp,
+            "is_climbing must negate crit bonus: dry_hp={dry_hp}, climb_hp={climb_hp}"
+        );
+
+        // Clear blocks at [5, 64, 5] and test defender shield 5-tick delay + Thorns + Protection
+        rt.set_block(dim, BlockPos { x: 5, y: 64, z: 5 }, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        let def_eid = rt
+            .players
+            .get(&def_uuid)
+            .map(|p| p.entity_id)
+            .ok_or("missing def")?;
+        let mut chest = RuntimeItemStack::new(chestplate, 1);
+        chest.with_enchantments(
+            &[(EnchantmentId::PROTECTION, 4), (EnchantmentId::THORNS, 3)],
+            false,
+        );
+        if let Some(def) = rt.players.get_mut(&def_uuid) {
+            def.position = [5.5, 64.0, 6.5];
+            def.yaw = 180.0; // facing -Z toward attacker
+            def.slots[38] = Some(chest);
+            def.slots[40] = Some(RuntimeItemStack::new(shield, 1));
+            def.shield_blocking = true;
+            def.shield_use_ticks = 0;
+        }
+        if let Some(att) = rt.players.get_mut(&att_uuid) {
+            att.position = [5.5, 64.0, 5.5];
+            att.yaw = 0.0;
+            att.on_ground = true;
+            att.fall_distance = 0.0;
+            att.health = 20.0;
+        }
+        // Only 2 ticks of shield use -> NOT warmed up (< 5 ticks), so hit lands!
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        assert!(!rt.is_player_shield_warmed_up(def_uuid));
+        for _ in 0..12 {
+            // Reset shield_use_ticks back to 2 after recharging cooldown to test warm-up gate directly
+            if let Some(def) = rt.players.get_mut(&def_uuid) {
+                def.shield_blocking = false;
+            }
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        if let Some(def) = rt.players.get_mut(&def_uuid) {
+            def.shield_blocking = true;
+            def.shield_use_ticks = 2;
+        }
+        rt.attack_entity(att_uuid, def_eid, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let def_hp_unwarmed = rt
+            .players
+            .get(&def_uuid)
+            .map(|p| p.health)
+            .ok_or("missing def")?;
+        assert!(
+            def_hp_unwarmed < 20.0,
+            "shield with < 5 use ticks must not block: hp={def_hp_unwarmed}"
+        );
+        // Armor + Protection IV prevented lethal damage from diamond sword
+        assert!(
+            def_hp_unwarmed > 15.0,
+            "expected strong armor/Protection mitigation: {def_hp_unwarmed}"
+        );
+
+        // Warm up shield >= 5 ticks -> attack must be blocked, and axe disables shield
+        for _ in 0..14 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        assert!(rt.is_player_shield_warmed_up(def_uuid));
+        let hp_before_block = rt.players.get(&def_uuid).map(|p| p.health).unwrap_or(0.0);
+        rt.attack_entity(att_uuid, def_eid, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let hp_after_block = rt.players.get(&def_uuid).map(|p| p.health).unwrap_or(0.0);
+        assert_eq!(
+            hp_after_block, hp_before_block,
+            "warmed shield must block full damage"
+        );
+        let shield_dmg = rt
+            .players
+            .get(&def_uuid)
+            .and_then(|p| p.slots[40].as_ref())
+            .map(|s| s.damage)
+            .unwrap_or(0);
+        assert!(shield_dmg > 0, "blocked hit must damage shield durability");
+
+        if let Some(att) = rt.players.get_mut(&att_uuid) {
+            att.slots[0] = Some(RuntimeItemStack::new(axe, 1));
+        }
+        for _ in 0..16 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        rt.attack_entity(att_uuid, def_eid, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let disabled = rt
+            .players
+            .get(&def_uuid)
+            .map(|p| p.shield_disable_ticks)
+            .unwrap_or(0);
+        assert_eq!(disabled, SHIELD_AXE_DISABLE_TICKS);
+
+        // 2. Totem of Undying rescue + EntityEvent status 35, and Void bypass
+        rt.pending_events.clear();
+        if let Some(def) = rt.players.get_mut(&def_uuid) {
+            def.health = 2.0;
+            def.slots[40] = Some(RuntimeItemStack::new(totem, 1));
+        }
+        let _ = rt
+            .apply_player_damage(def_uuid, 60.0, DamageKind::Generic, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let rescued_def = rt.players.get(&def_uuid).ok_or("missing def")?;
+        assert!((rescued_def.health - 1.0).abs() < 1e-4);
+        assert!(rescued_def.slots[40].is_none(), "totem must be consumed");
+        assert!(rescued_def.absorption > 0.0, "totem must grant Absorption");
+        assert!(rescued_def.effects.has(EffectId::REGENERATION));
+        assert!(rescued_def.effects.has(EffectId::FIRE_RESISTANCE));
+        assert!(rt.pending_events.iter().any(|e| matches!(
+            e,
+            RuntimeEvent::EntityEvent {
+                dimension: DimensionId::Overworld,
+                entity_id,
+                status: 35,
+            } if *entity_id == def_eid
+        )));
+
+        if let Some(def) = rt.players.get_mut(&def_uuid) {
+            def.health = 2.0;
+            def.absorption = 0.0;
+            def.slots[40] = Some(RuntimeItemStack::new(totem, 1));
+        }
+        let _ = rt
+            .apply_player_damage(def_uuid, 50.0, DamageKind::Void, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let void_def = rt.players.get(&def_uuid).ok_or("missing def")?;
+        assert_eq!(void_def.health, 0.0, "void damage must bypass totem");
+        assert!(
+            void_def.slots[40].is_some(),
+            "void damage must not consume totem"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_ticks_execute_fire_block_fluid_redstone_sponge_and_bulb() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 202,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let ow = DimensionId::Overworld;
+        let sponge = block_from_name("sponge")
+            .and_then(default_state)
+            .ok_or("missing sponge")?;
+        let wet_sponge = block_from_name("wet_sponge")
+            .and_then(default_state)
+            .ok_or("missing wet_sponge")?;
+        let water = block_from_name("water")
+            .and_then(default_state)
+            .ok_or("missing water")?;
+        let soul_fire = block_from_name("soul_fire")
+            .and_then(default_state)
+            .ok_or("missing soul_fire")?;
+        let tnt = block_from_name("tnt")
+            .and_then(default_state)
+            .ok_or("missing tnt")?;
+        let copper_bulb = block_from_name("copper_bulb")
+            .and_then(default_state)
+            .ok_or("missing copper_bulb")?;
+        let rs_block = block_from_name("redstone_block")
+            .and_then(default_state)
+            .ok_or("missing redstone_block")?;
+
+        // Sponge absorbs adjacent water on placement
+        let wpos = BlockPos { x: 2, y: 66, z: 2 };
+        let spos = BlockPos { x: 3, y: 66, z: 2 };
+        rt.set_block(ow, wpos, water)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, spos, sponge)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            rt.get_block(ow, spos).map_err(|e| format!("{e:?}"))?,
+            wet_sponge
+        );
+        assert!(blocks::is_air(
+            rt.get_block(ow, wpos).map_err(|e| format!("{e:?}"))?
+        ));
+
+        // Wet sponge dries in Nether on placement
+        let nether_pos = BlockPos { x: 1, y: 64, z: 1 };
+        rt.ensure_chunk(DimensionId::Nether, ChunkPos { x: 0, z: 0 })
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(DimensionId::Nether, nether_pos, wet_sponge)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            rt.get_block(DimensionId::Nether, nether_pos)
+                .map_err(|e| format!("{e:?}"))?,
+            sponge
+        );
+
+        // Unsupported soul_fire extinguishes via TickKind::Fire scheduled tick
+        let fire_pos = BlockPos { x: 6, y: 70, z: 6 };
+        rt.set_block(ow, fire_pos, soul_fire)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        assert!(
+            blocks::is_air(rt.get_block(ow, fire_pos).map_err(|e| format!("{e:?}"))?),
+            "soul_fire over non-soul block must extinguish via TickKind::Fire"
+        );
+
+        // Scheduled TickKind::Block on TNT ignites it into PrimedTnt entity
+        let tnt_pos = BlockPos { x: 8, y: 70, z: 8 };
+        rt.set_block(ow, tnt_pos, tnt)
+            .map_err(|e| format!("{e:?}"))?;
+        let wt = rt.world_tick;
+        schedule_tick_tracked(rt.dim_runtime_mut(ow), tnt_pos, TickKind::Block, 1, wt, 0);
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        assert!(blocks::is_air(
+            rt.get_block(ow, tnt_pos).map_err(|e| format!("{e:?}"))?
+        ));
+        assert!(
+            rt.dim_runtime(ow)
+                .entities
+                .entities()
+                .iter()
+                .any(|e| !e.removed && e.type_id == EntityTypeId::TNT)
+        );
+
+        // CopperBulb toggles lit=true on Redstone tick / neighbor signal
+        let bulb_pos = BlockPos {
+            x: 10,
+            y: 70,
+            z: 10,
+        };
+        rt.set_block(
+            ow,
+            BlockPos {
+                x: 10,
+                y: 70,
+                z: 11,
+            },
+            rs_block,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, bulb_pos, copper_bulb)
+            .map_err(|e| format!("{e:?}"))?;
+        let wt2 = rt.world_tick;
+        schedule_tick_tracked(
+            rt.dim_runtime_mut(ow),
+            bulb_pos,
+            TickKind::Redstone,
+            1,
+            wt2,
+            0,
+        );
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        let bulb_after = rt.get_block(ow, bulb_pos).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(get_property(bulb_after, "lit"), Some("true"));
+
+        // Flowing water spread + get_spread_delay + waterlogged fluid tick
+        let stone = block_from_name("stone")
+            .and_then(default_state)
+            .ok_or("missing stone")?;
+        let spread_src = BlockPos {
+            x: 12,
+            y: 70,
+            z: 12,
+        };
+        let spread_adj = BlockPos {
+            x: 13,
+            y: 70,
+            z: 12,
+        };
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                rt.set_block(
+                    ow,
+                    BlockPos {
+                        x: 12 + dx,
+                        y: 69,
+                        z: 12 + dz,
+                    },
+                    stone,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+                rt.set_block(
+                    ow,
+                    BlockPos {
+                        x: 12 + dx,
+                        y: 70,
+                        z: 12 + dz,
+                    },
+                    VanillaBlockState::AIR,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        rt.set_block(ow, spread_src, water)
+            .map_err(|e| format!("{e:?}"))?;
+        for _ in 0..8 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        let adj_after = rt.get_block(ow, spread_adj).map_err(|e| format!("{e:?}"))?;
+        assert!(
+            fluid_at(adj_after).is_some(),
+            "water must spread to neighbor"
+        );
+
+        // Waterlogged oak_slab scheduled via TickKind::Fluid emits fluid_ticks work without panic
+        if let Some(slab_base) = block_from_name("oak_slab").and_then(default_state)
+            && let Some(wl_slab) = with_property(slab_base, "waterlogged", "true")
+        {
+            let wl_pos = BlockPos { x: 4, y: 70, z: 4 };
+            rt.set_block(ow, wl_pos, VanillaBlockState::AIR)
+                .map_err(|e| format!("{e:?}"))?;
+            rt.set_block(ow, wl_pos, wl_slab)
+                .map_err(|e| format!("{e:?}"))?;
+            let wt3 = rt.world_tick;
+            schedule_tick_tracked(
+                rt.dim_runtime_mut(ow),
+                wl_pos,
+                TickKind::Fluid(FluidId::WATER),
+                1,
+                wt3,
+                0,
+            );
+            let rep = rt.step_tick().map_err(|e| format!("{e:?}"))?;
+            assert!(rep.scheduled_ticks >= 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn il3x_persistence_roundtrips_nonempty_ticks_redstone_ground_item_components_and_dragon_ticks()
+    -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 303,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let ow = DimensionId::Overworld;
+        let uuid = [0x33; 16];
+        rt.admit_or_get_player(uuid, "Saver".to_string());
+
+        let tnt = block_from_name("tnt")
+            .and_then(default_state)
+            .ok_or("missing tnt")?;
+        let water = block_from_name("water")
+            .and_then(default_state)
+            .ok_or("missing water")?;
+        let repeater = block_from_name("repeater")
+            .and_then(default_state)
+            .ok_or("missing repeater")?;
+        let torch = block_from_name("redstone_torch")
+            .and_then(default_state)
+            .ok_or("missing redstone_torch")?;
+        let rs_block = block_from_name("redstone_block")
+            .and_then(default_state)
+            .ok_or("missing redstone_block")?;
+        let piston = block_from_name("piston")
+            .and_then(default_state)
+            .ok_or("missing piston")?;
+
+        let stone = block_from_name("stone")
+            .and_then(default_state)
+            .ok_or("missing stone")?;
+        let stone_button = block_from_name("stone_button")
+            .and_then(default_state)
+            .and_then(|s| with_property(s, "face", "floor").or(Some(s)))
+            .ok_or("missing stone_button")?;
+
+        let tnt_pos = BlockPos { x: 2, y: 70, z: 2 };
+        let fluid_pos = BlockPos { x: 3, y: 70, z: 2 };
+        let btn_pos = BlockPos { x: 5, y: 70, z: 5 };
+        let torch_pos = BlockPos { x: 7, y: 70, z: 7 };
+        let pis_pos = BlockPos { x: 9, y: 70, z: 9 };
+
+        rt.set_block(ow, BlockPos { x: 2, y: 69, z: 2 }, stone)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, tnt_pos, tnt)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, BlockPos { x: 5, y: 69, z: 5 }, stone)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, btn_pos, stone_button)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, BlockPos { x: 6, y: 70, z: 5 }, rs_block)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, BlockPos { x: 6, y: 70, z: 6 }, repeater)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, BlockPos { x: 7, y: 69, z: 7 }, stone)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, torch_pos, torch)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, BlockPos { x: 9, y: 70, z: 8 }, rs_block)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(ow, pis_pos, piston)
+            .map_err(|e| format!("{e:?}"))?;
+
+        let wt = rt.world_tick;
+        schedule_tick_tracked(rt.dim_runtime_mut(ow), tnt_pos, TickKind::Block, 3, wt, 0);
+        rt.set_block(ow, fluid_pos, water)
+            .map_err(|e| format!("{e:?}"))?;
+        let _ = rt
+            .dim_runtime_mut(ow)
+            .fluid_queue
+            .schedule(fluid_pos, FluidId::WATER, 4, wt, 0);
+        let pressed = rt
+            .interact_block_with_face(uuid, btn_pos, None, CardinalDirection::Up)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(pressed, "stone_button press must be handled");
+        assert!(
+            rt.dim_runtime(ow).redstone.pending_ticks_len() > 0,
+            "button press must queue redstone tick"
+        );
+
+        let diamond_sword = items::item_from_name("diamond_sword").ok_or("missing sword")?;
+        let mut relic = RuntimeItemStack::new(diamond_sword, 1);
+        relic.damage = 12;
+        relic.with_custom_name(Some("Relic"));
+        relic.with_enchantments(&[(EnchantmentId::SHARPNESS, 5)], false);
+        let drop_eid = rt
+            .spawn_item_stack_entity(ow, [4.5, 65.0, 4.5], relic)
+            .map_err(|e| format!("{e:?}"))?;
+        let snap_before = rt.entity_snapshot(ow, drop_eid).ok_or("missing snap")?;
+        assert!(snap_before.encoded_metadata.len() > 8);
+
+        let mut d = EnderDragonState::new(7001, [0.0, 80.0, 0.0], 123);
+        d.tick_count = 432;
+        d.phase_ticks = 432;
+        rt.dragon_fight.dragon = Some(d);
+        rt.dragon_arena_initialized = true;
+
+        let cp = rt.to_checkpoint_v3(77).map_err(|e| e.to_string())?;
+        let ow_data = cp
+            .dimensions
+            .iter()
+            .find(|d| d.dimension_key == "minecraft:overworld")
+            .ok_or("missing ow")?;
+        assert!(!ow_data.scheduled_ticks.is_empty(), "scheduled_ticks empty");
+        assert!(!ow_data.fluid_ticks.is_empty(), "fluid_ticks empty");
+        assert!(
+            !ow_data.redstone.pending_ticks.is_empty(),
+            "redstone.pending_ticks empty"
+        );
+        assert!(
+            !ow_data.redstone.torch_toggles.is_empty(),
+            "redstone.torch_toggles empty"
+        );
+        assert!(!ow_data.ground.entries.is_empty(), "ground.entries empty");
+
+        let bytes = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
+        let restored = WorldRuntime::upgrade_and_restore(
+            WorldRuntimeConfig {
+                seed: 303,
+                overworld_radius: 1,
+                secondary_radius: 1,
+                ..WorldRuntimeConfig::default()
+            },
+            &bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(restored.dragon_tick_count(), Some(432));
+
+        let r_ow = restored.dim_runtime(ow);
+        let item_count = r_ow
+            .entities
+            .entities()
+            .iter()
+            .filter(|e| !e.removed && e.type_id == EntityTypeId::ITEM)
+            .count();
+        assert_eq!(
+            item_count, 1,
+            "ground entries must not duplicate Item entities"
+        );
+        let restored_item_eid = r_ow
+            .entities
+            .entities()
+            .iter()
+            .find(|e| !e.removed && e.type_id == EntityTypeId::ITEM)
+            .map(|e| e.id)
+            .ok_or("missing restored item")?;
+        let restored_stack = r_ow
+            .dropped_stacks
+            .get(&restored_item_eid)
+            .ok_or("missing restored dropped_stack")?;
+        assert_eq!(restored_stack.damage, 12);
+        assert_eq!(restored_stack.custom_name_text().as_deref(), Some("Relic"));
+        Ok(())
+    }
+
+    #[test]
+    fn closing_transient_utility_menus_returns_only_inputs_to_inventory_or_drops()
+    -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 404,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let uuid = [0x44; 16];
+        rt.admit_or_get_player(uuid, "MenuUser".to_string());
+        let dim = DimensionId::Overworld;
+        let iron = items::item_from_name("iron_ingot").ok_or("missing iron_ingot")?;
+        let gold = items::item_from_name("gold_ingot").ok_or("missing gold_ingot")?;
+        let diamond = items::item_from_name("diamond").ok_or("missing diamond")?;
+        let bedrock_item = items::item_from_name("bedrock").ok_or("missing bedrock")?;
+
+        let cases: &[(&str, usize, usize)] = &[
+            ("anvil", 2, 2),
+            ("grindstone", 2, 2),
+            ("stonecutter", 1, 1),
+            ("smithing_table", 3, 3),
+            ("enchanting_table", 2, 2),
+        ];
+        let stone = block_from_name("stone")
+            .and_then(default_state)
+            .ok_or("missing stone")?;
+        for &(block_name_str, input_count, output_idx) in cases {
+            if let Some(p) = rt.players.get_mut(&uuid) {
+                p.slots = std::array::from_fn(|_| None);
+            }
+            let pos = BlockPos { x: 2, y: 65, z: 2 };
+            rt.set_block(dim, BlockPos { x: 2, y: 64, z: 2 }, stone)
+                .map_err(|e| format!("{e:?}"))?;
+            let st = block_from_name(block_name_str)
+                .and_then(default_state)
+                .ok_or(block_name_str)?;
+            rt.set_block(dim, pos, st).map_err(|e| format!("{e:?}"))?;
+            let opened = rt
+                .open_block_container(uuid, pos)
+                .map_err(|e| format!("{e:?}"))?;
+            assert!(opened.is_some(), "{block_name_str} failed to open");
+            if let Some(sess) = rt.player_menus.get_mut(&uuid) {
+                for i in 0..input_count {
+                    sess.temp_slots[i] = Some(RuntimeItemStack::new(iron, 1));
+                }
+                if output_idx < sess.temp_slots.len() {
+                    // Derived output preview slot must NEVER be duplicated into player inventory on close
+                    sess.temp_slots[output_idx] = Some(RuntimeItemStack::new(bedrock_item, 1));
+                }
+            }
+            let _ = rt.close_container(uuid);
+            let p = rt.players.get(&uuid).ok_or("missing player")?;
+            let iron_total: u32 = p
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.item == iron)
+                .map(|s| u32::from(s.count))
+                .sum();
+            let bedrock_total: u32 = p
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.item == bedrock_item)
+                .map(|s| u32::from(s.count))
+                .sum();
+            assert_eq!(
+                iron_total,
+                u32::try_from(input_count).unwrap_or(0),
+                "{block_name_str} must return all input slots"
+            );
+            assert_eq!(
+                bedrock_total, 0,
+                "{block_name_str} must NOT return derived preview slot"
+            );
+        }
+
+        // Merchant close safety
+        if let Some(p) = rt.players.get_mut(&uuid) {
+            p.slots = std::array::from_fn(|_| None);
+        }
+        let v_eid = rt
+            .spawn_mob(dim, EntityTypeId::VILLAGER, [3.5, 64.0, 3.5])
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(ve) = rt.dim_runtime_mut(dim).entities.get_mut(v_eid)
+            && let EntityKindState::Mob(ref mut brain) = ve.kind
+        {
+            let mut vs = VillagerState::new(VillagerBiomeType::Plains, VillagerProfession::Farmer);
+            vs.offers.push(VillagerOffer {
+                trade_index: 0,
+                base_cost_a_item: gold,
+                base_cost_a_count: 1,
+                cost_b_item: None,
+                cost_b_count: 0,
+                result_item: diamond,
+                result_count: 1,
+                uses: 0,
+                max_uses: 16,
+                xp: 2,
+                special_price_diff: 0,
+                price_multiplier: 0.05,
+                demand: 0,
+                enchantment_id: None,
+                enchantment_level: 0,
+                potion_id: None,
+                exploration_decoration: None,
+            });
+            brain.villager = Some(Box::new(vs));
+        }
+        let opened_merch = rt
+            .interact_with_entity(uuid, v_eid, None)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(opened_merch && rt.player_menus.contains_key(&uuid));
+        if let Some(sess) = rt.player_menus.get_mut(&uuid) {
+            sess.temp_slots[0] = Some(RuntimeItemStack::new(gold, 2));
+            sess.temp_slots[2] = Some(RuntimeItemStack::new(bedrock_item, 1));
+        }
+        let _ = rt.close_container(uuid);
+        let p_after_merch = rt.players.get(&uuid).ok_or("missing player")?;
+        assert_eq!(
+            p_after_merch
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.item == gold)
+                .map(|s| u32::from(s.count))
+                .sum::<u32>(),
+            2
+        );
+        assert_eq!(
+            p_after_merch
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.item == bedrock_item)
+                .count(),
+            0
+        );
+
+        // Full inventory drops crafting grid items as ItemEntity
+        let cpos = BlockPos { x: 4, y: 65, z: 4 };
+        let ctable = block_from_name("crafting_table")
+            .and_then(default_state)
+            .ok_or("missing crafting_table")?;
+        rt.set_block(dim, cpos, ctable)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(p) = rt.players.get_mut(&uuid) {
+            for idx in 0..36 {
+                p.slots[idx] = Some(RuntimeItemStack::new(iron, 64));
+            }
+        }
+        let _ = rt
+            .open_block_container(uuid, cpos)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(sess) = rt.player_menus.get_mut(&uuid) {
+            sess.craft_slots[0] = Some(RuntimeItemStack::new(diamond, 3));
+        }
+        let _ = rt.close_container(uuid);
+        let dropped_diamond = rt.dim_runtime(dim).entities.entities().iter().any(|e| {
+            !e.removed
+                && matches!(e.kind, EntityKindState::Item(ref it) if it.item == diamond && it.count == 3)
+        });
+        assert!(
+            dropped_diamond,
+            "full inventory must drop crafting leftover as ItemEntity"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn entities_villagers_gossip_hero_discount_cramming_and_player_metadata_15_to_20()
+    -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 505,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let uuid = [0x55; 16];
+        rt.admit_or_get_player(uuid, "VillagerFriend".to_string());
+        let dim = DimensionId::Overworld;
+        let emerald = items::item_from_name("emerald").ok_or("missing emerald")?;
+
+        // Villager gossip 24000-tick decay + Hero of the Village discount
+        let v_eid = rt
+            .spawn_mob(dim, EntityTypeId::VILLAGER, [6.5, 64.0, 6.5])
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(ve) = rt.dim_runtime_mut(dim).entities.get_mut(v_eid)
+            && let EntityKindState::Mob(ref mut brain) = ve.kind
+        {
+            let mut vs = VillagerState::new(VillagerBiomeType::Plains, VillagerProfession::Farmer);
+            vs.offers.push(VillagerOffer {
+                trade_index: 0,
+                base_cost_a_item: emerald,
+                base_cost_a_count: 20,
+                cost_b_item: None,
+                cost_b_count: 0,
+                result_item: emerald,
+                result_count: 1,
+                uses: 0,
+                max_uses: 16,
+                xp: 2,
+                special_price_diff: 0,
+                price_multiplier: 0.2,
+                demand: 0,
+                enchantment_id: None,
+                enchantment_level: 0,
+                potion_id: None,
+                exploration_decoration: None,
+            });
+            vs.gossips.push(GossipRecord {
+                target_uuid: uuid,
+                kind: GossipKind::MinorPositive,
+                value: 25,
+            });
+            brain.villager = Some(Box::new(vs));
+        }
+
+        if let Some(p) = rt.players.get_mut(&uuid) {
+            p.effects
+                .apply(ActiveEffect::new(EffectId::HERO_OF_THE_VILLAGE, 400, 1));
+        }
+        let _ = rt
+            .interact_with_entity(uuid, v_eid, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let price_diff = rt
+            .dim_runtime(dim)
+            .entities
+            .get(v_eid)
+            .and_then(|e| match e.kind {
+                EntityKindState::Mob(ref b) => {
+                    b.villager.as_ref().map(|v| v.offers[0].special_price_diff)
+                }
+                _ => None,
+            })
+            .unwrap_or(0);
+        assert!(
+            price_diff < 0,
+            "Hero of the Village must discount trade: diff={price_diff}"
+        );
+
+        // Cross world_tick 24000 to verify gossip decay fires
+        rt.world_tick = 23_999;
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        let gossip_val = rt
+            .dim_runtime(dim)
+            .entities
+            .get(v_eid)
+            .and_then(|e| match e.kind {
+                EntityKindState::Mob(ref b) => b
+                    .villager
+                    .as_ref()
+                    .and_then(|v| v.gossips.first().map(|g| g.value)),
+                _ => None,
+            })
+            .unwrap_or(25);
+        assert!(
+            gossip_val < 25,
+            "gossip must decay at 24000t boundary: val={gossip_val}"
+        );
+
+        // Entity cramming (> 24 entities on same spot)
+        let mut cow_ids = Vec::new();
+        for _ in 0..26 {
+            let cid = rt
+                .spawn_mob(dim, EntityTypeId::COW, [12.5, 64.0, 12.5])
+                .map_err(|e| format!("{e:?}"))?;
+            cow_ids.push(cid);
+        }
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        let crammed = cow_ids.iter().any(|&cid| {
+            rt.dim_runtime(dim)
+                .entities
+                .get(cid)
+                .is_some_and(|e| e.health < e.max_health)
+        });
+        assert!(crammed, "26 stacked cows must incur entity cramming damage");
+
+        // Player metadata indices 15..=20
+        if let Some(p) = rt.players.get_mut(&uuid) {
+            p.main_hand_right = false;
+            p.skin_customisation = 0x7F;
+            p.absorption = 4.0;
+            p.score = 99;
+            p.shoulder_left = Some(12);
+            p.shoulder_right = Some(34);
+        }
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        let peid = rt
+            .players
+            .get(&uuid)
+            .map(|p| p.entity_id)
+            .ok_or("missing p")?;
+        let ent = rt
+            .dim_runtime(dim)
+            .entities
+            .get(peid)
+            .ok_or("missing player entity")?;
+        for idx in 15..=20 {
+            assert!(
+                ent.data.get(idx).is_some(),
+                "player metadata index {idx} must be populated"
+            );
+        }
+        assert!(
+            rt.player_metadata_bytes(uuid, false)
+                .is_some_and(|b| b.len() > 10)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn step_tick_preserves_mob_inflicted_damage_on_player_entity() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 606,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let uuid = [0x66; 16];
+        rt.admit_or_get_player(uuid, "MobTarget".to_string());
+        rt.day_time = 18_000;
+        let dim = DimensionId::Overworld;
+        let ppos = rt
+            .players
+            .get(&uuid)
+            .map(|p| p.position)
+            .ok_or("missing player")?;
+        let stone = block_from_name("stone")
+            .and_then(default_state)
+            .ok_or("missing stone")?;
+        let by = ppos[1].floor() as i32;
+        for dx in -1..=2 {
+            let bx = ppos[0].floor() as i32 + dx;
+            let bz = ppos[2].floor() as i32;
+            rt.set_block(
+                dim,
+                BlockPos {
+                    x: bx,
+                    y: by - 1,
+                    z: bz,
+                },
+                stone,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            for dy in [0, 1] {
+                rt.set_block(
+                    dim,
+                    BlockPos {
+                        x: bx,
+                        y: by + dy,
+                        z: bz,
+                    },
+                    VanillaBlockState::AIR,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        let _zombie = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [ppos[0] + 0.8, ppos[1], ppos[2]])
+            .map_err(|e| format!("{e:?}"))?;
+        for _ in 0..5 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        let p = rt.players.get(&uuid).ok_or("missing player")?;
+        let ent = rt
+            .dim_runtime(dim)
+            .entities
+            .get(p.entity_id)
+            .ok_or("missing player entity")?;
+        assert!(
+            ent.health < p.health,
+            "mob damage on player entity must not be wiped by sync_player_entity_metadata: ent_health={}, p_health={}",
+            ent.health,
+            p.health
+        );
+        assert!(
+            matches!(ent.data.get(data_idx::HEALTH), Some(EntityDataValue::Float(h)) if (*h - ent.health).abs() < 1e-4),
+            "player entity HEALTH metadata must match damaged ent.health={}",
+            ent.health
+        );
         Ok(())
     }
 }

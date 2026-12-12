@@ -26,11 +26,25 @@ pub const MAX_PATHFIND_NODES_PER_MOB_PER_TICK: usize = 200;
 
 pub const BASE_GRAVITY: f64 = 0.08;
 pub const PROJECTILE_GRAVITY: f64 = 0.03;
+pub const ARROW_GRAVITY: f64 = 0.05;
+pub const POTION_GRAVITY: f64 = 0.05;
 pub const VEHICLE_GRAVITY: f64 = 0.04;
 pub const FALLING_BLOCK_GRAVITY: f64 = 0.04;
 pub const TERMINAL_FALL_SPEED: f64 = -3.92;
 pub const DEFAULT_AIR_SUPPLY: i32 = 300;
 pub const DEFAULT_IFRAME_TICKS: u16 = 10;
+pub const DEFAULT_MAX_ENTITY_CRAMMING: usize = 24;
+pub const CRAMMING_DAMAGE: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BoatStatus {
+    InWater,
+    UnderWater,
+    UnderFlowingWater,
+    OnLand,
+    #[default]
+    InAir,
+}
 
 // ---------------------------------------------------------------------------
 // SynchedEntityData / `0x65` SetEntityData Metadata
@@ -88,6 +102,65 @@ impl EntityPose {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityParticleData {
+    Simple(i32),
+    Custom { particle_id: i32, payload: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalBlockPos {
+    pub dimension: String,
+    pub pos: BlockPos,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaintingVariantValue {
+    Reference(i32),
+    Direct {
+        width: i32,
+        height: i32,
+        asset_id: String,
+        title: Option<String>,
+        author: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityProfileProperty {
+    pub name: String,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EntitySkinPatch {
+    pub body: Option<String>,
+    pub cape: Option<String>,
+    pub elytra: Option<String>,
+    pub slim_model: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityProfileContent {
+    Resolved {
+        id: [u8; 16],
+        name: String,
+        properties: Vec<EntityProfileProperty>,
+    },
+    Partial {
+        name: Option<String>,
+        id: Option<[u8; 16]>,
+        properties: Vec<EntityProfileProperty>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityResolvableProfile {
+    pub content: EntityProfileContent,
+    pub skin_patch: EntitySkinPatch,
+}
+
 /// MC 26.3 `EntityDataSerializers` typed values (`assets/meta_data_type.json`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityDataValue {
@@ -96,6 +169,7 @@ pub enum EntityDataValue {
     Long(i64),
     Float(f32),
     String(String),
+    Component(String),
     OptionalComponent(Option<String>),
     ItemStack {
         item: Option<VanillaItemId>,
@@ -109,6 +183,8 @@ pub enum EntityDataValue {
     OptionalLivingEntityRef(Option<[u8; 16]>),
     BlockState(VanillaBlockState),
     OptionalBlockState(Option<VanillaBlockState>),
+    Particle(EntityParticleData),
+    Particles(Vec<EntityParticleData>),
     VillagerData {
         biome_type: u8,
         profession: u8,
@@ -120,6 +196,11 @@ pub enum EntityDataValue {
         type_id: i32,
         id: i32,
     },
+    OptionalGlobalPos(Option<GlobalBlockPos>),
+    PaintingVariant(PaintingVariantValue),
+    Vector3([f32; 3]),
+    Quaternion([f32; 4]),
+    ResolvableProfile(EntityResolvableProfile),
     DyeColor(u8),
 }
 
@@ -132,6 +213,7 @@ impl EntityDataValue {
             Self::Long(_) => 2,
             Self::Float(_) => 3,
             Self::String(_) => 4,
+            Self::Component(_) => 5,
             Self::OptionalComponent(_) => 6,
             Self::ItemStack { .. } => 7,
             Self::Boolean(_) => 8,
@@ -142,10 +224,17 @@ impl EntityDataValue {
             Self::OptionalLivingEntityRef(_) => 13,
             Self::BlockState(_) => 14,
             Self::OptionalBlockState(_) => 15,
+            Self::Particle(_) => 16,
+            Self::Particles(_) => 17,
             Self::VillagerData { .. } => 18,
             Self::OptionalUnsignedInt(_) => 19,
             Self::Pose(_) => 20,
             Self::Variant { type_id, .. } => *type_id,
+            Self::OptionalGlobalPos(_) => 33,
+            Self::PaintingVariant(_) => 34,
+            Self::Vector3(_) => 39,
+            Self::Quaternion(_) => 40,
+            Self::ResolvableProfile(_) => 41,
             Self::DyeColor(_) => 43,
         }
     }
@@ -170,11 +259,20 @@ pub mod data_idx {
 
     pub const LIVING_FLAGS: u8 = 8;
     pub const HEALTH: u8 = 9;
+    pub const EFFECT_PARTICLES: u8 = 10;
     pub const EFFECT_AMBIENCE: u8 = 11;
     pub const ARROW_COUNT: u8 = 12;
     pub const STINGER_COUNT: u8 = 13;
     pub const SLEEPING_POS: u8 = 14;
     pub const MOB_FLAGS: u8 = 15;
+
+    // Avatar & Player (`15..=20`)
+    pub const PLAYER_MAIN_HAND: u8 = 15;
+    pub const PLAYER_MODE_CUSTOMISATION: u8 = 16;
+    pub const PLAYER_ABSORPTION: u8 = 17;
+    pub const PLAYER_SCORE: u8 = 18;
+    pub const PLAYER_SHOULDER_LEFT: u8 = 19;
+    pub const PLAYER_SHOULDER_RIGHT: u8 = 20;
 
     pub const AGEABLE_BABY: u8 = 16;
     pub const AGE_LOCKED: u8 = 17;
@@ -231,12 +329,49 @@ pub mod data_idx {
     pub const WOLF_ANGER_END_TIME: u8 = 22;
     pub const CAT_VARIANT: u8 = 20;
     pub const CAT_LYING: u8 = 21;
+    pub const CAT_RELAX_STATE_ONE: u8 = 22;
     pub const CAT_COLLAR_COLOR: u8 = 23;
+    pub const CAT_SOUND_VARIANT: u8 = 24;
+    pub const WOLF_VARIANT: u8 = 23;
+    pub const WOLF_SOUND_VARIANT: u8 = 24;
     pub const HORSE_FLAGS: u8 = 18;
     pub const HORSE_VARIANT: u8 = 19;
     pub const CHESTED_HORSE_HAS_CHEST: u8 = 19;
+    pub const LLAMA_STRENGTH: u8 = 20;
+    pub const LLAMA_VARIANT: u8 = 21;
     pub const CAMEL_DASH: u8 = 19;
     pub const CAMEL_LAST_POSE_TICK: u8 = 20;
+    pub const SLIME_SIZE: u8 = 18;
+    pub const PHANTOM_SIZE: u8 = 16;
+    pub const WITHER_TARGET_A: u8 = 16;
+    pub const WITHER_TARGET_B: u8 = 17;
+    pub const WITHER_TARGET_C: u8 = 18;
+    pub const WITHER_INVULNERABLE_TIME: u8 = 19;
+    pub const BEE_FLAGS: u8 = 18;
+    pub const BEE_ANGER_END_TIME: u8 = 19;
+    pub const FOX_TYPE: u8 = 18;
+    pub const FOX_FLAGS: u8 = 19;
+    pub const FOX_TRUSTED_0: u8 = 20;
+    pub const FOX_TRUSTED_1: u8 = 21;
+    pub const FROG_VARIANT: u8 = 18;
+    pub const FROG_TONGUE_TARGET: u8 = 19;
+    pub const PIG_BOOST_TIME: u8 = 18;
+    pub const PIG_VARIANT: u8 = 19;
+    pub const PIG_SOUND_VARIANT: u8 = 20;
+    pub const COW_VARIANT: u8 = 18;
+    pub const COW_SOUND_VARIANT: u8 = 19;
+    pub const CHICKEN_VARIANT: u8 = 18;
+    pub const CHICKEN_SOUND_VARIANT: u8 = 19;
+    pub const PANDA_UNHAPPY_COUNTER: u8 = 18;
+    pub const PANDA_SNEEZE_COUNTER: u8 = 19;
+    pub const PANDA_EAT_COUNTER: u8 = 20;
+    pub const PANDA_MAIN_GENE: u8 = 21;
+    pub const PANDA_HIDDEN_GENE: u8 = 22;
+    pub const PANDA_FLAGS: u8 = 23;
+    pub const RABBIT_TYPE: u8 = 18;
+    pub const AXOLOTL_VARIANT: u8 = 18;
+    pub const AXOLOTL_PLAYING_DEAD: u8 = 19;
+    pub const AXOLOTL_FROM_BUCKET: u8 = 20;
     pub const IRON_GOLEM_FLAGS: u8 = 16;
     pub const DRAGON_PHASE: u8 = 16;
     pub const PIGLIN_IMMUNE: u8 = 16;
@@ -494,13 +629,74 @@ fn push_packed_block_pos(out: &mut Vec<u8>, pos: BlockPos) {
     out.extend_from_slice(&packed.to_be_bytes());
 }
 
+/// Clean-room Java Modified UTF-8 (`DataOutput.writeUTF`) encoder:
+/// `U+0000` -> `0xC0 0x80`, supplementary `> U+FFFF` -> 6-byte CESU-8 UTF-16 surrogate pair.
+pub fn encode_mutf8_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for unit in text.encode_utf16() {
+        if (1..=0x7F).contains(&unit) {
+            out.push(unit as u8);
+        } else if unit <= 0x7FF {
+            out.push((0xC0 | (unit >> 6)) as u8);
+            out.push((0x80 | (unit & 0x3F)) as u8);
+        } else {
+            out.push((0xE0 | (unit >> 12)) as u8);
+            out.push((0x80 | ((unit >> 6) & 0x3F)) as u8);
+            out.push((0x80 | (unit & 0x3F)) as u8);
+        }
+    }
+    out
+}
+
+fn push_utf8_string(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    push_varint(out, bytes.len() as i32);
+    out.extend_from_slice(bytes);
+}
+
 fn encode_nbt_string_tag(out: &mut Vec<u8>, text: &str) {
-    // MC 26.3 network text component NBT TAG_String (`0x08`) without root name.
+    // MC 26.3 network text component NBT TAG_String (`0x08`) without root name, MUTF-8 encoded.
     out.push(0x08);
-    let bytes = text.as_bytes();
-    let len = bytes.len().min(u16::MAX as usize);
-    out.extend_from_slice(&(len as u16).to_be_bytes());
-    out.extend_from_slice(&bytes[..len]);
+    let mut bytes = Vec::with_capacity(text.len());
+    for unit in text.encode_utf16() {
+        let w = if (1..=0x7F).contains(&unit) {
+            1
+        } else if unit <= 0x7FF {
+            2
+        } else {
+            3
+        };
+        if bytes.len() + w > u16::MAX as usize {
+            break;
+        }
+        match w {
+            1 => bytes.push(unit as u8),
+            2 => {
+                bytes.push((0xC0 | (unit >> 6)) as u8);
+                bytes.push((0x80 | (unit & 0x3F)) as u8);
+            }
+            _ => {
+                bytes.push((0xE0 | (unit >> 12)) as u8);
+                bytes.push((0x80 | ((unit >> 6) & 0x3F)) as u8);
+                bytes.push((0x80 | (unit & 0x3F)) as u8);
+            }
+        }
+    }
+    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&bytes);
+}
+
+fn encode_particle_payload(out: &mut Vec<u8>, particle: &EntityParticleData) {
+    match particle {
+        EntityParticleData::Simple(id) => push_varint(out, *id),
+        EntityParticleData::Custom {
+            particle_id,
+            payload,
+        } => {
+            push_varint(out, *particle_id);
+            out.extend_from_slice(payload);
+        }
+    }
 }
 
 fn encode_value_payload(out: &mut Vec<u8>, value: &EntityDataValue) {
@@ -509,11 +705,8 @@ fn encode_value_payload(out: &mut Vec<u8>, value: &EntityDataValue) {
         EntityDataValue::Int(v) => push_varint(out, *v),
         EntityDataValue::Long(v) => push_varlong(out, *v),
         EntityDataValue::Float(v) => out.extend_from_slice(&v.to_be_bytes()),
-        EntityDataValue::String(s) => {
-            let bytes = s.as_bytes();
-            push_varint(out, bytes.len() as i32);
-            out.extend_from_slice(bytes);
-        }
+        EntityDataValue::String(s) => push_utf8_string(out, s),
+        EntityDataValue::Component(s) => encode_nbt_string_tag(out, s),
         EntityDataValue::OptionalComponent(opt) => match opt {
             Some(s) => {
                 out.push(1);
@@ -557,6 +750,13 @@ fn encode_value_payload(out: &mut Vec<u8>, value: &EntityDataValue) {
             Some(s) => push_varint(out, s.0 as i32),
             None => push_varint(out, 0),
         },
+        EntityDataValue::Particle(p) => encode_particle_payload(out, p),
+        EntityDataValue::Particles(list) => {
+            push_varint(out, list.len() as i32);
+            for p in list {
+                encode_particle_payload(out, p);
+            }
+        }
         EntityDataValue::VillagerData {
             biome_type,
             profession,
@@ -572,6 +772,102 @@ fn encode_value_payload(out: &mut Vec<u8>, value: &EntityDataValue) {
         },
         EntityDataValue::Pose(pose) => push_varint(out, i32::from(*pose as u8)),
         EntityDataValue::Variant { id, .. } => push_varint(out, *id),
+        EntityDataValue::OptionalGlobalPos(opt) => match opt {
+            Some(gpos) => {
+                out.push(1);
+                push_utf8_string(out, &gpos.dimension);
+                push_packed_block_pos(out, gpos.pos);
+            }
+            None => out.push(0),
+        },
+        EntityDataValue::PaintingVariant(variant) => match variant {
+            PaintingVariantValue::Reference(id) => {
+                push_varint(out, id.saturating_add(1));
+            }
+            PaintingVariantValue::Direct {
+                width,
+                height,
+                asset_id,
+                title,
+                author,
+            } => {
+                push_varint(out, 0);
+                push_varint(out, *width);
+                push_varint(out, *height);
+                push_utf8_string(out, asset_id);
+                out.push(u8::from(title.is_some()));
+                if let Some(t) = title {
+                    encode_nbt_string_tag(out, t);
+                }
+                out.push(u8::from(author.is_some()));
+                if let Some(a) = author {
+                    encode_nbt_string_tag(out, a);
+                }
+            }
+        },
+        EntityDataValue::Vector3(v) => {
+            for c in v {
+                out.extend_from_slice(&c.to_be_bytes());
+            }
+        }
+        EntityDataValue::Quaternion(q) => {
+            for c in q {
+                out.extend_from_slice(&c.to_be_bytes());
+            }
+        }
+        EntityDataValue::ResolvableProfile(profile) => {
+            let props = match &profile.content {
+                EntityProfileContent::Resolved {
+                    id,
+                    name,
+                    properties,
+                } => {
+                    out.push(1);
+                    out.extend_from_slice(id);
+                    push_utf8_string(out, name);
+                    properties
+                }
+                EntityProfileContent::Partial {
+                    name,
+                    id,
+                    properties,
+                } => {
+                    out.push(0);
+                    out.push(u8::from(name.is_some()));
+                    if let Some(n) = name {
+                        push_utf8_string(out, n);
+                    }
+                    out.push(u8::from(id.is_some()));
+                    if let Some(uuid) = id {
+                        out.extend_from_slice(uuid);
+                    }
+                    properties
+                }
+            };
+            push_varint(out, props.len() as i32);
+            for prop in props {
+                push_utf8_string(out, &prop.name);
+                push_utf8_string(out, &prop.value);
+                out.push(u8::from(prop.signature.is_some()));
+                if let Some(sig) = &prop.signature {
+                    push_utf8_string(out, sig);
+                }
+            }
+            for tex in [
+                &profile.skin_patch.body,
+                &profile.skin_patch.cape,
+                &profile.skin_patch.elytra,
+            ] {
+                out.push(u8::from(tex.is_some()));
+                if let Some(loc) = tex {
+                    push_utf8_string(out, loc);
+                }
+            }
+            out.push(u8::from(profile.skin_patch.slim_model.is_some()));
+            if let Some(slim) = profile.skin_patch.slim_model {
+                out.push(u8::from(slim));
+            }
+        }
         EntityDataValue::DyeColor(c) => push_varint(out, i32::from(*c & 0x0F)),
     }
 }
@@ -855,10 +1151,12 @@ impl VillagerOffer {
     pub fn effective_cost_a(&self) -> u8 {
         let base = i32::from(self.base_cost_a_count);
         let demand_adj =
-            ((base as f32 * self.demand as f32 * self.price_multiplier).floor()) as i32;
+            (((base as f32 * self.demand as f32 * self.price_multiplier).floor()) as i32).max(0);
         (base + demand_adj + self.special_price_diff).clamp(1, 64) as u8
     }
 }
+
+pub const GOSSIP_DISCARD_THRESHOLD: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GossipKind {
@@ -886,9 +1184,31 @@ impl GossipKind {
         match self {
             Self::MajorNegative => 100,
             Self::MinorNegative => 200,
-            Self::MinorPositive => 200,
-            Self::MajorPositive => 100,
+            Self::MinorPositive => 25,
+            Self::MajorPositive => 20,
             Self::Trading => 25,
+        }
+    }
+
+    #[inline]
+    pub const fn decay_per_day(self) -> i32 {
+        match self {
+            Self::MajorNegative => 10,
+            Self::MinorNegative => 20,
+            Self::MinorPositive => 1,
+            Self::MajorPositive => 0,
+            Self::Trading => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn decay_per_transfer(self) -> i32 {
+        match self {
+            Self::MajorNegative => 10,
+            Self::MinorNegative => 20,
+            Self::MinorPositive => 5,
+            Self::MajorPositive => 20,
+            Self::Trading => 20,
         }
     }
 }
@@ -1252,9 +1572,272 @@ impl EntityInstance {
             data_idx::AIR_SUPPLY,
             EntityDataValue::Int(DEFAULT_AIR_SUPPLY),
         );
+        data.set(
+            data_idx::CUSTOM_NAME,
+            EntityDataValue::OptionalComponent(None),
+        );
+        data.set(
+            data_idx::CUSTOM_NAME_VISIBLE,
+            EntityDataValue::Boolean(false),
+        );
+        data.set(data_idx::SILENT, EntityDataValue::Boolean(false));
+        data.set(data_idx::NO_GRAVITY, EntityDataValue::Boolean(false));
         data.set(data_idx::POSE, EntityDataValue::Pose(EntityPose::Standing));
-        if max_health > 0.0 {
-            data.set(data_idx::HEALTH, EntityDataValue::Float(max_health));
+        data.set(data_idx::TICKS_FROZEN, EntityDataValue::Int(0));
+        if max_health > 0.0 || type_id == EntityTypeId::ARMOR_STAND {
+            data.set(data_idx::LIVING_FLAGS, EntityDataValue::Byte(0));
+            data.set(
+                data_idx::HEALTH,
+                EntityDataValue::Float(if max_health > 0.0 { max_health } else { 20.0 }),
+            );
+            data.set(
+                data_idx::EFFECT_PARTICLES,
+                EntityDataValue::Particles(Vec::new()),
+            );
+            data.set(data_idx::EFFECT_AMBIENCE, EntityDataValue::Boolean(false));
+            data.set(data_idx::ARROW_COUNT, EntityDataValue::Int(0));
+            data.set(data_idx::STINGER_COUNT, EntityDataValue::Int(0));
+            data.set(
+                data_idx::SLEEPING_POS,
+                EntityDataValue::OptionalBlockPos(None),
+            );
+            if matches!(kind, EntityKindState::Mob(_)) {
+                data.set(data_idx::MOB_FLAGS, EntityDataValue::Byte(0));
+            }
+        }
+        match type_id {
+            EntityTypeId::PLAYER => {
+                data.set(
+                    data_idx::PLAYER_MAIN_HAND,
+                    EntityDataValue::Variant { type_id: 42, id: 1 },
+                );
+                data.set(
+                    data_idx::PLAYER_MODE_CUSTOMISATION,
+                    EntityDataValue::Byte(0),
+                );
+                data.set(data_idx::PLAYER_ABSORPTION, EntityDataValue::Float(0.0));
+                data.set(data_idx::PLAYER_SCORE, EntityDataValue::Int(0));
+                data.set(
+                    data_idx::PLAYER_SHOULDER_LEFT,
+                    EntityDataValue::OptionalUnsignedInt(None),
+                );
+                data.set(
+                    data_idx::PLAYER_SHOULDER_RIGHT,
+                    EntityDataValue::OptionalUnsignedInt(None),
+                );
+            }
+            EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::SLIME_SIZE, EntityDataValue::Int(1));
+            }
+            EntityTypeId::PHANTOM => {
+                data.set(data_idx::PHANTOM_SIZE, EntityDataValue::Int(0));
+            }
+            EntityTypeId::END_CRYSTAL => {
+                data.set(
+                    data_idx::CRYSTAL_BEAM_TARGET,
+                    EntityDataValue::OptionalBlockPos(None),
+                );
+                data.set(
+                    data_idx::CRYSTAL_SHOW_BOTTOM,
+                    EntityDataValue::Boolean(true),
+                );
+            }
+            EntityTypeId::ARMOR_STAND => {
+                data.set(data_idx::ARMOR_STAND_CLIENT_FLAGS, EntityDataValue::Byte(0));
+                data.set(
+                    data_idx::ARMOR_STAND_HEAD_POSE,
+                    EntityDataValue::Rotations([0.0, 0.0, 0.0]),
+                );
+                data.set(
+                    data_idx::ARMOR_STAND_BODY_POSE,
+                    EntityDataValue::Rotations([0.0, 0.0, 0.0]),
+                );
+                data.set(
+                    data_idx::ARMOR_STAND_LEFT_ARM_POSE,
+                    EntityDataValue::Rotations([-10.0, 0.0, -10.0]),
+                );
+                data.set(
+                    data_idx::ARMOR_STAND_RIGHT_ARM_POSE,
+                    EntityDataValue::Rotations([-15.0, 0.0, 10.0]),
+                );
+                data.set(
+                    data_idx::ARMOR_STAND_LEFT_LEG_POSE,
+                    EntityDataValue::Rotations([-1.0, 0.0, -1.0]),
+                );
+                data.set(
+                    data_idx::ARMOR_STAND_RIGHT_LEG_POSE,
+                    EntityDataValue::Rotations([1.0, 0.0, 1.0]),
+                );
+            }
+            EntityTypeId::WITHER => {
+                data.set(data_idx::WITHER_TARGET_A, EntityDataValue::Int(0));
+                data.set(data_idx::WITHER_TARGET_B, EntityDataValue::Int(0));
+                data.set(data_idx::WITHER_TARGET_C, EntityDataValue::Int(0));
+                data.set(data_idx::WITHER_INVULNERABLE_TIME, EntityDataValue::Int(0));
+            }
+            EntityTypeId::SHULKER => {
+                data.set(data_idx::SHULKER_ATTACH_FACE, EntityDataValue::Direction(0));
+                data.set(data_idx::SHULKER_PEEK, EntityDataValue::Byte(0));
+                data.set(data_idx::SHULKER_COLOR, EntityDataValue::Byte(16));
+            }
+            EntityTypeId::GUARDIAN | EntityTypeId::ELDER_GUARDIAN => {
+                data.set(data_idx::GUARDIAN_MOVING, EntityDataValue::Boolean(false));
+                data.set(data_idx::GUARDIAN_ATTACK_TARGET, EntityDataValue::Int(0));
+            }
+            EntityTypeId::BEE => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::BEE_FLAGS, EntityDataValue::Byte(0));
+                data.set(data_idx::BEE_ANGER_END_TIME, EntityDataValue::Long(-1));
+            }
+            EntityTypeId::FOX => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::FOX_TYPE, EntityDataValue::Int(0));
+                data.set(data_idx::FOX_FLAGS, EntityDataValue::Byte(0));
+                data.set(
+                    data_idx::FOX_TRUSTED_0,
+                    EntityDataValue::OptionalLivingEntityRef(None),
+                );
+                data.set(
+                    data_idx::FOX_TRUSTED_1,
+                    EntityDataValue::OptionalLivingEntityRef(None),
+                );
+            }
+            EntityTypeId::CAT => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::TAMEABLE_FLAGS, EntityDataValue::Byte(0));
+                data.set(
+                    data_idx::TAMEABLE_OWNER,
+                    EntityDataValue::OptionalLivingEntityRef(None),
+                );
+                data.set(
+                    data_idx::CAT_VARIANT,
+                    EntityDataValue::Variant { type_id: 21, id: 0 },
+                );
+                data.set(data_idx::CAT_LYING, EntityDataValue::Boolean(false));
+                data.set(
+                    data_idx::CAT_RELAX_STATE_ONE,
+                    EntityDataValue::Boolean(false),
+                );
+                data.set(data_idx::CAT_COLLAR_COLOR, EntityDataValue::Int(14));
+                data.set(
+                    data_idx::CAT_SOUND_VARIANT,
+                    EntityDataValue::Variant { type_id: 22, id: 0 },
+                );
+            }
+            EntityTypeId::FROG => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(
+                    data_idx::FROG_VARIANT,
+                    EntityDataValue::Variant { type_id: 27, id: 0 },
+                );
+                data.set(
+                    data_idx::FROG_TONGUE_TARGET,
+                    EntityDataValue::OptionalUnsignedInt(None),
+                );
+            }
+            EntityTypeId::WOLF => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::TAMEABLE_FLAGS, EntityDataValue::Byte(0));
+                data.set(
+                    data_idx::TAMEABLE_OWNER,
+                    EntityDataValue::OptionalLivingEntityRef(None),
+                );
+                data.set(data_idx::WOLF_INTERESTED, EntityDataValue::Boolean(false));
+                data.set(data_idx::WOLF_COLLAR_COLOR, EntityDataValue::Int(14));
+                data.set(data_idx::WOLF_ANGER_END_TIME, EntityDataValue::Long(-1));
+                data.set(
+                    data_idx::WOLF_VARIANT,
+                    EntityDataValue::Variant { type_id: 25, id: 0 },
+                );
+                data.set(
+                    data_idx::WOLF_SOUND_VARIANT,
+                    EntityDataValue::Variant { type_id: 26, id: 0 },
+                );
+            }
+            EntityTypeId::PIG => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::PIG_BOOST_TIME, EntityDataValue::Int(0));
+                data.set(
+                    data_idx::PIG_VARIANT,
+                    EntityDataValue::Variant { type_id: 28, id: 0 },
+                );
+                data.set(
+                    data_idx::PIG_SOUND_VARIANT,
+                    EntityDataValue::Variant { type_id: 29, id: 0 },
+                );
+            }
+            EntityTypeId::COW => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(
+                    data_idx::COW_VARIANT,
+                    EntityDataValue::Variant { type_id: 23, id: 0 },
+                );
+                data.set(
+                    data_idx::COW_SOUND_VARIANT,
+                    EntityDataValue::Variant { type_id: 24, id: 0 },
+                );
+            }
+            EntityTypeId::CHICKEN => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(
+                    data_idx::CHICKEN_VARIANT,
+                    EntityDataValue::Variant { type_id: 30, id: 0 },
+                );
+                data.set(
+                    data_idx::CHICKEN_SOUND_VARIANT,
+                    EntityDataValue::Variant { type_id: 31, id: 0 },
+                );
+            }
+            EntityTypeId::PANDA => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::PANDA_UNHAPPY_COUNTER, EntityDataValue::Int(0));
+                data.set(data_idx::PANDA_SNEEZE_COUNTER, EntityDataValue::Int(0));
+                data.set(data_idx::PANDA_EAT_COUNTER, EntityDataValue::Int(0));
+                data.set(data_idx::PANDA_MAIN_GENE, EntityDataValue::Byte(0));
+                data.set(data_idx::PANDA_HIDDEN_GENE, EntityDataValue::Byte(0));
+                data.set(data_idx::PANDA_FLAGS, EntityDataValue::Byte(0));
+            }
+            EntityTypeId::RABBIT => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::RABBIT_TYPE, EntityDataValue::Int(0));
+            }
+            EntityTypeId::LLAMA | EntityTypeId::TRADER_LLAMA => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::HORSE_FLAGS, EntityDataValue::Byte(0));
+                data.set(
+                    data_idx::CHESTED_HORSE_HAS_CHEST,
+                    EntityDataValue::Boolean(false),
+                );
+                data.set(data_idx::LLAMA_STRENGTH, EntityDataValue::Int(0));
+                data.set(data_idx::LLAMA_VARIANT, EntityDataValue::Int(0));
+            }
+            EntityTypeId::AXOLOTL => {
+                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
+                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
+                data.set(data_idx::AXOLOTL_VARIANT, EntityDataValue::Int(0));
+                data.set(
+                    data_idx::AXOLOTL_PLAYING_DEAD,
+                    EntityDataValue::Boolean(false),
+                );
+                data.set(
+                    data_idx::AXOLOTL_FROM_BUCKET,
+                    EntityDataValue::Boolean(false),
+                );
+            }
+            _ => {}
         }
         if let EntityKindState::Mob(ref brain) = kind
             && let Some(ref v) = brain.villager
@@ -1306,6 +1889,21 @@ impl EntityInstance {
 
     #[inline]
     pub fn dimensions(&self) -> (f64, f64) {
+        if self.pose == EntityPose::Sleeping
+            && (self.max_health > 0.0 || self.type_id == EntityTypeId::PLAYER)
+        {
+            return (0.2, 0.2);
+        }
+        if self.type_id == EntityTypeId::PLAYER {
+            return match self.pose {
+                EntityPose::Crouching => (0.6, 1.5),
+                EntityPose::Swimming | EntityPose::FallFlying | EntityPose::SpinAttack => {
+                    (0.6, 0.6)
+                }
+                EntityPose::Sleeping | EntityPose::Dying => (0.2, 0.2),
+                _ => (0.6, 1.8),
+            };
+        }
         let meta = self.meta();
         match &self.kind {
             EntityKindState::Mob(b) if b.is_baby => {
@@ -1330,7 +1928,18 @@ impl EntityInstance {
     #[inline]
     pub fn eye_pos(&self) -> [f64; 3] {
         let meta = self.meta();
-        let eye_y = if matches!(&self.kind, EntityKindState::Mob(b) if b.is_baby) {
+        let eye_y = if self.pose == EntityPose::Sleeping
+            && (self.max_health > 0.0 || self.type_id == EntityTypeId::PLAYER)
+        {
+            0.2
+        } else if self.type_id == EntityTypeId::PLAYER {
+            match self.pose {
+                EntityPose::Crouching => 1.27,
+                EntityPose::Swimming | EntityPose::FallFlying | EntityPose::SpinAttack => 0.4,
+                EntityPose::Sleeping | EntityPose::Dying => 0.2,
+                _ => 1.62,
+            }
+        } else if matches!(&self.kind, EntityKindState::Mob(b) if b.is_baby) {
             f64::from(meta.eye_height) * 0.5
         } else {
             f64::from(meta.eye_height)
@@ -1719,13 +2328,20 @@ fn move_with_collision(
     cur.min[1] += dy;
     cur.max[1] += dy;
 
-    let dx = clip_axis(&cur, &colliders, 0, vel[0]);
-    cur.min[0] += dx;
-    cur.max[0] += dx;
-
-    let dz = clip_axis(&cur, &colliders, 2, vel[2]);
-    cur.min[2] += dz;
-    cur.max[2] += dz;
+    let (first_h, second_h) = if vel[0].abs() < vel[2].abs() {
+        (2, 0)
+    } else {
+        (0, 2)
+    };
+    let mut d_horiz = [0.0_f64; 3];
+    for axis in [first_h, second_h] {
+        let d = clip_axis(&cur, &colliders, axis, vel[axis]);
+        cur.min[axis] += d;
+        cur.max[axis] += d;
+        d_horiz[axis] = d;
+    }
+    let dx = d_horiz[0];
+    let dz = d_horiz[2];
 
     let horiz_blocked = (dx - vel[0]).abs() > 1.0e-6 || (dz - vel[2]).abs() > 1.0e-6;
     let mut final_dx = dx;
@@ -1740,12 +2356,15 @@ fn move_with_collision(
         let up = clip_axis(&stepped, &colliders, 1, step_height);
         stepped.min[1] += up;
         stepped.max[1] += up;
-        let sdx = clip_axis(&stepped, &colliders, 0, vel[0]);
-        stepped.min[0] += sdx;
-        stepped.max[0] += sdx;
-        let sdz = clip_axis(&stepped, &colliders, 2, vel[2]);
-        stepped.min[2] += sdz;
-        stepped.max[2] += sdz;
+        let mut sd_horiz = [0.0_f64; 3];
+        for axis in [first_h, second_h] {
+            let sd = clip_axis(&stepped, &colliders, axis, vel[axis]);
+            stepped.min[axis] += sd;
+            stepped.max[axis] += sd;
+            sd_horiz[axis] = sd;
+        }
+        let sdx = sd_horiz[0];
+        let sdz = sd_horiz[2];
         let down = clip_axis(&stepped, &colliders, 1, -up + vel[1]);
         stepped.min[1] += down;
         stepped.max[1] += down;
@@ -1778,21 +2397,186 @@ fn move_with_collision(
     (next_pos, next_vel, on_ground, horiz_col, vert_col)
 }
 
+/// Computes MC 26.3 `AbstractBoat.Status` (`IN_WATER`, `UNDER_WATER`, `UNDER_FLOWING_WATER`,
+/// `ON_LAND`, `IN_AIR`), `water_level`, and `land_friction`.
+pub fn compute_boat_status(
+    entity: &EntityInstance,
+    world: &dyn WorldAccess,
+) -> (BoatStatus, f64, f32) {
+    let aabb = entity.aabb();
+    let max_y_probe = aabb.max[1] + 0.001;
+    let x0 = aabb.min[0].floor() as i32;
+    let x1 = aabb.max[0].ceil() as i32;
+    let y0_under = aabb.max[1].floor() as i32;
+    let y1_under = max_y_probe.ceil() as i32;
+    let z0 = aabb.min[2].floor() as i32;
+    let z1 = aabb.max[2].ceil() as i32;
+    let mut under_water = false;
+    for x in x0..x1 {
+        for y in y0_under..y1_under {
+            for z in z0..z1 {
+                let st = world
+                    .get_block(BlockPos { x, y, z })
+                    .unwrap_or(VanillaBlockState::AIR);
+                if let Some((fid, lvl, _)) = fluid_at(st)
+                    && fid.is_water()
+                {
+                    let h = f64::from(y) + f64::from(lvl) / 9.0;
+                    if max_y_probe < h {
+                        if !fid.is_still() {
+                            return (BoatStatus::UnderFlowingWater, h, 0.0);
+                        }
+                        under_water = true;
+                    }
+                }
+            }
+        }
+    }
+    if under_water {
+        return (BoatStatus::UnderWater, aabb.max[1] + 1.0, 0.0);
+    }
+
+    let y0_in = aabb.min[1].floor() as i32;
+    let y1_in = (aabb.min[1] + 0.001).ceil() as i32;
+    let mut in_water = false;
+    let mut water_level = f64::MIN;
+    for x in x0..x1 {
+        for y in y0_in..y1_in {
+            for z in z0..z1 {
+                let st = world
+                    .get_block(BlockPos { x, y, z })
+                    .unwrap_or(VanillaBlockState::AIR);
+                if let Some((fid, lvl, _)) = fluid_at(st)
+                    && fid.is_water()
+                {
+                    let h = f64::from(y) + f64::from(lvl) / 9.0;
+                    water_level = water_level.max(h);
+                    if aabb.min[1] < h {
+                        in_water = true;
+                    }
+                }
+            }
+        }
+    }
+    if in_water {
+        return (BoatStatus::InWater, water_level, 0.0);
+    }
+
+    let gy = (aabb.min[1] - 0.001).floor() as i32;
+    let mut friction_sum = 0.0_f32;
+    let mut friction_count = 0_u32;
+    for x in x0..x1 {
+        for z in z0..z1 {
+            let st = world
+                .get_block(BlockPos { x, y: gy, z })
+                .unwrap_or(VanillaBlockState::AIR);
+            if blocks_motion(st) {
+                friction_sum += slipperiness(st);
+                friction_count += 1;
+            }
+        }
+    }
+    if friction_count > 0 {
+        return (
+            BoatStatus::OnLand,
+            0.0,
+            friction_sum / (friction_count as f32),
+        );
+    }
+    (BoatStatus::InAir, 0.0, 0.0)
+}
+
+/// Applies MC 26.3 `AbstractBoat.floatBoat()` buoyancy and friction. Returns the updated `BoatStatus`.
+pub fn float_boat_with_status(
+    entity: &mut EntityInstance,
+    world: &dyn WorldAccess,
+    old_status: BoatStatus,
+) -> BoatStatus {
+    let (_, bb_height) = entity.dimensions();
+    let (mut status, water_level, mut land_friction) = compute_boat_status(entity, world);
+    let mut vspeed = -VEHICLE_GRAVITY;
+    let mut buoyancy = 0.0_f64;
+    let inv_friction: f64;
+
+    if old_status == BoatStatus::InAir
+        && status != BoatStatus::InAir
+        && status != BoatStatus::OnLand
+    {
+        let target_y = water_level - bb_height + 0.101;
+        entity.pos[1] = target_y;
+        entity.vel[1] = 0.0;
+        status = BoatStatus::InWater;
+    } else {
+        match status {
+            BoatStatus::InWater => {
+                buoyancy = (water_level - entity.pos[1]) / bb_height.max(1.0e-4);
+                inv_friction = 0.9;
+            }
+            BoatStatus::UnderFlowingWater => {
+                vspeed = -7.0e-4;
+                inv_friction = 0.9;
+            }
+            BoatStatus::UnderWater => {
+                buoyancy = 0.01;
+                inv_friction = 0.45;
+            }
+            BoatStatus::InAir => {
+                inv_friction = 0.9;
+            }
+            BoatStatus::OnLand => {
+                if !entity.passenger_ids.is_empty() {
+                    land_friction /= 2.0;
+                }
+                inv_friction = f64::from(land_friction);
+            }
+        }
+        entity.vel[0] *= inv_friction;
+        entity.vel[2] *= inv_friction;
+        entity.vel[1] += vspeed;
+        if let EntityKindState::Boat(ref mut b) = entity.kind {
+            b.delta_rotation *= inv_friction as f32;
+        }
+        if buoyancy > 0.0 {
+            entity.vel[1] = (entity.vel[1] + buoyancy * (VEHICLE_GRAVITY / 0.65)) * 0.75;
+        }
+    }
+    status
+}
+
 /// Step one entity's physics, fluid buoyancy, collision, fall damage, fire, and drowning.
 pub fn step_entity_physics(
     entity: &mut EntityInstance,
     world: &dyn WorldAccess,
     events: &mut dyn EntityWorldAccess,
 ) -> PhysicsStepOutcome {
+    let default_old = if entity.in_water {
+        BoatStatus::InWater
+    } else if entity.on_ground {
+        BoatStatus::OnLand
+    } else {
+        BoatStatus::InAir
+    };
+    step_entity_physics_inner(entity, world, events, default_old).0
+}
+
+fn step_entity_physics_inner(
+    entity: &mut EntityInstance,
+    world: &dyn WorldAccess,
+    events: &mut dyn EntityWorldAccess,
+    old_boat_status: BoatStatus,
+) -> (PhysicsStepOutcome, BoatStatus) {
     if entity.removed {
-        return PhysicsStepOutcome {
-            moved: false,
-            landed: false,
-            fall_damage: 0.0,
-            fire_damage: 0.0,
-            drown_damage: 0.0,
-            died: false,
-        };
+        return (
+            PhysicsStepOutcome {
+                moved: false,
+                landed: false,
+                fall_damage: 0.0,
+                fire_damage: 0.0,
+                drown_damage: 0.0,
+                died: false,
+            },
+            old_boat_status,
+        );
     }
 
     entity.age_ticks = entity.age_ticks.saturating_add(1);
@@ -1837,23 +2621,54 @@ pub fn step_entity_physics(
         entity.data.set_shared_flag(SHARED_FLAG_ON_FIRE, true);
     }
 
-    // Gravity and buoyancy.
-    if !entity.no_gravity && entity.riding_entity_id.is_none() {
+    let mut next_boat_status = old_boat_status;
+    let is_boat = matches!(entity.kind, EntityKindState::Boat(_));
+
+    // Gravity, buoyancy, and boat floatBoat().
+    if is_boat && entity.riding_entity_id.is_none() {
+        next_boat_status = float_boat_with_status(entity, world, old_boat_status);
+    } else if !entity.no_gravity && entity.riding_entity_id.is_none() {
         let gravity = match &entity.kind {
-            EntityKindState::Projectile(_) => PROJECTILE_GRAVITY,
+            EntityKindState::Projectile(p) => match p.kind {
+                ProjectileKind::Arrow | ProjectileKind::SpectralArrow | ProjectileKind::Trident => {
+                    ARROW_GRAVITY
+                }
+                ProjectileKind::Potion => POTION_GRAVITY,
+                ProjectileKind::Fireball
+                | ProjectileKind::SmallFireball
+                | ProjectileKind::DragonFireball
+                | ProjectileKind::WitherSkull
+                | ProjectileKind::WindCharge
+                | ProjectileKind::BreezeWindCharge
+                | ProjectileKind::FireworkRocket
+                | ProjectileKind::ShulkerBullet => 0.0,
+                _ => PROJECTILE_GRAVITY,
+            },
             EntityKindState::Boat(_) | EntityKindState::Minecart(_) => VEHICLE_GRAVITY,
             EntityKindState::FallingBlock(_) | EntityKindState::Item(_) => FALLING_BLOCK_GRAVITY,
             _ => BASE_GRAVITY,
         };
-        if entity.in_water {
+        if let EntityKindState::Projectile(p) = &entity.kind
+            && matches!(
+                p.kind,
+                ProjectileKind::Fireball
+                    | ProjectileKind::SmallFireball
+                    | ProjectileKind::DragonFireball
+                    | ProjectileKind::WitherSkull
+            )
+        {
+            let spd = (entity.vel[0] * entity.vel[0]
+                + entity.vel[1] * entity.vel[1]
+                + entity.vel[2] * entity.vel[2])
+                .sqrt();
+            if spd > 1.0e-6 {
+                entity.vel[0] += (entity.vel[0] / spd) * 0.1;
+                entity.vel[1] += (entity.vel[1] / spd) * 0.1;
+                entity.vel[2] += (entity.vel[2] / spd) * 0.1;
+            }
+        }
+        if entity.in_water && !matches!(entity.kind, EntityKindState::Projectile(_)) {
             match &entity.kind {
-                EntityKindState::Boat(_) => {
-                    // Boats float up strongly when submerged in water.
-                    let water_surface_y = f64::from(feet_block.y) + 0.875;
-                    let submergence = (water_surface_y - entity.pos[1]).clamp(-0.5, 1.0);
-                    entity.vel[1] += submergence * 0.065;
-                    entity.vel[1] *= 0.85;
-                }
                 EntityKindState::Item(_) | EntityKindState::XpOrb(_) => {
                     entity.vel[1] = (entity.vel[1] + 0.005).min(0.06);
                 }
@@ -1871,7 +2686,7 @@ pub fn step_entity_physics(
                     entity.vel[1] = (entity.vel[1] - gravity * 0.5).max(TERMINAL_FALL_SPEED);
                 }
             }
-        } else if entity.in_lava {
+        } else if entity.in_lava && !matches!(entity.kind, EntityKindState::Projectile(_)) {
             if entity.type_id == EntityTypeId::STRIDER {
                 let lava_top = f64::from(feet_block.y) + 0.9;
                 if entity.pos[1] < lava_top {
@@ -1886,7 +2701,9 @@ pub fn step_entity_physics(
             if entity.type_id == EntityTypeId::CHICKEN && entity.vel[1] < 0.0 {
                 entity.vel[1] *= 0.6;
             }
-            entity.vel[1] = (entity.vel[1] - gravity).max(TERMINAL_FALL_SPEED);
+            if gravity > 0.0 {
+                entity.vel[1] = (entity.vel[1] - gravity).max(TERMINAL_FALL_SPEED);
+            }
         }
     }
 
@@ -1916,27 +2733,64 @@ pub fn step_entity_physics(
     }
 
     // Apply fluid/ground drag.
-    let ground_block = BlockPos {
-        x: entity.pos[0].floor() as i32,
-        y: (entity.pos[1] - 0.2).floor() as i32,
-        z: entity.pos[2].floor() as i32,
-    };
-    let ground_state = world
-        .get_block(ground_block)
-        .unwrap_or(VanillaBlockState::AIR);
-    let drag_xz = if entity.in_water {
-        0.8
-    } else if entity.in_lava {
-        0.5
-    } else if entity.on_ground {
-        f64::from(slipperiness(ground_state)) * 0.91
-    } else {
-        0.91
-    };
-    entity.vel[0] *= drag_xz;
-    entity.vel[2] *= drag_xz;
-    if !entity.in_water && !entity.in_lava {
-        entity.vel[1] *= 0.98;
+    if let EntityKindState::Projectile(p) = &entity.kind {
+        let drag =
+            match p.kind {
+                ProjectileKind::Arrow | ProjectileKind::SpectralArrow => {
+                    if entity.in_water {
+                        0.6
+                    } else {
+                        0.99
+                    }
+                }
+                ProjectileKind::Trident => 0.99,
+                ProjectileKind::Fireball
+                | ProjectileKind::SmallFireball
+                | ProjectileKind::DragonFireball
+                | ProjectileKind::WitherSkull => {
+                    if entity.in_water {
+                        0.8
+                    } else {
+                        0.95
+                    }
+                }
+                ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => {
+                    if entity.in_water { 0.8 } else { 1.0 }
+                }
+                _ => {
+                    if entity.in_water {
+                        0.8
+                    } else {
+                        0.99
+                    }
+                }
+            };
+        entity.vel[0] *= drag;
+        entity.vel[1] *= drag;
+        entity.vel[2] *= drag;
+    } else if !is_boat {
+        let ground_block = BlockPos {
+            x: entity.pos[0].floor() as i32,
+            y: (entity.pos[1] - 0.2).floor() as i32,
+            z: entity.pos[2].floor() as i32,
+        };
+        let ground_state = world
+            .get_block(ground_block)
+            .unwrap_or(VanillaBlockState::AIR);
+        let drag_xz = if entity.in_water {
+            0.8
+        } else if entity.in_lava {
+            0.5
+        } else if entity.on_ground {
+            f64::from(slipperiness(ground_state)) * 0.91
+        } else {
+            0.91
+        };
+        entity.vel[0] *= drag_xz;
+        entity.vel[2] *= drag_xz;
+        if !entity.in_water && !entity.in_lava {
+            entity.vel[1] *= 0.98;
+        }
     }
     for v in &mut entity.vel {
         if v.abs() < 1.0e-5 {
@@ -2038,14 +2892,17 @@ pub fn step_entity_physics(
         || (entity.pos[1] - prev_pos[1]).abs() > 1.0e-5
         || (entity.pos[2] - prev_pos[2]).abs() > 1.0e-5;
 
-    PhysicsStepOutcome {
-        moved,
-        landed,
-        fall_damage,
-        fire_damage,
-        drown_damage,
-        died,
-    }
+    (
+        PhysicsStepOutcome {
+            moved,
+            landed,
+            fall_damage,
+            fire_damage,
+            drown_damage,
+            died,
+        },
+        next_boat_status,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2101,6 +2958,7 @@ pub struct EntityShardManager {
     cloud_victims: HashMap<i32, Vec<(i32, u32)>>,
     cloud_extra: HashMap<i32, AreaEffectCloudExtra>,
     pierced_entities: HashMap<i32, Vec<i32>>,
+    boat_status: HashMap<i32, BoatStatus>,
     pub(crate) mob_extra: HashMap<i32, MobExtraState>,
 }
 
@@ -2121,6 +2979,7 @@ impl EntityShardManager {
             cloud_victims: HashMap::new(),
             cloud_extra: HashMap::new(),
             pierced_entities: HashMap::new(),
+            boat_status: HashMap::new(),
             mob_extra: HashMap::new(),
         }
     }
@@ -2170,6 +3029,7 @@ impl EntityShardManager {
         self.cloud_victims.remove(&id);
         self.cloud_extra.remove(&id);
         self.pierced_entities.remove(&id);
+        self.boat_status.remove(&id);
         self.mob_extra.remove(&id);
     }
 
@@ -2536,7 +3396,17 @@ impl EntityShardManager {
                 self.entities[idx].age_ticks = self.entities[idx].age_ticks.saturating_add(1);
                 self.entities[idx].vel = [0.0; 3];
             } else {
-                let _ = step_entity_physics(&mut self.entities[idx], world, events);
+                let eid = self.entities[idx].id;
+                let old_bs = self
+                    .boat_status
+                    .get(&eid)
+                    .copied()
+                    .unwrap_or(BoatStatus::InAir);
+                let (_, new_bs) =
+                    step_entity_physics_inner(&mut self.entities[idx], world, events, old_bs);
+                if matches!(self.entities[idx].kind, EntityKindState::Boat(_)) {
+                    self.boat_status.insert(eid, new_bs);
+                }
             }
 
             let self_id = self.entities[idx].id;
@@ -3412,14 +4282,27 @@ impl EntityShardManager {
             }
         }
 
-        // Apply EnderPearl teleports.
+        // Apply EnderPearl teleports + 5% Endermite spawn chance at owner's pre-TP position.
+        let mut pearl_endermite_spawns: Vec<(DimensionId, [f64; 3])> = Vec::new();
         for (oid, tp_pos) in pending_pearl_tp {
             if let Some(owner) = self.entities.iter_mut().find(|e| e.id == oid && !e.removed) {
+                if owner.pose == EntityPose::Sleeping {
+                    continue;
+                }
+                let pre_tp = owner.pos;
+                let odim = owner.dimension;
                 owner.pos = tp_pos;
                 owner.vel = [0.0; 3];
                 owner.fall_distance = 0.0;
                 let _ = owner.apply_damage(5.0, None, world_tick);
+                let roll = splitmix64_local(world_tick ^ (oid as u64) ^ tp_pos[0].to_bits());
+                if enderpearl_should_spawn_endermite(((roll & 0xFFFF) as f32) / 65536.0) {
+                    pearl_endermite_spawns.push((odim, pre_tp));
+                }
             }
+        }
+        for (edim, epos) in pearl_endermite_spawns {
+            let _ = self.spawn_entity(EntityTypeId::ENDERMITE, edim, epos);
         }
 
         // Spawn XP orbs from ExperienceBottle.
@@ -3460,8 +4343,119 @@ impl EntityShardManager {
             }
         }
 
+        // Entity soft pushing + maxEntityCramming (`24` -> `6.0F` damage at `1/4` chance).
+        self.push_entities_and_cramming(DEFAULT_MAX_ENTITY_CRAMMING, world_tick);
+
         let _ = self.purge_removed();
     }
+
+    /// Vanilla `LivingEntity.pushEntities` + `Entity.push` (`maxEntityCramming = 24` -> `6.0F` at `1/4` chance).
+    pub fn push_entities_and_cramming(&mut self, max_entity_cramming: usize, world_tick: u64) {
+        let len = self.entities.len();
+        let mut vel_deltas: Vec<[f64; 3]> = vec![[0.0; 3]; len];
+        let mut cram_damages: Vec<usize> = Vec::new();
+
+        for i in 0..len {
+            let ent_i = &self.entities[i];
+            if ent_i.removed
+                || !ent_i.is_alive()
+                || ent_i.max_health <= 0.0
+                || ent_i.riding_entity_id.is_some()
+            {
+                continue;
+            }
+            let aabb_i = ent_i.aabb();
+            let dim_i = ent_i.dimension;
+            let mut pushable_indices: Vec<usize> = Vec::new();
+            let mut non_passenger_count = 0_usize;
+
+            for (j, ent_j) in self.entities.iter().enumerate() {
+                if i == j
+                    || ent_j.removed
+                    || ent_j.dimension != dim_i
+                    || !ent_j.is_alive()
+                    || ent_j.riding_entity_id.is_some()
+                {
+                    continue;
+                }
+                let is_pushable = ent_j.max_health > 0.0
+                    || matches!(
+                        ent_j.kind,
+                        EntityKindState::Boat(_) | EntityKindState::Minecart(_)
+                    );
+                if !is_pushable {
+                    continue;
+                }
+                if ent_j.aabb().intersects(&aabb_i) {
+                    pushable_indices.push(j);
+                    if ent_j.riding_entity_id.is_none() {
+                        non_passenger_count += 1;
+                    }
+                }
+            }
+
+            if max_entity_cramming > 0
+                && pushable_indices.len() > max_entity_cramming.saturating_sub(1)
+            {
+                let roll = splitmix64_local(world_tick ^ (ent_i.id as u64));
+                if (roll & 3) == 0 && non_passenger_count > max_entity_cramming.saturating_sub(1) {
+                    cram_damages.push(i);
+                }
+            }
+
+            let is_vehicle_i = !ent_i.passenger_ids.is_empty()
+                || matches!(
+                    ent_i.kind,
+                    EntityKindState::Boat(_) | EntityKindState::Minecart(_)
+                );
+            for j in pushable_indices {
+                let ent_j = &self.entities[j];
+                let xa = ent_j.pos[0] - ent_i.pos[0];
+                let za = ent_j.pos[2] - ent_i.pos[2];
+                let mut dd = xa.abs().max(za.abs());
+                if dd >= 0.01 {
+                    dd = dd.sqrt();
+                    let pow = (1.0 / dd).min(1.0);
+                    let px = (xa / dd) * pow * 0.05;
+                    let pz = (za / dd) * pow * 0.05;
+                    if !is_vehicle_i {
+                        vel_deltas[i][0] -= px;
+                        vel_deltas[i][2] -= pz;
+                    }
+                    let is_vehicle_j = !ent_j.passenger_ids.is_empty()
+                        || matches!(
+                            ent_j.kind,
+                            EntityKindState::Boat(_) | EntityKindState::Minecart(_)
+                        );
+                    if !is_vehicle_j {
+                        vel_deltas[j][0] += px;
+                        vel_deltas[j][2] += pz;
+                    }
+                }
+            }
+        }
+
+        for (i, d) in vel_deltas.iter().enumerate() {
+            if !self.entities[i].removed {
+                self.entities[i].vel[0] += d[0];
+                self.entities[i].vel[2] += d[2];
+            }
+        }
+        for i in cram_damages {
+            if !self.entities[i].removed {
+                let _ = self.entities[i].apply_damage(CRAMMING_DAMAGE, None, world_tick);
+                if self.entities[i].health <= 0.0 {
+                    self.entities[i].removed = true;
+                }
+            }
+        }
+    }
+}
+
+/// Vanilla `ThrownEnderpearl`: 5% chance (`roll_unit < 0.05`) to spawn an Endermite.
+#[inline]
+pub fn enderpearl_should_spawn_endermite(roll_unit: f32) -> bool {
+    roll_unit < 0.05
 }
 
 #[inline]
@@ -4282,6 +5276,152 @@ mod tests {
             "minecart should snap onto rail centerline z=0.5, got z={}",
             mc.pos[2]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mutf8_metadata_variants_poses_pushing_and_boat_status() -> Result<(), String> {
+        // 1. MUTF-8 encoding: U+0000 -> 0xC0 0x80, astral 😀 (U+1F600) -> 6-byte CESU-8 surrogate pair
+        assert_eq!(encode_mutf8_bytes("\0"), vec![0xC0, 0x80]);
+        assert_eq!(
+            encode_mutf8_bytes("😀"),
+            vec![0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]
+        );
+        let mut data = EntityData::new();
+        data.set(
+            data_idx::CUSTOM_NAME,
+            EntityDataValue::OptionalComponent(Some("a\0😀".to_owned())),
+        );
+        let wire = data.encode_wire_bytes(false);
+        // idx=2, serializer=6, present=1, tag=0x08, u16 len = 1 + 2 + 6 = 9
+        assert_eq!(
+            &wire[..15],
+            &[
+                2, 6, 1, 0x08, 0x00, 0x09, b'a', 0xC0, 0x80, 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80
+            ]
+        );
+
+        // 2. All 8 newly added EntityDataValue serializer IDs
+        assert_eq!(
+            EntityDataValue::Component("x".to_owned()).serializer_type_id(),
+            5
+        );
+        assert_eq!(
+            EntityDataValue::Particle(EntityParticleData::Simple(0)).serializer_type_id(),
+            16
+        );
+        assert_eq!(EntityDataValue::Particles(vec![]).serializer_type_id(), 17);
+        assert_eq!(
+            EntityDataValue::OptionalGlobalPos(None).serializer_type_id(),
+            33
+        );
+        assert_eq!(
+            EntityDataValue::PaintingVariant(PaintingVariantValue::Reference(1))
+                .serializer_type_id(),
+            34
+        );
+        assert_eq!(
+            EntityDataValue::Vector3([1.0, 2.0, 3.0]).serializer_type_id(),
+            39
+        );
+        assert_eq!(
+            EntityDataValue::Quaternion([0.0, 0.0, 0.0, 1.0]).serializer_type_id(),
+            40
+        );
+        assert_eq!(
+            EntityDataValue::ResolvableProfile(EntityResolvableProfile {
+                content: EntityProfileContent::Partial {
+                    name: Some("Steve".to_owned()),
+                    id: None,
+                    properties: vec![],
+                },
+                skin_patch: EntitySkinPatch::default(),
+            })
+            .serializer_type_id(),
+            41
+        );
+
+        // 3. Subclass defaults in EntityInstance::new
+        let mut mgr = EntityShardManager::new();
+        let pid = mgr.spawn_player([1; 16], DimensionId::Overworld, [0.5, 64.0, 0.5]);
+        let player = mgr.get_mut(pid).ok_or("player")?;
+        assert!(player.data.get(data_idx::PLAYER_MAIN_HAND).is_some());
+        assert!(player.data.get(data_idx::PLAYER_SHOULDER_RIGHT).is_some());
+
+        // Pose hitbox/eye scaling
+        assert_eq!(player.dimensions(), (0.6, 1.8));
+        assert!((player.eye_pos()[1] - 65.62).abs() < 1e-6);
+        player.pose = EntityPose::Crouching;
+        assert_eq!(player.dimensions(), (0.6, 1.5));
+        assert!((player.eye_pos()[1] - 65.27).abs() < 1e-6);
+        player.pose = EntityPose::Swimming;
+        assert_eq!(player.dimensions(), (0.6, 0.6));
+        assert!((player.eye_pos()[1] - 64.4).abs() < 1e-6);
+        player.pose = EntityPose::FallFlying;
+        assert_eq!(player.dimensions(), (0.6, 0.6));
+        player.pose = EntityPose::Sleeping;
+        assert_eq!(player.dimensions(), (0.2, 0.2));
+        assert!((player.eye_pos()[1] - 64.2).abs() < 1e-6);
+
+        let slime = mgr
+            .spawn_entity(
+                EntityTypeId::SLIME,
+                DimensionId::Overworld,
+                [0.0, 64.0, 0.0],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(
+            mgr.get(slime)
+                .is_some_and(|e| e.data.get(data_idx::SLIME_SIZE).is_some())
+        );
+
+        // 4. Entity pushing & maxEntityCramming
+        let mut cram_mgr = EntityShardManager::new();
+        for _ in 0..25 {
+            let _ = cram_mgr.spawn_entity(
+                EntityTypeId::PIG,
+                DimensionId::Overworld,
+                [10.5, 64.0, 10.5],
+            );
+        }
+        for tick in 0..16_u64 {
+            cram_mgr.push_entities_and_cramming(DEFAULT_MAX_ENTITY_CRAMMING, tick);
+        }
+        assert!(
+            cram_mgr.entities().iter().any(|e| e.health < e.max_health),
+            "25 stacked pigs should trigger cramming damage"
+        );
+
+        // 5. Projectile gravity/drag & EnderPearl 5% Endermite helper
+        assert!(enderpearl_should_spawn_endermite(0.04));
+        assert!(!enderpearl_should_spawn_endermite(0.05));
+        let world = MockWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let arrow_id = mgr
+            .spawn_entity(
+                EntityTypeId::ARROW,
+                DimensionId::Overworld,
+                [0.5, 70.0, 0.5],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let arrow = mgr.get_mut(arrow_id).ok_or("arrow")?;
+        arrow.vel = [1.0, 0.0, 0.0];
+        let _ = step_entity_physics(arrow, &world, &mut ops);
+        assert!((arrow.vel[1] - (-ARROW_GRAVITY * 0.99)).abs() < 1e-6);
+        assert!((arrow.vel[0] - 0.99).abs() < 1e-6);
+
+        let fb_id = mgr
+            .spawn_entity(
+                EntityTypeId::FIREBALL,
+                DimensionId::Overworld,
+                [0.5, 75.0, 0.5],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let fb = mgr.get_mut(fb_id).ok_or("fireball")?;
+        fb.vel = [1.0, 0.0, 0.0];
+        let _ = step_entity_physics(fb, &world, &mut ops);
+        // (1.0 + 0.1) * 0.95 = 1.045
+        assert!((fb.vel[0] - 1.045).abs() < 1e-6);
         Ok(())
     }
 }

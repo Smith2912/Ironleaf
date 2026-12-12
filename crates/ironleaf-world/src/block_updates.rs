@@ -1,5 +1,6 @@
 //! Deterministic neighbor block-state update propagation matching MC 26.3
-//! `WEST, EAST, DOWN, UP, NORTH, SOUTH` update order and `MAX_NEIGHBOR_UPDATES = 512`.
+//! `CollectingNeighborUpdater` (`WEST, EAST, DOWN, UP, NORTH, SOUTH` depth-first stack +
+//! `addedThisLayer`, default `MAX_NEIGHBOR_UPDATES = 1_000_000`).
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -14,7 +15,7 @@ use ironleaf_model::{
 
 use crate::ChunkStore;
 
-pub const MAX_NEIGHBOR_UPDATES: usize = 512;
+pub const MAX_NEIGHBOR_UPDATES: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
@@ -170,6 +171,7 @@ trait UpdateBackend {
         state: VanillaBlockState,
     ) -> Result<VanillaBlockState, WorldError>;
     fn schedule_block_tick(&mut self, _pos: BlockPos, _delay: u32, _priority: i8) {}
+    fn schedule_fluid_tick(&mut self, _pos: BlockPos, _delay: u32, _priority: i8) {}
 }
 
 struct WorldAccessBackend<'a>(&'a mut dyn WorldAccess);
@@ -189,6 +191,10 @@ impl UpdateBackend for WorldAccessBackend<'_> {
 
     fn schedule_block_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
         self.0.schedule_block_tick(pos, delay, priority);
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
+        self.0.schedule_fluid_tick(pos, delay, priority);
     }
 }
 
@@ -217,8 +223,19 @@ pub fn propagate_neighbor_updates(
     origin: BlockPos,
     include_origin: bool,
 ) -> UpdateSummary {
+    propagate_neighbor_updates_with_limit(world, origin, include_origin, Some(MAX_NEIGHBOR_UPDATES))
+}
+
+/// Propagates neighbor updates over `WorldAccess` with an optional chained update limit
+/// (`None` = unlimited, matching MC `maxChainedNeighborUpdates < 0`).
+pub fn propagate_neighbor_updates_with_limit(
+    world: &mut dyn WorldAccess,
+    origin: BlockPos,
+    include_origin: bool,
+    max_updates: Option<usize>,
+) -> UpdateSummary {
     let mut backend = WorldAccessBackend(world);
-    run_propagation(&mut backend, origin, include_origin)
+    run_propagation(&mut backend, origin, include_origin, max_updates)
 }
 
 /// Propagates deterministic neighbor updates over a `ChunkStore` storing canonical `VanillaBlockState` IDs.
@@ -227,94 +244,212 @@ pub fn propagate_neighbor_updates_in_store(
     origin: BlockPos,
     include_origin: bool,
 ) -> UpdateSummary {
+    propagate_neighbor_updates_in_store_with_limit(
+        store,
+        origin,
+        include_origin,
+        Some(MAX_NEIGHBOR_UPDATES),
+    )
+}
+
+/// Propagates neighbor updates over `ChunkStore` with an optional chained update limit
+/// (`None` = unlimited, matching MC `maxChainedNeighborUpdates < 0`).
+pub fn propagate_neighbor_updates_in_store_with_limit(
+    store: &mut ChunkStore,
+    origin: BlockPos,
+    include_origin: bool,
+    max_updates: Option<usize>,
+) -> UpdateSummary {
     let mut backend = ChunkStoreBackend(store);
-    run_propagation(&mut backend, origin, include_origin)
+    run_propagation(&mut backend, origin, include_origin, max_updates)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NeighborUpdate {
+    Single { pos: BlockPos },
+    Multi { source_pos: BlockPos, idx: usize },
+}
+
+/// Depth-first `CollectingNeighborUpdater` (`CollectingNeighborUpdater.java:17-216`).
+struct CollectingNeighborUpdater {
+    stack: Vec<NeighborUpdate>,
+    added_this_layer: Vec<NeighborUpdate>,
+    count: usize,
+    max_chained: Option<usize>,
+}
+
+impl CollectingNeighborUpdater {
+    fn new(max_chained: Option<usize>) -> Self {
+        Self {
+            stack: Vec::new(),
+            added_this_layer: Vec::new(),
+            count: 0,
+            max_chained,
+        }
+    }
+
+    fn enqueue(&mut self, update: NeighborUpdate, summary: &mut UpdateSummary) {
+        let too_many = self.max_chained.is_some_and(|max| self.count >= max);
+        self.count += 1;
+        if !too_many {
+            self.added_this_layer.push(update);
+        } else if Some(self.count - 1) == self.max_chained {
+            summary.truncated = true;
+        }
+    }
 }
 
 fn run_propagation(
     backend: &mut dyn UpdateBackend,
     origin: BlockPos,
     include_origin: bool,
+    max_updates: Option<usize>,
 ) -> UpdateSummary {
     let mut summary = UpdateSummary::default();
-    let mut queue: VecDeque<BlockPos> = VecDeque::new();
+    let mut updater = CollectingNeighborUpdater::new(max_updates);
     let mut recorded_fluids: BTreeSet<BlockPos> = BTreeSet::new();
     let mut recorded_falling: BTreeSet<BlockPos> = BTreeSet::new();
+
     if include_origin {
-        queue.push_back(origin);
+        updater.enqueue(NeighborUpdate::Single { pos: origin }, &mut summary);
     }
-    for dir in Direction::UPDATE_ORDER {
-        queue.push_back(dir.offset(origin));
-    }
+    updater.enqueue(
+        NeighborUpdate::Multi {
+            source_pos: origin,
+            idx: 0,
+        },
+        &mut summary,
+    );
 
-    while let Some(pos) = queue.pop_front() {
-        if summary.processed >= MAX_NEIGHBOR_UPDATES {
-            summary.truncated = true;
-            break;
+    while !updater.stack.is_empty() || !updater.added_this_layer.is_empty() {
+        for update in updater.added_this_layer.drain(..).rev() {
+            updater.stack.push(update);
         }
-        summary.processed += 1;
-
-        let Ok(current) = backend.get(pos) else {
-            continue;
-        };
-        if (fluid_at(current).is_some() || is_waterlogged(current)) && recorded_fluids.insert(pos) {
-            summary.fluid_ticks.push(pos);
-        }
-        let prev_name = block_name_of(current);
-        let mut mutated_here = false;
-        let mut after = current;
-
-        if let Some(next) = compute_updated_state(backend, pos, current)
-            && next != current
-            && let Ok(prev) = backend.set(pos, next)
-        {
-            mutated_here = true;
-            after = next;
-            if is_air(next) && !is_air(prev) {
-                summary.dropped.push((pos, prev));
-            }
-            summary.mutated.push((pos, prev, next));
-            for dir in Direction::UPDATE_ORDER {
-                queue.push_back(dir.offset(pos));
-            }
-            if prev_name == Some("redstone_wire") || block_name_of(next) == Some("redstone_wire") {
-                enqueue_indirect_wire_neighbors(pos, &mut queue);
-            }
-        }
-
-        if block_name_of(after) == Some("redstone_wire") {
-            recompute_wire_network_power(backend, pos, &mut summary, &mut queue);
-        } else if mutated_here {
-            // Notify any adjacent wires if a signal source or conductor changed shape/state.
-            for dir in Direction::UPDATE_ORDER {
-                let np = dir.offset(pos);
-                if backend
-                    .get(np)
-                    .is_ok_and(|s| block_name_of(s) == Some("redstone_wire"))
-                {
-                    queue.push_back(np);
+        while updater.added_this_layer.is_empty() {
+            let Some(top) = updater.stack.last_mut() else {
+                break;
+            };
+            let (pos, keep_on_stack) = match top {
+                NeighborUpdate::Single { pos } => (*pos, false),
+                NeighborUpdate::Multi { source_pos, idx } => {
+                    let dir = Direction::UPDATE_ORDER[*idx];
+                    let np = dir.offset(*source_pos);
+                    *idx += 1;
+                    (np, *idx < Direction::UPDATE_ORDER.len())
                 }
+            };
+            if !keep_on_stack {
+                updater.stack.pop();
             }
-        }
-
-        if let Ok(final_state) = backend.get(pos)
-            && is_gravity_block_state(final_state)
-            && should_gravity_fall(backend, pos, final_state)
-            && recorded_falling.insert(pos)
-        {
-            summary.falling_triggers.push(pos);
-            backend.schedule_block_tick(pos, 2, 0);
+            process_neighbor_pos(
+                backend,
+                pos,
+                &mut updater,
+                &mut summary,
+                &mut recorded_fluids,
+                &mut recorded_falling,
+            );
+            if !keep_on_stack {
+                break;
+            }
         }
     }
 
     summary
 }
 
-fn enqueue_indirect_wire_neighbors(pos: BlockPos, queue: &mut VecDeque<BlockPos>) {
+fn process_neighbor_pos(
+    backend: &mut dyn UpdateBackend,
+    pos: BlockPos,
+    updater: &mut CollectingNeighborUpdater,
+    summary: &mut UpdateSummary,
+    recorded_fluids: &mut BTreeSet<BlockPos>,
+    recorded_falling: &mut BTreeSet<BlockPos>,
+) {
+    summary.processed += 1;
+
+    let Ok(current) = backend.get(pos) else {
+        return;
+    };
+    let prev_name = block_name_of(current);
+    let mut mutated_here = false;
+    let mut after = current;
+
+    if let Some(next) = compute_updated_state(backend, pos, current)
+        && next != current
+        && let Ok(prev) = backend.set(pos, next)
+    {
+        mutated_here = true;
+        after = next;
+        if is_air(next) && !is_air(prev) {
+            summary.dropped.push((pos, prev));
+        }
+        summary.mutated.push((pos, prev, next));
+        updater.enqueue(
+            NeighborUpdate::Multi {
+                source_pos: pos,
+                idx: 0,
+            },
+            summary,
+        );
+        if prev_name == Some("redstone_wire") || block_name_of(next) == Some("redstone_wire") {
+            enqueue_indirect_wire_neighbors(pos, updater, summary);
+        }
+    }
+
+    if (fluid_at(current).is_some() || is_waterlogged(current) || is_waterlogged(after))
+        && recorded_fluids.insert(pos)
+    {
+        summary.fluid_ticks.push(pos);
+        if is_waterlogged(current) || is_waterlogged(after) {
+            backend.schedule_fluid_tick(pos, 5, 0);
+        }
+    }
+
+    if block_name_of(after) == Some("redstone_wire") {
+        recompute_wire_network_power(backend, pos, summary, updater);
+    } else if mutated_here {
+        // Notify any adjacent wires if a signal source or conductor changed shape/state.
+        for dir in Direction::UPDATE_ORDER {
+            let np = dir.offset(pos);
+            if backend
+                .get(np)
+                .is_ok_and(|s| block_name_of(s) == Some("redstone_wire"))
+            {
+                updater.enqueue(NeighborUpdate::Single { pos: np }, summary);
+            }
+        }
+    }
+
+    if let Ok(final_state) = backend.get(pos)
+        && is_gravity_block_state(final_state)
+        && should_gravity_fall(backend, pos, final_state)
+        && recorded_falling.insert(pos)
+    {
+        summary.falling_triggers.push(pos);
+        backend.schedule_block_tick(pos, 2, 0);
+    }
+}
+
+fn enqueue_indirect_wire_neighbors(
+    pos: BlockPos,
+    updater: &mut CollectingNeighborUpdater,
+    summary: &mut UpdateSummary,
+) {
     for dir in Direction::HORIZONTAL {
         let side = dir.offset(pos);
-        queue.push_back(Direction::Up.offset(side));
-        queue.push_back(Direction::Down.offset(side));
+        updater.enqueue(
+            NeighborUpdate::Single {
+                pos: Direction::Up.offset(side),
+            },
+            summary,
+        );
+        updater.enqueue(
+            NeighborUpdate::Single {
+                pos: Direction::Down.offset(side),
+            },
+            summary,
+        );
     }
 }
 
@@ -1820,7 +1955,7 @@ fn recompute_wire_network_power(
     backend: &mut dyn UpdateBackend,
     seed_pos: BlockPos,
     summary: &mut UpdateSummary,
-    queue: &mut VecDeque<BlockPos>,
+    updater: &mut CollectingNeighborUpdater,
 ) {
     const MAX_WIRE_NETWORK: usize = 512;
     let Some(wire_id) = blocks::block_from_name("redstone_wire") else {
@@ -1944,9 +2079,13 @@ fn recompute_wire_network_power(
             && let Ok(prev) = backend.set(wpos, new_st)
         {
             summary.mutated.push((wpos, prev, new_st));
-            for dir in Direction::UPDATE_ORDER {
-                queue.push_back(dir.offset(wpos));
-            }
+            updater.enqueue(
+                NeighborUpdate::Multi {
+                    source_pos: wpos,
+                    idx: 0,
+                },
+                summary,
+            );
         }
     }
 }
@@ -3313,6 +3452,159 @@ mod tests {
             )?,
             VanillaBlockState::AIR
         );
+        Ok(())
+    }
+
+    #[test]
+    fn collecting_neighbor_updater_is_depth_first_and_waterlogged_trapdoor_schedules_fluid_tick()
+    -> Result<(), WorldError> {
+        // 1. Depth-first verification:
+        // Torch chain along WEST from origin (x=10) at x=9 and x=8, plus a torch at EAST (x=11).
+        // Under CollectingNeighborUpdater: origin's Multi visits WEST (x=9) first; breaking x=9
+        // suspends origin's Multi BEFORE EAST (x=11), breaking x=8 first, and only then returning to x=11.
+        let mut store = ChunkStore::new(BlockState(0), 2, 1000);
+        store.load_chunk(ChunkPos { x: 0, z: 0 })?;
+        let stone = state_of("stone")?;
+        let wall_torch =
+            default_state(block_from_name("wall_torch").ok_or(WorldError::Unavailable)?)
+                .ok_or(WorldError::Unavailable)?;
+        let torch_west =
+            with_property(wall_torch, "facing", "west").ok_or(WorldError::Unavailable)?;
+        let torch_east =
+            with_property(wall_torch, "facing", "east").ok_or(WorldError::Unavailable)?;
+        let torch_floor = default_state(block_from_name("torch").ok_or(WorldError::Unavailable)?)
+            .ok_or(WorldError::Unavailable)?;
+
+        // Break origin stone at (10,10,5); west wall_torch at (9,10,5) supports a floor torch on top?
+        // Use horizontal chain: (10,10,5) supports west wall_torch (9,10,5) and east wall_torch (11,10,5);
+        // (9,10,5) supports a standing torch? No, torch can't sit on wall_torch. Use a redstone_torch on top or
+        // break (10,10,5) supporting (9,10,5) west wall_torch, and (10,10,5) also has (10,11,5) torch and (11,10,5) east wall_torch,
+        // wait: let's use a 2-high cactus/scaffolding/bamboo or door chain at WEST vs EAST!
+        // At WEST (9,10,5): lower oak_door; (9,11,5): upper oak_door. Wait: breaking stone at (10,10,5) wouldn't break (9,10,5) door unless (10,10,5) is below!
+        // Put stone at (10,10,5) = origin.
+        // WEST of origin is (9,10,5) = wall_torch(facing=west) -- breaks? Wait: a wall_torch at (9,10,5) has nothing else depending on it unless we put a repeater or lantern!
+        // Let's put a hanging lantern at (9,9,5) under... wait: lantern needs sturdy support above; wall_torch is not sturdy!
+        // What HAS sturdy support or breaks in a 2-step chain?
+        // - Standing torch at (9,11,5)? No, torch needs stone below.
+        // - Oak door! Lower half at (10,11,5) (UP of origin (10,10,5)!) and upper half at (10,12,5)!
+        // Let's trace:
+        // origin = (10, 10, 5) (stone, broken to air).
+        // UPDATE_ORDER = [WEST, EAST, DOWN, UP, NORTH, SOUTH].
+        // Wait: to have child run BEFORE a later direction in UPDATE_ORDER:
+        // Put a redstone_wire on (9,11,5) (on stone (9,10,5)) and a redstone_block at (10,10,5)? No, let's use a door at (9,10,5) supported by...
+        // Actually: breaking (10,10,5) updates WEST=(9,10,5), EAST=(11,10,5), DOWN=(10,9,5), UP=(10,11,5).
+        // Put lower_door at UP=(10,11,5), upper_door at (10,12,5), AND a wall_torch at SOUTH=(10,10,6) facing south!
+        // In UPDATE_ORDER: UP is index 3, SOUTH is index 5!
+        // When origin=(10,10,5) breaks:
+        // - FIFO (old): visits WEST, EAST, DOWN, UP=(10,11,5) [breaks, pushes its 6 neighbors to BACK], NORTH, SOUTH=(10,10,6) [breaks BEFORE (10,12,5)!]
+        // - Depth-first (CollectingNeighborUpdater): visits WEST, EAST, DOWN, UP=(10,11,5) [breaks, suspends origin Multi!], then runs (10,11,5)'s Multi -> breaks (10,12,5) FIRST, and ONLY AFTER breaks SOUTH=(10,10,6)!
+        let door_bid = block_from_name("oak_door").ok_or(WorldError::Unavailable)?;
+        let door_lower = default_state(door_bid).ok_or(WorldError::Unavailable)?;
+        let door_upper =
+            with_property(door_lower, "half", "upper").ok_or(WorldError::Unavailable)?;
+        store.set_block(BlockPos { x: 10, y: 10, z: 5 }, stone)?;
+        set_vanilla(&mut store, BlockPos { x: 10, y: 11, z: 5 }, door_lower)?;
+        set_vanilla(&mut store, BlockPos { x: 10, y: 12, z: 5 }, door_upper)?;
+        set_vanilla(&mut store, BlockPos { x: 10, y: 10, z: 6 }, torch_floor)?; // wait: torch_south!
+        set_vanilla(
+            &mut store,
+            BlockPos { x: 10, y: 10, z: 6 },
+            with_property(wall_torch, "facing", "south").ok_or(WorldError::Unavailable)?,
+        )?;
+        let _ = torch_east;
+        let _ = torch_west;
+        store.set_block(BlockPos { x: 10, y: 10, z: 5 }, BlockState(0))?;
+        let dfs_summary =
+            propagate_neighbor_updates_in_store(&mut store, BlockPos { x: 10, y: 10, z: 5 }, false);
+        let dropped_positions: Vec<BlockPos> =
+            dfs_summary.dropped.iter().map(|&(p, _)| p).collect();
+        let idx_upper = dropped_positions
+            .iter()
+            .position(|&p| p == BlockPos { x: 10, y: 12, z: 5 })
+            .ok_or(WorldError::Unavailable)?;
+        let idx_south = dropped_positions
+            .iter()
+            .position(|&p| p == BlockPos { x: 10, y: 10, z: 6 })
+            .ok_or(WorldError::Unavailable)?;
+        assert!(
+            idx_upper < idx_south,
+            "depth-first CollectingNeighborUpdater must drop (10,12,5) before resuming parent SOUTH (10,10,6); got {dropped_positions:?}"
+        );
+
+        // 2. Waterlogged trapdoor schedules Fluids.WATER tick (delay=5) via WorldAccess
+        struct RecordingWorld {
+            store: ChunkStore,
+            fluid_ticks: Vec<(BlockPos, u32, i8)>,
+        }
+        impl WorldAccess for RecordingWorld {
+            fn dimension(&self) -> ironleaf_model::DimensionId {
+                ironleaf_model::DimensionId::Overworld
+            }
+            fn get_block(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError> {
+                self.store.block(pos).map(|b| VanillaBlockState(b.0))
+            }
+            fn set_block(
+                &mut self,
+                pos: BlockPos,
+                state: VanillaBlockState,
+            ) -> Result<VanillaBlockState, WorldError> {
+                self.store
+                    .set_block(pos, BlockState(state.0))
+                    .map(|b| VanillaBlockState(b.0))
+            }
+            fn get_block_entity(
+                &self,
+                _pos: BlockPos,
+            ) -> Option<&ironleaf_model::BlockEntityRecord> {
+                None
+            }
+            fn set_block_entity(
+                &mut self,
+                _record: ironleaf_model::BlockEntityRecord,
+            ) -> Result<(), WorldError> {
+                Ok(())
+            }
+            fn remove_block_entity(
+                &mut self,
+                _pos: BlockPos,
+            ) -> Option<ironleaf_model::BlockEntityRecord> {
+                None
+            }
+            fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
+                self.fluid_ticks.push((pos, delay, priority));
+            }
+        }
+
+        let mut rec = RecordingWorld {
+            store: ChunkStore::new(BlockState(0), 2, 1000),
+            fluid_ticks: Vec::new(),
+        };
+        rec.store.load_chunk(ChunkPos { x: 0, z: 0 })?;
+        let trapdoor =
+            default_state(block_from_name("oak_trapdoor").ok_or(WorldError::Unavailable)?)
+                .ok_or(WorldError::Unavailable)?;
+        let wl_trapdoor =
+            with_property(trapdoor, "waterlogged", "true").ok_or(WorldError::Unavailable)?;
+        let rs_block =
+            default_state(block_from_name("redstone_block").ok_or(WorldError::Unavailable)?)
+                .ok_or(WorldError::Unavailable)?;
+        let td_pos = BlockPos { x: 4, y: 10, z: 4 };
+        let rs_pos = BlockPos { x: 5, y: 10, z: 4 };
+        rec.set_block(td_pos, wl_trapdoor)?;
+        rec.set_block(rs_pos, rs_block)?;
+        let wl_summary = propagate_neighbor_updates(&mut rec, rs_pos, false);
+        assert!(wl_summary.fluid_ticks.contains(&td_pos));
+        assert!(rec.fluid_ticks.contains(&(td_pos, 5, 0)));
+        let td_after = rec.get_block(td_pos)?;
+        assert_eq!(get_property(td_after, "open"), Some("true"));
+        assert_eq!(get_property(td_after, "powered"), Some("true"));
+
+        // 3. Default limit is 1_000_000 and custom limit truncates cleanly
+        assert_eq!(MAX_NEIGHBOR_UPDATES, 1_000_000);
+        let trunc_summary =
+            propagate_neighbor_updates_in_store_with_limit(&mut rec.store, td_pos, true, Some(1));
+        assert!(trunc_summary.truncated);
+
         Ok(())
     }
 }

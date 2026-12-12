@@ -628,6 +628,14 @@ struct RedstoneBlockIds {
     heavy_weighted_pressure_plate: BlockId,
     iron_door: BlockId,
     iron_trapdoor: BlockId,
+    copper_bulb: BlockId,
+    exposed_copper_bulb: BlockId,
+    weathered_copper_bulb: BlockId,
+    oxidized_copper_bulb: BlockId,
+    waxed_copper_bulb: BlockId,
+    waxed_exposed_copper_bulb: BlockId,
+    waxed_weathered_copper_bulb: BlockId,
+    waxed_oxidized_copper_bulb: BlockId,
 }
 
 static BLOCK_IDS: OnceLock<RedstoneBlockIds> = OnceLock::new();
@@ -700,6 +708,14 @@ fn block_ids() -> &'static RedstoneBlockIds {
             heavy_weighted_pressure_plate: lookup("heavy_weighted_pressure_plate"),
             iron_door: lookup("iron_door"),
             iron_trapdoor: lookup("iron_trapdoor"),
+            copper_bulb: lookup("copper_bulb"),
+            exposed_copper_bulb: lookup("exposed_copper_bulb"),
+            weathered_copper_bulb: lookup("weathered_copper_bulb"),
+            oxidized_copper_bulb: lookup("oxidized_copper_bulb"),
+            waxed_copper_bulb: lookup("waxed_copper_bulb"),
+            waxed_exposed_copper_bulb: lookup("waxed_exposed_copper_bulb"),
+            waxed_weathered_copper_bulb: lookup("waxed_weathered_copper_bulb"),
+            waxed_oxidized_copper_bulb: lookup("waxed_oxidized_copper_bulb"),
         }
     })
 }
@@ -750,6 +766,55 @@ fn item_ids() -> &'static RedstoneItemIds {
         experience_bottle: items::item_from_name("experience_bottle"),
         firework_rocket: items::item_from_name("firework_rocket"),
     })
+}
+
+#[inline]
+fn is_copper_bulb_id(bid: BlockId) -> bool {
+    let ids = block_ids();
+    bid == ids.copper_bulb
+        || bid == ids.exposed_copper_bulb
+        || bid == ids.weathered_copper_bulb
+        || bid == ids.oxidized_copper_bulb
+        || bid == ids.waxed_copper_bulb
+        || bid == ids.waxed_exposed_copper_bulb
+        || bid == ids.waxed_weathered_copper_bulb
+        || bid == ids.waxed_oxidized_copper_bulb
+}
+
+/// Vanilla `CopperBulbBlock` (`CopperBulbBlock.java:29-72`): rising-edge `LIT` toggle and `15`/`0` analog output.
+pub struct CopperBulbBlock;
+
+impl CopperBulbBlock {
+    #[inline]
+    pub fn analog_output(state: VanillaBlockState) -> u8 {
+        if get_bool_prop(state, "lit") { 15 } else { 0 }
+    }
+
+    pub fn check_and_flip(
+        engine: &RedstoneEngine,
+        world: &mut dyn WorldAccess,
+        pos: BlockPos,
+    ) -> Result<bool, WorldError> {
+        let state = world.get_block(pos)?;
+        let Some(bid) = state_to_block(state) else {
+            return Ok(false);
+        };
+        if !is_copper_bulb_id(bid) {
+            return Ok(false);
+        }
+        let signal = engine.has_neighbor_signal(world, pos);
+        let powered = get_bool_prop(state, "powered");
+        if signal == powered {
+            return Ok(false);
+        }
+        let mut next = state;
+        if !powered {
+            next = set_bool_prop(next, "lit", !get_bool_prop(state, "lit"));
+        }
+        next = set_bool_prop(next, "powered", signal);
+        world.set_block(pos, next)?;
+        Ok(true)
+    }
 }
 
 #[inline]
@@ -2293,6 +2358,9 @@ impl RedstoneEngine {
             }
             return 0;
         }
+        if is_copper_bulb_id(bid) {
+            return CopperBulbBlock::analog_output(state);
+        }
         if is_container_block_id(bid) || bid == ids.decorated_pot {
             if let Some(container) = self.containers.get(&pos) {
                 return container.comparator_signal();
@@ -2328,6 +2396,7 @@ impl RedstoneEngine {
             || bid == ids.jukebox
             || bid == ids.decorated_pot
             || bid == ids.crafter
+            || is_copper_bulb_id(bid)
             || is_container_block_id(bid)
     }
 
@@ -2667,6 +2736,10 @@ impl RedstoneEngine {
                 let lit = self.has_neighbor_signal(world, pos);
                 if lit != get_bool_prop(state, "lit") {
                     world.set_block(pos, set_bool_prop(state, "lit", lit))?;
+                }
+            } else if is_copper_bulb_id(bid) {
+                if CopperBulbBlock::check_and_flip(self, world, pos)? {
+                    Self::enqueue_neighbors(&mut queue, pos, None);
                 }
             } else if bid == ids.hopper {
                 self.containers
@@ -3047,6 +3120,13 @@ impl RedstoneEngine {
                 } else {
                     world.set_block(pos, set_bool_prop(state, "lit", true))?;
                 }
+            }
+            return Ok(());
+        }
+
+        if is_copper_bulb_id(bid) {
+            if CopperBulbBlock::check_and_flip(self, world, pos)? {
+                Self::enqueue_neighbors(queue, pos, None);
             }
             return Ok(());
         }
@@ -6873,6 +6953,63 @@ mod tests {
         let landed_y = engine.primed_tnt()[0].pos[1];
         assert!(landed_y < initial_y);
         assert!((landed_y - 61.0).abs() < 1e-4);
+
+        // 4. CopperBulbBlock rising-edge flip and comparator analog output (15 / 0)
+        let bulb_pos = p(30, 64, 0);
+        let bulb_lever = p(29, 64, 0);
+        let bulb_comp = p(31, 64, 0);
+        werr(world.set_block(p(29, 63, 0), stone))?;
+        werr(world.set_block(p(31, 63, 0), stone))?;
+        let bulb = block_state("copper_bulb")?;
+        let comp = opt(
+            with_property(block_state("comparator")?, "facing", "west"),
+            "comparator west",
+        )?;
+        set_and_place(&mut world, &mut engine, &mut entities, bulb_pos, bulb)?;
+        set_and_place(&mut world, &mut engine, &mut entities, bulb_comp, comp)?;
+        set_and_place(&mut world, &mut engine, &mut entities, bulb_lever, lever)?;
+        assert_eq!(
+            engine.get_analog_output_signal(&world, bulb_pos, Direction::East),
+            0
+        );
+
+        // Rising edge 1 -> LIT=true, POWERED=true, comparator=15
+        werr(engine.toggle_lever(&mut world, &mut entities, bulb_lever))?;
+        for _ in 0..2 {
+            werr(engine.tick(&mut world, &mut entities))?;
+        }
+        let s1 = world.get_block(bulb_pos).map_err(|e| format!("{e:?}"))?;
+        assert!(get_bool_prop(s1, "lit"));
+        assert!(get_bool_prop(s1, "powered"));
+        assert_eq!(
+            engine.get_analog_output_signal(&world, bulb_pos, Direction::East),
+            15
+        );
+        assert_eq!(engine.get_comparator_signal(bulb_comp), 15);
+
+        // Falling edge -> LIT stays true, POWERED=false
+        werr(engine.toggle_lever(&mut world, &mut entities, bulb_lever))?;
+        for _ in 0..2 {
+            werr(engine.tick(&mut world, &mut entities))?;
+        }
+        let s2 = world.get_block(bulb_pos).map_err(|e| format!("{e:?}"))?;
+        assert!(get_bool_prop(s2, "lit"));
+        assert!(!get_bool_prop(s2, "powered"));
+        assert_eq!(engine.get_comparator_signal(bulb_comp), 15);
+
+        // Rising edge 2 -> LIT=false, POWERED=true, comparator=0
+        werr(engine.toggle_lever(&mut world, &mut entities, bulb_lever))?;
+        for _ in 0..2 {
+            werr(engine.tick(&mut world, &mut entities))?;
+        }
+        let s3 = world.get_block(bulb_pos).map_err(|e| format!("{e:?}"))?;
+        assert!(!get_bool_prop(s3, "lit"));
+        assert!(get_bool_prop(s3, "powered"));
+        assert_eq!(
+            engine.get_analog_output_signal(&world, bulb_pos, Direction::East),
+            0
+        );
+        assert_eq!(engine.get_comparator_signal(bulb_comp), 0);
         Ok(())
     }
 }

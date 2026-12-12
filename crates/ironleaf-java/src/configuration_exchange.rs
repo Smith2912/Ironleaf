@@ -1064,10 +1064,12 @@ impl ConfigurationExchange {
     /// variants, `painting_variant` `51`, `banner_pattern` `43`, `trim_pattern` `18`,
     /// `trim_material` `11`, `chat_type` `7`, `jukebox_song` `22`, `instrument` `8`,
     /// `decorated_pot_pattern` `23`, `world_clock` `2`, `timeline` `4`, `dialog` `3`,
-    /// `sulfur_cube_archetype` `12`, `worldgen/block_state_provider` `8`) and all 14
+    /// `sulfur_cube_archetype` `12`, `worldgen/block_state_provider` `8`,
+    /// `test_environment` `1`, `test_instance` `1`) and all 15
     /// vanilla tag groups (`block`, `item`, `fluid`, `entity_type`, `damage_type`,
     /// `enchantment`, `worldgen/biome`, `banner_pattern`, `painting_variant`, `instrument`,
-    /// `timeline`, `potion`, `game_event`, `dialog`), preserving all core indices.
+    /// `timeline`, `potion`, `game_event`, `dialog`, `point_of_interest_type`),
+    /// preserving all core indices.
     pub fn with_full_vanilla_runtime_additions(mut self) -> Result<Self, ExchangeError> {
         if !self.is_initial_output_boundary() || self.compression_threshold.is_some() {
             return Err(ExchangeError::UnexpectedPacket);
@@ -1757,6 +1759,8 @@ const VANILLA_EXTRA_SULFUR_CUBE_ARCHETYPE: &[&str] = &[
     "minecraft:slow_sliding",
     "minecraft:sticky",
 ];
+const VANILLA_EXTRA_TEST_ENVIRONMENT: &[&str] = &["minecraft:default"];
+const VANILLA_EXTRA_TEST_INSTANCE: &[&str] = &["minecraft:always_pass"];
 const VANILLA_EXTRA_TRIM_PATTERN: &[&str] = &[
     "minecraft:bolt",
     "minecraft:coast",
@@ -1908,6 +1912,8 @@ const VANILLA_REGISTRY_EXTRAS: &[(&str, &[&str])] = &[
         "minecraft:sulfur_cube_archetype",
         VANILLA_EXTRA_SULFUR_CUBE_ARCHETYPE,
     ),
+    ("minecraft:test_environment", VANILLA_EXTRA_TEST_ENVIRONMENT),
+    ("minecraft:test_instance", VANILLA_EXTRA_TEST_INSTANCE),
     ("minecraft:trim_pattern", VANILLA_EXTRA_TRIM_PATTERN),
     (
         "minecraft:wolf_sound_variant",
@@ -1926,7 +1932,7 @@ const VANILLA_REGISTRY_EXTRAS: &[(&str, &[&str])] = &[
     ),
 ];
 
-static VANILLA_TAG_MEMBERS: [u16; 19632] = [
+static VANILLA_TAG_MEMBERS: [u16; 19662] = [
     3, 3, 3, 0, 2, 1, 3, 26, 27, 28, 29, 31, 38, 35, 37, 32, 36, 34, 33, 25, 5, 30, 39, 40, 41, 42,
     7, 10, 9, 8, 3, 23, 19, 17, 20, 18, 1, 14, 15, 6, 4, 2, 11, 12, 13, 16, 21, 22, 24, 39, 46, 47,
     49, 34, 35, 40, 42, 38, 14, 16, 16, 45, 39, 46, 47, 49, 1, 5, 29, 3, 3, 6, 7, 8, 13, 15, 17,
@@ -2970,9 +2976,13 @@ static VANILLA_TAG_MEMBERS: [u16; 19632] = [
     51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 24, 1, 2, 3, 5, 6, 7, 8, 0, 4, 9, 10, 11, 12, 13, 14,
     15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 33, 34, 35, 36, 37, 39, 41, 42, 43, 44,
     45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 40, 38,
+    // minecraft:point_of_interest_type tags:
+    // acquirable_job_site (13), bee_home (2), village (15)
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+    14,
 ];
 
-static VANILLA_TAGS: [(&str, u32, u16); 770] = [
+static VANILLA_TAGS: [(&str, u32, u16); 773] = [
     ("minecraft:in_end", 0, 1),
     ("minecraft:in_nether", 1, 1),
     ("minecraft:in_overworld", 2, 4),
@@ -3811,9 +3821,12 @@ static VANILLA_TAGS: [(&str, u32, u16); 770] = [
     ("minecraft:warden_can_listen", 19575, 57),
     ("minecraft:pause_screen_additions", 19632, 0),
     ("minecraft:quick_actions", 19632, 0),
+    ("minecraft:acquirable_job_site", 19632, 13),
+    ("minecraft:bee_home", 19645, 2),
+    ("minecraft:village", 19647, 15),
 ];
 
-const VANILLA_TAG_GROUPS: [(&str, usize, usize); 14] = [
+const VANILLA_TAG_GROUPS: [(&str, usize, usize); 15] = [
     ("minecraft:timeline", 0, 4),
     ("minecraft:banner_pattern", 4, 15),
     ("minecraft:damage_type", 15, 51),
@@ -3828,6 +3841,7 @@ const VANILLA_TAG_GROUPS: [(&str, usize, usize); 14] = [
     ("minecraft:potion", 758, 763),
     ("minecraft:game_event", 763, 768),
     ("minecraft:dialog", 768, 770),
+    ("minecraft:point_of_interest_type", 770, 773),
 ];
 
 #[cfg(test)]
@@ -4153,7 +4167,9 @@ mod tests {
         );
         assert_eq!(registry_counts.get("minecraft:world_clock"), Some(&2));
         assert_eq!(registry_counts.get("minecraft:timeline"), Some(&4));
-        assert_eq!(tag_group_count, 14);
+        assert_eq!(registry_counts.get("minecraft:test_environment"), Some(&1));
+        assert_eq!(registry_counts.get("minecraft:test_instance"), Some(&1));
+        assert_eq!(tag_group_count, 15);
 
         // Tight legacy test_limits (65KB) should reject full vanilla additions.
         let tight = ConfigurationExchange::new_core_profile(test_limits())?;

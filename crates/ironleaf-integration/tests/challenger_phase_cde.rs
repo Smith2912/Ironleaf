@@ -1378,7 +1378,8 @@ fn challenger_entities_gossip_portals_dragon_and_ilrg_v3_fail_closed() -> Result
         fight.respawn.as_ref().map(|r| r.stage),
         Some(DragonRespawnStage::Start)
     );
-    for _ in 0..410 {
+    // Vanilla respawn stages: Start (1t) + Preparing (101t) + SummoningPillars (401t) + SummoningDragon (101t) = 604t.
+    for _ in 0..604 {
         fight
             .tick(&mut end_world, &mut end_shard, &mut d_ev)
             .map_err(dbg_err)?;

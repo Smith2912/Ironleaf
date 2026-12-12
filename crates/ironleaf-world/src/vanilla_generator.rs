@@ -17,10 +17,11 @@ use crate::chunk_light::{BlockLightProps, ChunkLightData};
 use crate::vanilla_biomes::{
     BIOME_COLD_OCEAN, BIOME_DEEP_COLD_OCEAN, BIOME_DEEP_FROZEN_OCEAN, BIOME_DEEP_LUKEWARM_OCEAN,
     BIOME_DEEP_OCEAN, BIOME_FROZEN_OCEAN, BIOME_FROZEN_RIVER, BIOME_LUKEWARM_OCEAN, BIOME_OCEAN,
-    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, VanillaBiomeSource,
+    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, BiomeManager, VanillaBiomeSource,
 };
 use crate::vanilla_carvers::{
-    CarvingContext, CarvingMask, apply_carving_mask, biome_carvers, populate_carving_mask,
+    CarvingContext, CarvingMask, apply_carving_mask_with_gradient, biome_carvers,
+    populate_carving_mask,
 };
 use crate::vanilla_density::{DensityError, DensityGraphId, SamplerContext};
 use crate::vanilla_features::{
@@ -377,26 +378,38 @@ impl VanillaChunkGenerator {
                 .starts_affecting_chunk(chunk, &mut biome_fn, &mut height_fn)
         };
 
-        // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections)
+        // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections + 1-quart neighbor padding for BiomeManager Voronoi zoom)
         let sec_count = self.geometry.section_count;
         let q_min_x = quart_from_block(chunk.x << 4);
         let q_min_z = quart_from_block(chunk.z << 4);
         let q_min_y = quart_from_block(self.geometry.min_y);
         let q_height = sec_count * 4;
+        let mut padded_biomes = vec![BIOME_PLAINS; 6 * 6 * q_height];
+        for pz in 0..6_usize {
+            for px in 0..6_usize {
+                let qx = q_min_x - 1 + px as i32;
+                let qz = q_min_z - 1 + pz as i32;
+                let base = (px + pz * 6) * q_height;
+                for qy_off in 0..q_height {
+                    let b = biome_source.biome_at_quart(
+                        router,
+                        &mut sctx,
+                        qx,
+                        q_min_y + qy_off as i32,
+                        qz,
+                    );
+                    padded_biomes[base + qy_off] = b;
+                }
+            }
+        }
         let mut biomes_quart = vec![BIOME_PLAINS; 4 * 4 * q_height];
         let mut biome_sections = vec![[0_i32; 64]; sec_count];
         for (sec, biome_sec) in biome_sections.iter_mut().enumerate().take(sec_count) {
             for ly in 0..4 {
-                let qy = q_min_y + (sec * 4 + ly) as i32;
                 for lz in 0..4 {
                     for lx in 0..4 {
-                        let b = biome_source.biome_at_quart(
-                            router,
-                            &mut sctx,
-                            q_min_x + lx as i32,
-                            qy,
-                            q_min_z + lz as i32,
-                        );
+                        let p_idx = ((lx + 1) + (lz + 1) * 6) * q_height + sec * 4 + ly;
+                        let b = padded_biomes[p_idx];
                         let q_idx = (lx + lz * 4) * q_height + sec * 4 + ly;
                         biomes_quart[q_idx] = b;
                         let cell_idx = (ly << 4) | (lz << 2) | lx;
@@ -412,11 +425,14 @@ impl VanillaChunkGenerator {
         let surface_biome =
             biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
 
+        let biome_mgr = BiomeManager::from_world_seed(self.seed);
         let biome_at_block = |bx: i32, by: i32, bz: i32| -> BiomeId {
-            let qx = (quart_from_block(bx) - q_min_x).clamp(0, 3) as usize;
-            let qz = (quart_from_block(bz) - q_min_z).clamp(0, 3) as usize;
-            let qy = (quart_from_block(by) - q_min_y).clamp(0, q_height as i32 - 1) as usize;
-            biomes_quart[(qx + qz * 4) * q_height + qy]
+            biome_mgr.get_biome(bx, by, bz, |qx, qy, qz| {
+                let px = (qx - (q_min_x - 1)).clamp(0, 5) as usize;
+                let pz = (qz - (q_min_z - 1)).clamp(0, 5) as usize;
+                let py = (qy - q_min_y).clamp(0, q_height as i32 - 1) as usize;
+                padded_biomes[(px + pz * 6) * q_height + py]
+            })
         };
 
         // 3. Noise (with Beardifier hook attached to SamplerContext)
@@ -468,7 +484,7 @@ impl VanillaChunkGenerator {
             );
             if !mask.is_empty() {
                 let mut carv_surf_ctx = SamplerContext::cached();
-                let mut carv_updates = apply_carving_mask(
+                let mut carv_updates = apply_carving_mask_with_gradient(
                     chunk,
                     self.gen_min_y,
                     self.gen_height,
@@ -477,10 +493,10 @@ impl VanillaChunkGenerator {
                     router.arena(),
                     &mut noise_ctx,
                     &mut blocks_y_fast,
-                    |wx, wy, wz, under_fluid| {
+                    |wx, wy, wz, under_fluid, gx, gz| {
                         let b = biome_at_block(wx, wy, wz);
                         self.surface_system
-                            .top_material(
+                            .top_material_with_gradient(
                                 surf_ctx,
                                 &mut rs,
                                 router.arena(),
@@ -491,6 +507,8 @@ impl VanillaChunkGenerator {
                                 wy,
                                 wz,
                                 under_fluid,
+                                gx,
+                                gz,
                             )
                             .ok()
                             .flatten()

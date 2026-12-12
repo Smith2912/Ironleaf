@@ -167,6 +167,9 @@ pub struct MultiplayerPlayerState {
     pub exhaustion: f32,
     pub food_tick_timer: u32,
     pub head_in_water: bool,
+    pub invulnerable: bool,
+    pub water_breathing_active: bool,
+    pub skip_air_decrement_this_tick: bool,
     pub melee_damage_override: Option<f32>,
     pub invulnerable_until_tick: u64,
     pub fall_start_y: Option<f64>,
@@ -1334,6 +1337,9 @@ impl MultiplayerWorldCoordinator {
             exhaustion: 0.0,
             food_tick_timer: 0,
             head_in_water: false,
+            invulnerable: false,
+            water_breathing_active: false,
+            skip_air_decrement_this_tick: false,
             melee_damage_override: None,
             invulnerable_until_tick: 0,
             fall_start_y: None,
@@ -1709,6 +1715,73 @@ impl MultiplayerWorldCoordinator {
             player.head_in_water = head_in_water;
             self.dirty_since_enqueue = true;
         }
+        Ok(())
+    }
+
+    pub fn set_player_invulnerable(
+        &mut self,
+        uuid: [u8; 16],
+        invulnerable: bool,
+    ) -> Result<(), MultiplayerError> {
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        player.invulnerable = invulnerable;
+        Ok(())
+    }
+
+    pub fn set_player_position(
+        &mut self,
+        uuid: [u8; 16],
+        position: [f64; 3],
+        rotation: [f32; 2],
+    ) -> Result<(), MultiplayerError> {
+        if !position.iter().all(|v| v.is_finite()) || !rotation.iter().all(|v| v.is_finite()) {
+            return Err(MultiplayerError::InvalidIntent(
+                "non-finite teleport coords",
+            ));
+        }
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        player.position = position;
+        player.rotation = rotation;
+        player.velocity = [0.0; 3];
+        player.fall_start_y = None;
+        player.grounded = true;
+        player.actor_position = BlockPos {
+            x: position[0].floor() as i32,
+            y: position[1].floor() as i32,
+            z: position[2].floor() as i32,
+        };
+        self.runtime.update_player_movement(
+            uuid,
+            position,
+            rotation[0],
+            rotation[1],
+            true,
+            None,
+            None,
+        );
+        self.dirty_since_enqueue = true;
+        Ok(())
+    }
+
+    pub fn set_player_health_dead(
+        &mut self,
+        uuid: [u8; 16],
+        health: f32,
+    ) -> Result<(), MultiplayerError> {
+        let player = self
+            .player_mut(&uuid)
+            .ok_or(MultiplayerAdmissionError::PlayerNotFound)?;
+        player.health = health.max(0.0);
+        if player.health <= 0.0 {
+            player.dead = true;
+            self.open_containers.remove(&uuid);
+            let _ = self.runtime.handle_player_death(uuid);
+        }
+        self.dirty_since_enqueue = true;
         Ok(())
     }
 
@@ -2365,6 +2438,54 @@ impl MultiplayerWorldCoordinator {
                 rp.selected_slot = slot;
             }
             intents_by_shard.entry(shard_id).or_default().push(intent);
+        }
+
+        let tick_for_breath = self.world_tick;
+        for shard in self.shards.values_mut() {
+            for player in &mut shard.players {
+                if player.dead {
+                    continue;
+                }
+                let rp = self.runtime.players.get(&player.uuid);
+                let has_water_breathing = rp.is_some_and(|r| {
+                    r.effects
+                        .has(ironleaf_sim::combat_effects::EffectId::WATER_BREATHING)
+                        || r.effects
+                            .has(ironleaf_sim::combat_effects::EffectId::CONDUIT_POWER)
+                });
+                let respiration_lvl = rp.and_then(|r| r.slots[39].as_ref()).map_or(0, |s| {
+                    s.enchantments()
+                        .into_iter()
+                        .find(|&(id, _)| {
+                            id == ironleaf_sim::combat_effects::EnchantmentId::RESPIRATION
+                        })
+                        .map_or(0, |(_, lvl)| lvl)
+                });
+                let eye_h = rp.map_or(PLAYER_EYE_HEIGHT, |r| {
+                    if r.crouching { 1.27 } else { PLAYER_EYE_HEIGHT }
+                });
+                let eye_pos = BlockPos {
+                    x: player.position[0].floor() as i32,
+                    y: (player.position[1] + eye_h).floor() as i32,
+                    z: player.position[2].floor() as i32,
+                };
+                let in_bubble_column = rp.is_some_and(|r| {
+                    self.runtime
+                        .get_block(r.dimension, eye_pos)
+                        .is_ok_and(|vs| {
+                            ironleaf_model::blocks::state_to_block(vs)
+                                .and_then(ironleaf_model::blocks::block_meta)
+                                .is_some_and(|m| m.name == "bubble_column")
+                        })
+                });
+                player.water_breathing_active =
+                    player.invulnerable || has_water_breathing || in_bubble_column;
+                let seed = tick_for_breath
+                    ^ u64::from(player.entity_id as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let roll = (splitmix64(seed) as f64) / (u64::MAX as f64);
+                player.skip_air_decrement_this_tick =
+                    respiration_lvl > 0 && roll >= 1.0 / (f64::from(respiration_lvl) + 1.0);
+            }
         }
 
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
@@ -3984,8 +4105,11 @@ fn tick_player_vitals(
     }
 
     let mut drops = Vec::new();
-    if in_water {
-        player.air_ticks = player.air_ticks.saturating_sub(1);
+    let effective_in_water = in_water && !player.water_breathing_active;
+    if effective_in_water {
+        if !player.skip_air_decrement_this_tick {
+            player.air_ticks = player.air_ticks.saturating_sub(1);
+        }
         if player.air_ticks <= DROWN_DAMAGE_AIR_THRESHOLD {
             player.air_ticks = 0;
             player.health = (player.health - DROWN_DAMAGE).max(0.0);
@@ -3998,6 +4122,8 @@ fn tick_player_vitals(
     } else if player.air_ticks < DEFAULT_PLAYER_AIR_TICKS {
         player.air_ticks = (player.air_ticks + AIR_REFILL_PER_TICK).min(DEFAULT_PLAYER_AIR_TICKS);
     }
+    player.water_breathing_active = false;
+    player.skip_air_decrement_this_tick = false;
 
     let changed = (player.health - prev_health).abs() > 1.0e-6
         || player.food != prev_food

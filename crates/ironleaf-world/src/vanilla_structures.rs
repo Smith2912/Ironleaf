@@ -957,26 +957,25 @@ pub fn generate_concentric_ring_positions(
             let center_bz = (init_z << 4) + 8;
             let mut found: Option<ChunkPos> = None;
             let mut match_count = 0_i32;
-            // Quart step spiral over +-112 blocks (matching BiomeSource.findBiomeHorizontal)
+            // Quart square scan over +-112 blocks at quartY=0, step=1 (BiomeSource.findBiomeHorizontal)
             let q_radius = 112 >> 2;
             let q_cx = center_bx >> 2;
             let q_cz = center_bz >> 2;
-            for dz in (-q_radius..=q_radius).step_by(2) {
-                for dx in (-q_radius..=q_radius).step_by(2) {
-                    if dx * dx + dz * dz > q_radius * q_radius {
-                        continue;
-                    }
+            for dz in -q_radius..=q_radius {
+                for dx in -q_radius..=q_radius {
                     let qx = q_cx + dx;
                     let qz = q_cz + dz;
-                    let biome = bsrc.biome_at_quart(router, &mut ctx, qx, 16, qz);
+                    let biome = bsrc.biome_at_quart(router, &mut ctx, qx, 0, qz);
                     if preferred_biome_matches(preferred_biomes_lo, preferred_biomes_hi, biome) {
-                        match_count += 1;
-                        if search_rng.next_int_bound(match_count).unwrap_or(0) == 0 {
+                        if found.is_none()
+                            || search_rng.next_int_bound(match_count + 1).unwrap_or(0) == 0
+                        {
                             found = Some(ChunkPos {
                                 x: qx >> 2,
                                 z: qz >> 2,
                             });
                         }
+                        match_count += 1;
                     }
                 }
             }
@@ -1398,6 +1397,14 @@ fn get_bury_contribution(dx: f32, dy: f32, dz: f32) -> f32 {
 }
 
 #[inline]
+fn fast_inv_sqrt(x: f64) -> f64 {
+    let xhalf = 0.5 * x;
+    let i = 6_910_469_410_427_058_090_i64 - ((x.to_bits() as i64) >> 1);
+    let y = f64::from_bits(i as u64);
+    y * (1.5 - xhalf * y * y)
+}
+
+#[inline]
 fn get_beard_contribution(dx: i32, dy: i32, dz: i32, y_to_ground: i32) -> f32 {
     let xi = dx + 12;
     let yi = dy + 12;
@@ -1407,11 +1414,8 @@ fn get_beard_contribution(dx: i32, dy: i32, dz: i32, y_to_ground: i32) -> f32 {
     }
     let dy_off = (y_to_ground as f32) + 0.5;
     let d2 = (dx as f32) * (dx as f32) + dy_off * dy_off + (dz as f32) * (dz as f32);
-    if d2 <= 1e-6 {
-        return 0.0;
-    }
-    let inv_sqrt = 1.0 / (d2 * 0.5).sqrt();
-    let val = -dy_off * inv_sqrt * 0.5;
+    let inv_sqrt = fast_inv_sqrt(f64::from(d2 / 2.0)) as f32;
+    let val = -dy_off * inv_sqrt / 2.0;
     let k = beard_kernel()[((zi * 24 + xi) * 24 + yi) as usize];
     val * k
 }
@@ -1657,7 +1661,7 @@ fn shuffled_pool_elements(
     }
     let mut expanded: Vec<StaticPoolElement> = Vec::new();
     for &e in elems {
-        let rep = e.weight.min(16) as usize;
+        let rep = e.weight.min(150) as usize;
         for _ in 0..rep {
             expanded.push(e);
         }
@@ -1736,6 +1740,40 @@ struct PendingJigsawNode {
     seq: usize,
     piece_idx: usize,
     depth: u8,
+    free_idx: usize,
+}
+
+#[inline]
+fn jigsaw_deflated_collides(
+    tgt: BoundingBox,
+    bounds: BoundingBox,
+    occupied: &[BoundingBox],
+) -> bool {
+    let min_x = f64::from(tgt.min_x) + 0.25;
+    let min_y = f64::from(tgt.min_y) + 0.25;
+    let min_z = f64::from(tgt.min_z) + 0.25;
+    let max_x = f64::from(tgt.max_x + 1) - 0.25;
+    let max_y = f64::from(tgt.max_y + 1) - 0.25;
+    let max_z = f64::from(tgt.max_z + 1) - 0.25;
+
+    if min_x < f64::from(bounds.min_x)
+        || max_x > f64::from(bounds.max_x + 1)
+        || min_y < f64::from(bounds.min_y)
+        || max_y > f64::from(bounds.max_y + 1)
+        || min_z < f64::from(bounds.min_z)
+        || max_z > f64::from(bounds.max_z + 1)
+    {
+        return true;
+    }
+
+    occupied.iter().any(|ob| {
+        min_x < f64::from(ob.max_x + 1)
+            && max_x > f64::from(ob.min_x)
+            && min_y < f64::from(ob.max_y + 1)
+            && max_y > f64::from(ob.min_y)
+            && min_z < f64::from(ob.max_z + 1)
+            && max_z > f64::from(ob.min_z)
+    })
 }
 
 impl PartialEq for PendingJigsawNode {
@@ -1856,7 +1894,8 @@ pub fn assemble_jigsaw_structure(
         return Some(pieces);
     }
 
-    let mut occupied_boxes: Vec<BoundingBox> = vec![center_bb];
+    let mut free_regions: Vec<(BoundingBox, Vec<BoundingBox>)> =
+        vec![(outer_bounds, vec![center_bb])];
     let mut queue: BinaryHeap<PendingJigsawNode> = BinaryHeap::new();
     let mut seq = 0_usize;
     queue.push(PendingJigsawNode {
@@ -1864,13 +1903,10 @@ pub fn assemble_jigsaw_structure(
         seq,
         piece_idx: 0,
         depth: 0,
+        free_idx: 0,
     });
 
-    const MAX_TOTAL_PIECES: usize = 256;
     while let Some(node) = queue.pop() {
-        if pieces.len() >= MAX_TOTAL_PIECES {
-            break;
-        }
         let (src_tid, src_pos, src_rot, src_bb, src_proj, src_gld) = match &pieces[node.piece_idx] {
             StructurePiece::Template {
                 template_id,
@@ -1891,11 +1927,9 @@ pub fn assemble_jigsaw_structure(
             _ => continue,
         };
         let src_rigid = src_proj == Projection::Rigid;
+        let mut source_free_idx: Option<usize> = None;
         let src_jigsaws = template_jigsaws(src_tid, src_pos, src_rot, rng);
         for src_j in src_jigsaws {
-            if pieces.len() >= MAX_TOTAL_PIECES {
-                break;
-            }
             let step = src_j.front_step();
             let tgt_jigsaw_pos = [
                 src_j.pos[0] + step[0],
@@ -1916,6 +1950,15 @@ pub fn assemble_jigsaw_structure(
 
             let attach_inside =
                 src_bb.contains(tgt_jigsaw_pos[0], tgt_jigsaw_pos[1], tgt_jigsaw_pos[2]);
+            let children_free_idx = if attach_inside {
+                *source_free_idx.get_or_insert_with(|| {
+                    let idx = free_regions.len();
+                    free_regions.push((src_bb, Vec::new()));
+                    idx
+                })
+            } else {
+                node.free_idx
+            };
             let mut candidates = if node.depth < cfg.size {
                 shuffled_pool_elements(target_pool, rng)
             } else {
@@ -2021,33 +2064,13 @@ pub fn assemble_jigsaw_structure(
                             tgt_bb.max_y = tgt_bb.max_y.max(tgt_bb.min_y + span);
                         }
 
-                        // Bounds & collision check
-                        if tgt_bb.min_x < outer_bounds.min_x
-                            || tgt_bb.max_x > outer_bounds.max_x
-                            || tgt_bb.min_y < outer_bounds.min_y
-                            || tgt_bb.max_y > outer_bounds.max_y
-                            || tgt_bb.min_z < outer_bounds.min_z
-                            || tgt_bb.max_z > outer_bounds.max_z
-                        {
-                            continue;
-                        }
-                        let collides = if attach_inside {
-                            tgt_bb.min_x < src_bb.min_x
-                                || tgt_bb.max_x > src_bb.max_x
-                                || tgt_bb.min_y < src_bb.min_y
-                                || tgt_bb.max_y > src_bb.max_y
-                                || tgt_bb.min_z < src_bb.min_z
-                                || tgt_bb.max_z > src_bb.max_z
-                        } else {
-                            occupied_boxes.iter().any(|ob| ob.intersects(tgt_bb))
-                        };
-                        if collides {
+                        // Bounds & 0.25-deflated AABB collision check (JigsawPlacement.java:358-359)
+                        let (bounds, occupied) = &free_regions[children_free_idx];
+                        if jigsaw_deflated_collides(tgt_bb, *bounds, occupied) {
                             continue;
                         }
 
-                        if !attach_inside {
-                            occupied_boxes.push(tgt_bb);
-                        }
+                        free_regions[children_free_idx].1.push(tgt_bb);
                         let tgt_gld = if tgt_rigid { src_gld - delta_y } else { 0 };
                         let junction_y = if src_rigid {
                             src_bb.min_y + src_j_local_y
@@ -2099,6 +2122,7 @@ pub fn assemble_jigsaw_structure(
                                 seq,
                                 piece_idx: new_idx,
                                 depth: node.depth + 1,
+                                free_idx: children_free_idx,
                             });
                         }
                         break 'cand_loop;

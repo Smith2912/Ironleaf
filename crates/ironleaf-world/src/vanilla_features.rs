@@ -13,6 +13,7 @@ use ironleaf_model::{
     BiomeId, BlockEntityRecord, BlockId, ChunkPos, FluidId, VanillaBlockState, blocks,
 };
 
+use crate::vanilla_biomes::BiomeManager;
 use crate::vanilla_noise_defs::{
     LegacyRandomSource, NoiseKey, NormalNoiseDef, NormalNoiseSampler, SimplexNoise, VanillaRandom,
 };
@@ -231,6 +232,8 @@ impl std::error::Error for FeatureError {}
 #[derive(Debug, Clone, Copy)]
 pub struct WorldgenRandom {
     inner: VanillaRandom,
+    next_next_gaussian: f64,
+    have_next_next_gaussian: bool,
 }
 
 impl WorldgenRandom {
@@ -238,6 +241,8 @@ impl WorldgenRandom {
     pub fn new_xoroshiro(seed: i64) -> Self {
         Self {
             inner: VanillaRandom::from_seed(seed, false),
+            next_next_gaussian: 0.0,
+            have_next_next_gaussian: false,
         }
     }
 
@@ -245,6 +250,8 @@ impl WorldgenRandom {
     pub fn new_legacy(seed: i64) -> Self {
         Self {
             inner: VanillaRandom::Legacy(LegacyRandomSource::new(seed)),
+            next_next_gaussian: 0.0,
+            have_next_next_gaussian: false,
         }
     }
 
@@ -257,6 +264,20 @@ impl WorldgenRandom {
     pub fn set_seed(&mut self, seed: i64) {
         let legacy = matches!(self.inner, VanillaRandom::Legacy(_));
         self.inner = VanillaRandom::from_seed(seed, legacy);
+        self.have_next_next_gaussian = false;
+    }
+
+    /// Java `WorldgenRandom.next(int bits)` (`WorldgenRandom.java:31-40`).
+    #[inline]
+    pub fn next_bits(&mut self, bits: u32) -> i32 {
+        if bits == 0 {
+            return 0;
+        }
+        let bits = bits.min(32);
+        match &mut self.inner {
+            VanillaRandom::Legacy(rng) => rng.next(bits),
+            VanillaRandom::Xoroshiro(rng) => (rng.next_u64() >> (64 - bits)) as u32 as i32,
+        }
     }
 
     /// Exact `WorldgenRandom.setDecorationSeed(worldSeed, minBlockX, minBlockZ)`.
@@ -267,8 +288,8 @@ impl WorldgenRandom {
         min_block_z: i32,
     ) -> i64 {
         self.set_seed(world_seed);
-        let x_scale = self.inner.next_long() | 1;
-        let z_scale = self.inner.next_long() | 1;
+        let x_scale = self.next_long() | 1;
+        let z_scale = self.next_long() | 1;
         let result = i64::from(min_block_x)
             .wrapping_mul(x_scale)
             .wrapping_add(i64::from(min_block_z).wrapping_mul(z_scale))
@@ -287,12 +308,26 @@ impl WorldgenRandom {
     }
 
     #[inline]
+    pub fn next_int(&mut self) -> i32 {
+        self.next_bits(32)
+    }
+
+    #[inline]
     pub fn next_int_bound(&mut self, bound: i32) -> i32 {
         if bound <= 0 {
-            0
-        } else {
-            self.inner.next_int_bound(bound).unwrap_or(0)
+            return 0;
         }
+        if (bound & bound.wrapping_sub(1)) == 0 {
+            return ((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32;
+        }
+        for _ in 0..1024 {
+            let sample = self.next_bits(31);
+            let modulo = sample % bound;
+            if sample.wrapping_sub(modulo).wrapping_add(bound - 1) >= 0 {
+                return modulo;
+            }
+        }
+        0
     }
 
     #[inline]
@@ -306,29 +341,47 @@ impl WorldgenRandom {
 
     #[inline]
     pub fn next_bool(&mut self) -> bool {
-        (self.inner.next_long() & 1) != 0
+        self.next_bits(1) != 0
     }
 
     #[inline]
     pub fn next_long(&mut self) -> i64 {
-        self.inner.next_long()
+        let upper = self.next_bits(32);
+        let lower = self.next_bits(32);
+        (i64::from(upper) << 32).wrapping_add(i64::from(lower))
     }
 
     #[inline]
     pub fn next_float(&mut self) -> f32 {
-        self.inner.next_float()
+        (self.next_bits(24) as f32) * 5.960_464_5e-8_f32
     }
 
     #[inline]
     pub fn next_double(&mut self) -> f64 {
-        self.inner.next_double()
+        let upper = self.next_bits(26);
+        let lower = self.next_bits(27);
+        let combined = (i64::from(upper) << 27) + i64::from(lower);
+        (combined as f64) * 1.110_223_024_625_156_5e-16_f64
     }
 
+    /// Exact `MarsagliaPolarGaussian.nextGaussian()`.
     #[inline]
     pub fn next_gaussian(&mut self) -> f64 {
-        let u1 = self.next_double().max(1e-12);
-        let u2 = self.next_double() * std::f64::consts::TAU;
-        (-2.0 * u1.ln()).sqrt() * u2.cos()
+        if self.have_next_next_gaussian {
+            self.have_next_next_gaussian = false;
+            return self.next_next_gaussian;
+        }
+        loop {
+            let x = 2.0 * self.next_double() - 1.0;
+            let y = 2.0 * self.next_double() - 1.0;
+            let radius_squared = x * x + y * y;
+            if radius_squared < 1.0 && radius_squared != 0.0 {
+                let multiplier = (-2.0 * radius_squared.ln() / radius_squared).sqrt();
+                self.next_next_gaussian = y * multiplier;
+                self.have_next_next_gaussian = true;
+                return x * multiplier;
+            }
+        }
     }
 }
 
@@ -618,27 +671,31 @@ impl WorldGenRegion for StagedChunkRegion {
     }
 
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId {
-        let cx = x >> 4;
-        let cz = z >> 4;
-        let dx = cx - self.center_chunk.x;
-        let dz = cz - self.center_chunk.z;
-        if dx.abs() > 1 || dz.abs() > 1 {
-            return self.biomes[4];
-        }
-        let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
-        if let Some(quart) = &self.biomes_quart[slot] {
-            let q_height = quart.len() / 16;
-            if q_height > 0 {
-                let lx = ((x - (cx << 4)) >> 2).clamp(0, 3) as usize;
-                let lz = ((z - (cz << 4)) >> 2).clamp(0, 3) as usize;
-                let qy = ((y - self.min_y) >> 2).clamp(0, (q_height - 1) as i32) as usize;
-                let q_idx = (lx + lz * 4) * q_height + qy;
-                if let Some(&b) = quart.get(q_idx) {
-                    return b;
+        let mgr = BiomeManager::from_world_seed(self.world_seed);
+        mgr.get_biome(x, y, z, |qx, qy, qz| {
+            let cx = qx >> 2;
+            let cz = qz >> 2;
+            let dx = cx - self.center_chunk.x;
+            let dz = cz - self.center_chunk.z;
+            if dx.abs() > 1 || dz.abs() > 1 {
+                return self.biomes[4];
+            }
+            let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+            if let Some(quart) = &self.biomes_quart[slot] {
+                let q_height = quart.len() / 16;
+                if q_height > 0 {
+                    let lx = (qx & 3) as usize;
+                    let lz = (qz & 3) as usize;
+                    let q_min_y = self.min_y >> 2;
+                    let clamped_qy = (qy - q_min_y).clamp(0, (q_height - 1) as i32) as usize;
+                    let q_idx = (lx + lz * 4) * q_height + clamped_qy;
+                    if let Some(&b) = quart.get(q_idx) {
+                        return b;
+                    }
                 }
             }
-        }
-        self.biomes[slot]
+            self.biomes[slot]
+        })
     }
 
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32 {
@@ -1528,37 +1585,47 @@ fn place_placed_ref_with_biome(
         PlacedRef::Inline(idx) => data_placed::INLINE_PLACED_FEATURES[idx],
     };
     let mod_idxs = &data_placed::PLACED_MOD_LISTS[pf.mod_start..pf.mod_start + pf.mod_len];
-    let mut positions: Vec<[i32; 3]> = vec![origin];
-    for &m_idx in mod_idxs {
-        let mut next_positions = Vec::new();
-        for pos in positions {
-            apply_placement_modifier(
-                data_placed::PLACEMENT_MODIFIERS[m_idx],
-                active_biome_check,
-                region,
-                rng,
-                eval,
-                pos,
-                &mut next_positions,
-            );
-        }
-        positions = next_positions;
-        if positions.is_empty() {
-            return false;
-        }
-    }
-    let mut any = false;
-    for pos in positions {
-        let ok = match pf.feature {
+    let place_leaf = |region: &mut dyn WorldGenRegion,
+                      rng: &mut WorldgenRandom,
+                      eval: &mut FeatureEvalContext,
+                      pos: [i32; 3]|
+     -> bool {
+        match pf.feature {
             data_placed::FeatureRef::Named(cid) => {
                 placers::place_configured_feature(cid, region, rng, eval, pos)
             }
             data_placed::FeatureRef::Inline(f_idx) => {
                 placers::place_static_feature(f_idx, region, rng, eval, pos)
             }
-        };
-        if ok {
-            any = true;
+        }
+    };
+    if mod_idxs.is_empty() {
+        return place_leaf(region, rng, eval, origin);
+    }
+
+    let mut any = false;
+    let mut stack: Vec<([i32; 3], usize)> = vec![(origin, 0)];
+    let mut modified_positions: Vec<[i32; 3]> = Vec::new();
+    while let Some((pos, mod_idx)) = stack.pop() {
+        modified_positions.clear();
+        apply_placement_modifier(
+            data_placed::PLACEMENT_MODIFIERS[mod_idxs[mod_idx]],
+            active_biome_check,
+            region,
+            rng,
+            eval,
+            pos,
+            &mut modified_positions,
+        );
+        let next_mod = mod_idx + 1;
+        if next_mod < mod_idxs.len() {
+            for &next_pos in modified_positions.iter().rev() {
+                stack.push((next_pos, next_mod));
+            }
+        } else {
+            for &next_pos in &modified_positions {
+                any |= place_leaf(region, rng, eval, next_pos);
+            }
         }
     }
     any
@@ -1596,22 +1663,49 @@ fn apply_placement_modifier(
             }
         }
         StaticPlacementModifier::CountOnEveryLayer(dist_idx) => {
-            let count = eval_int_dist(dist_idx, rng).clamp(0, 256);
-            for _ in 0..count {
-                let x = pos[0] + rng.next_int_bound(16);
-                let z = pos[2] + rng.next_int_bound(16);
-                let min_y = region.min_y();
-                let top_y = region.get_height(HeightmapType::MotionBlocking, x, z);
-                let mut cur_y = top_y;
-                let mut empty_above = true;
-                while cur_y > min_y {
-                    let st = region.get_block(x, cur_y, z);
-                    let empty = blocks::is_air(st) || blocks::has_fluid_flag(st);
-                    if !empty && empty_above {
-                        out.push([x, cur_y + 1, z]);
+            let bedrock_id = blocks::block_from_name("bedrock");
+            let water_id = blocks::block_from_name("water");
+            let lava_id = blocks::block_from_name("lava");
+            let is_empty_layer_block = |st: VanillaBlockState| -> bool {
+                if blocks::is_air(st) {
+                    return true;
+                }
+                let bid = blocks::state_to_block(st);
+                bid.is_some() && (bid == water_id || bid == lava_id)
+            };
+            let min_y = region.min_y();
+            let mut layer = 0_i32;
+            loop {
+                let mut found_any = false;
+                let mut i = 0_i32;
+                while i < eval_int_dist(dist_idx, rng).clamp(0, 256) {
+                    let x = rng.next_int_bound(16) + pos[0];
+                    let z = rng.next_int_bound(16) + pos[2];
+                    let start_y = region.get_height(HeightmapType::MotionBlocking, x, z);
+                    let mut current_layer = 0_i32;
+                    let mut current_block = region.get_block(x, start_y, z);
+                    let mut y = start_y;
+                    while y > min_y {
+                        let below_block = region.get_block(x, y - 1, z);
+                        if !is_empty_layer_block(below_block)
+                            && is_empty_layer_block(current_block)
+                            && blocks::state_to_block(below_block) != bedrock_id
+                        {
+                            if current_layer == layer {
+                                out.push([x, y, z]);
+                                found_any = true;
+                                break;
+                            }
+                            current_layer += 1;
+                        }
+                        current_block = below_block;
+                        y -= 1;
                     }
-                    empty_above = empty;
-                    cur_y -= 1;
+                    i += 1;
+                }
+                layer += 1;
+                if !found_any {
+                    break;
                 }
             }
         }
@@ -2298,5 +2392,80 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn worldgen_random_xoroshiro_matches_bit_random_source_and_marsaglia_gaussian() {
+        use crate::xoroshiro::Xoroshiro128PlusPlus;
+
+        let seed = 12345_i64;
+        let mut raw = Xoroshiro128PlusPlus::from_seed(seed);
+        let mut wgr = WorldgenRandom::new_xoroshiro(seed);
+
+        // 1. next_long() consumes 2 raw draws via next(32) twice
+        let hi = (raw.next_u64() >> 32) as u32 as i32;
+        let lo = (raw.next_u64() >> 32) as u32 as i32;
+        let expected_long = (i64::from(hi) << 32).wrapping_add(i64::from(lo));
+        assert_eq!(wgr.next_long(), expected_long);
+
+        // 2. next_bool() checks MSB bit 63 (next(1) != 0)
+        let b_word = raw.next_u64();
+        assert_eq!(wgr.next_bool(), (b_word >> 63) != 0);
+
+        // 3. next_int_bound(power_of_2) and next_int_bound(non_power_of_2) use next(31)
+        let pow2_sample = (raw.next_u64() >> 33) as u32 as i32;
+        assert_eq!(
+            wgr.next_int_bound(8),
+            ((8_i64 * i64::from(pow2_sample)) >> 31) as i32
+        );
+        let non_pow2 = loop {
+            let s = (raw.next_u64() >> 33) as u32 as i32;
+            let m = s % 7;
+            if s.wrapping_sub(m).wrapping_add(6) >= 0 {
+                break m;
+            }
+        };
+        assert_eq!(wgr.next_int_bound(7), non_pow2);
+
+        // 4. next_float() uses next(24)
+        let f_sample = (raw.next_u64() >> 40) as u32 as i32;
+        assert_eq!(
+            wgr.next_float().to_bits(),
+            ((f_sample as f32) * 5.960_464_5e-8_f32).to_bits()
+        );
+
+        // 5. next_double() uses next(26) then next(27) (2 raw draws)
+        let d_hi = (raw.next_u64() >> 38) as u32 as i32;
+        let d_lo = (raw.next_u64() >> 37) as u32 as i32;
+        let d_comb = (i64::from(d_hi) << 27) + i64::from(d_lo);
+        assert_eq!(
+            wgr.next_double().to_bits(),
+            ((d_comb as f64) * 1.110_223_024_625_156_5e-16_f64).to_bits()
+        );
+
+        // 6. set_decoration_seed consumes 4 raw draws (2 next_long calls)
+        let mut raw_deco = Xoroshiro128PlusPlus::from_seed(seed);
+        let x_hi = (raw_deco.next_u64() >> 32) as u32 as i32;
+        let x_lo = (raw_deco.next_u64() >> 32) as u32 as i32;
+        let z_hi = (raw_deco.next_u64() >> 32) as u32 as i32;
+        let z_lo = (raw_deco.next_u64() >> 32) as u32 as i32;
+        let x_scale = (i64::from(x_hi) << 32).wrapping_add(i64::from(x_lo)) | 1;
+        let z_scale = (i64::from(z_hi) << 32).wrapping_add(i64::from(z_lo)) | 1;
+        let expected_deco = i64::from(-16)
+            .wrapping_mul(x_scale)
+            .wrapping_add(i64::from(32).wrapping_mul(z_scale))
+            ^ seed;
+        assert_eq!(wgr.set_decoration_seed(seed, -16, 32), expected_deco);
+
+        // 7. MarsagliaPolarGaussian pairs two gaussians and resets on set_seed
+        wgr.set_seed(9876);
+        let g1 = wgr.next_gaussian();
+        let g2 = wgr.next_gaussian();
+        assert_ne!(g1, g2);
+        // Resetting seed mid-pair clears cached next_next_gaussian
+        wgr.set_seed(9876);
+        assert_eq!(wgr.next_gaussian().to_bits(), g1.to_bits());
+        wgr.set_seed(9876);
+        assert_eq!(wgr.next_gaussian().to_bits(), g1.to_bits());
     }
 }

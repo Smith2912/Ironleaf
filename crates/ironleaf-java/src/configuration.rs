@@ -1,6 +1,11 @@
 //! Pure borrowed configuration payload subset from bounded parent reference facts.
 //! No framing, authentication, transition, registry data or component interpretation.
 use core::fmt;
+use ironleaf_nbt::{
+    NbtError, NbtLimits, RootMode, parse_prefix,
+    text::{Mutf8Error, Mutf8Limits, ValidationMode, validate_mutf8},
+    views::{ValueView, view_exact},
+};
 use ironleaf_wire::{
     WireError,
     primitive::{Reader, StringLimits, encode_varint},
@@ -8,6 +13,10 @@ use ironleaf_wire::{
 
 pub const MAXIMUM_IDENTIFIERS: usize = 256;
 pub const MAXIMUM_PACKS: usize = 64;
+pub const MAXIMUM_REPORT_DETAILS: usize = 32;
+pub const MAXIMUM_CUSTOM_CLICK_BYTES: usize = 65_536;
+pub const MAXIMUM_CUSTOM_CLICK_NBT_BYTES: usize = 32_768;
+pub const MAXIMUM_CUSTOM_CLICK_NBT_DEPTH: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigurationLimits {
     pub maximum_payload_bytes: usize,
@@ -40,13 +49,26 @@ pub enum ConfigurationError {
     InvalidEnum,
     UnknownPacketId(i32),
     UnsupportedComponent,
+    InvalidNbt,
     TrailingPayload,
     Wire(WireError),
+    Nbt(NbtError),
+    Mutf8(Mutf8Error),
     AllocationCapacity,
 }
 impl From<WireError> for ConfigurationError {
     fn from(error: WireError) -> Self {
         Self::Wire(error)
+    }
+}
+impl From<NbtError> for ConfigurationError {
+    fn from(error: NbtError) -> Self {
+        Self::Nbt(error)
+    }
+}
+impl From<Mutf8Error> for ConfigurationError {
+    fn from(error: Mutf8Error) -> Self {
+        Self::Mutf8(error)
     }
 }
 fn text<'a>(reader: &mut Reader<'a>, units: usize) -> Result<&'a str, ConfigurationError> {
@@ -187,6 +209,290 @@ fn read_packs<'a>(
         length,
     })
 }
+
+fn validate_nbt_mutf8(value: ValueView<'_>) -> Result<(), ConfigurationError> {
+    let mutf8_check = |bytes: &[u8]| -> Result<(), ConfigurationError> {
+        validate_mutf8(
+            bytes,
+            Mutf8Limits {
+                maximum_bytes: bytes.len(),
+                maximum_utf16_units: bytes.len(),
+            },
+            ValidationMode::DataInputCompatible,
+        )?;
+        Ok(())
+    };
+    match value {
+        ValueView::String(bytes) => mutf8_check(bytes)?,
+        ValueView::Compound(compound) => {
+            for entry in compound.entries() {
+                let entry = entry?;
+                mutf8_check(entry.name)?;
+                validate_nbt_mutf8(entry.value)?;
+            }
+        }
+        ValueView::List(list) => {
+            for elem in list.iter() {
+                validate_nbt_mutf8(elem?)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn config_nbt_limits(maximum_bytes: usize, maximum_depth: usize) -> NbtLimits {
+    NbtLimits {
+        maximum_bytes,
+        maximum_depth,
+        maximum_tags: 4096,
+        maximum_collection_length: 1024,
+        maximum_string_bytes: 32767,
+    }
+}
+
+/// Borrowed validated unnamed network NBT tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConfigNbt<'a> {
+    bytes: &'a [u8],
+    tag: u8,
+}
+impl fmt::Debug for ConfigNbt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigNbt")
+            .field("tag", &self.tag)
+            .field("len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+impl<'a> ConfigNbt<'a> {
+    pub fn from_encoded(input: &'a [u8], maximum_bytes: usize) -> Result<Self, ConfigurationError> {
+        Self::from_encoded_bounded(input, maximum_bytes, 32, false, false)
+    }
+
+    pub fn from_encoded_component(
+        input: &'a [u8],
+        maximum_bytes: usize,
+    ) -> Result<Self, ConfigurationError> {
+        Self::from_encoded_bounded(input, maximum_bytes, 32, false, true)
+    }
+
+    pub fn from_encoded_compound(
+        input: &'a [u8],
+        maximum_bytes: usize,
+    ) -> Result<Self, ConfigurationError> {
+        Self::from_encoded_bounded(input, maximum_bytes, 32, true, false)
+    }
+
+    fn from_encoded_bounded(
+        input: &'a [u8],
+        maximum_bytes: usize,
+        maximum_depth: usize,
+        require_compound: bool,
+        component_only: bool,
+    ) -> Result<Self, ConfigurationError> {
+        if input.len() > maximum_bytes {
+            return Err(ConfigurationError::PayloadLimit);
+        }
+        let mut reader = Reader::new(input);
+        let nbt = read_nbt(
+            &mut reader,
+            maximum_bytes,
+            maximum_depth,
+            require_compound,
+            component_only,
+        )?;
+        exact(&reader)?;
+        Ok(nbt)
+    }
+
+    pub fn bytes(self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub fn root_tag(self) -> u8 {
+        self.tag
+    }
+}
+
+fn read_nbt<'a>(
+    reader: &mut Reader<'a>,
+    maximum_bytes: usize,
+    maximum_depth: usize,
+    require_compound: bool,
+    component_only: bool,
+) -> Result<ConfigNbt<'a>, ConfigurationError> {
+    let rem = reader.remaining();
+    let cap = rem.len().min(maximum_bytes);
+    let window = &rem[..cap];
+    let nbt_limits = config_nbt_limits(cap, maximum_depth);
+    let parsed = parse_prefix(window, RootMode::UnnamedNetwork, nbt_limits)?;
+    if require_compound && parsed.tag_id != 0x0a {
+        return Err(ConfigurationError::InvalidNbt);
+    }
+    if component_only && !matches!(parsed.tag_id, 0x08..=0x0a) {
+        return Err(ConfigurationError::InvalidNbt);
+    }
+    let bytes = &window[..parsed.consumed];
+    let view = view_exact(bytes, RootMode::UnnamedNetwork, nbt_limits)?;
+    validate_nbt_mutf8(view.value)?;
+    reader.take(parsed.consumed, parsed.consumed)?;
+    Ok(ConfigNbt {
+        bytes,
+        tag: parsed.tag_id,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReportDetail<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+}
+impl fmt::Debug for ReportDetail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportDetail").finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReportDetails<'a> {
+    entries: &'a [u8],
+    length: usize,
+}
+impl fmt::Debug for ReportDetails<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportDetails")
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+fn report_detail<'a>(reader: &mut Reader<'a>) -> Result<ReportDetail<'a>, ConfigurationError> {
+    Ok(ReportDetail {
+        title: text(reader, 128)?,
+        description: text(reader, 4096)?,
+    })
+}
+impl<'a> ReportDetails<'a> {
+    pub fn from_encoded(input: &'a [u8], maximum: usize) -> Result<Self, ConfigurationError> {
+        if maximum > MAXIMUM_REPORT_DETAILS {
+            return Err(ConfigurationError::InvalidLimits);
+        }
+        let mut reader = Reader::new(input);
+        let result = read_report_details(&mut reader, maximum)?;
+        exact(&reader)?;
+        Ok(result)
+    }
+    pub fn len(self) -> usize {
+        self.length
+    }
+    pub fn is_empty(self) -> bool {
+        self.length == 0
+    }
+    pub fn iter(self) -> impl Iterator<Item = ReportDetail<'a>> {
+        let mut reader = Reader::new(self.entries);
+        (0..self.length).filter_map(move |_| report_detail(&mut reader).ok())
+    }
+}
+fn read_report_details<'a>(
+    reader: &mut Reader<'a>,
+    maximum: usize,
+) -> Result<ReportDetails<'a>, ConfigurationError> {
+    let length = count(reader, maximum.min(MAXIMUM_REPORT_DETAILS))?;
+    let start = reader.remaining();
+    for _ in 0..length {
+        report_detail(reader)?;
+    }
+    Ok(ReportDetails {
+        entries: &start[..start.len() - reader.remaining().len()],
+        length,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ServerLinkLabel<'a> {
+    Known(i32),
+    Custom(ConfigNbt<'a>),
+}
+impl fmt::Debug for ServerLinkLabel<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerLinkLabel").finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ServerLinkEntry<'a> {
+    pub label: ServerLinkLabel<'a>,
+    pub link: &'a str,
+}
+impl fmt::Debug for ServerLinkEntry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerLinkEntry").finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ServerLinks<'a> {
+    entries: &'a [u8],
+    length: usize,
+}
+impl fmt::Debug for ServerLinks<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerLinks")
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+fn server_link_entry<'a>(
+    reader: &mut Reader<'a>,
+    maximum_nbt_bytes: usize,
+) -> Result<ServerLinkEntry<'a>, ConfigurationError> {
+    let is_known = boolean(reader)?;
+    let label = if is_known {
+        ServerLinkLabel::Known(enum_value(reader.varint()?, 9)?)
+    } else {
+        ServerLinkLabel::Custom(read_nbt(reader, maximum_nbt_bytes, 32, false, true)?)
+    };
+    let link = text(reader, 32767)?;
+    Ok(ServerLinkEntry { label, link })
+}
+impl<'a> ServerLinks<'a> {
+    pub fn from_encoded(
+        input: &'a [u8],
+        maximum_entries: usize,
+        maximum_nbt_bytes: usize,
+    ) -> Result<Self, ConfigurationError> {
+        if maximum_entries > MAXIMUM_IDENTIFIERS {
+            return Err(ConfigurationError::InvalidLimits);
+        }
+        let mut reader = Reader::new(input);
+        let result = read_server_links(&mut reader, maximum_entries, maximum_nbt_bytes)?;
+        exact(&reader)?;
+        Ok(result)
+    }
+    pub fn len(self) -> usize {
+        self.length
+    }
+    pub fn is_empty(self) -> bool {
+        self.length == 0
+    }
+    pub fn iter(self) -> impl Iterator<Item = ServerLinkEntry<'a>> {
+        let mut reader = Reader::new(self.entries);
+        let limit = self.entries.len();
+        (0..self.length).filter_map(move |_| server_link_entry(&mut reader, limit).ok())
+    }
+}
+fn read_server_links<'a>(
+    reader: &mut Reader<'a>,
+    maximum_entries: usize,
+    maximum_nbt_bytes: usize,
+) -> Result<ServerLinks<'a>, ConfigurationError> {
+    let length = count(reader, maximum_entries.min(MAXIMUM_IDENTIFIERS))?;
+    let start = reader.remaining();
+    for _ in 0..length {
+        server_link_entry(reader, maximum_nbt_bytes)?;
+    }
+    Ok(ServerLinks {
+        entries: &start[..start.len() - reader.remaining().len()],
+        length,
+    })
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ClientInformation<'a> {
     pub language: &'a str,
@@ -223,6 +529,10 @@ pub enum ServerboundConfiguration<'a> {
         status: i32,
     },
     KnownPacks(KnownPacks<'a>),
+    CustomClickAction {
+        id: &'a str,
+        payload: Option<ConfigNbt<'a>>,
+    },
     AcceptConduct,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,10 +544,23 @@ pub enum ClientboundConfiguration<'a> {
         identifier: &'a str,
         payload: &'a [u8],
     },
+    Disconnect {
+        reason: ConfigNbt<'a>,
+    },
     Finish,
     KeepAlive(i64),
     Ping(i32),
     ResetChat,
+    ResourcePackPop {
+        id: Option<[u8; 16]>,
+    },
+    ResourcePackPush {
+        id: [u8; 16],
+        url: &'a str,
+        hash: &'a str,
+        required: bool,
+        prompt: Option<ConfigNbt<'a>>,
+    },
     PostEffects(Identifiers<'a>),
     StoreCookie {
         key: &'a str,
@@ -249,7 +572,12 @@ pub enum ClientboundConfiguration<'a> {
     },
     Features(Identifiers<'a>),
     KnownPacks(KnownPacks<'a>),
+    CustomReportDetails(ReportDetails<'a>),
+    ServerLinks(ServerLinks<'a>),
     ClearDialog,
+    ShowDialog {
+        dialog: ConfigNbt<'a>,
+    },
     Conduct {
         text: &'a str,
     },
@@ -265,6 +593,7 @@ impl ServerboundConfiguration<'_> {
             Self::Pong(_) => 5,
             Self::ResourcePackResult { .. } => 6,
             Self::KnownPacks(_) => 7,
+            Self::CustomClickAction { .. } => 8,
             Self::AcceptConduct => 9,
         }
     }
@@ -274,16 +603,22 @@ impl ClientboundConfiguration<'_> {
         match self {
             Self::CookieRequest { .. } => 0,
             Self::CustomPayload { .. } => 1,
+            Self::Disconnect { .. } => 2,
             Self::Finish => 3,
             Self::KeepAlive(_) => 4,
             Self::Ping(_) => 5,
             Self::ResetChat => 6,
+            Self::ResourcePackPop { .. } => 8,
+            Self::ResourcePackPush { .. } => 9,
             Self::PostEffects(_) => 0x0a,
             Self::StoreCookie { .. } => 0x0b,
             Self::Transfer { .. } => 0x0c,
             Self::Features(_) => 0x0d,
             Self::KnownPacks(_) => 0x0f,
+            Self::CustomReportDetails(_) => 0x10,
+            Self::ServerLinks(_) => 0x11,
             Self::ClearDialog => 0x12,
+            Self::ShowDialog { .. } => 0x13,
             Self::Conduct { .. } => 0x14,
         }
     }
@@ -395,6 +730,33 @@ pub fn decode_serverbound<'a>(
             &mut reader,
             limits.maximum_list_entries,
         )?),
+        8 => {
+            let id = text(&mut reader, 32767)?;
+            let inner_len = usize::try_from(reader.varint()?)
+                .map_err(|_| ConfigurationError::Wire(WireError::NegativeLength))?;
+            if inner_len > MAXIMUM_CUSTOM_CLICK_BYTES {
+                return Err(ConfigurationError::PayloadLimit);
+            }
+            let inner_bytes = reader.take(inner_len, MAXIMUM_CUSTOM_CLICK_BYTES)?;
+            let mut inner = Reader::new(inner_bytes);
+            let first = inner.remaining().first().copied();
+            let payload = match first {
+                None => return Err(ConfigurationError::Wire(WireError::Incomplete)),
+                Some(0x00) => {
+                    inner.take(1, 1)?;
+                    None
+                }
+                Some(_) => Some(read_nbt(
+                    &mut inner,
+                    MAXIMUM_CUSTOM_CLICK_NBT_BYTES.min(limits.maximum_payload_bytes),
+                    MAXIMUM_CUSTOM_CLICK_NBT_DEPTH,
+                    false,
+                    false,
+                )?),
+            };
+            exact(&inner)?;
+            ServerboundConfiguration::CustomClickAction { id, payload }
+        }
         9 => ServerboundConfiguration::AcceptConduct,
         _ => return Err(ConfigurationError::UnknownPacketId(id)),
     };
@@ -415,11 +777,49 @@ pub fn decode_clientbound<'a>(
             identifier: text(&mut reader, 32767)?,
             payload: rest(&mut reader, limits.maximum_rest_bytes)?,
         },
-        2 => return Err(ConfigurationError::UnsupportedComponent),
+        2 => ClientboundConfiguration::Disconnect {
+            reason: read_nbt(&mut reader, limits.maximum_payload_bytes, 32, false, true)?,
+        },
         3 => ClientboundConfiguration::Finish,
         4 => ClientboundConfiguration::KeepAlive(reader.i64_be()?),
         5 => ClientboundConfiguration::Ping(reader.i32_be()?),
         6 => ClientboundConfiguration::ResetChat,
+        8 => ClientboundConfiguration::ResourcePackPop {
+            id: if boolean(&mut reader)? {
+                let bytes = reader.take(16, 16)?;
+                let mut uuid = [0; 16];
+                uuid.copy_from_slice(bytes);
+                Some(uuid)
+            } else {
+                None
+            },
+        },
+        9 => {
+            let bytes = reader.take(16, 16)?;
+            let mut uuid = [0; 16];
+            uuid.copy_from_slice(bytes);
+            let url = text(&mut reader, 32767)?;
+            let hash = text(&mut reader, 40)?;
+            let required = boolean(&mut reader)?;
+            let prompt = if boolean(&mut reader)? {
+                Some(read_nbt(
+                    &mut reader,
+                    limits.maximum_payload_bytes,
+                    32,
+                    false,
+                    true,
+                )?)
+            } else {
+                None
+            };
+            ClientboundConfiguration::ResourcePackPush {
+                id: uuid,
+                url,
+                hash,
+                required,
+                prompt,
+            }
+        }
         0x0a => ClientboundConfiguration::PostEffects(read_identifiers(
             &mut reader,
             limits.maximum_list_entries,
@@ -440,7 +840,19 @@ pub fn decode_clientbound<'a>(
             &mut reader,
             limits.maximum_list_entries,
         )?),
+        0x10 => ClientboundConfiguration::CustomReportDetails(read_report_details(
+            &mut reader,
+            limits.maximum_list_entries,
+        )?),
+        0x11 => ClientboundConfiguration::ServerLinks(read_server_links(
+            &mut reader,
+            limits.maximum_list_entries,
+            limits.maximum_payload_bytes,
+        )?),
         0x12 => ClientboundConfiguration::ClearDialog,
+        0x13 => ClientboundConfiguration::ShowDialog {
+            dialog: read_nbt(&mut reader, limits.maximum_payload_bytes, 32, true, false)?,
+        },
         0x14 => ClientboundConfiguration::Conduct {
             text: text(&mut reader, 32767)?,
         },
@@ -597,6 +1009,32 @@ pub fn encode_serverbound(
         ServerboundConfiguration::KnownPacks(packs) => {
             sink.packs(*packs, limits.maximum_list_entries)
         }
+        ServerboundConfiguration::CustomClickAction { id, payload } => {
+            sink.text(id, 32767)?;
+            match payload {
+                None => {
+                    sink.varint(1)?;
+                    sink.bytes(&[0x00])
+                }
+                Some(nbt) => {
+                    let validated = ConfigNbt::from_encoded_bounded(
+                        nbt.bytes(),
+                        MAXIMUM_CUSTOM_CLICK_NBT_BYTES.min(limits.maximum_payload_bytes),
+                        MAXIMUM_CUSTOM_CLICK_NBT_DEPTH,
+                        false,
+                        false,
+                    )?;
+                    if validated.bytes().len() > MAXIMUM_CUSTOM_CLICK_BYTES {
+                        return Err(ConfigurationError::PayloadLimit);
+                    }
+                    sink.varint(
+                        i32::try_from(validated.bytes().len())
+                            .map_err(|_| ConfigurationError::PayloadLimit)?,
+                    )?;
+                    sink.bytes(validated.bytes())
+                }
+            }
+        }
     })
 }
 /// Payload only; packet ID and frame prefix are excluded.
@@ -613,11 +1051,42 @@ pub fn encode_clientbound(
             sink.text(identifier, 32767)?;
             sink.rest(payload, limits.maximum_rest_bytes)
         }
+        ClientboundConfiguration::Disconnect { reason } => {
+            let validated =
+                ConfigNbt::from_encoded_component(reason.bytes(), limits.maximum_payload_bytes)?;
+            sink.bytes(validated.bytes())
+        }
         ClientboundConfiguration::Finish
         | ClientboundConfiguration::ResetChat
         | ClientboundConfiguration::ClearDialog => Ok(()),
         ClientboundConfiguration::KeepAlive(value) => sink.bytes(&value.to_be_bytes()),
         ClientboundConfiguration::Ping(value) => sink.bytes(&value.to_be_bytes()),
+        ClientboundConfiguration::ResourcePackPop { id } => {
+            sink.boolean(id.is_some())?;
+            if let Some(uuid) = id {
+                sink.bytes(uuid)?;
+            }
+            Ok(())
+        }
+        ClientboundConfiguration::ResourcePackPush {
+            id,
+            url,
+            hash,
+            required,
+            prompt,
+        } => {
+            sink.bytes(id)?;
+            sink.text(url, 32767)?;
+            sink.text(hash, 40)?;
+            sink.boolean(*required)?;
+            sink.boolean(prompt.is_some())?;
+            if let Some(comp) = prompt {
+                let validated =
+                    ConfigNbt::from_encoded_component(comp.bytes(), limits.maximum_payload_bytes)?;
+                sink.bytes(validated.bytes())?;
+            }
+            Ok(())
+        }
         ClientboundConfiguration::PostEffects(list) | ClientboundConfiguration::Features(list) => {
             sink.identifiers(*list, limits.maximum_list_entries)
         }
@@ -631,6 +1100,46 @@ pub fn encode_clientbound(
         }
         ClientboundConfiguration::KnownPacks(packs) => {
             sink.packs(*packs, limits.maximum_list_entries)
+        }
+        ClientboundConfiguration::CustomReportDetails(details) => {
+            if details.len() > limits.maximum_list_entries.min(MAXIMUM_REPORT_DETAILS) {
+                return Err(ConfigurationError::ListLimit);
+            }
+            sink.varint(details.len() as i32)?;
+            for entry in details.iter() {
+                sink.text(entry.title, 128)?;
+                sink.text(entry.description, 4096)?;
+            }
+            Ok(())
+        }
+        ClientboundConfiguration::ServerLinks(links) => {
+            if links.len() > limits.maximum_list_entries.min(MAXIMUM_IDENTIFIERS) {
+                return Err(ConfigurationError::ListLimit);
+            }
+            sink.varint(links.len() as i32)?;
+            for entry in links.iter() {
+                match entry.label {
+                    ServerLinkLabel::Known(kind) => {
+                        sink.boolean(true)?;
+                        sink.varint(enum_value(kind, 9)?)?;
+                    }
+                    ServerLinkLabel::Custom(comp) => {
+                        let validated = ConfigNbt::from_encoded_component(
+                            comp.bytes(),
+                            limits.maximum_payload_bytes,
+                        )?;
+                        sink.boolean(false)?;
+                        sink.bytes(validated.bytes())?;
+                    }
+                }
+                sink.text(entry.link, 32767)?;
+            }
+            Ok(())
+        }
+        ClientboundConfiguration::ShowDialog { dialog } => {
+            let validated =
+                ConfigNbt::from_encoded_compound(dialog.bytes(), limits.maximum_payload_bytes)?;
+            sink.bytes(validated.bytes())
         }
         ClientboundConfiguration::Conduct { text } => sink.text(text, 32767),
     })

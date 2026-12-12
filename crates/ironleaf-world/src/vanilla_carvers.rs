@@ -1130,7 +1130,7 @@ pub fn populate_carving_mask(
 }
 
 /// Applies `mask` onto a chunk's block array (`y_fast` order: `(y - min_y) + (x + z * 16) * height`),
-/// respecting `#minecraft:uncarvable`, `Aquifer::compute_substance(x, y, z, 0.0)` (water avoidance & deep lava),
+/// respecting `#minecraft:uncarvable`, `Aquifer::compute_substance(x, y, z, 0.0)`,
 /// and `GRASS_BLOCK`/`MYCELIUM` -> `DIRT` top-material replacement.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_carving_mask(
@@ -1144,19 +1144,64 @@ pub fn apply_carving_mask(
     blocks_y_fast: &mut [VanillaBlockState],
     mut top_material_for: impl FnMut(i32, i32, i32, bool) -> Option<VanillaBlockState>,
 ) -> Vec<[i32; 3]> {
+    apply_carving_mask_with_gradient(
+        chunk_pos,
+        min_y,
+        height,
+        mask,
+        aquifer,
+        arena,
+        sampler_ctx,
+        blocks_y_fast,
+        |wx, wy, wz, under_fluid, _gx, _gz| top_material_for(wx, wy, wz, under_fluid),
+    )
+}
+
+/// Applies `mask` onto a chunk's block array, passing `(gradient_x, gradient_z)` from
+/// `WORLD_SURFACE_WG` to `top_material_for` (`NoiseBasedChunkGenerator.applyCarvingMask`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_carving_mask_with_gradient(
+    chunk_pos: ChunkPos,
+    min_y: i32,
+    height: usize,
+    mask: &CarvingMask,
+    aquifer: &mut Aquifer,
+    arena: &CompiledDensityArena,
+    sampler_ctx: &mut SamplerContext<'_>,
+    blocks_y_fast: &mut [VanillaBlockState],
+    mut top_material_for: impl FnMut(i32, i32, i32, bool, i32, i32) -> Option<VanillaBlockState>,
+) -> Vec<[i32; 3]> {
     let mut fluid_updates = Vec::new();
     let grass_block = blocks::default_state_by_name("grass_block");
     let mycelium = blocks::default_state_by_name("mycelium");
     let dirt = blocks::default_state_by_name("dirt");
+
+    let mut world_surface_wg = [min_y; 256];
+    for x in 0..16_usize {
+        for z in 0..16_usize {
+            let col_base = (x + (z << 4)) * height;
+            for y_off in (0..height).rev() {
+                if let Some(&st) = blocks_y_fast.get(col_base + y_off)
+                    && !blocks::is_air(st)
+                {
+                    world_surface_wg[x + (z << 4)] = min_y + (y_off as i32) + 1;
+                    break;
+                }
+            }
+        }
+    }
 
     let chunk_min_x = chunk_pos.x << 4;
     let chunk_min_z = chunk_pos.z << 4;
 
     mask.visit(|lx, lz, bottom_y, top_y| {
         let mut has_grass = false;
+        let lx_u = usize::from(lx);
+        let lz_u = usize::from(lz);
         let world_x = chunk_min_x + i32::from(lx);
         let world_z = chunk_min_z + i32::from(lz);
-        let col_base = (usize::from(lx) + (usize::from(lz) << 4)) * height;
+        let col_idx = lx_u + (lz_u << 4);
+        let col_base = col_idx * height;
 
         let mut world_y = top_y;
         while world_y >= bottom_y {
@@ -1180,11 +1225,6 @@ pub fn apply_carving_mask(
                 world_y -= 1;
                 continue;
             }
-            // Water-block avoidance: do not overwrite existing water/lava with air if adjacent or underwater.
-            if blocks::fluid_at(existing).is_some() {
-                world_y -= 1;
-                continue;
-            }
             if Some(existing) == grass_block || Some(existing) == mycelium {
                 has_grass = true;
             }
@@ -1192,31 +1232,41 @@ pub fn apply_carving_mask(
                 aquifer.compute_substance(arena, sampler_ctx, world_x, world_y, world_z, 0.0)
             {
                 let has_fluid = blocks::has_fluid_flag(carved_state);
-                if !has_fluid
-                    && has_adjacent_fluid(
-                        blocks_y_fast,
-                        height,
-                        usize::from(lx),
-                        usize::from(lz),
-                        y_off,
-                    )
-                {
-                    world_y -= 1;
-                    continue;
-                }
                 blocks_y_fast[idx] = carved_state;
+                if !blocks::is_air(carved_state) {
+                    if world_y + 1 > world_surface_wg[col_idx] {
+                        world_surface_wg[col_idx] = world_y + 1;
+                    }
+                } else if world_y + 1 == world_surface_wg[col_idx] {
+                    let mut new_h = min_y;
+                    for sy in (0..y_off).rev() {
+                        if !blocks::is_air(blocks_y_fast[col_base + sy]) {
+                            new_h = min_y + (sy as i32) + 1;
+                            break;
+                        }
+                    }
+                    world_surface_wg[col_idx] = new_h;
+                }
                 if aquifer.should_schedule_fluid_update() && has_fluid {
                     fluid_updates.push([world_x, world_y, world_z]);
                 }
                 if has_grass && y_off > 0 {
                     let below_idx = idx - 1;
-                    if blocks_y_fast.get(below_idx).copied() == dirt
-                        && let Some(top_mat) =
-                            top_material_for(world_x, world_y - 1, world_z, has_fluid)
-                    {
-                        blocks_y_fast[below_idx] = top_mat;
-                        if blocks::has_fluid_flag(top_mat) {
-                            fluid_updates.push([world_x, world_y - 1, world_z]);
+                    if blocks_y_fast.get(below_idx).copied() == dirt {
+                        let gx = world_surface_wg[lx_u.min(14) + 1 + (lz_u << 4)]
+                            - world_surface_wg[lx_u.saturating_sub(1) + (lz_u << 4)];
+                        let gz = world_surface_wg[lx_u + ((lz_u.min(14) + 1) << 4)]
+                            - world_surface_wg[lx_u + (lz_u.saturating_sub(1) << 4)];
+                        if let Some(top_mat) =
+                            top_material_for(world_x, world_y - 1, world_z, has_fluid, gx, gz)
+                        {
+                            blocks_y_fast[below_idx] = top_mat;
+                            if !blocks::is_air(top_mat) && world_y > world_surface_wg[col_idx] {
+                                world_surface_wg[col_idx] = world_y;
+                            }
+                            if blocks::has_fluid_flag(top_mat) {
+                                fluid_updates.push([world_x, world_y - 1, world_z]);
+                            }
                         }
                     }
                 }
@@ -1226,55 +1276,6 @@ pub fn apply_carving_mask(
     });
 
     fluid_updates
-}
-
-#[inline]
-fn has_adjacent_fluid(
-    blocks_y_fast: &[VanillaBlockState],
-    height: usize,
-    lx: usize,
-    lz: usize,
-    y_off: usize,
-) -> bool {
-    let col_stride = height;
-    let row_stride = 16 * height;
-    let idx = (lx + (lz << 4)) * height + y_off;
-    if y_off + 1 < height
-        && blocks_y_fast
-            .get(idx + 1)
-            .is_some_and(|&st| blocks::fluid_at(st).is_some())
-    {
-        return true;
-    }
-    if lx > 0
-        && blocks_y_fast
-            .get(idx - col_stride)
-            .is_some_and(|&st| blocks::fluid_at(st).is_some())
-    {
-        return true;
-    }
-    if lx + 1 < 16
-        && blocks_y_fast
-            .get(idx + col_stride)
-            .is_some_and(|&st| blocks::fluid_at(st).is_some())
-    {
-        return true;
-    }
-    if lz > 0
-        && blocks_y_fast
-            .get(idx - row_stride)
-            .is_some_and(|&st| blocks::fluid_at(st).is_some())
-    {
-        return true;
-    }
-    if lz + 1 < 16
-        && blocks_y_fast
-            .get(idx + row_stride)
-            .is_some_and(|&st| blocks::fluid_at(st).is_some())
-    {
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]
@@ -1406,8 +1407,6 @@ mod tests {
 
         // Bedrock stays untouched
         assert_eq!(blocks_buf[(2 + 2 * 16) * height], bedrock);
-        // Existing water block stays water (avoidance)
-        assert_eq!(blocks_buf[water_idx], BLOCK_WATER);
         // Deep underground below -54 fills with lava
         let deep_idx = (-60 - min_y) as usize + (2 + 2 * 16) * height;
         assert_eq!(blocks_buf[deep_idx], BLOCK_LAVA);
@@ -1415,38 +1414,46 @@ mod tests {
         let high_idx = (80 - min_y) as usize + (2 + 2 * 16) * height;
         assert_ne!(blocks_buf[high_idx], BLOCK_STONE);
         assert!(blocks_buf[high_idx] == BLOCK_AIR || blocks_buf[high_idx] == BLOCK_WATER);
+        // Vanilla applyCarvingMask only skips BlockTags.UNCARVABLE (no pre-aquifer fluid skip),
+        // so existing water at y=60 is replaced by aquifer.compute_substance(2, 60, 2, 0.0).
+        assert!(blocks_buf[water_idx] == BLOCK_AIR || blocks_buf[water_idx] == BLOCK_WATER);
 
-        // Stone directly beneath or horizontally adjacent to water is not punctured to air,
-        // while stone directly above deep lava (y=-53 above y=-54) may still carve to air.
-        let mut fluid_guard_buf = vec![BLOCK_STONE; 16 * 16 * height];
-        let pool_w_idx = (81 - min_y) as usize + (2 + 2 * 16) * height;
-        let under_w_idx = (80 - min_y) as usize + (2 + 2 * 16) * height;
-        let beside_w_idx = (81 - min_y) as usize + (3 + 2 * 16) * height;
-        let deep_lava_idx = (-54 - min_y) as usize + (8 + 8 * 16) * height;
-        let above_lava_idx = (-53 - min_y) as usize + (8 + 8 * 16) * height;
-        fluid_guard_buf[pool_w_idx] = BLOCK_WATER;
-        fluid_guard_buf[deep_lava_idx] = BLOCK_LAVA;
+        // apply_carving_mask_with_gradient passes real WORLD_SURFACE_WG gradients to top_material_for.
+        let mut grad_buf = vec![BLOCK_AIR; 16 * 16 * height];
+        let grass = blocks::default_state_by_name("grass_block").unwrap_or(BLOCK_STONE);
+        let dirt = blocks::default_state_by_name("dirt").unwrap_or(BLOCK_STONE);
+        for x in 0..16_usize {
+            for z in 0..16_usize {
+                let top_y = if x == 6 { 90 } else { 80 };
+                let col = (x + z * 16) * height;
+                for y in min_y..=top_y {
+                    grad_buf[col + (y - min_y) as usize] = BLOCK_STONE;
+                }
+            }
+        }
+        let c_col = (5 + 5 * 16) * height;
+        grad_buf[c_col + (80 - min_y) as usize] = grass;
+        grad_buf[c_col + (79 - min_y) as usize] = dirt;
 
-        let mut guard_mask = CarvingMask::new(-63, 312);
-        guard_mask.carve(2, 80, 2);
-        guard_mask.carve(3, 81, 2);
-        guard_mask.carve(8, -53, 8);
-        let _ = apply_carving_mask(
+        let mut g_mask = CarvingMask::new(-63, 312);
+        g_mask.carve(5, 80, 5);
+        let mut observed_grad: Option<(i32, i32)> = None;
+        let _ = apply_carving_mask_with_gradient(
             chunk_pos,
             min_y,
             height,
-            &guard_mask,
+            &g_mask,
             nc.aquifer_mut(),
             router.arena(),
             &mut sampler_ctx,
-            &mut fluid_guard_buf,
-            |_, _, _, _| None,
+            &mut grad_buf,
+            |_wx, _wy, _wz, _under_fluid, gx, gz| {
+                observed_grad = Some((gx, gz));
+                None
+            },
         );
-        if blocks_buf[high_idx] == BLOCK_AIR {
-            assert_eq!(fluid_guard_buf[under_w_idx], BLOCK_STONE);
-        }
-        assert_ne!(fluid_guard_buf[beside_w_idx], BLOCK_AIR);
-        assert_ne!(fluid_guard_buf[above_lava_idx], BLOCK_STONE);
+        // After carving (5, 80, 5) to air, col (6,5) is at 90+1=91, col (4,5) is at 80+1=81 -> gx = 91 - 81 = 10
+        assert_eq!(observed_grad, Some((10, 0)));
 
         Ok(())
     }

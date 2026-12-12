@@ -14,10 +14,10 @@ use ironleaf_storage::{
         StoredDragonFightV3, StoredDragonRespawnV3, StoredDragonStateV3, StoredEndGatewayV3,
         StoredEntityInstanceV3, StoredEntityKindV3, StoredEntityRecord, StoredFluidTickV3,
         StoredFurnaceV3, StoredMovingPistonV3, StoredRedstoneBlockEventV3, StoredRedstoneStateV3,
-        StoredRedstoneTickV3, StoredRegionGround, StoredRegionLedger, StoredScheduledTickV3,
-        StoredStackV3, StoredTickKindV3, StoredTorchToggleV3, StoredWeatherV3,
-        decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
-        encode_region_checkpoint_v2, encode_region_checkpoint_v3,
+        StoredRedstoneTickV3, StoredRegionGround, StoredRegionGroundItem, StoredRegionLedger,
+        StoredScheduledTickV3, StoredStackV3, StoredTickKindV3, StoredTorchToggleV3,
+        StoredWeatherV3, decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
+        encode_region_checkpoint_v2, encode_region_checkpoint_v3, parse_furnace_block_entity_nbt,
     },
 };
 use std::{
@@ -399,5 +399,149 @@ fn v2_upgrade_and_full_v3_containers_gateways_dragon_and_ticks_roundtrip() -> Re
     let decoded = decode_region_checkpoint_v3_or_upgrade(&encoded, |b| b.0, |i| i)
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(decoded, v3);
+    Ok(())
+}
+
+#[test]
+fn region_store_roundtrips_v2_furnace_mc263_nbt_and_nonempty_ticks_redstone_ground()
+-> Result<(), String> {
+    let dir = TempDir::new("v3-ticks-redstone-ground")?;
+
+    let mut v2 = RegionCheckpointV2::from_v1(&base_v1(1));
+    v2.containers.push(StoredContainerRecord {
+        position: BlockPos { x: 3, y: 64, z: 2 },
+        kind: StoredContainerKind::Furnace,
+        burn_time: 400,
+        cook_time: 120,
+        slots: vec![
+            Some(StoredStack {
+                item: 15,
+                count: 2,
+                wear: None,
+            }),
+            Some(StoredStack {
+                item: 263,
+                count: 1,
+                wear: None,
+            }),
+            None,
+        ],
+    });
+    v2.ground = StoredRegionGround {
+        revision: 7,
+        tick: 500,
+        next_id: 20,
+        entries: vec![StoredRegionGroundItem {
+            id: 19,
+            position: BlockPos { x: 5, y: 65, z: 5 },
+            stack: StoredStack {
+                item: 4,
+                count: 12,
+                wear: None,
+            },
+            available_at: 515,
+        }],
+    };
+    let (mut store, loaded) =
+        RegionStore::load_v2_or_upgrade(&dir.0).map_err(|e| format!("{e:?}"))?;
+    assert!(loaded.is_none());
+    store.commit_v2(&v2).map_err(|e| format!("{e:?}"))?;
+    drop(store);
+
+    let (mut v3_store, upgraded) =
+        RegionStore::load_v3_or_upgrade(&dir.0, |b| b.0, |i| i).map_err(|e| format!("{e:?}"))?;
+    let mut v3 = upgraded.ok_or("expected upgraded V2 checkpoint")?;
+    assert_eq!(v3.dimensions[0].block_entities.len(), 1);
+    let parsed_furnace =
+        parse_furnace_block_entity_nbt(&v3.dimensions[0].block_entities[0].nbt_payload)
+            .ok_or("expected MC 26.3 furnace NBT payload")?;
+    assert_eq!(parsed_furnace.lit_time_remaining, 400);
+    assert_eq!(parsed_furnace.lit_total_time, 400);
+    assert_eq!(parsed_furnace.cooking_time_spent, 120);
+    assert_eq!(parsed_furnace.cooking_total_time, 200);
+    assert_eq!(parsed_furnace.speed_multiplier, 1.0);
+    assert!(parsed_furnace.has_recipes_used);
+    assert_eq!(v3.dimensions[0].ground, v2.ground);
+
+    v3.generation = 2;
+    let dim = &mut v3.dimensions[0];
+    dim.ground.entries.push(StoredRegionGroundItem {
+        id: 20,
+        position: BlockPos { x: 6, y: 65, z: 5 },
+        stack: StoredStack {
+            item: 278,
+            count: 1,
+            wear: Some(StoredToolWear {
+                damage: 45,
+                maximum: 1561,
+            }),
+        },
+        available_at: 530,
+    });
+    dim.ground.next_id = 21;
+    dim.scheduled_ticks.push(StoredScheduledTickV3 {
+        trigger_tick: 510,
+        priority: -2,
+        sequence: 1,
+        pos: BlockPos { x: 1, y: 64, z: 1 },
+        kind: StoredTickKindV3::Block,
+    });
+    dim.scheduled_ticks.push(StoredScheduledTickV3 {
+        trigger_tick: 512,
+        priority: 0,
+        sequence: 2,
+        pos: BlockPos { x: 2, y: 64, z: 1 },
+        kind: StoredTickKindV3::Redstone,
+    });
+    dim.scheduled_ticks.push(StoredScheduledTickV3 {
+        trigger_tick: 514,
+        priority: 1,
+        sequence: 3,
+        pos: BlockPos { x: 3, y: 64, z: 1 },
+        kind: StoredTickKindV3::Fire,
+    });
+    dim.fluid_ticks.push(StoredFluidTickV3 {
+        trigger_tick: 520,
+        pos: BlockPos { x: 4, y: 64, z: 1 },
+        fluid_id: 2,
+        priority: -1,
+    });
+    dim.redstone = StoredRedstoneStateV3 {
+        current_tick: 500,
+        pending_ticks: vec![StoredRedstoneTickV3 {
+            target_tick: 502,
+            priority: -1,
+            seq: 9,
+            pos: BlockPos { x: 5, y: 64, z: 1 },
+            block_id: 76,
+        }],
+        pending_block_events: vec![StoredRedstoneBlockEventV3 {
+            pos: BlockPos { x: 6, y: 64, z: 1 },
+            block_id: 29,
+            event_id: 0,
+            param: 3,
+        }],
+        torch_toggles: vec![StoredTorchToggleV3 {
+            pos: BlockPos { x: 7, y: 64, z: 1 },
+            when: 498,
+        }],
+        comparator_outputs: vec![(BlockPos { x: 8, y: 64, z: 1 }, 14)],
+        hopper_cooldowns: vec![(BlockPos { x: 9, y: 64, z: 1 }, 5)],
+        moving_pistons: vec![StoredMovingPistonV3 {
+            pos: BlockPos { x: 10, y: 64, z: 1 },
+            moved_state: 1,
+            direction: 4,
+            extending: true,
+            is_source_piston: false,
+            progress: 0.25,
+        }],
+    };
+    v3_store.commit_v3(&v3).map_err(|e| format!("{e:?}"))?;
+    drop(v3_store);
+
+    let (reopened_store, reopened) =
+        RegionStore::load_v3_or_upgrade(&dir.0, |b| b.0, |i| i).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(reopened_store.current_generation(), 2);
+    assert_eq!(reopened.as_ref(), Some(&v3));
     Ok(())
 }

@@ -15,6 +15,8 @@ use crate::gameplay_inventory::{
 use crate::join::CommonSpawnInfo;
 use crate::packed_position;
 use ironleaf_nbt::parse_prefix;
+use ironleaf_nbt::text::{Mutf8Error, Mutf8Limits, ValidationMode, read_prefixed_mutf8};
+use ironleaf_nbt::text_write;
 use ironleaf_nbt::{NbtError, NbtLimits, RootMode};
 use ironleaf_wire::{
     WireError,
@@ -802,12 +804,84 @@ pub enum TextHoverEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextScoreContents {
+    pub name: String,
+    pub objective: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextSelectorContents {
+    pub selector: String,
+    pub separator: Option<Box<NbtTextComponent>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextNbtSource {
+    Block(String),
+    Entity(String),
+    Storage(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextNbtContents {
+    pub path: String,
+    pub interpret: bool,
+    pub plain: bool,
+    pub separator: Option<Box<NbtTextComponent>>,
+    pub source: TextNbtSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextObjectProperty {
+    pub name: String,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextObjectPlayer {
+    Name(String),
+    Profile {
+        name: Option<String>,
+        id: Option<[u8; 16]>,
+        properties: Vec<TextObjectProperty>,
+        texture: Option<String>,
+        cape: Option<String>,
+        elytra: Option<String>,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextObjectInfo {
+    Atlas {
+        atlas: Option<String>,
+        sprite: String,
+    },
+    Player {
+        player: TextObjectPlayer,
+        hat: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextObjectContents {
+    pub info: TextObjectInfo,
+    pub fallback: Option<Box<NbtTextComponent>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextComponentNode {
     pub text: Option<String>,
     pub translate: Option<String>,
     pub fallback: Option<String>,
     pub with: Vec<TextTranslationArg>,
+    pub keybind: Option<String>,
+    pub score: Option<TextScoreContents>,
+    pub selector: Option<TextSelectorContents>,
+    pub nbt: Option<TextNbtContents>,
+    pub object: Option<TextObjectContents>,
     pub extra: Vec<NbtTextComponent>,
     pub color: Option<String>,
     pub bold: Option<bool>,
@@ -842,6 +916,10 @@ impl NbtTextComponent {
                 .text
                 .as_deref()
                 .or(node.translate.as_deref())
+                .or(node.keybind.as_deref())
+                .or(node.selector.as_ref().map(|s| s.selector.as_str()))
+                .or(node.score.as_ref().map(|s| s.name.as_str()))
+                .or(node.nbt.as_ref().map(|n| n.path.as_str()))
                 .unwrap_or(""),
         }
     }
@@ -861,6 +939,50 @@ impl NbtTextComponent {
         Self::Rich(Box::new(TextComponentNode {
             translate: Some(key.into()),
             with,
+            ..TextComponentNode::default()
+        }))
+    }
+
+    pub fn keybind(key: impl Into<String>) -> Self {
+        Self::Rich(Box::new(TextComponentNode {
+            keybind: Some(key.into()),
+            ..TextComponentNode::default()
+        }))
+    }
+
+    pub fn score(name: impl Into<String>, objective: impl Into<String>) -> Self {
+        Self::Rich(Box::new(TextComponentNode {
+            score: Some(TextScoreContents {
+                name: name.into(),
+                objective: objective.into(),
+            }),
+            ..TextComponentNode::default()
+        }))
+    }
+
+    pub fn selector(selector: impl Into<String>, separator: Option<NbtTextComponent>) -> Self {
+        Self::Rich(Box::new(TextComponentNode {
+            selector: Some(TextSelectorContents {
+                selector: selector.into(),
+                separator: separator.map(Box::new),
+            }),
+            ..TextComponentNode::default()
+        }))
+    }
+
+    pub fn nbt(contents: TextNbtContents) -> Self {
+        Self::Rich(Box::new(TextComponentNode {
+            nbt: Some(contents),
+            ..TextComponentNode::default()
+        }))
+    }
+
+    pub fn object(info: TextObjectInfo, fallback: Option<NbtTextComponent>) -> Self {
+        Self::Rich(Box::new(TextComponentNode {
+            object: Some(TextObjectContents {
+                info,
+                fallback: fallback.map(Box::new),
+            }),
             ..TextComponentNode::default()
         }))
     }
@@ -2848,6 +2970,26 @@ pub type AdvancementProgressEntryWire = (String, Vec<AdvancementCriterionProgres
 pub type RegistryTagEntryWire = (String, Vec<i32>);
 pub type RegistryTagSetWire = (String, Vec<RegistryTagEntryWire>);
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionStepWire {
+    pub position: [f64; 3],
+    pub tick_offset: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VecDeltaStepWire {
+    pub delta: [i16; 3],
+    pub ticks: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldClockUpdate {
+    pub clock_id: i32,
+    pub total_ticks: i64,
+    pub partial_tick: f32,
+    pub rate: f32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientboundMultiplayer {
     /// `0x47`: `ClientboundPlayerInfoUpdatePacket`
@@ -2879,16 +3021,38 @@ pub enum ClientboundMultiplayer {
         pitch: f32,
         on_ground: bool,
     },
+    /// `0x23`: `ClientboundEntityPositionSyncPacket` (Stepped `PositionPath`)
+    EntityPositionSyncStepped {
+        entity_id: i32,
+        steps: Vec<PositionStepWire>,
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
     /// `0x36`: `ClientboundMoveEntityPacket.Pos` (Linear `VecDelta`)
     MoveEntityPos {
         entity_id: i32,
         delta: [i16; 3],
         on_ground: bool,
     },
+    /// `0x36`: `ClientboundMoveEntityPacket.Pos` (Stepped `VecDelta`)
+    MoveEntityPosStepped {
+        entity_id: i32,
+        steps: Vec<VecDeltaStepWire>,
+        on_ground: bool,
+    },
     /// `0x37`: `ClientboundMoveEntityPacket.PosRot` (Linear `VecDelta`)
     MoveEntityPosRot {
         entity_id: i32,
         delta: [i16; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
+    /// `0x37`: `ClientboundMoveEntityPacket.PosRot` (Stepped `VecDelta`)
+    MoveEntityPosRotStepped {
+        entity_id: i32,
+        steps: Vec<VecDeltaStepWire>,
         yaw: f32,
         pitch: f32,
         on_ground: bool,
@@ -2952,12 +3116,17 @@ pub enum ClientboundMultiplayer {
         sky_updates: Vec<Vec<u8>>,
         block_updates: Vec<Vec<u8>>,
     },
-    /// `0x73`: `ClientboundSetTimePacket` (updates `minecraft:overworld` clock `id = 0`)
+    /// `0x73`: `ClientboundSetTimePacket` (convenience single `minecraft:overworld` clock `id = 0`)
     SetTime {
         game_time: i64,
         overworld_ticks: i64,
         partial_tick: f32,
         rate: f32,
+    },
+    /// `0x73`: `ClientboundSetTimePacket` (arbitrary `WorldClock` entries map)
+    SetTimeClocks {
+        game_time: i64,
+        clock_updates: Vec<WorldClockUpdate>,
     },
     /// `0x3c`: `ClientboundOpenScreenPacket`
     OpenScreen {
@@ -3527,9 +3696,15 @@ impl ClientboundMultiplayer {
             Self::PlayerInfoRemove(_) => CLIENTBOUND_PLAYER_INFO_REMOVE_ID,
             Self::AddEntity { .. } => CLIENTBOUND_ADD_ENTITY_ID,
             Self::RemoveEntities(_) => CLIENTBOUND_REMOVE_ENTITIES_ID,
-            Self::EntityPositionSync { .. } => CLIENTBOUND_ENTITY_POSITION_SYNC_ID,
-            Self::MoveEntityPos { .. } => CLIENTBOUND_MOVE_ENTITY_POS_ID,
-            Self::MoveEntityPosRot { .. } => CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID,
+            Self::EntityPositionSync { .. } | Self::EntityPositionSyncStepped { .. } => {
+                CLIENTBOUND_ENTITY_POSITION_SYNC_ID
+            }
+            Self::MoveEntityPos { .. } | Self::MoveEntityPosStepped { .. } => {
+                CLIENTBOUND_MOVE_ENTITY_POS_ID
+            }
+            Self::MoveEntityPosRot { .. } | Self::MoveEntityPosRotStepped { .. } => {
+                CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID
+            }
             Self::MoveEntityRot { .. } => CLIENTBOUND_MOVE_ENTITY_ROT_ID,
             Self::RotateHead { .. } => CLIENTBOUND_ROTATE_HEAD_ID,
             Self::Animate { .. } => CLIENTBOUND_ANIMATE_ID,
@@ -3541,7 +3716,7 @@ impl ClientboundMultiplayer {
             Self::Respawn(_) => CLIENTBOUND_RESPAWN_ID,
             Self::BlockUpdate { .. } => CLIENTBOUND_BLOCK_UPDATE_ID,
             Self::SetEquipment { .. } => CLIENTBOUND_SET_EQUIPMENT_ID,
-            Self::SetTime { .. } => CLIENTBOUND_SET_TIME_ID,
+            Self::SetTime { .. } | Self::SetTimeClocks { .. } => CLIENTBOUND_SET_TIME_ID,
             Self::LightUpdate { .. } => CLIENTBOUND_LIGHT_UPDATE_ID,
             Self::OpenScreen { .. } => CLIENTBOUND_OPEN_SCREEN_ID,
             Self::ContainerSetData { .. } => CLIENTBOUND_CONTAINER_SET_DATA_ID,
@@ -4269,26 +4444,45 @@ fn decode_lp_vec3(r: &mut Reader<'_>) -> Result<[f64; 3], MultiplayerPacketError
     ])
 }
 
+fn mutf8_limits(max_bytes: usize) -> Mutf8Limits {
+    let cap = max_bytes.min(u16::MAX as usize);
+    Mutf8Limits {
+        maximum_bytes: cap,
+        maximum_utf16_units: cap,
+    }
+}
+
+fn check_utf16_limit(value: &str, max_units: usize) -> Result<(), MultiplayerPacketError> {
+    let units = value.chars().map(char::len_utf16).sum::<usize>();
+    if units > max_units {
+        Err(MultiplayerPacketError::TextLimit)
+    } else {
+        Ok(())
+    }
+}
+
+fn encode_nbt_string_payload(out: &mut Vec<u8>, value: &str) -> Result<(), MultiplayerPacketError> {
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let limits = mutf8_limits(MAXIMUM_CHAT_TEXT_BYTES);
+    let body_len = text_write::encoded_length(&units, limits)
+        .map_err(|_| MultiplayerPacketError::TextLimit)?;
+    let total = body_len
+        .checked_add(2)
+        .ok_or(MultiplayerPacketError::TextLimit)?;
+    let start = out.len();
+    out.resize(start + total, 0);
+    text_write::encode_prefixed_mutf8(&units, limits, &mut out[start..])
+        .map_err(|_| MultiplayerPacketError::TextLimit)?;
+    Ok(())
+}
+
 fn encode_nbt_field_header(
     out: &mut Vec<u8>,
     tag_id: u8,
     name: &str,
 ) -> Result<(), MultiplayerPacketError> {
-    let name_len = u16::try_from(name.len()).map_err(|_| MultiplayerPacketError::TextLimit)?;
     out.push(tag_id);
-    out.extend_from_slice(&name_len.to_be_bytes());
-    out.extend_from_slice(name.as_bytes());
-    Ok(())
-}
-
-fn encode_nbt_string_payload(out: &mut Vec<u8>, value: &str) -> Result<(), MultiplayerPacketError> {
-    if value.len() > MAXIMUM_CHAT_TEXT_BYTES {
-        return Err(MultiplayerPacketError::TextLimit);
-    }
-    let val_len = u16::try_from(value.len()).map_err(|_| MultiplayerPacketError::TextLimit)?;
-    out.extend_from_slice(&val_len.to_be_bytes());
-    out.extend_from_slice(value.as_bytes());
-    Ok(())
+    encode_nbt_string_payload(out, name)
 }
 
 fn encode_nbt_string_field(
@@ -4529,6 +4723,95 @@ fn encode_nbt_hover_event(
     Ok(())
 }
 
+fn encode_nbt_named_component(
+    out: &mut Vec<u8>,
+    field_name: &str,
+    component: &NbtTextComponent,
+    depth: usize,
+) -> Result<(), MultiplayerPacketError> {
+    let mut comp_bytes = Vec::new();
+    encode_nbt_component_inner(&mut comp_bytes, component, depth)?;
+    let Some((&tag_id, payload)) = comp_bytes.split_first() else {
+        return Err(MultiplayerPacketError::InvalidScalar);
+    };
+    encode_nbt_field_header(out, tag_id, field_name)?;
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+fn encode_nbt_object_player(
+    out: &mut Vec<u8>,
+    player: &TextObjectPlayer,
+) -> Result<(), MultiplayerPacketError> {
+    match player {
+        TextObjectPlayer::Name(name) => {
+            check_utf16_limit(name, 16)?;
+            encode_nbt_string_field(out, "player", name)
+        }
+        TextObjectPlayer::Profile {
+            name,
+            id,
+            properties,
+            texture,
+            cape,
+            elytra,
+            model,
+        } => {
+            if properties.len() > 16 {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            encode_nbt_field_header(out, 0x0a, "player")?;
+            if let Some(n) = name {
+                check_utf16_limit(n, 16)?;
+                encode_nbt_string_field(out, "name", n)?;
+            }
+            if let Some(uuid) = id {
+                encode_nbt_field_header(out, 0x0b, "id")?;
+                out.extend_from_slice(&4_i32.to_be_bytes());
+                out.extend_from_slice(uuid);
+            }
+            if !properties.is_empty() {
+                encode_nbt_field_header(out, 0x09, "properties")?;
+                out.push(0x0a);
+                out.extend_from_slice(&(properties.len() as i32).to_be_bytes());
+                for prop in properties {
+                    check_utf16_limit(&prop.name, 64)?;
+                    check_utf16_limit(&prop.value, 32_767)?;
+                    if let Some(sig) = &prop.signature {
+                        check_utf16_limit(sig, 1024)?;
+                    }
+                    encode_nbt_string_field(out, "name", &prop.name)?;
+                    encode_nbt_string_field(out, "value", &prop.value)?;
+                    if let Some(sig) = &prop.signature {
+                        encode_nbt_string_field(out, "signature", sig)?;
+                    }
+                    out.push(0x00);
+                }
+            }
+            if let Some(t) = texture {
+                validate_identifier(t)?;
+                encode_nbt_string_field(out, "texture", t)?;
+            }
+            if let Some(c) = cape {
+                validate_identifier(c)?;
+                encode_nbt_string_field(out, "cape", c)?;
+            }
+            if let Some(e) = elytra {
+                validate_identifier(e)?;
+                encode_nbt_string_field(out, "elytra", e)?;
+            }
+            if let Some(m) = model {
+                if m != "wide" && m != "slim" {
+                    return Err(MultiplayerPacketError::InvalidIdentifier);
+                }
+                encode_nbt_string_field(out, "model", m)?;
+            }
+            out.push(0x00);
+            Ok(())
+        }
+    }
+}
+
 fn encode_nbt_component_inner(
     out: &mut Vec<u8>,
     component: &NbtTextComponent,
@@ -4539,16 +4822,10 @@ fn encode_nbt_component_inner(
     }
     match component {
         NbtTextComponent::Plain(text) => {
-            if text.len() > MAXIMUM_CHAT_TEXT_BYTES {
-                return Err(MultiplayerPacketError::TextLimit);
-            }
             out.push(0x08);
             encode_nbt_string_payload(out, text)?;
         }
         NbtTextComponent::Compound { text, color, bold } => {
-            if text.len() > MAXIMUM_CHAT_TEXT_BYTES {
-                return Err(MultiplayerPacketError::TextLimit);
-            }
             out.push(0x0a);
             encode_nbt_string_field(out, "text", text)?;
             if let Some(color) = color {
@@ -4563,7 +4840,14 @@ fn encode_nbt_component_inner(
             out.push(0x00);
         }
         NbtTextComponent::Rich(node) => {
-            if node.text.is_none() && node.translate.is_none() {
+            let content_count = usize::from(node.text.is_some())
+                + usize::from(node.translate.is_some())
+                + usize::from(node.keybind.is_some())
+                + usize::from(node.score.is_some())
+                + usize::from(node.selector.is_some())
+                + usize::from(node.nbt.is_some())
+                + usize::from(node.object.is_some());
+            if content_count != 1 {
                 return Err(MultiplayerPacketError::InvalidIdentifier);
             }
             out.push(0x0a);
@@ -4599,6 +4883,64 @@ fn encode_nbt_component_inner(
                 }
             } else if let Some(text) = &node.text {
                 encode_nbt_string_field(out, "text", text)?;
+            } else if let Some(keybind) = &node.keybind {
+                encode_nbt_string_field(out, "keybind", keybind)?;
+            } else if let Some(score) = &node.score {
+                encode_nbt_field_header(out, 0x0a, "score")?;
+                encode_nbt_string_field(out, "name", &score.name)?;
+                encode_nbt_string_field(out, "objective", &score.objective)?;
+                out.push(0x00);
+            } else if let Some(sel) = &node.selector {
+                encode_nbt_string_field(out, "selector", &sel.selector)?;
+                if let Some(sep) = &sel.separator {
+                    encode_nbt_named_component(out, "separator", sep, depth + 1)?;
+                }
+            } else if let Some(nbt_c) = &node.nbt {
+                if nbt_c.interpret && nbt_c.plain {
+                    return Err(MultiplayerPacketError::InvalidScalar);
+                }
+                encode_nbt_string_field(out, "nbt", &nbt_c.path)?;
+                if nbt_c.interpret {
+                    encode_nbt_bool_field(out, "interpret", true)?;
+                }
+                if nbt_c.plain {
+                    encode_nbt_bool_field(out, "plain", true)?;
+                }
+                if let Some(sep) = &nbt_c.separator {
+                    encode_nbt_named_component(out, "separator", sep, depth + 1)?;
+                }
+                match &nbt_c.source {
+                    TextNbtSource::Block(coords) => {
+                        encode_nbt_string_field(out, "block", coords)?;
+                    }
+                    TextNbtSource::Entity(selector) => {
+                        encode_nbt_string_field(out, "entity", selector)?;
+                    }
+                    TextNbtSource::Storage(id) => {
+                        validate_identifier(id)?;
+                        encode_nbt_string_field(out, "storage", id)?;
+                    }
+                }
+            } else if let Some(obj) = &node.object {
+                match &obj.info {
+                    TextObjectInfo::Atlas { atlas, sprite } => {
+                        validate_identifier(sprite)?;
+                        encode_nbt_string_field(out, "sprite", sprite)?;
+                        if let Some(a) = atlas {
+                            validate_identifier(a)?;
+                            encode_nbt_string_field(out, "atlas", a)?;
+                        }
+                    }
+                    TextObjectInfo::Player { player, hat } => {
+                        encode_nbt_object_player(out, player)?;
+                        if let Some(h) = hat {
+                            encode_nbt_bool_field(out, "hat", *h)?;
+                        }
+                    }
+                }
+                if let Some(fb) = &obj.fallback {
+                    encode_nbt_named_component(out, "fallback", fb, depth + 1)?;
+                }
             }
             if !node.extra.is_empty() {
                 encode_nbt_component_list_field(out, "extra", &node.extra, depth)?;
@@ -4653,13 +4995,22 @@ fn encode_nbt_component(
 }
 
 fn read_nbt_string_payload(r: &mut Reader<'_>) -> Result<String, MultiplayerPacketError> {
-    let len = usize::from(read_u16_be(r)?);
-    if len > MAXIMUM_CHAT_TEXT_BYTES {
-        return Err(MultiplayerPacketError::TextLimit);
-    }
-    let bytes = r.take(len, len)?;
-    let s = core::str::from_utf8(bytes).map_err(|_| MultiplayerPacketError::InvalidUtf8)?;
-    Ok(s.to_owned())
+    let limits = mutf8_limits(MAXIMUM_CHAT_TEXT_BYTES);
+    let view = read_prefixed_mutf8(r, limits, ValidationMode::DataInputCompatible).map_err(
+        |err| match err {
+            Mutf8Error::Wire(wire) => MultiplayerPacketError::Wire(wire),
+            Mutf8Error::InputLimit | Mutf8Error::UnitLimit { .. } => {
+                MultiplayerPacketError::TextLimit
+            }
+            Mutf8Error::InvalidLead { .. }
+            | Mutf8Error::InvalidContinuation { .. }
+            | Mutf8Error::Truncated { .. }
+            | Mutf8Error::NonCanonical { .. } => MultiplayerPacketError::InvalidUtf8,
+        },
+    )?;
+    view.scalars()
+        .collect::<Result<String, _>>()
+        .map_err(|_| MultiplayerPacketError::InvalidUtf8)
 }
 
 fn skip_nbt_tag_payload(
@@ -4936,6 +5287,179 @@ fn decode_nbt_translation_arg_from_tag(
     }
 }
 
+fn decode_nbt_score_contents(
+    r: &mut Reader<'_>,
+    depth: usize,
+) -> Result<TextScoreContents, MultiplayerPacketError> {
+    let mut name: Option<String> = None;
+    let mut objective: Option<String> = None;
+    loop {
+        let tag = r.take(1, 1)?[0];
+        if tag == 0x00 {
+            break;
+        }
+        let field = read_nbt_string_payload(r)?;
+        match (tag, field.as_str()) {
+            (0x08, "name") => name = Some(read_nbt_string_payload(r)?),
+            (0x08, "objective") => objective = Some(read_nbt_string_payload(r)?),
+            _ => {
+                let _ = skip_nbt_tag_payload(tag, r, depth + 1)?;
+            }
+        }
+    }
+    Ok(TextScoreContents {
+        name: name.ok_or(MultiplayerPacketError::InvalidIdentifier)?,
+        objective: objective.ok_or(MultiplayerPacketError::InvalidIdentifier)?,
+    })
+}
+
+fn decode_nbt_property_compound(
+    r: &mut Reader<'_>,
+    depth: usize,
+) -> Result<TextObjectProperty, MultiplayerPacketError> {
+    let mut name: Option<String> = None;
+    let mut value: Option<String> = None;
+    let mut signature: Option<String> = None;
+    loop {
+        let tag = r.take(1, 1)?[0];
+        if tag == 0x00 {
+            break;
+        }
+        let field = read_nbt_string_payload(r)?;
+        match (tag, field.as_str()) {
+            (0x08, "name") => name = Some(read_nbt_string_payload(r)?),
+            (0x08, "value") => value = Some(read_nbt_string_payload(r)?),
+            (0x08, "signature") => signature = Some(read_nbt_string_payload(r)?),
+            _ => {
+                let _ = skip_nbt_tag_payload(tag, r, depth + 1)?;
+            }
+        }
+    }
+    let name = name.ok_or(MultiplayerPacketError::InvalidIdentifier)?;
+    let value = value.ok_or(MultiplayerPacketError::InvalidIdentifier)?;
+    check_utf16_limit(&name, 64)?;
+    check_utf16_limit(&value, 32_767)?;
+    if let Some(sig) = &signature {
+        check_utf16_limit(sig, 1024)?;
+    }
+    Ok(TextObjectProperty {
+        name,
+        value,
+        signature,
+    })
+}
+
+fn decode_nbt_object_player_compound(
+    r: &mut Reader<'_>,
+    depth: usize,
+) -> Result<TextObjectPlayer, MultiplayerPacketError> {
+    let mut name: Option<String> = None;
+    let mut id: Option<[u8; 16]> = None;
+    let mut properties: Vec<TextObjectProperty> = Vec::new();
+    let mut texture: Option<String> = None;
+    let mut cape: Option<String> = None;
+    let mut elytra: Option<String> = None;
+    let mut model: Option<String> = None;
+    loop {
+        let tag = r.take(1, 1)?[0];
+        if tag == 0x00 {
+            break;
+        }
+        let field = read_nbt_string_payload(r)?;
+        match (tag, field.as_str()) {
+            (0x08, "name") => {
+                let s = read_nbt_string_payload(r)?;
+                check_utf16_limit(&s, 16)?;
+                name = Some(s);
+            }
+            (0x0b, "id") => {
+                let len = read_i32_be(r)?;
+                if len != 4 {
+                    return Err(MultiplayerPacketError::InvalidScalar);
+                }
+                let mut uuid = [0_u8; 16];
+                uuid.copy_from_slice(r.take(16, 16)?);
+                id = Some(uuid);
+            }
+            (0x09, "properties") => {
+                let elem_tag = r.take(1, 1)?[0];
+                let count = nonneg(read_i32_be(r)?)?;
+                if count > 16 {
+                    return Err(MultiplayerPacketError::CollectionLimit);
+                }
+                if count > 0 && elem_tag != 0x0a {
+                    return Err(MultiplayerPacketError::InvalidEnum(i32::from(elem_tag)));
+                }
+                for _ in 0..count {
+                    properties.push(decode_nbt_property_compound(r, depth + 1)?);
+                }
+            }
+            (0x0a, "properties") => loop {
+                let child_tag = r.take(1, 1)?[0];
+                if child_tag == 0x00 {
+                    break;
+                }
+                let key = read_nbt_string_payload(r)?;
+                check_utf16_limit(&key, 64)?;
+                if child_tag != 0x09 {
+                    return Err(MultiplayerPacketError::InvalidEnum(i32::from(child_tag)));
+                }
+                let elem_tag = r.take(1, 1)?[0];
+                let count = nonneg(read_i32_be(r)?)?;
+                if properties.len().saturating_add(count) > 16 {
+                    return Err(MultiplayerPacketError::CollectionLimit);
+                }
+                if count > 0 && elem_tag != 0x08 {
+                    return Err(MultiplayerPacketError::InvalidEnum(i32::from(elem_tag)));
+                }
+                for _ in 0..count {
+                    let val = read_nbt_string_payload(r)?;
+                    check_utf16_limit(&val, 32_767)?;
+                    properties.push(TextObjectProperty {
+                        name: key.clone(),
+                        value: val,
+                        signature: None,
+                    });
+                }
+            },
+            (0x08, "texture") => {
+                let s = read_nbt_string_payload(r)?;
+                validate_identifier(&s)?;
+                texture = Some(s);
+            }
+            (0x08, "cape") => {
+                let s = read_nbt_string_payload(r)?;
+                validate_identifier(&s)?;
+                cape = Some(s);
+            }
+            (0x08, "elytra") => {
+                let s = read_nbt_string_payload(r)?;
+                validate_identifier(&s)?;
+                elytra = Some(s);
+            }
+            (0x08, "model") => {
+                let s = read_nbt_string_payload(r)?;
+                if s != "wide" && s != "slim" {
+                    return Err(MultiplayerPacketError::InvalidIdentifier);
+                }
+                model = Some(s);
+            }
+            _ => {
+                let _ = skip_nbt_tag_payload(tag, r, depth + 1)?;
+            }
+        }
+    }
+    Ok(TextObjectPlayer::Profile {
+        name,
+        id,
+        properties,
+        texture,
+        cape,
+        elytra,
+        model,
+    })
+}
+
 fn decode_nbt_component_tag(
     tag_id: u8,
     r: &mut Reader<'_>,
@@ -4968,6 +5492,24 @@ fn decode_nbt_component_tag(
         0x0a => {
             let mut node = TextComponentNode::default();
             let mut has_rich = false;
+            let mut type_hint: Option<String> = None;
+            let mut keybind: Option<String> = None;
+            let mut score: Option<TextScoreContents> = None;
+            let mut selector: Option<String> = None;
+            let mut nbt_path: Option<String> = None;
+            let mut nbt_interpret: Option<bool> = None;
+            let mut nbt_plain: Option<bool> = None;
+            let mut nbt_source_hint: Option<String> = None;
+            let mut nbt_block: Option<String> = None;
+            let mut nbt_entity: Option<String> = None;
+            let mut nbt_storage: Option<String> = None;
+            let mut separator: Option<NbtTextComponent> = None;
+            let mut object_hint: Option<String> = None;
+            let mut object_atlas: Option<String> = None;
+            let mut object_sprite: Option<String> = None;
+            let mut object_player: Option<TextObjectPlayer> = None;
+            let mut object_hat: Option<bool> = None;
+            let mut fallback_comp: Option<NbtTextComponent> = None;
             loop {
                 let tag = r.take(1, 1)?[0];
                 if tag == 0x00 {
@@ -4988,8 +5530,8 @@ fn decode_nbt_component_tag(
                         node.translate = Some(read_nbt_string_payload(r)?);
                         has_rich = true;
                     }
-                    (0x08, "fallback") => {
-                        node.fallback = Some(read_nbt_string_payload(r)?);
+                    (0x08..=0x0a, "fallback") => {
+                        fallback_comp = Some(decode_nbt_component_tag(tag, r, depth + 1)?);
                         has_rich = true;
                     }
                     (0x09, "with") => {
@@ -5003,6 +5545,76 @@ fn decode_nbt_component_tag(
                             args.push(decode_nbt_translation_arg_from_tag(elem_tag, r, depth + 1)?);
                         }
                         node.with = args;
+                        has_rich = true;
+                    }
+                    (0x08, "keybind") => {
+                        keybind = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x0a, "score") => {
+                        score = Some(decode_nbt_score_contents(r, depth + 1)?);
+                        has_rich = true;
+                    }
+                    (0x08, "selector") => {
+                        selector = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08..=0x0a, "separator") => {
+                        separator = Some(decode_nbt_component_tag(tag, r, depth + 1)?);
+                        has_rich = true;
+                    }
+                    (0x08, "nbt") => {
+                        nbt_path = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x01, "interpret") => {
+                        nbt_interpret = Some(r.take(1, 1)?[0] != 0);
+                        has_rich = true;
+                    }
+                    (0x01, "plain") => {
+                        nbt_plain = Some(r.take(1, 1)?[0] != 0);
+                        has_rich = true;
+                    }
+                    (0x08, "source") => {
+                        nbt_source_hint = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "block") => {
+                        nbt_block = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "entity") => {
+                        nbt_entity = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "storage") => {
+                        nbt_storage = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "object") => {
+                        object_hint = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "atlas") => {
+                        object_atlas = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "sprite") => {
+                        object_sprite = Some(read_nbt_string_payload(r)?);
+                        has_rich = true;
+                    }
+                    (0x08, "player") => {
+                        let s = read_nbt_string_payload(r)?;
+                        check_utf16_limit(&s, 16)?;
+                        object_player = Some(TextObjectPlayer::Name(s));
+                        has_rich = true;
+                    }
+                    (0x0a, "player") => {
+                        object_player = Some(decode_nbt_object_player_compound(r, depth + 1)?);
+                        has_rich = true;
+                    }
+                    (0x01, "hat") => {
+                        object_hat = Some(r.take(1, 1)?[0] != 0);
                         has_rich = true;
                     }
                     (0x09, "extra") => {
@@ -5057,7 +5669,7 @@ fn decode_nbt_component_tag(
                         has_rich = true;
                     }
                     (0x08, "type") => {
-                        let _ = read_nbt_string_payload(r)?;
+                        type_hint = Some(read_nbt_string_payload(r)?);
                         has_rich = true;
                     }
                     _ => return Err(MultiplayerPacketError::InvalidEnum(i32::from(tag))),
@@ -5073,8 +5685,116 @@ fn decode_nbt_component_tag(
                 }
                 return Err(MultiplayerPacketError::InvalidIdentifier);
             }
-            if node.text.is_none() && node.translate.is_none() {
+
+            let is_object = object_sprite.is_some() || object_player.is_some();
+            if let Some(k) = keybind {
+                node.keybind = Some(k);
+            }
+            if let Some(sc) = score {
+                node.score = Some(sc);
+            }
+            if let Some(sel) = selector {
+                node.selector = Some(TextSelectorContents {
+                    selector: sel,
+                    separator: separator.take().map(Box::new),
+                });
+            }
+            if let Some(path) = nbt_path {
+                let interpret = nbt_interpret.unwrap_or(false);
+                let plain = nbt_plain.unwrap_or(false);
+                if interpret && plain {
+                    return Err(MultiplayerPacketError::InvalidScalar);
+                }
+                let src_count = usize::from(nbt_block.is_some())
+                    + usize::from(nbt_entity.is_some())
+                    + usize::from(nbt_storage.is_some());
+                if src_count != 1 {
+                    return Err(MultiplayerPacketError::InvalidIdentifier);
+                }
+                let source = match (
+                    nbt_source_hint.as_deref(),
+                    nbt_block,
+                    nbt_entity,
+                    nbt_storage,
+                ) {
+                    (None | Some("block"), Some(b), None, None) => TextNbtSource::Block(b),
+                    (None | Some("entity"), None, Some(e), None) => TextNbtSource::Entity(e),
+                    (None | Some("storage"), None, None, Some(s)) => {
+                        validate_identifier(&s)?;
+                        TextNbtSource::Storage(s)
+                    }
+                    _ => return Err(MultiplayerPacketError::InvalidIdentifier),
+                };
+                node.nbt = Some(TextNbtContents {
+                    path,
+                    interpret,
+                    plain,
+                    separator: separator.take().map(Box::new),
+                    source,
+                });
+            }
+            if is_object {
+                let info = match (
+                    object_hint.as_deref(),
+                    object_sprite,
+                    object_atlas,
+                    object_player,
+                ) {
+                    (None | Some("atlas"), Some(sprite), atlas, None) => {
+                        validate_identifier(&sprite)?;
+                        if let Some(a) = &atlas {
+                            validate_identifier(a)?;
+                        }
+                        TextObjectInfo::Atlas { atlas, sprite }
+                    }
+                    (None | Some("player"), None, None, Some(player)) => TextObjectInfo::Player {
+                        player,
+                        hat: object_hat,
+                    },
+                    _ => return Err(MultiplayerPacketError::InvalidIdentifier),
+                };
+                node.object = Some(TextObjectContents {
+                    info,
+                    fallback: fallback_comp.take().map(Box::new),
+                });
+            } else if node.translate.is_some()
+                && let Some(fb) = fallback_comp
+            {
+                match fb {
+                    NbtTextComponent::Plain(s) => node.fallback = Some(s),
+                    _ => return Err(MultiplayerPacketError::InvalidIdentifier),
+                }
+            }
+
+            let content_count = usize::from(node.text.is_some())
+                + usize::from(node.translate.is_some())
+                + usize::from(node.keybind.is_some())
+                + usize::from(node.score.is_some())
+                + usize::from(node.selector.is_some())
+                + usize::from(node.nbt.is_some())
+                + usize::from(node.object.is_some());
+            if content_count != 1 {
                 return Err(MultiplayerPacketError::InvalidIdentifier);
+            }
+            if let Some(hint) = type_hint.as_deref() {
+                let expected = if node.text.is_some() {
+                    "text"
+                } else if node.translate.is_some() {
+                    "translatable"
+                } else if node.keybind.is_some() {
+                    "keybind"
+                } else if node.score.is_some() {
+                    "score"
+                } else if node.selector.is_some() {
+                    "selector"
+                } else if node.nbt.is_some() {
+                    "nbt"
+                } else {
+                    "object"
+                };
+                if hint != expected {
+                    return Err(MultiplayerPacketError::InvalidIdentifier);
+                }
             }
             Ok(NbtTextComponent::Rich(Box::new(node)))
         }
@@ -8989,6 +9709,33 @@ pub fn encode_clientbound_with_geometry(
             out.extend_from_slice(&pitch.to_be_bytes());
             out.push(u8::from(*on_ground));
         }
+        ClientboundMultiplayer::EntityPositionSyncStepped {
+            entity_id,
+            steps,
+            yaw,
+            pitch,
+            on_ground,
+        } => {
+            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            for step in steps {
+                check_f64_arr(&step.position)?;
+            }
+            check_f32_arr(&[*yaw, *pitch])?;
+            push_varint(&mut out, *entity_id);
+            push_varint(&mut out, 1); // PositionPath::Type::STEPPED
+            push_varint(&mut out, steps.len() as i32);
+            for step in steps {
+                for coord in &step.position {
+                    out.extend_from_slice(&coord.to_be_bytes());
+                }
+                push_varint(&mut out, step.tick_offset);
+            }
+            out.extend_from_slice(&yaw.to_be_bytes());
+            out.extend_from_slice(&pitch.to_be_bytes());
+            out.push(u8::from(*on_ground));
+        }
         ClientboundMultiplayer::MoveEntityPos {
             entity_id,
             delta,
@@ -8998,6 +9745,24 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, i32::from(*on_ground));
             for d in delta {
                 out.extend_from_slice(&d.to_be_bytes());
+            }
+        }
+        ClientboundMultiplayer::MoveEntityPosStepped {
+            entity_id,
+            steps,
+            on_ground,
+        } => {
+            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            let props = i32::from(*on_ground) | ((steps.len() as i32) << 1);
+            push_varint(&mut out, *entity_id);
+            push_varint(&mut out, props);
+            for step in steps {
+                push_varint(&mut out, step.ticks);
+                for d in &step.delta {
+                    out.extend_from_slice(&d.to_be_bytes());
+                }
             }
         }
         ClientboundMultiplayer::MoveEntityPosRot {
@@ -9012,6 +9777,29 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, i32::from(*on_ground));
             for d in delta {
                 out.extend_from_slice(&d.to_be_bytes());
+            }
+            out.push(pack_degrees(*yaw));
+            out.push(pack_degrees(*pitch));
+        }
+        ClientboundMultiplayer::MoveEntityPosRotStepped {
+            entity_id,
+            steps,
+            yaw,
+            pitch,
+            on_ground,
+        } => {
+            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            check_f32_arr(&[*yaw, *pitch])?;
+            let props = i32::from(*on_ground) | ((steps.len() as i32) << 1);
+            push_varint(&mut out, *entity_id);
+            push_varint(&mut out, props);
+            for step in steps {
+                push_varint(&mut out, step.ticks);
+                for d in &step.delta {
+                    out.extend_from_slice(&d.to_be_bytes());
+                }
             }
             out.push(pack_degrees(*yaw));
             out.push(pack_degrees(*pitch));
@@ -9176,6 +9964,26 @@ pub fn encode_clientbound_with_geometry(
             push_varlong(&mut out, *overworld_ticks);
             out.extend_from_slice(&partial_tick.to_be_bytes());
             out.extend_from_slice(&rate.to_be_bytes());
+        }
+        ClientboundMultiplayer::SetTimeClocks {
+            game_time,
+            clock_updates,
+        } => {
+            if clock_updates.len() > MAXIMUM_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            out.extend_from_slice(&game_time.to_be_bytes());
+            push_varint(&mut out, clock_updates.len() as i32);
+            for entry in clock_updates {
+                if entry.clock_id < 0 {
+                    return Err(MultiplayerPacketError::NegativeValue);
+                }
+                check_f32_arr(&[entry.partial_tick, entry.rate])?;
+                push_varint(&mut out, entry.clock_id);
+                push_varlong(&mut out, entry.total_ticks);
+                out.extend_from_slice(&entry.partial_tick.to_be_bytes());
+                out.extend_from_slice(&entry.rate.to_be_bytes());
+            }
         }
         ClientboundMultiplayer::OpenScreen {
             container_id,
@@ -10592,7 +11400,7 @@ pub fn encode_clientbound_with_geometry(
             }
             DialogHolderWire::DirectNbt(nbt) => {
                 push_varint(&mut out, 0);
-                encode_unnamed_nbt_bytes(&mut out, nbt, false, 65_536)?;
+                encode_unnamed_nbt_bytes(&mut out, nbt, true, 65_536)?;
             }
         },
     }
@@ -10754,61 +11562,138 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_ENTITY_POSITION_SYNC_ID => {
             let entity_id = r.varint()?;
             let path_type = r.varint()?;
-            if path_type != 0 {
-                return Err(MultiplayerPacketError::InvalidEnum(path_type));
-            }
-            let position = [
-                read_f64_be(&mut r)?,
-                read_f64_be(&mut r)?,
-                read_f64_be(&mut r)?,
-            ];
-            let yaw = read_f32_be(&mut r)?;
-            let pitch = read_f32_be(&mut r)?;
-            let on_ground = read_bool(&mut r)?;
-            ClientboundMultiplayer::EntityPositionSync {
-                entity_id,
-                position,
-                yaw,
-                pitch,
-                on_ground,
+            match path_type {
+                0 => {
+                    let position = [
+                        read_f64_be(&mut r)?,
+                        read_f64_be(&mut r)?,
+                        read_f64_be(&mut r)?,
+                    ];
+                    let yaw = read_f32_be(&mut r)?;
+                    let pitch = read_f32_be(&mut r)?;
+                    let on_ground = read_bool(&mut r)?;
+                    ClientboundMultiplayer::EntityPositionSync {
+                        entity_id,
+                        position,
+                        yaw,
+                        pitch,
+                        on_ground,
+                    }
+                }
+                1 => {
+                    let count = nonneg(r.varint()?)?;
+                    if count == 0 || count > MAXIMUM_ENTRIES * 4 {
+                        return Err(MultiplayerPacketError::CollectionLimit);
+                    }
+                    let mut steps = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let position = [
+                            read_f64_be(&mut r)?,
+                            read_f64_be(&mut r)?,
+                            read_f64_be(&mut r)?,
+                        ];
+                        let tick_offset = r.varint()?;
+                        steps.push(PositionStepWire {
+                            position,
+                            tick_offset,
+                        });
+                    }
+                    let yaw = read_f32_be(&mut r)?;
+                    let pitch = read_f32_be(&mut r)?;
+                    let on_ground = read_bool(&mut r)?;
+                    ClientboundMultiplayer::EntityPositionSyncStepped {
+                        entity_id,
+                        steps,
+                        yaw,
+                        pitch,
+                        on_ground,
+                    }
+                }
+                _ => return Err(MultiplayerPacketError::InvalidEnum(path_type)),
             }
         }
         CLIENTBOUND_MOVE_ENTITY_POS_ID => {
             let entity_id = r.varint()?;
             let props = r.varint()?;
-            if (props >> 1) != 0 {
-                return Err(MultiplayerPacketError::InvalidEnum(props));
-            }
-            let delta = [
-                read_i16_be(&mut r)?,
-                read_i16_be(&mut r)?,
-                read_i16_be(&mut r)?,
-            ];
-            ClientboundMultiplayer::MoveEntityPos {
-                entity_id,
-                delta,
-                on_ground: (props & 1) != 0,
+            let on_ground = (props & 1) != 0;
+            let step_count = (props as u32) >> 1;
+            if step_count == 0 {
+                let delta = [
+                    read_i16_be(&mut r)?,
+                    read_i16_be(&mut r)?,
+                    read_i16_be(&mut r)?,
+                ];
+                ClientboundMultiplayer::MoveEntityPos {
+                    entity_id,
+                    delta,
+                    on_ground,
+                }
+            } else {
+                let count = step_count as usize;
+                if count > MAXIMUM_ENTRIES * 4 || count > r.remaining().len() / 7 {
+                    return Err(MultiplayerPacketError::CollectionLimit);
+                }
+                let mut steps = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let ticks = r.varint()?;
+                    let delta = [
+                        read_i16_be(&mut r)?,
+                        read_i16_be(&mut r)?,
+                        read_i16_be(&mut r)?,
+                    ];
+                    steps.push(VecDeltaStepWire { delta, ticks });
+                }
+                ClientboundMultiplayer::MoveEntityPosStepped {
+                    entity_id,
+                    steps,
+                    on_ground,
+                }
             }
         }
         CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID => {
             let entity_id = r.varint()?;
             let props = r.varint()?;
-            if (props >> 1) != 0 {
-                return Err(MultiplayerPacketError::InvalidEnum(props));
-            }
-            let delta = [
-                read_i16_be(&mut r)?,
-                read_i16_be(&mut r)?,
-                read_i16_be(&mut r)?,
-            ];
-            let yaw = unpack_degrees(r.take(1, 1)?[0]);
-            let pitch = unpack_degrees(r.take(1, 1)?[0]);
-            ClientboundMultiplayer::MoveEntityPosRot {
-                entity_id,
-                delta,
-                yaw,
-                pitch,
-                on_ground: (props & 1) != 0,
+            let on_ground = (props & 1) != 0;
+            let step_count = (props as u32) >> 1;
+            if step_count == 0 {
+                let delta = [
+                    read_i16_be(&mut r)?,
+                    read_i16_be(&mut r)?,
+                    read_i16_be(&mut r)?,
+                ];
+                let yaw = unpack_degrees(r.take(1, 1)?[0]);
+                let pitch = unpack_degrees(r.take(1, 1)?[0]);
+                ClientboundMultiplayer::MoveEntityPosRot {
+                    entity_id,
+                    delta,
+                    yaw,
+                    pitch,
+                    on_ground,
+                }
+            } else {
+                let count = step_count as usize;
+                if count > MAXIMUM_ENTRIES * 4 || count > r.remaining().len() / 7 {
+                    return Err(MultiplayerPacketError::CollectionLimit);
+                }
+                let mut steps = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let ticks = r.varint()?;
+                    let delta = [
+                        read_i16_be(&mut r)?,
+                        read_i16_be(&mut r)?,
+                        read_i16_be(&mut r)?,
+                    ];
+                    steps.push(VecDeltaStepWire { delta, ticks });
+                }
+                let yaw = unpack_degrees(r.take(1, 1)?[0]);
+                let pitch = unpack_degrees(r.take(1, 1)?[0]);
+                ClientboundMultiplayer::MoveEntityPosRotStepped {
+                    entity_id,
+                    steps,
+                    yaw,
+                    pitch,
+                    on_ground,
+                }
             }
         }
         CLIENTBOUND_MOVE_ENTITY_ROT_ID => {
@@ -10938,21 +11823,38 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_SET_TIME_ID => {
             let game_time = read_i64_be(&mut r)?;
             let count = nonneg(r.varint()?)?;
-            if count != 1 {
+            if count > MAXIMUM_ENTRIES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let clock_id = r.varint()?;
-            if clock_id != 0 {
-                return Err(MultiplayerPacketError::InvalidEnum(clock_id));
+            let mut clock_updates = Vec::with_capacity(count);
+            for _ in 0..count {
+                let clock_id = r.varint()?;
+                if clock_id < 0 {
+                    return Err(MultiplayerPacketError::NegativeValue);
+                }
+                let total_ticks = read_varlong(&mut r)?;
+                let partial_tick = read_f32_be(&mut r)?;
+                let rate = read_f32_be(&mut r)?;
+                clock_updates.push(WorldClockUpdate {
+                    clock_id,
+                    total_ticks,
+                    partial_tick,
+                    rate,
+                });
             }
-            let overworld_ticks = read_varlong(&mut r)?;
-            let partial_tick = read_f32_be(&mut r)?;
-            let rate = read_f32_be(&mut r)?;
-            ClientboundMultiplayer::SetTime {
-                game_time,
-                overworld_ticks,
-                partial_tick,
-                rate,
+            if clock_updates.len() == 1 && clock_updates[0].clock_id == 0 {
+                let only = clock_updates[0];
+                ClientboundMultiplayer::SetTime {
+                    game_time,
+                    overworld_ticks: only.total_ticks,
+                    partial_tick: only.partial_tick,
+                    rate: only.rate,
+                }
+            } else {
+                ClientboundMultiplayer::SetTimeClocks {
+                    game_time,
+                    clock_updates,
+                }
             }
         }
         CLIENTBOUND_LIGHT_UPDATE_ID => {
@@ -12364,7 +13266,7 @@ pub fn decode_clientbound_with_geometry(
                 return Err(MultiplayerPacketError::NegativeValue);
             }
             let dialog = if raw == 0 {
-                DialogHolderWire::DirectNbt(decode_unnamed_nbt_bytes(&mut r, false, 65_536)?)
+                DialogHolderWire::DirectNbt(decode_unnamed_nbt_bytes(&mut r, true, 65_536)?)
             } else {
                 DialogHolderWire::Reference(raw - 1)
             };
@@ -15476,6 +16378,235 @@ mod tests {
             decode_serverbound(0x45, &[]),
             Err(MultiplayerPacketError::UnknownPacketId(0x45))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn nbt_text_component_mutf8_roundtrips_nul_and_astral_emoji()
+    -> Result<(), MultiplayerPacketError> {
+        let text = "\u{0000}\u{1f600}";
+        let mut wire = Vec::new();
+        encode_nbt_component(&mut wire, &NbtTextComponent::Plain(text.to_owned()))?;
+        assert_eq!(
+            wire,
+            [
+                0x08, 0x00, 0x08, 0xc0, 0x80, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80
+            ]
+        );
+        let mut reader = Reader::new(&wire);
+        assert_eq!(
+            decode_nbt_component(&mut reader)?,
+            NbtTextComponent::Plain(text.to_owned())
+        );
+        assert!(reader.remaining().is_empty());
+
+        let chat = ClientboundMultiplayer::SystemChat {
+            content: NbtTextComponent::translate_with(
+                "chat.type.text",
+                vec![
+                    TextTranslationArg::String(text.to_owned()),
+                    TextTranslationArg::Component(NbtTextComponent::Compound {
+                        text: text.to_owned(),
+                        color: Some("gold".to_owned()),
+                        bold: Some(true),
+                    }),
+                ],
+            ),
+            overlay: false,
+        };
+        let bytes = encode_clientbound(&chat)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_SYSTEM_CHAT_ID, &bytes)?,
+            chat
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nbt_text_component_five_extra_content_types_roundtrip() -> Result<(), MultiplayerPacketError>
+    {
+        let keybind = NbtTextComponent::keybind("key.jump");
+        let score = NbtTextComponent::score("@p", "deaths");
+        let selector = NbtTextComponent::selector("@a", Some(NbtTextComponent::literal(", ")));
+        let nbt_block = NbtTextComponent::nbt(TextNbtContents {
+            path: "CustomName".to_owned(),
+            interpret: true,
+            plain: false,
+            separator: Some(Box::new(NbtTextComponent::literal(" | "))),
+            source: TextNbtSource::Block("~ ~1 ~".to_owned()),
+        });
+        let nbt_entity = NbtTextComponent::nbt(TextNbtContents {
+            path: "Health".to_owned(),
+            interpret: false,
+            plain: true,
+            separator: None,
+            source: TextNbtSource::Entity("@s".to_owned()),
+        });
+        let nbt_storage = NbtTextComponent::nbt(TextNbtContents {
+            path: "state".to_owned(),
+            interpret: false,
+            plain: false,
+            separator: None,
+            source: TextNbtSource::Storage("minecraft:temp".to_owned()),
+        });
+        let object_atlas = NbtTextComponent::object(
+            TextObjectInfo::Atlas {
+                atlas: Some("minecraft:blocks".to_owned()),
+                sprite: "minecraft:block/stone".to_owned(),
+            },
+            Some(NbtTextComponent::literal("[stone]")),
+        );
+        let object_player_name = NbtTextComponent::object(
+            TextObjectInfo::Player {
+                player: TextObjectPlayer::Name("Steve".to_owned()),
+                hat: Some(true),
+            },
+            None,
+        );
+        let object_player_profile = NbtTextComponent::object(
+            TextObjectInfo::Player {
+                player: TextObjectPlayer::Profile {
+                    name: Some("Alex".to_owned()),
+                    id: Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+                    properties: vec![TextObjectProperty {
+                        name: "textures".to_owned(),
+                        value: "e30=".to_owned(),
+                        signature: Some("sig".to_owned()),
+                    }],
+                    texture: Some("minecraft:entity/player/slim/alex".to_owned()),
+                    cape: None,
+                    elytra: None,
+                    model: Some("slim".to_owned()),
+                },
+                hat: Some(false),
+            },
+            Some(NbtTextComponent::literal("[Alex]")),
+        );
+
+        for comp in [
+            keybind,
+            score,
+            selector,
+            nbt_block,
+            nbt_entity,
+            nbt_storage,
+            object_atlas,
+            object_player_name,
+            object_player_profile,
+        ] {
+            let pkt = ClientboundMultiplayer::SystemChat {
+                content: comp,
+                overlay: false,
+            };
+            let bytes = encode_clientbound(&pkt)?;
+            assert_eq!(decode_clientbound(CLIENTBOUND_SYSTEM_CHAT_ID, &bytes)?, pkt);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stepped_position_vec_delta_set_time_clocks_and_show_dialog_compound()
+    -> Result<(), MultiplayerPacketError> {
+        let stepped_sync = ClientboundMultiplayer::EntityPositionSyncStepped {
+            entity_id: 7,
+            steps: vec![
+                PositionStepWire {
+                    position: [1.0, 64.0, -2.0],
+                    tick_offset: 1,
+                },
+                PositionStepWire {
+                    position: [2.5, 65.0, -1.5],
+                    tick_offset: 3,
+                },
+            ],
+            yaw: 90.0,
+            pitch: -15.0,
+            on_ground: true,
+        };
+        let sync_bytes = encode_clientbound(&stepped_sync)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_ENTITY_POSITION_SYNC_ID, &sync_bytes)?,
+            stepped_sync
+        );
+
+        let stepped_pos = ClientboundMultiplayer::MoveEntityPosStepped {
+            entity_id: 9,
+            steps: vec![
+                VecDeltaStepWire {
+                    delta: [100, -50, 25],
+                    ticks: 1,
+                },
+                VecDeltaStepWire {
+                    delta: [200, 0, -25],
+                    ticks: 2,
+                },
+            ],
+            on_ground: false,
+        };
+        let pos_bytes = encode_clientbound(&stepped_pos)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_MOVE_ENTITY_POS_ID, &pos_bytes)?,
+            stepped_pos
+        );
+
+        let stepped_pos_rot = ClientboundMultiplayer::MoveEntityPosRotStepped {
+            entity_id: 11,
+            steps: vec![VecDeltaStepWire {
+                delta: [-16, 32, 64],
+                ticks: 2,
+            }],
+            yaw: 45.0,
+            pitch: 11.25,
+            on_ground: true,
+        };
+        let pos_rot_bytes = encode_clientbound(&stepped_pos_rot)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_MOVE_ENTITY_POS_ROT_ID, &pos_rot_bytes)?,
+            stepped_pos_rot
+        );
+
+        let multi_clock = ClientboundMultiplayer::SetTimeClocks {
+            game_time: 12345,
+            clock_updates: vec![
+                WorldClockUpdate {
+                    clock_id: 0,
+                    total_ticks: 6000,
+                    partial_tick: 0.25,
+                    rate: 1.0,
+                },
+                WorldClockUpdate {
+                    clock_id: 1,
+                    total_ticks: 900,
+                    partial_tick: 0.5,
+                    rate: 0.0,
+                },
+            ],
+        };
+        let clock_bytes = encode_clientbound(&multi_clock)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_SET_TIME_ID, &clock_bytes)?,
+            multi_clock
+        );
+
+        let empty_clock = ClientboundMultiplayer::SetTimeClocks {
+            game_time: 500,
+            clock_updates: Vec::new(),
+        };
+        let empty_bytes = encode_clientbound(&empty_clock)?;
+        assert_eq!(
+            decode_clientbound(CLIENTBOUND_SET_TIME_ID, &empty_bytes)?,
+            empty_clock
+        );
+
+        // CB 0x8f ShowDialog must enforce TAG_Compound (0x0a) root.
+        let non_compound_dialog = ClientboundMultiplayer::ShowDialog {
+            dialog: DialogHolderWire::DirectNbt(vec![0x08, 0x00, 0x02, b'h', b'i']),
+        };
+        assert!(encode_clientbound(&non_compound_dialog).is_err());
+        assert!(
+            decode_clientbound(CLIENTBOUND_SHOW_DIALOG_ID, &[0x00, 0x08, 0x00, 0x01, b'x'])
+                .is_err()
+        );
         Ok(())
     }
 }

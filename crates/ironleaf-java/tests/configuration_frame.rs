@@ -92,15 +92,27 @@ fn malformed_and_disputed_frames_provide_no_consumption_acknowledgement() -> Res
             NestedError::TrailingPayload
         ))
     );
-    for id in [0x11, 0x13] {
-        assert_eq!(
-            decode_candidate_clientbound_configuration_frame(&[1, id], FRAME, simple(), nested())
-                .err(),
-            Some(CandidateConfigurationFrameError::Simple(
-                ConfigurationError::UnknownPacketId(i32::from(id))
-            ))
-        );
-    }
+    assert_eq!(
+        decode_candidate_clientbound_configuration_frame(&[1, 0x11], FRAME, simple(), nested())
+            .err(),
+        Some(CandidateConfigurationFrameError::Simple(
+            ConfigurationError::Wire(WireError::Incomplete)
+        ))
+    );
+    assert_eq!(
+        decode_candidate_clientbound_configuration_frame(&[1, 0x13], FRAME, simple(), nested())
+            .err(),
+        Some(CandidateConfigurationFrameError::Simple(
+            ConfigurationError::Nbt(ironleaf_nbt::NbtError::Wire(WireError::Incomplete))
+        ))
+    );
+    assert_eq!(
+        decode_candidate_clientbound_configuration_frame(&[1, 0x15], FRAME, simple(), nested())
+            .err(),
+        Some(CandidateConfigurationFrameError::Simple(
+            ConfigurationError::UnknownPacketId(0x15)
+        ))
+    );
     assert_eq!(
         decode_candidate_clientbound_configuration_frame(&[2, 8, 1], FRAME, simple(), nested())
             .err(),

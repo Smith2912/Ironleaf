@@ -1187,8 +1187,10 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
     assert_eq!(registries.get("minecraft:decorated_pot_pattern"), Some(&23));
     assert_eq!(registries.get("minecraft:world_clock"), Some(&2));
     assert_eq!(registries.get("minecraft:timeline"), Some(&4));
+    assert_eq!(registries.get("minecraft:test_environment"), Some(&1));
+    assert_eq!(registries.get("minecraft:test_instance"), Some(&1));
 
-    assert_eq!(tag_groups.len(), 14);
+    assert_eq!(tag_groups.len(), 15);
     for expected_group in [
         "minecraft:block",
         "minecraft:item",
@@ -1204,6 +1206,7 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
         "minecraft:potion",
         "minecraft:game_event",
         "minecraft:dialog",
+        "minecraft:point_of_interest_type",
     ] {
         assert!(
             tag_groups.contains_key(expected_group),
@@ -1291,6 +1294,33 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
     }
 
     let empty_ids = BTreeMap::new();
+    let poi_ids: BTreeMap<String, i32> = [
+        "minecraft:armorer",
+        "minecraft:butcher",
+        "minecraft:cartographer",
+        "minecraft:cleric",
+        "minecraft:farmer",
+        "minecraft:fisherman",
+        "minecraft:fletcher",
+        "minecraft:leatherworker",
+        "minecraft:librarian",
+        "minecraft:mason",
+        "minecraft:shepherd",
+        "minecraft:toolsmith",
+        "minecraft:weaponsmith",
+        "minecraft:home",
+        "minecraft:meeting",
+        "minecraft:beehive",
+        "minecraft:bee_nest",
+        "minecraft:nether_portal",
+        "minecraft:lodestone",
+        "minecraft:test_instance",
+        "minecraft:lightning_rod",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(id, name)| (name.to_owned(), id as i32))
+    .collect();
 
     let mut all_tag_paths = Vec::<(String, String, String)>::new();
     let tag_group_specs = [
@@ -1308,6 +1338,7 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
         ("minecraft:potion", "potion"),
         ("minecraft:game_event", "game_event"),
         ("minecraft:dialog", "dialog"),
+        ("minecraft:point_of_interest_type", "point_of_interest_type"),
     ];
     for (reg_key, dir_name) in tag_group_specs {
         let prefix = format!("assets/datapack/data/minecraft/tags/{dir_name}");
@@ -1349,6 +1380,7 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
             "minecraft:potion" => &potion_ids,
             "minecraft:game_event" => &game_event_ids,
             "minecraft:dialog" => &empty_ids,
+            "minecraft:point_of_interest_type" => &poi_ids,
             _ => registry_entry_ids
                 .get(reg_key)
                 .ok_or_else(|| format!("missing 0x07 registry entry map for {reg_key}"))?,

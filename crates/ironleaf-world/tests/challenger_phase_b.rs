@@ -1416,27 +1416,27 @@ fn probe_cross_chunk_feature_continuity_x_and_z_borders_vanilla_generator() -> R
     );
 
     // 2. Overworld VanillaChunkGenerator (seed=1001): tree canopy continues across BOTH x=15|0 and z=15|0 seams
-    //    and neighbor chunks are identical regardless of generation order (3x3 decoration).
+    //    around (1, 0) -> (2, 0)/(1, 1) and neighbor chunks are identical regardless of generation order (3x3 decoration).
     let mut ow_fwd = VanillaChunkGenerator::new(DimensionId::Overworld, 1001).map_err(dbg_err)?;
     let c00_fwd = ow_fwd
-        .generate_chunk_to_status(ChunkPos { x: 0, z: 0 }, ChunkStatus::Full)
-        .map_err(dbg_err)?;
-    let c10_fwd = ow_fwd
         .generate_chunk_to_status(ChunkPos { x: 1, z: 0 }, ChunkStatus::Full)
         .map_err(dbg_err)?;
+    let c10_fwd = ow_fwd
+        .generate_chunk_to_status(ChunkPos { x: 2, z: 0 }, ChunkStatus::Full)
+        .map_err(dbg_err)?;
     let c01_fwd = ow_fwd
-        .generate_chunk_to_status(ChunkPos { x: 0, z: 1 }, ChunkStatus::Full)
+        .generate_chunk_to_status(ChunkPos { x: 1, z: 1 }, ChunkStatus::Full)
         .map_err(dbg_err)?;
 
     let mut ow_rev = VanillaChunkGenerator::new(DimensionId::Overworld, 1001).map_err(dbg_err)?;
     let c01_rev = ow_rev
-        .generate_chunk_to_status(ChunkPos { x: 0, z: 1 }, ChunkStatus::Full)
+        .generate_chunk_to_status(ChunkPos { x: 1, z: 1 }, ChunkStatus::Full)
         .map_err(dbg_err)?;
     let c10_rev = ow_rev
-        .generate_chunk_to_status(ChunkPos { x: 1, z: 0 }, ChunkStatus::Full)
+        .generate_chunk_to_status(ChunkPos { x: 2, z: 0 }, ChunkStatus::Full)
         .map_err(dbg_err)?;
     let c00_rev = ow_rev
-        .generate_chunk_to_status(ChunkPos { x: 0, z: 0 }, ChunkStatus::Full)
+        .generate_chunk_to_status(ChunkPos { x: 1, z: 0 }, ChunkStatus::Full)
         .map_err(dbg_err)?;
 
     assert_eq!(c00_fwd.blocks_y_fast, c00_rev.blocks_y_fast);

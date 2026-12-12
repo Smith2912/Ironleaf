@@ -5,6 +5,11 @@ use ironleaf_wire::{
     primitive::{Reader, StringLimits, encode_varint},
 };
 
+pub const PLAYER_NAME_MAX_LENGTH: usize = 16;
+pub const PROPERTY_NAME_MAX_LENGTH: usize = 64;
+pub const PROPERTY_VALUE_MAX_LENGTH: usize = 32_767;
+pub const PROPERTY_SIGNATURE_MAX_LENGTH: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginLimits {
     pub maximum_payload_bytes: usize,
@@ -251,7 +256,7 @@ pub fn decode_serverbound<'a>(
     let mut reader = begin(payload, limits)?;
     let packet = match id {
         0 => ServerboundLogin::Hello {
-            name: string(&mut reader, 16)?,
+            name: string(&mut reader, PLAYER_NAME_MAX_LENGTH)?,
             profile_id: uuid(&mut reader)?,
         },
         1 => ServerboundLogin::Key {
@@ -299,7 +304,7 @@ pub fn decode_clientbound<'a>(
         },
         2 => {
             let profile_id = uuid(&mut reader)?;
-            let name = string(&mut reader, 32_767)?;
+            let name = string(&mut reader, PLAYER_NAME_MAX_LENGTH)?;
             let count = usize::try_from(reader.varint()?)
                 .map_err(|_| LoginError::Wire(WireError::NegativeLength))?;
             if count > 16 {
@@ -311,10 +316,10 @@ pub fn decode_clientbound<'a>(
             };
             for index in 0..count {
                 properties.entries[index] = Some(Property {
-                    name: string(&mut reader, 64)?,
-                    value: string(&mut reader, 32_767)?,
+                    name: string(&mut reader, PROPERTY_NAME_MAX_LENGTH)?,
+                    value: string(&mut reader, PROPERTY_VALUE_MAX_LENGTH)?,
                     signature: if boolean(&mut reader)? {
-                        Some(string(&mut reader, 1024)?)
+                        Some(string(&mut reader, PROPERTY_SIGNATURE_MAX_LENGTH)?)
                     } else {
                         None
                     },
@@ -432,7 +437,7 @@ pub fn encode_serverbound(
 ) -> Result<Vec<u8>, LoginError> {
     encode(limits, |sink| match packet {
         ServerboundLogin::Hello { name, profile_id } => {
-            sink.string(name, 16)?;
+            sink.string(name, PLAYER_NAME_MAX_LENGTH)?;
             sink.bytes(profile_id)
         }
         ServerboundLogin::Key {
@@ -490,14 +495,14 @@ pub fn encode_clientbound(
             session_id,
         } => {
             sink.bytes(profile_id)?;
-            sink.string(name, 32_767)?;
+            sink.string(name, PLAYER_NAME_MAX_LENGTH)?;
             sink.varint(properties.len() as i32)?;
             for property in properties.iter() {
-                sink.string(property.name, 64)?;
-                sink.string(property.value, 32_767)?;
+                sink.string(property.name, PROPERTY_NAME_MAX_LENGTH)?;
+                sink.string(property.value, PROPERTY_VALUE_MAX_LENGTH)?;
                 sink.boolean(property.signature.is_some())?;
                 if let Some(signature) = property.signature {
-                    sink.string(signature, 1024)?;
+                    sink.string(signature, PROPERTY_SIGNATURE_MAX_LENGTH)?;
                 }
             }
             sink.bytes(session_id)

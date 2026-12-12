@@ -2,7 +2,11 @@
 //! Raw item IDs are opaque caller-bound inputs. Empty component patches preserve
 //! defaults. The sole supported added component is pinned26.3 damage (ID3,
 //! VarInt); no registry dataset, authentication or send permit is supplied.
-use ironleaf_nbt::{NbtLimits, RootMode, parse_prefix};
+use ironleaf_nbt::{
+    NbtLimits, RootMode, parse_prefix,
+    text::{self, Mutf8Limits, ValidationMode},
+    text_write,
+};
 use ironleaf_wire::{
     WireError,
     primitive::{Reader, StringLimits, decode_varint, encode_varint},
@@ -828,11 +832,6 @@ fn read_u32_be(input: &mut &[u8]) -> Result<u32, InventoryCodecError> {
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-fn read_u16_be(input: &mut &[u8]) -> Result<u16, InventoryCodecError> {
-    let b = take_exact(input, 2)?;
-    Ok(u16::from_be_bytes([b[0], b[1]]))
-}
-
 fn read_utf8(input: &mut &[u8], max_bytes: usize) -> Result<String, InventoryCodecError> {
     let mut r = Reader::new(input);
     let s = r
@@ -860,19 +859,53 @@ fn append_utf8(
     Ok(())
 }
 
+fn append_mutf8_prefixed(
+    out: &mut Vec<u8>,
+    value: &str,
+    max_bytes: usize,
+) -> Result<(), InventoryCodecError> {
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let cap = max_bytes.min(u16::MAX as usize);
+    let limits = Mutf8Limits {
+        maximum_bytes: cap,
+        maximum_utf16_units: cap,
+    };
+    let body_len = text_write::encoded_length(&units, limits)
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    let total = body_len
+        .checked_add(2)
+        .ok_or(InventoryCodecError::ComponentPatch)?;
+    let start = out.len();
+    out.resize(start + total, 0);
+    text_write::encode_prefixed_mutf8(&units, limits, &mut out[start..])
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    Ok(())
+}
+
+fn read_mutf8_prefixed(input: &mut &[u8], max_bytes: usize) -> Result<String, InventoryCodecError> {
+    let mut reader = Reader::new(input);
+    let cap = max_bytes.min(u16::MAX as usize);
+    let limits = Mutf8Limits {
+        maximum_bytes: cap,
+        maximum_utf16_units: cap,
+    };
+    let view = text::read_prefixed_mutf8(&mut reader, limits, ValidationMode::DataInputCompatible)
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    let consumed = input.len() - reader.remaining().len();
+    *input = &input[consumed..];
+    view.scalars()
+        .collect::<Result<String, _>>()
+        .map_err(|_| InventoryCodecError::ComponentPatch)
+}
+
 fn append_nbt_string_entry(
     out: &mut Vec<u8>,
     key: &str,
     val: &str,
 ) -> Result<(), InventoryCodecError> {
-    let klen = u16::try_from(key.len()).map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let vlen = u16::try_from(val.len()).map_err(|_| InventoryCodecError::ComponentPatch)?;
     out.push(0x08);
-    out.extend_from_slice(&klen.to_be_bytes());
-    out.extend_from_slice(key.as_bytes());
-    out.extend_from_slice(&vlen.to_be_bytes());
-    out.extend_from_slice(val.as_bytes());
-    Ok(())
+    append_mutf8_prefixed(out, key, MAX_TEXT_BYTES)?;
+    append_mutf8_prefixed(out, val, MAX_TEXT_BYTES)
 }
 
 fn nbt_text_limits() -> NbtLimits {
@@ -898,18 +931,10 @@ fn nbt_general_limits() -> NbtLimits {
 fn append_text_nbt(out: &mut Vec<u8>, comp: &TextComponentNbt) -> Result<(), InventoryCodecError> {
     match comp {
         TextComponentNbt::Plain(text) => {
-            if text.len() > MAX_TEXT_BYTES {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            let len = u16::try_from(text.len()).map_err(|_| InventoryCodecError::ComponentPatch)?;
             out.push(0x08);
-            out.extend_from_slice(&len.to_be_bytes());
-            out.extend_from_slice(text.as_bytes());
+            append_mutf8_prefixed(out, text, MAX_TEXT_BYTES)?;
         }
         TextComponentNbt::Compound { text, color, bold } => {
-            if text.len() > MAX_TEXT_BYTES {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
             out.push(0x0a);
             append_nbt_string_entry(out, "text", text)?;
             if let Some(c) = color {
@@ -920,8 +945,7 @@ fn append_text_nbt(out: &mut Vec<u8>, comp: &TextComponentNbt) -> Result<(), Inv
             }
             if let Some(b) = bold {
                 out.push(0x01);
-                out.extend_from_slice(&4_u16.to_be_bytes());
-                out.extend_from_slice(b"bold");
+                append_mutf8_prefixed(out, "bold", MAX_TEXT_BYTES)?;
                 out.push(u8::from(*b));
             }
             out.push(0x00);
@@ -945,14 +969,11 @@ fn read_text_nbt(input: &mut &[u8]) -> Result<TextComponentNbt, InventoryCodecEr
     match parsed.tag_id {
         0x08 => {
             let mut pr = parsed.payload;
-            let len = usize::from(read_u16_be(&mut pr)?);
-            let text_bytes = take_exact(&mut pr, len)?;
-            let text = core::str::from_utf8(text_bytes)
-                .map_err(|_| InventoryCodecError::ComponentPatch)?;
+            let text = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
             if !pr.is_empty() {
                 return Err(InventoryCodecError::ComponentPatch);
             }
-            Ok(TextComponentNbt::Plain(text.to_owned()))
+            Ok(TextComponentNbt::Plain(text))
         }
         0x0a => {
             let mut pr = parsed.payload;
@@ -965,21 +986,13 @@ fn read_text_nbt(input: &mut &[u8]) -> Result<TextComponentNbt, InventoryCodecEr
                 if tag == 0x00 {
                     break;
                 }
-                let klen = usize::from(read_u16_be(&mut pr)?);
-                let key = core::str::from_utf8(take_exact(&mut pr, klen)?)
-                    .map_err(|_| InventoryCodecError::ComponentPatch)?;
-                match (tag, key) {
+                let key = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
+                match (tag, key.as_str()) {
                     (0x08, "text") if text.is_none() => {
-                        let vlen = usize::from(read_u16_be(&mut pr)?);
-                        let val = core::str::from_utf8(take_exact(&mut pr, vlen)?)
-                            .map_err(|_| InventoryCodecError::ComponentPatch)?;
-                        text = Some(val.to_owned());
+                        text = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
                     }
                     (0x08, "color") if color.is_none() => {
-                        let vlen = usize::from(read_u16_be(&mut pr)?);
-                        let val = core::str::from_utf8(take_exact(&mut pr, vlen)?)
-                            .map_err(|_| InventoryCodecError::ComponentPatch)?;
-                        color = Some(val.to_owned());
+                        color = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
                     }
                     (0x01, "bold") if bold.is_none() => {
                         bold = Some(take_exact(&mut pr, 1)?[0] != 0);
@@ -2659,6 +2672,47 @@ mod vanilla_component_tests {
         };
         let hbytes = encode_hashed_stack(Some(&hashed), limits)?;
         assert_eq!(decode_hashed_stack(&hbytes, limits)?, Some(hashed));
+        Ok(())
+    }
+
+    #[test]
+    fn nbt_text_component_mutf8_roundtrips_nul_and_astral_emoji() -> Result<(), InventoryCodecError>
+    {
+        let sample = "\u{0000}\u{1f600}";
+        let mut raw = Vec::new();
+        append_text_nbt(&mut raw, &TextComponentNbt::Plain(sample.to_owned()))?;
+        assert_eq!(
+            raw,
+            [
+                0x08, 0x00, 0x08, 0xc0, 0x80, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80
+            ]
+        );
+        let mut cursor = raw.as_slice();
+        assert_eq!(
+            read_text_nbt(&mut cursor)?,
+            TextComponentNbt::Plain(sample.to_owned())
+        );
+        assert!(cursor.is_empty());
+
+        let limits = InventoryLimits::vanilla_extended();
+        let stack = VanillaItemStack {
+            count: 1,
+            item_id: 1037,
+            added_components: vec![
+                ItemDataComponent::CustomName(TextComponentNbt::Compound {
+                    text: sample.to_owned(),
+                    color: Some("gold".to_owned()),
+                    bold: Some(true),
+                }),
+                ItemDataComponent::Lore(vec![TextComponentNbt::Plain(sample.to_owned())]),
+            ],
+            removed_components: Vec::new(),
+        };
+        let encoded = encode_vanilla_optional_stack(Some(&stack), limits)?;
+        assert_eq!(
+            decode_vanilla_optional_stack(&encoded, limits)?,
+            Some(stack)
+        );
         Ok(())
     }
 }

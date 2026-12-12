@@ -3,6 +3,10 @@
 
 use crate::actors::{StoredStack, StoredToolWear};
 use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_nbt::{
+    NbtLimits, RootMode,
+    views::{ValueView, view_exact},
+};
 use ironleaf_wire::{WireError, primitive::Reader};
 
 pub const REGION_CHECKPOINT_MAGIC: &[u8; 5] = b"ILRG\x01";
@@ -849,6 +853,7 @@ fn push_nbt_byte(out: &mut Vec<u8>, name: &str, val: i8) {
     out.push(val as u8);
 }
 
+#[cfg(test)]
 fn push_nbt_short(out: &mut Vec<u8>, name: &str, val: i16) {
     out.push(2);
     push_nbt_str(out, name);
@@ -861,10 +866,129 @@ fn push_nbt_int(out: &mut Vec<u8>, name: &str, val: i32) {
     out.extend_from_slice(&val.to_be_bytes());
 }
 
+fn push_nbt_float(out: &mut Vec<u8>, name: &str, val: f32) {
+    out.push(5);
+    push_nbt_str(out, name);
+    out.extend_from_slice(&val.to_be_bytes());
+}
+
 fn push_nbt_string(out: &mut Vec<u8>, name: &str, val: &str) {
     out.push(8);
     push_nbt_str(out, name);
     push_nbt_str(out, val);
+}
+
+/// Parsed MC 26.3 (or legacy 1.20 Short-key) furnace timing/recipe metadata from an
+/// unnamed-network `TAG_Compound` block-entity NBT payload.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParsedFurnaceNbtV3 {
+    pub lit_time_remaining: i32,
+    pub lit_total_time: i32,
+    pub cooking_time_spent: i32,
+    pub cooking_total_time: i32,
+    pub speed_multiplier: f32,
+    pub has_recipes_used: bool,
+}
+
+fn nbt_int_or_short(value: ValueView<'_>) -> Option<i32> {
+    match value {
+        ValueView::Int(v) => Some(v),
+        ValueView::Short(v) => Some(i32::from(v)),
+        _ => None,
+    }
+}
+
+/// Parses furnace block-entity NBT (`TAG_Compound` in `UnnamedNetwork` mode),
+/// preferring MC 26.3 keys (`lit_time_remaining`, `lit_total_time`,
+/// `cooking_time_spent`, `cooking_total_time`, `speed_multiplier`, `RecipesUsed`)
+/// while falling back to legacy 1.20 Short keys (`BurnTime`, `CookTime`,
+/// `CookTimeTotal`) when older V2/V3 payloads are read.
+pub fn parse_furnace_block_entity_nbt(nbt_payload: &[u8]) -> Option<ParsedFurnaceNbtV3> {
+    let limits = NbtLimits {
+        maximum_bytes: MAX_REGION_V3_BLOB_BYTES,
+        maximum_depth: 16,
+        maximum_tags: 4096,
+        maximum_collection_length: 1024,
+        maximum_string_bytes: 512,
+    };
+    let root = view_exact(nbt_payload, RootMode::UnnamedNetwork, limits).ok()?;
+    let ValueView::Compound(compound) = root.value else {
+        return None;
+    };
+
+    let mut lit_time_remaining: Option<i32> = None;
+    let mut lit_total_time: Option<i32> = None;
+    let mut cooking_time_spent: Option<i32> = None;
+    let mut cooking_total_time: Option<i32> = None;
+    let mut legacy_burn_time: Option<i32> = None;
+    let mut legacy_cook_time: Option<i32> = None;
+    let mut legacy_cook_total: Option<i32> = None;
+    let mut speed_multiplier: f32 = 1.0;
+    let mut has_recipes_used = false;
+
+    for entry in compound.entries() {
+        let entry = entry.ok()?;
+        match entry.name {
+            b"lit_time_remaining" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    lit_time_remaining = Some(v);
+                }
+            }
+            b"lit_total_time" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    lit_total_time = Some(v);
+                }
+            }
+            b"cooking_time_spent" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    cooking_time_spent = Some(v);
+                }
+            }
+            b"cooking_total_time" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    cooking_total_time = Some(v);
+                }
+            }
+            b"speed_multiplier" => {
+                if let ValueView::FloatBits(bits) = entry.value {
+                    let v = f32::from_bits(bits);
+                    if v.is_finite() {
+                        speed_multiplier = v;
+                    }
+                }
+            }
+            b"RecipesUsed" => {
+                if matches!(entry.value, ValueView::Compound(_)) {
+                    has_recipes_used = true;
+                }
+            }
+            b"BurnTime" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    legacy_burn_time = Some(v);
+                }
+            }
+            b"CookTime" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    legacy_cook_time = Some(v);
+                }
+            }
+            b"CookTimeTotal" => {
+                if let Some(v) = nbt_int_or_short(entry.value) {
+                    legacy_cook_total = Some(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Some(ParsedFurnaceNbtV3 {
+        lit_time_remaining: lit_time_remaining.or(legacy_burn_time).unwrap_or(0),
+        lit_total_time: lit_total_time.or(legacy_burn_time).unwrap_or(0),
+        cooking_time_spent: cooking_time_spent.or(legacy_cook_time).unwrap_or(0),
+        cooking_total_time: cooking_total_time.or(legacy_cook_total).unwrap_or(0),
+        speed_multiplier,
+        has_recipes_used,
+    })
 }
 
 /// Converts a legacy V2 [`StoredContainerRecord`] (`Chest`/`Furnace`) into a canonical
@@ -891,9 +1015,22 @@ pub fn upgrade_v2_container_to_block_entity(
     push_nbt_int(&mut nbt, "z", container.position.z);
     push_nbt_byte(&mut nbt, "keepPacked", 0);
     if container.kind == StoredContainerKind::Furnace {
-        push_nbt_short(&mut nbt, "BurnTime", container.burn_time as i16);
-        push_nbt_short(&mut nbt, "CookTime", container.cook_time as i16);
-        push_nbt_short(&mut nbt, "CookTimeTotal", 200);
+        push_nbt_int(
+            &mut nbt,
+            "lit_time_remaining",
+            i32::from(container.burn_time),
+        );
+        push_nbt_int(&mut nbt, "lit_total_time", i32::from(container.burn_time));
+        push_nbt_int(
+            &mut nbt,
+            "cooking_time_spent",
+            i32::from(container.cook_time),
+        );
+        push_nbt_int(&mut nbt, "cooking_total_time", 200);
+        push_nbt_float(&mut nbt, "speed_multiplier", 1.0);
+        nbt.push(10); // TAG_Compound "RecipesUsed"
+        push_nbt_str(&mut nbt, "RecipesUsed");
+        nbt.push(0); // end RecipesUsed
     }
 
     let populated: Vec<(u8, u32, u32, Option<StoredToolWear>)> = container
@@ -5431,6 +5568,264 @@ mod tests {
                 kind: Some(kind),
             });
         }
+
+        let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;
+        let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(decoded, v3);
+        Ok(())
+    }
+
+    #[test]
+    fn v2_furnace_upgrade_writes_mc263_nbt_and_reads_legacy_short_keys() -> Result<(), String> {
+        let furnace = StoredContainerRecord {
+            position: BlockPos { x: 4, y: 64, z: -2 },
+            kind: StoredContainerKind::Furnace,
+            burn_time: 1600,
+            cook_time: 75,
+            slots: vec![
+                Some(StoredStack {
+                    item: 15,
+                    count: 3,
+                    wear: None,
+                }),
+                None,
+                None,
+            ],
+        };
+        let upgraded = upgrade_v2_container_to_block_entity(&furnace, |id| id);
+        assert_eq!(upgraded.be_type, BLOCK_ENTITY_TYPE_FURNACE);
+        assert_eq!(upgraded.pos, furnace.position);
+
+        let limits = NbtLimits {
+            maximum_bytes: MAX_REGION_V3_BLOB_BYTES,
+            maximum_depth: 16,
+            maximum_tags: 4096,
+            maximum_collection_length: 1024,
+            maximum_string_bytes: 512,
+        };
+        let root = view_exact(&upgraded.nbt_payload, RootMode::UnnamedNetwork, limits)
+            .map_err(|e| format!("{e:?}"))?;
+        let ValueView::Compound(compound) = root.value else {
+            return Err("expected root TAG_Compound".to_owned());
+        };
+        let mut keys = Vec::new();
+        for entry in compound.entries() {
+            let entry = entry.map_err(|e| format!("{e:?}"))?;
+            let name = core::str::from_utf8(entry.name).map_err(|e| format!("{e:?}"))?;
+            keys.push(name.to_owned());
+            match name {
+                "lit_time_remaining" => assert_eq!(entry.value, ValueView::Int(1600)),
+                "lit_total_time" => assert_eq!(entry.value, ValueView::Int(1600)),
+                "cooking_time_spent" => assert_eq!(entry.value, ValueView::Int(75)),
+                "cooking_total_time" => assert_eq!(entry.value, ValueView::Int(200)),
+                "speed_multiplier" => {
+                    assert_eq!(entry.value, ValueView::FloatBits(1.0_f32.to_bits()))
+                }
+                "RecipesUsed" => assert!(matches!(entry.value, ValueView::Compound(_))),
+                "BurnTime" | "CookTime" | "CookTimeTotal" => {
+                    return Err(format!("unexpected legacy furnace key: {name}"));
+                }
+                _ => {}
+            }
+        }
+        for required in [
+            "lit_time_remaining",
+            "lit_total_time",
+            "cooking_time_spent",
+            "cooking_total_time",
+            "speed_multiplier",
+            "RecipesUsed",
+            "Items",
+        ] {
+            assert!(
+                keys.iter().any(|k| k == required),
+                "missing MC 26.3 key {required}"
+            );
+        }
+
+        let parsed = parse_furnace_block_entity_nbt(&upgraded.nbt_payload)
+            .ok_or("failed to parse MC 26.3 furnace NBT")?;
+        assert_eq!(
+            parsed,
+            ParsedFurnaceNbtV3 {
+                lit_time_remaining: 1600,
+                lit_total_time: 1600,
+                cooking_time_spent: 75,
+                cooking_total_time: 200,
+                speed_multiplier: 1.0,
+                has_recipes_used: true,
+            }
+        );
+
+        // Verify backward-compatible parsing & V3 checkpoint round-trip when legacy 1.20 Short keys appear.
+        let mut legacy_nbt = Vec::new();
+        legacy_nbt.push(0x0a);
+        push_nbt_string(&mut legacy_nbt, "id", "minecraft:furnace");
+        push_nbt_int(&mut legacy_nbt, "x", 9);
+        push_nbt_int(&mut legacy_nbt, "y", 64);
+        push_nbt_int(&mut legacy_nbt, "z", 9);
+        push_nbt_short(&mut legacy_nbt, "BurnTime", 320);
+        push_nbt_short(&mut legacy_nbt, "CookTime", 45);
+        push_nbt_short(&mut legacy_nbt, "CookTimeTotal", 200);
+        legacy_nbt.push(0);
+
+        let mut v3 = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        v3.dimensions[0]
+            .block_entities
+            .push(StoredBlockEntityRecord {
+                pos: BlockPos { x: 9, y: 64, z: 9 },
+                be_type: BLOCK_ENTITY_TYPE_FURNACE,
+                nbt_payload: legacy_nbt,
+            });
+        let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;
+        let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(decoded, v3);
+
+        let parsed_legacy =
+            parse_furnace_block_entity_nbt(&decoded.dimensions[0].block_entities[0].nbt_payload)
+                .ok_or("failed to parse legacy Short furnace NBT")?;
+        assert_eq!(
+            parsed_legacy,
+            ParsedFurnaceNbtV3 {
+                lit_time_remaining: 320,
+                lit_total_time: 320,
+                cooking_time_spent: 45,
+                cooking_total_time: 200,
+                speed_multiplier: 1.0,
+                has_recipes_used: false,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn v3_il3x_roundtrips_nonempty_ticks_redstone_and_ground() -> Result<(), String> {
+        let mut v3 = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        let dim = &mut v3.dimensions[0];
+
+        dim.ground = StoredRegionGround {
+            revision: 42,
+            tick: 1234,
+            next_id: 99,
+            entries: vec![
+                StoredRegionGroundItem {
+                    id: 10,
+                    position: BlockPos { x: 1, y: 65, z: 2 },
+                    stack: StoredStack {
+                        item: 42,
+                        count: 16,
+                        wear: None,
+                    },
+                    available_at: 1244,
+                },
+                StoredRegionGroundItem {
+                    id: 11,
+                    position: BlockPos { x: -3, y: 64, z: 5 },
+                    stack: StoredStack {
+                        item: 276,
+                        count: 1,
+                        wear: Some(StoredToolWear {
+                            damage: 12,
+                            maximum: 1561,
+                        }),
+                    },
+                    available_at: 1250,
+                },
+            ],
+        };
+
+        dim.scheduled_ticks = vec![
+            StoredScheduledTickV3 {
+                trigger_tick: 1240,
+                priority: -3,
+                sequence: 1,
+                pos: BlockPos { x: 0, y: 64, z: 0 },
+                kind: StoredTickKindV3::Block,
+            },
+            StoredScheduledTickV3 {
+                trigger_tick: 1241,
+                priority: -2,
+                sequence: 2,
+                pos: BlockPos { x: 1, y: 64, z: 0 },
+                kind: StoredTickKindV3::Fluid(1),
+            },
+            StoredScheduledTickV3 {
+                trigger_tick: 1242,
+                priority: 0,
+                sequence: 3,
+                pos: BlockPos { x: 2, y: 64, z: 0 },
+                kind: StoredTickKindV3::FallingBlock,
+            },
+            StoredScheduledTickV3 {
+                trigger_tick: 1243,
+                priority: 1,
+                sequence: 4,
+                pos: BlockPos { x: 3, y: 64, z: 0 },
+                kind: StoredTickKindV3::Redstone,
+            },
+            StoredScheduledTickV3 {
+                trigger_tick: 1244,
+                priority: 2,
+                sequence: 5,
+                pos: BlockPos { x: 4, y: 64, z: 0 },
+                kind: StoredTickKindV3::Fire,
+            },
+        ];
+
+        dim.fluid_ticks = vec![
+            StoredFluidTickV3 {
+                trigger_tick: 1245,
+                pos: BlockPos { x: 5, y: 64, z: 1 },
+                fluid_id: 1,
+                priority: -1,
+            },
+            StoredFluidTickV3 {
+                trigger_tick: 1250,
+                pos: BlockPos { x: 6, y: 64, z: 1 },
+                fluid_id: 2,
+                priority: 3,
+            },
+        ];
+
+        dim.redstone = StoredRedstoneStateV3 {
+            current_tick: 1234,
+            pending_ticks: vec![
+                StoredRedstoneTickV3 {
+                    target_tick: 1236,
+                    priority: -1,
+                    seq: 10,
+                    pos: BlockPos { x: 7, y: 64, z: 2 },
+                    block_id: 55,
+                },
+                StoredRedstoneTickV3 {
+                    target_tick: 1238,
+                    priority: 2,
+                    seq: 11,
+                    pos: BlockPos { x: 8, y: 64, z: 2 },
+                    block_id: 93,
+                },
+            ],
+            pending_block_events: vec![StoredRedstoneBlockEventV3 {
+                pos: BlockPos { x: 9, y: 64, z: 2 },
+                block_id: 33,
+                event_id: 1,
+                param: 4,
+            }],
+            torch_toggles: vec![StoredTorchToggleV3 {
+                pos: BlockPos { x: 10, y: 64, z: 2 },
+                when: 1230,
+            }],
+            comparator_outputs: vec![(BlockPos { x: 11, y: 64, z: 2 }, 15)],
+            hopper_cooldowns: vec![(BlockPos { x: 12, y: 64, z: 2 }, 8)],
+            moving_pistons: vec![StoredMovingPistonV3 {
+                pos: BlockPos { x: 13, y: 64, z: 2 },
+                moved_state: 42,
+                direction: 5,
+                extending: false,
+                is_source_piston: true,
+                progress: 0.75,
+            }],
+        };
 
         let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;
         let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;

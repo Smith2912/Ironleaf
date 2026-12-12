@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    compensated_sum::CompensatedSum,
     named_octave_seed::digest_one_block,
     perlin_noise::PerlinNoise,
     positional_random::{PositionalXoroshiro, coordinate_seed},
@@ -1328,14 +1327,7 @@ impl NormalNoiseDef {
             amplitude *= 0.5;
         }
 
-        let abs_amps: Vec<f64> = octaves.iter().map(|o| o.amplitude.abs()).collect();
-        let target_amplitude = if abs_amps.len() <= 32 {
-            CompensatedSum::from_values(&abs_amps)
-                .map_err(|_| NoiseBuildError::CompensationOverflow)?
-                .value()
-        } else {
-            abs_amps.iter().sum()
-        };
+        let target_amplitude: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
 
         let mut sq_sum = 0.0_f64;
         for o in &octaves {

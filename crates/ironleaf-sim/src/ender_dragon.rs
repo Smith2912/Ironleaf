@@ -29,7 +29,7 @@ pub const DRAGON_SUBSEQUENT_KILL_XP: u32 = 500;
 pub const DRAGON_DEATH_TICKS: u32 = 200;
 
 pub const SPIKE_COUNT: usize = 10;
-pub const SPIKE_RING_RADIUS: f64 = 43.0;
+pub const SPIKE_RING_RADIUS: f64 = 42.0;
 pub const SPIKE_MIN_HEIGHT: i32 = 76;
 pub const SPIKE_MAX_HEIGHT: i32 = 103;
 pub const SPIKE_MIN_RADIUS: i32 = 2;
@@ -168,7 +168,7 @@ impl EndSpike {
 }
 
 /// Computes the deterministic 10 vanilla `EndSpike` obsidian pillars for `world_seed`
-/// (`radius = 43` ring around `(0, 0)`, heights `76..=103`, radii `2..=5`, `2` guarded).
+/// (`radius = 42` ring around `(0, 0)` with `floor()`, heights `76..=103`, radii `2..=5`, `2` guarded).
 pub fn generate_spikes_for_seed(world_seed: i64) -> [EndSpike; SPIKE_COUNT] {
     let mut sizes: [i32; SPIKE_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     let mut rng = (world_seed as u64) ^ 0x5DEECE66D;
@@ -189,8 +189,8 @@ pub fn generate_spikes_for_seed(world_seed: i64) -> [EndSpike; SPIKE_COUNT] {
 
     for i in 0..SPIKE_COUNT {
         let angle = 2.0 * (-PI + (PI / 10.0) * (i as f64));
-        let center_x = (SPIKE_RING_RADIUS * angle.cos()).round() as i32;
-        let center_z = (SPIKE_RING_RADIUS * angle.sin()).round() as i32;
+        let center_x = (SPIKE_RING_RADIUS * angle.cos()).floor() as i32;
+        let center_z = (SPIKE_RING_RADIUS * angle.sin()).floor() as i32;
         let size = sizes[i];
         let radius = 2 + size / 3; // 2..=5
         let height = 76 + size * 3; // 76..=103
@@ -545,14 +545,14 @@ impl EnderDragonPartKind {
         }
     }
 
-    /// Damage scaling: `Head` takes `1.0x`, all other parts take `0.25x + min(amount, 1.0)`.
+    /// Damage scaling: `Head` and `Neck` take `1.0x`, all other parts take `0.25x + min(amount, 1.0)`.
     #[inline]
     pub fn scale_damage(self, raw_amount: f32) -> f32 {
         if raw_amount <= 0.0 || !raw_amount.is_finite() {
             return 0.0;
         }
         match self {
-            Self::Head => raw_amount,
+            Self::Head | Self::Neck => raw_amount,
             _ => raw_amount * 0.25 + raw_amount.min(1.0),
         }
     }
@@ -578,6 +578,7 @@ pub struct EnderDragonState {
     pub entity_id: i32,
     pub phase: DragonPhase,
     pub phase_ticks: u32,
+    pub tick_count: u32,
     pub sitting_damage_received: f32,
     pub flame_cycles: u8,
     pub death_ticks: u32,
@@ -598,6 +599,7 @@ impl EnderDragonState {
             entity_id,
             phase: DragonPhase::HoldingPattern,
             phase_ticks: 0,
+            tick_count: 0,
             sitting_damage_received: 0.0,
             flame_cycles: 0,
             death_ticks: 0,
@@ -826,15 +828,15 @@ impl DragonRespawnState {
     }
 }
 
-/// Computes the world `(x, 75, z)` position for End gateway index `0..20` (`radius = 96`).
+/// Computes the world `(x, 75, z)` position for End gateway index `0..20` (`radius = 96`, `floor()`).
 #[inline]
 pub fn end_gateway_pos(gateway_index: usize) -> BlockPos {
     let idx = gateway_index % MAX_END_GATEWAYS;
-    let angle = 2.0 * PI * (idx as f64) / (MAX_END_GATEWAYS as f64);
+    let angle = 2.0 * (-PI + (PI / 10.0) * (idx as f64));
     BlockPos {
-        x: (END_GATEWAY_RADIUS * angle.cos()).round() as i32,
+        x: (END_GATEWAY_RADIUS * angle.cos()).floor() as i32,
         y: END_GATEWAY_Y,
-        z: (END_GATEWAY_RADIUS * angle.sin()).round() as i32,
+        z: (END_GATEWAY_RADIUS * angle.sin()).floor() as i32,
     }
 }
 
@@ -1334,12 +1336,8 @@ impl EndDragonFight {
             return Ok(());
         }
 
-        let sky_target = BlockPos {
-            x: podium.x,
-            y: podium.y + 10,
-            z: podium.z,
-        };
-
+        let sky_target = BlockPos { x: 0, y: 128, z: 0 };
+        let time = respawn.stage_ticks;
         respawn.stage_ticks = respawn.stage_ticks.saturating_add(1);
 
         match respawn.stage {
@@ -1355,54 +1353,98 @@ impl EndDragonFight {
                         );
                     }
                 }
-                if respawn.stage_ticks >= RESPAWN_STAGE_TICKS {
-                    respawn.stage = DragonRespawnStage::PreparingToSummonPillars;
-                    respawn.stage_ticks = 0;
-                    events.emit_level_event(
-                        sky_target,
-                        LEVEL_EVENT_ANIMATION_DRAGON_SUMMON_ROAR,
-                        0,
-                    );
-                }
+                respawn.stage = DragonRespawnStage::PreparingToSummonPillars;
+                respawn.stage_ticks = 0;
             }
             DragonRespawnStage::PreparingToSummonPillars => {
-                if respawn.stage_ticks >= RESPAWN_STAGE_TICKS {
+                if time < 100 {
+                    if time == 0 || time == 50 || time == 51 || time == 52 || time >= 95 {
+                        events.emit_level_event(
+                            sky_target,
+                            LEVEL_EVENT_ANIMATION_DRAGON_SUMMON_ROAR,
+                            0,
+                        );
+                    }
+                } else {
                     respawn.stage = DragonRespawnStage::SummoningPillars;
                     respawn.stage_ticks = 0;
                     respawn.pillar_index = 0;
                 }
             }
             DragonRespawnStage::SummoningPillars => {
-                // Regenerate one spike every 10 ticks (`0..10` across 100 ticks).
-                if respawn.stage_ticks % 10 == 1 && respawn.pillar_index < SPIKE_COUNT {
-                    let spike = self.spikes[respawn.pillar_index];
-                    // Clear any existing crystal near this spike top.
-                    let existing_ids: Vec<i32> = entities
-                        .entities()
-                        .iter()
-                        .filter(|e| {
-                            !e.removed
-                                && e.type_id == EntityTypeId::END_CRYSTAL
-                                && (e.pos[0] - f64::from(spike.center_x)).abs() <= 2.0
-                                && (e.pos[2] - f64::from(spike.center_z)).abs() <= 2.0
-                        })
-                        .map(|e| e.id)
-                        .collect();
-                    for eid in existing_ids {
-                        entities.remove_entity(eid);
+                let start_of_beam = time % 40 == 0;
+                let end_of_beam = time % 40 == 39;
+                if start_of_beam || end_of_beam {
+                    let index = (time / 40) as usize;
+                    if index < SPIKE_COUNT {
+                        let spike = self.spikes[index];
+                        if start_of_beam {
+                            let pillar_beam = BlockPos {
+                                x: spike.center_x,
+                                y: spike.height + 1,
+                                z: spike.center_z,
+                            };
+                            for cid in respawn.crystal_ids {
+                                if let Some(c) = entities.get_mut(cid) {
+                                    if let EntityKindState::EndCrystal(ref mut cs) = c.kind {
+                                        cs.beam_target = Some(pillar_beam);
+                                    }
+                                    c.data.set(
+                                        data_idx::CRYSTAL_BEAM_TARGET,
+                                        EntityDataValue::OptionalBlockPos(Some(pillar_beam)),
+                                    );
+                                }
+                            }
+                            respawn.pillar_index = index + 1;
+                        } else {
+                            for dx in -10..=10 {
+                                for dy in -10..=10 {
+                                    for dz in -10..=10 {
+                                        let bp = BlockPos {
+                                            x: spike.center_x + dx,
+                                            y: spike.height + dy,
+                                            z: spike.center_z + dz,
+                                        };
+                                        if world.geometry().contains_y(bp.y) {
+                                            let _ = world.set_block(bp, VanillaBlockState::AIR);
+                                        }
+                                    }
+                                }
+                            }
+                            let existing_ids: Vec<i32> = entities
+                                .entities()
+                                .iter()
+                                .filter(|e| {
+                                    !e.removed
+                                        && e.type_id == EntityTypeId::END_CRYSTAL
+                                        && (e.pos[0] - f64::from(spike.center_x)).abs() <= 2.0
+                                        && (e.pos[2] - f64::from(spike.center_z)).abs() <= 2.0
+                                })
+                                .map(|e| e.id)
+                                .collect();
+                            for eid in existing_ids {
+                                entities.remove_entity(eid);
+                            }
+                            events.trigger_explosion(
+                                [
+                                    f64::from(spike.center_x) + 0.5,
+                                    f64::from(spike.height),
+                                    f64::from(spike.center_z) + 0.5,
+                                ],
+                                5.0,
+                                false,
+                                true,
+                            )?;
+                            place_end_spike(world, entities, spike, Some(sky_target))?;
+                        }
+                    } else if start_of_beam {
+                        respawn.stage = DragonRespawnStage::SummoningDragon;
+                        respawn.stage_ticks = 0;
                     }
-                    events.trigger_explosion(spike.crystal_entity_pos(), 5.0, false, true)?;
-                    place_end_spike(world, entities, spike, Some(sky_target))?;
-                    respawn.pillar_index += 1;
-                }
-                if respawn.stage_ticks >= RESPAWN_STAGE_TICKS && respawn.pillar_index >= SPIKE_COUNT
-                {
-                    respawn.stage = DragonRespawnStage::SummoningDragon;
-                    respawn.stage_ticks = 0;
                 }
             }
             DragonRespawnStage::SummoningDragon => {
-                if respawn.stage_ticks >= RESPAWN_STAGE_TICKS {
+                if time >= 100 {
                     for cid in respawn.crystal_ids {
                         if let Some(c) = entities.get(cid) {
                             let cpos = c.pos;
@@ -1432,6 +1474,30 @@ impl EndDragonFight {
                     self.crystals_alive = self.count_alive_crystals(entities);
                     respawn.stage = DragonRespawnStage::End;
                     respawn.stage_ticks = 0;
+                } else if time >= 80 {
+                    events.emit_level_event(
+                        sky_target,
+                        LEVEL_EVENT_ANIMATION_DRAGON_SUMMON_ROAR,
+                        0,
+                    );
+                } else if time == 0 {
+                    for cid in respawn.crystal_ids {
+                        if let Some(c) = entities.get_mut(cid) {
+                            if let EntityKindState::EndCrystal(ref mut cs) = c.kind {
+                                cs.beam_target = Some(sky_target);
+                            }
+                            c.data.set(
+                                data_idx::CRYSTAL_BEAM_TARGET,
+                                EntityDataValue::OptionalBlockPos(Some(sky_target)),
+                            );
+                        }
+                    }
+                } else if time < 5 {
+                    events.emit_level_event(
+                        sky_target,
+                        LEVEL_EVENT_ANIMATION_DRAGON_SUMMON_ROAR,
+                        0,
+                    );
                 }
             }
             DragonRespawnStage::End => {}
@@ -1464,59 +1530,90 @@ impl EndDragonFight {
         let mut dragon_pos = dragon_snapshot.pos;
         let mut dragon_yaw = dragon_snapshot.yaw;
         let mut dragon_health = dragon_snapshot.health;
+        d_state.tick_count = d_state.tick_count.saturating_add(1);
 
-        // Check EndCrystal healing beam when alive and not dying.
+        // Check EndCrystal healing beam (`EnderDragon.checkCrystals`: global `tickCount % 10 == 0` heal
+        // and `1/10` crystal scan).
         if d_state.phase != DragonPhase::Dying && dragon_health > 0.0 {
-            let prev_crystal = d_state.nearest_crystal_id;
-            let mut best_crystal: Option<(f64, i32)> = None;
-            for ent in entities.entities() {
-                if !ent.removed
-                    && ent.dimension == DimensionId::End
-                    && ent.type_id == EntityTypeId::END_CRYSTAL
-                {
-                    let dx = ent.pos[0] - dragon_pos[0];
-                    let dy = ent.pos[1] - dragon_pos[1];
-                    let dz = ent.pos[2] - dragon_pos[2];
-                    let d2 = dx * dx + dy * dy + dz * dz;
-                    if d2 <= CRYSTAL_HEAL_RADIUS * CRYSTAL_HEAL_RADIUS
-                        && best_crystal.is_none_or(|(bd2, _)| d2 < bd2)
+            if let Some(cid) = d_state.nearest_crystal_id {
+                let alive_crystal = entities.get(cid).is_some_and(|c| {
+                    !c.removed
+                        && c.dimension == DimensionId::End
+                        && c.type_id == EntityTypeId::END_CRYSTAL
+                });
+                if !alive_crystal {
+                    d_state.nearest_crystal_id = None;
+                } else {
+                    let target_block = BlockPos {
+                        x: dragon_pos[0].floor() as i32,
+                        y: dragon_pos[1].floor() as i32,
+                        z: dragon_pos[2].floor() as i32,
+                    };
+                    if let Some(c) = entities.get_mut(cid) {
+                        if let EntityKindState::EndCrystal(ref mut cs) = c.kind {
+                            cs.beam_target = Some(target_block);
+                        }
+                        c.data.set(
+                            data_idx::CRYSTAL_BEAM_TARGET,
+                            EntityDataValue::OptionalBlockPos(Some(target_block)),
+                        );
+                    }
+                    if d_state.tick_count % CRYSTAL_HEAL_INTERVAL_TICKS == 0
+                        && dragon_health < DRAGON_MAX_HEALTH
                     {
-                        best_crystal = Some((d2, ent.id));
+                        dragon_health =
+                            (dragon_health + CRYSTAL_HEAL_AMOUNT).min(DRAGON_MAX_HEALTH);
                     }
                 }
             }
-            let new_crystal = best_crystal.map(|(_, id)| id);
-            if prev_crystal != new_crystal
-                && let Some(old_id) = prev_crystal
-                && let Some(old_c) = entities.get_mut(old_id)
-                && let EntityKindState::EndCrystal(ref mut cs) = old_c.kind
-            {
-                cs.beam_target = None;
-                old_c.data.set(
-                    data_idx::CRYSTAL_BEAM_TARGET,
-                    EntityDataValue::OptionalBlockPos(None),
-                );
-            }
-            d_state.nearest_crystal_id = new_crystal;
-            if let Some(cid) = new_crystal {
-                let target_block = BlockPos {
-                    x: dragon_pos[0].floor() as i32,
-                    y: dragon_pos[1].floor() as i32,
-                    z: dragon_pos[2].floor() as i32,
-                };
-                if let Some(c) = entities.get_mut(cid) {
-                    if let EntityKindState::EndCrystal(ref mut cs) = c.kind {
-                        cs.beam_target = Some(target_block);
+
+            if d_state.next_u32() % 10 == 0 {
+                let prev_crystal = d_state.nearest_crystal_id;
+                let mut best_crystal: Option<(f64, i32)> = None;
+                for ent in entities.entities() {
+                    if !ent.removed
+                        && ent.dimension == DimensionId::End
+                        && ent.type_id == EntityTypeId::END_CRYSTAL
+                    {
+                        let dx = ent.pos[0] - dragon_pos[0];
+                        let dy = ent.pos[1] - dragon_pos[1];
+                        let dz = ent.pos[2] - dragon_pos[2];
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        if d2 <= CRYSTAL_HEAL_RADIUS * CRYSTAL_HEAL_RADIUS
+                            && best_crystal.is_none_or(|(bd2, _)| d2 < bd2)
+                        {
+                            best_crystal = Some((d2, ent.id));
+                        }
                     }
-                    c.data.set(
+                }
+                let new_crystal = best_crystal.map(|(_, id)| id);
+                if prev_crystal != new_crystal
+                    && let Some(old_id) = prev_crystal
+                    && let Some(old_c) = entities.get_mut(old_id)
+                    && let EntityKindState::EndCrystal(ref mut cs) = old_c.kind
+                {
+                    cs.beam_target = None;
+                    old_c.data.set(
                         data_idx::CRYSTAL_BEAM_TARGET,
-                        EntityDataValue::OptionalBlockPos(Some(target_block)),
+                        EntityDataValue::OptionalBlockPos(None),
                     );
                 }
-                if d_state.phase_ticks % CRYSTAL_HEAL_INTERVAL_TICKS == 0
-                    && dragon_health < DRAGON_MAX_HEALTH
-                {
-                    dragon_health = (dragon_health + CRYSTAL_HEAL_AMOUNT).min(DRAGON_MAX_HEALTH);
+                d_state.nearest_crystal_id = new_crystal;
+                if let Some(cid) = new_crystal {
+                    let target_block = BlockPos {
+                        x: dragon_pos[0].floor() as i32,
+                        y: dragon_pos[1].floor() as i32,
+                        z: dragon_pos[2].floor() as i32,
+                    };
+                    if let Some(c) = entities.get_mut(cid) {
+                        if let EntityKindState::EndCrystal(ref mut cs) = c.kind {
+                            cs.beam_target = Some(target_block);
+                        }
+                        c.data.set(
+                            data_idx::CRYSTAL_BEAM_TARGET,
+                            EntityDataValue::OptionalBlockPos(Some(target_block)),
+                        );
+                    }
                 }
             }
         }
@@ -1681,25 +1778,28 @@ impl EndDragonFight {
                 let hover_target = [podium_top[0], podium_top[1] + 10.0, podium_top[2]];
                 let _ = move_toward(&mut dragon_pos, &mut dragon_yaw, hover_target, 0.35);
 
-                // Drop XP across ticks 150..200 matching vanilla `EnderDragon.tickDeath`.
+                // Drop XP across ticks 155..=200 matching vanilla `EnderDragon.tickDeath`:
+                // `floor(xp * 0.08)` every 5 ticks for `150 < deathTime <= 200` + `floor(xp * 0.20)` at `>= 200`.
                 let total_xp = if self.previously_killed {
                     DRAGON_SUBSEQUENT_KILL_XP
                 } else {
                     DRAGON_FIRST_KILL_XP
                 };
-                if d_state.death_ticks >= 150 && d_state.death_ticks < DRAGON_DEATH_TICKS {
-                    if d_state.death_ticks % 5 == 0 {
-                        let chunk = total_xp / 12;
-                        if chunk > 0 {
-                            let _ = events.spawn_xp_orb(dragon_pos, chunk);
-                            d_state.xp_dropped = d_state.xp_dropped.saturating_add(chunk);
-                        }
+                if d_state.death_ticks > 150
+                    && d_state.death_ticks <= DRAGON_DEATH_TICKS
+                    && d_state.death_ticks % 5 == 0
+                {
+                    let chunk = ((total_xp as f32) * 0.08).floor() as u32;
+                    if chunk > 0 {
+                        let _ = events.spawn_xp_orb(dragon_pos, chunk);
+                        d_state.xp_dropped = d_state.xp_dropped.saturating_add(chunk);
                     }
-                } else if d_state.death_ticks >= DRAGON_DEATH_TICKS {
-                    let remainder = total_xp.saturating_sub(d_state.xp_dropped);
-                    if remainder > 0 {
-                        let _ = events.spawn_xp_orb(dragon_pos, remainder);
-                        d_state.xp_dropped = d_state.xp_dropped.saturating_add(remainder);
+                }
+                if d_state.death_ticks >= DRAGON_DEATH_TICKS {
+                    let final_chunk = ((total_xp as f32) * 0.20).floor() as u32;
+                    if final_chunk > 0 {
+                        let _ = events.spawn_xp_orb(dragon_pos, final_chunk);
+                        d_state.xp_dropped = d_state.xp_dropped.saturating_add(final_chunk);
                     }
                     finish_death = true;
                 }
@@ -2149,13 +2249,13 @@ mod tests {
             Some(bars_id)
         );
 
-        // Move dragon near spike 0 crystal (< 32 blocks), damage dragon, verify +1 HP every 10 ticks.
+        // Move dragon near spike 0 crystal (< 32 blocks), damage dragon, verify +1 HP on global tick_count % 10 == 0.
         let c_pos = fight.spikes[0].crystal_entity_pos();
         if let Some(d_ent) = entities.get_mut(dragon_id) {
             d_ent.pos = [c_pos[0], c_pos[1] + 5.0, c_pos[2]];
             d_ent.health = 150.0;
         }
-        for _ in 0..20 {
+        for _ in 0..40 {
             fight
                 .tick(&mut world, &mut entities, &mut events)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2197,7 +2297,15 @@ mod tests {
             assert_eq!(phase.id(), id);
         }
 
-        // Check multi-part hitbox scaling: Head 1x, Body 0.25x + 1.
+        // Check multi-part hitbox scaling: Head & Neck 1.0x, Body 0.25x + 1.
+        let neck_dmg = fight.damage_dragon_part(
+            &mut entities,
+            EnderDragonPartKind::Neck,
+            10.0,
+            false,
+            &mut events,
+        );
+        assert!((neck_dmg - 10.0).abs() < 1e-4);
         let body_dmg = fight.damage_dragon_part(
             &mut entities,
             EnderDragonPartKind::Body,
@@ -2311,8 +2419,8 @@ mod tests {
             fight.respawn.as_ref().map(|r| r.stage),
             Some(DragonRespawnStage::Start)
         );
-        // 4 stages * 100 ticks = 400 ticks.
-        for _ in 0..400 {
+        // Vanilla respawn stages: Start (1t) + Preparing (101t) + SummoningPillars (401t) + SummoningDragon (101t) = 604t.
+        for _ in 0..604 {
             fight
                 .tick(&mut world, &mut entities, &mut events)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2385,8 +2493,8 @@ mod tests {
             .map_err(|e| format!("{e:?}"))?;
         assert!(started);
 
-        // Advance partway through PreparingToSummonPillars (150 ticks), then destroy 1 ritual crystal.
-        for _ in 0..150 {
+        // Advance partway through PreparingToSummonPillars (50 ticks), then destroy 1 ritual crystal.
+        for _ in 0..50 {
             fight
                 .tick(&mut world, &mut entities, &mut events)
                 .map_err(|e| format!("{e:?}"))?;

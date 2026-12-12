@@ -6,9 +6,12 @@ use ironleaf_integration::world_runtime::{RuntimeEvent, RuntimeItemStack};
 use ironleaf_java::{
     gameplay_inventory::VanillaItemStack,
     multiplayer_packets::{
-        ClientboundMultiplayer, ContainerClickMode, Hand, MerchantItemCost, MerchantOfferWire,
+        ChatVisibilityWire, ClientboundMultiplayer, CommandArgumentParserWire,
+        CommandNodeEntryWire, CommandNodeStubWire, ContainerClickMode, GameModeWire, Hand,
+        HumanoidArm, MerchantItemCost, MerchantOfferWire, NbtTextComponent, ParticleStatusWire,
         PlayerCommandAction, PlayerInputFlags, RespawnInfo, ServerboundMultiplayer,
-        decode_clientbound, decode_serverbound, encode_clientbound, encode_serverbound,
+        SignTextSlotWire, UntrustedSlotStackWire, decode_clientbound, decode_serverbound,
+        encode_clientbound, encode_serverbound,
     },
 };
 use ironleaf_model::{
@@ -639,5 +642,207 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
         Some(VanillaDimensionId::End)
     );
     reloaded.shutdown().map_err(show)?;
+    Ok(())
+}
+
+#[test]
+fn live_tcp_phase2_protocol_roundtrip() -> Result<(), String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(show)?;
+    let addr = listener.local_addr().map_err(show)?;
+
+    let server = std::thread::spawn(move || -> Result<(), String> {
+        let (mut stream, _) = listener.accept().map_err(show)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(show)?;
+
+        // Decode 7 new Phase 2 Serverbound packets from the TCP stream.
+        let mut srv_buf = Vec::new();
+        let mut received = Vec::new();
+        for _ in 0..7 {
+            let (id, payload) = read_one_compressed_frame(&mut stream, &mut srv_buf)?;
+            received.push(decode_serverbound(id, &payload).map_err(show)?);
+        }
+        assert!(matches!(
+            received[0],
+            ServerboundMultiplayer::AcceptTeleportation { id: 7, .. }
+        ));
+        assert!(matches!(
+            received[1],
+            ServerboundMultiplayer::PingRequest { time: 42_000 }
+        ));
+        assert!(matches!(
+            received[2],
+            ServerboundMultiplayer::ClientInformation {
+                view_distance: 8,
+                main_hand: HumanoidArm::Left,
+                ..
+            }
+        ));
+        assert!(matches!(
+            received[3],
+            ServerboundMultiplayer::PickItemFromBlock {
+                pos: [1, 65, 2],
+                include_data: false
+            }
+        ));
+        assert!(matches!(
+            received[4],
+            ServerboundMultiplayer::ChangeGameMode {
+                mode: GameModeWire::Creative
+            }
+        ));
+        assert!(matches!(
+            received[5],
+            ServerboundMultiplayer::SetCreativeModeSlot { slot: 36, .. }
+        ));
+        assert!(matches!(
+            received[6],
+            ServerboundMultiplayer::SignUpdate {
+                slot: SignTextSlotWire::Front,
+                ..
+            }
+        ));
+
+        // Send corresponding Clientbound Phase 2 packets back over TCP.
+        let commands = ClientboundMultiplayer::Commands {
+            entries: vec![
+                CommandNodeEntryWire {
+                    flags: 0,
+                    children: vec![1],
+                    redirect: None,
+                    stub: CommandNodeStubWire::Root,
+                },
+                CommandNodeEntryWire {
+                    flags: 1 | 0x04,
+                    children: vec![],
+                    redirect: None,
+                    stub: CommandNodeStubWire::Literal {
+                        name: "list".to_owned(),
+                    },
+                },
+                CommandNodeEntryWire {
+                    flags: 2 | 0x04,
+                    children: vec![],
+                    redirect: None,
+                    stub: CommandNodeStubWire::Argument {
+                        name: "msg".to_owned(),
+                        parser: CommandArgumentParserWire::String { mode: 2 },
+                        suggestion_id: None,
+                    },
+                },
+            ],
+            root_index: 0,
+        };
+        let pong = ClientboundMultiplayer::PongResponse { time: 42_000 };
+        let batch_finish = ClientboundMultiplayer::ChunkBatchFinished { batch_size: 200 };
+        let cooldown = ClientboundMultiplayer::Cooldown {
+            cooldown_group: "minecraft:ender_pearl".to_owned(),
+            duration: 20,
+        };
+        let disconnect = ClientboundMultiplayer::Disconnect {
+            reason: NbtTextComponent::Plain("Clean phase2 disconnect".to_owned()),
+        };
+
+        for cb in [&commands, &pong, &batch_finish, &cooldown, &disconnect] {
+            let payload = encode_clientbound(cb).map_err(show)?;
+            send_compressed_packet(&mut stream, cb.id(), &payload)?;
+        }
+        stream.flush().map_err(show)?;
+        Ok(())
+    });
+
+    let mut client = TcpStream::connect(addr).map_err(show)?;
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(show)?;
+    let stone_item = items::item_from_name("stone").ok_or("missing stone")?;
+    let sb_pkts = [
+        ServerboundMultiplayer::AcceptTeleportation {
+            id: 7,
+            x: 0.5,
+            y: 65.0,
+            z: 0.5,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        },
+        ServerboundMultiplayer::PingRequest { time: 42_000 },
+        ServerboundMultiplayer::ClientInformation {
+            language: "en_us".to_owned(),
+            view_distance: 8,
+            chat_visibility: ChatVisibilityWire::Full,
+            chat_colors: true,
+            model_customisation: 0x7f,
+            main_hand: HumanoidArm::Left,
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: ParticleStatusWire::All,
+        },
+        ServerboundMultiplayer::PickItemFromBlock {
+            pos: [1, 65, 2],
+            include_data: false,
+        },
+        ServerboundMultiplayer::ChangeGameMode {
+            mode: GameModeWire::Creative,
+        },
+        ServerboundMultiplayer::SetCreativeModeSlot {
+            slot: 36,
+            item: Some(UntrustedSlotStackWire {
+                item_id: stone_item.0 as i32,
+                count: 64,
+                added_components: Vec::new(),
+                removed_components: Vec::new(),
+            }),
+        },
+        ServerboundMultiplayer::SignUpdate {
+            pos: [1, 65, 3],
+            lines: [
+                "L1".to_owned(),
+                "L2".to_owned(),
+                "L3".to_owned(),
+                "L4".to_owned(),
+            ],
+            slot: SignTextSlotWire::Front,
+        },
+    ];
+    for sb in &sb_pkts {
+        let payload = encode_serverbound(sb).map_err(show)?;
+        send_compressed_packet(&mut client, sb.id(), &payload)?;
+    }
+    client.flush().map_err(show)?;
+
+    let mut cli_buf = Vec::new();
+    let mut cb_out = Vec::new();
+    for _ in 0..5 {
+        let (id, payload) = read_one_compressed_frame(&mut client, &mut cli_buf)?;
+        cb_out.push(decode_clientbound(id, &payload).map_err(show)?);
+    }
+    assert!(matches!(
+        cb_out[0],
+        ClientboundMultiplayer::Commands { root_index: 0, .. }
+    ));
+    assert_eq!(
+        cb_out[1],
+        ClientboundMultiplayer::PongResponse { time: 42_000 }
+    );
+    assert_eq!(
+        cb_out[2],
+        ClientboundMultiplayer::ChunkBatchFinished { batch_size: 200 }
+    );
+    assert_eq!(
+        cb_out[3],
+        ClientboundMultiplayer::Cooldown {
+            cooldown_group: "minecraft:ender_pearl".to_owned(),
+            duration: 20,
+        }
+    );
+    assert!(matches!(
+        cb_out[4],
+        ClientboundMultiplayer::Disconnect { .. }
+    ));
+
+    server
+        .join()
+        .map_err(|_| "server thread panicked".to_owned())??;
     Ok(())
 }

@@ -13,6 +13,13 @@ pub struct StatusInfo<'a> {
     pub maximum: u32,
 }
 
+/// Optional status response metadata fields beyond the minimal `StatusInfo`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusOptions<'a> {
+    pub favicon: Option<&'a str>,
+    pub enforces_secure_chat: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusError {
     InvalidCounts,
@@ -116,7 +123,7 @@ fn render(
     json: &mut JsonBuilder,
     info: StatusInfo<'_>,
     protocol_number: i32,
-    favicon: Option<&str>,
+    options: StatusOptions<'_>,
 ) -> Result<(), WireError> {
     json.append("{\"version\":{\"name\":")?;
     json.quoted(info.version_name)?;
@@ -129,9 +136,16 @@ fn render(
     json.append(",\"sample\":[]},\"description\":{\"text\":")?;
     json.quoted(info.description)?;
     json.append("}")?;
-    if let Some(favicon) = favicon {
+    if let Some(favicon) = options.favicon {
         json.append(",\"favicon\":")?;
         json.quoted(favicon)?;
+    }
+    if let Some(enforces_secure_chat) = options.enforces_secure_chat {
+        json.append(if enforces_secure_chat {
+            ",\"enforcesSecureChat\":true"
+        } else {
+            ",\"enforcesSecureChat\":false"
+        })?;
     }
     json.append("}")?;
     Ok(())
@@ -144,7 +158,13 @@ pub fn encode_status_payload(
     protocol_number: i32,
     limits: StringLimits,
 ) -> Result<Vec<u8>, StatusError> {
-    encode_payload(info, protocol_number, limits, None, None)
+    encode_payload(
+        info,
+        protocol_number,
+        limits,
+        StatusOptions::default(),
+        None,
+    )
 }
 
 /// Produces bounded status JSON containing the caller's PNG data URI.
@@ -156,7 +176,26 @@ pub fn encode_status_payload_with_favicon(
     limits: StringLimits,
     favicon: &str,
 ) -> Result<Vec<u8>, StatusError> {
-    encode_payload(info, protocol_number, limits, Some(favicon), None)
+    encode_payload(
+        info,
+        protocol_number,
+        limits,
+        StatusOptions {
+            favicon: Some(favicon),
+            enforces_secure_chat: None,
+        },
+        None,
+    )
+}
+
+/// Produces bounded status JSON with optional `favicon` and `"enforcesSecureChat"`.
+pub fn encode_status_payload_with_options(
+    info: StatusInfo<'_>,
+    protocol_number: i32,
+    limits: StringLimits,
+    options: StatusOptions<'_>,
+) -> Result<Vec<u8>, StatusError> {
+    encode_payload(info, protocol_number, limits, options, None)
 }
 
 pub(crate) fn encode_status_payload_for_frame(
@@ -166,14 +205,20 @@ pub(crate) fn encode_status_payload_for_frame(
     id: i32,
     frame: FrameLimits,
 ) -> Result<Vec<u8>, StatusError> {
-    encode_payload(info, protocol_number, limits, None, Some((id, frame)))
+    encode_payload(
+        info,
+        protocol_number,
+        limits,
+        StatusOptions::default(),
+        Some((id, frame)),
+    )
 }
 
 fn encode_payload(
     info: StatusInfo<'_>,
     protocol_number: i32,
     limits: StringLimits,
-    favicon: Option<&str>,
+    options: StatusOptions<'_>,
     frame: Option<(i32, FrameLimits)>,
 ) -> Result<Vec<u8>, StatusError> {
     if info.online > info.maximum || protocol_number < 0 {
@@ -181,7 +226,7 @@ fn encode_payload(
     }
     check_text(info.description, limits)?;
     check_text(info.version_name, limits)?;
-    if let Some(favicon) = favicon {
+    if let Some(favicon) = options.favicon {
         check_text(favicon, limits)?;
     }
     let mut json = JsonBuilder {
@@ -192,7 +237,7 @@ fn encode_payload(
     };
     // Count escaped output before allocating; a second identical pass fills one
     // reservation, avoiding repeated growth per character.
-    render(&mut json, info, protocol_number, favicon)?;
+    render(&mut json, info, protocol_number, options)?;
     let length = i32::try_from(json.length).map_err(|_| WireError::LimitExceeded)?;
     let (prefix, prefix_length) = encode_varint(length);
     let total = prefix_length
@@ -224,7 +269,7 @@ fn encode_payload(
         units: 0,
         length: 0,
     };
-    render(&mut writer, info, protocol_number, favicon)?;
+    render(&mut writer, info, protocol_number, options)?;
     let text = writer.text.ok_or(WireError::AllocationFailed)?;
     let mut payload = Vec::new();
     payload
@@ -292,6 +337,42 @@ mod favicon_tests {
                 .string_utf8(limits)
                 .map_err(|error| format!("{error:?}"))?
                 .contains("favicon")
+        );
+
+        let secure_true = encode_status_payload_with_options(
+            info,
+            777,
+            limits,
+            StatusOptions {
+                favicon: None,
+                enforces_secure_chat: Some(true),
+            },
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let mut reader = Reader::new(&secure_true);
+        let json_true = reader
+            .string_utf8(limits)
+            .map_err(|error| format!("{error:?}"))?;
+        assert!(json_true.ends_with(",\"enforcesSecureChat\":true}"));
+
+        let secure_false = encode_status_payload_with_options(
+            info,
+            777,
+            limits,
+            StatusOptions {
+                favicon: Some("data:image/png;base64,AA=="),
+                enforces_secure_chat: Some(false),
+            },
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let mut reader = Reader::new(&secure_false);
+        let json_false = reader
+            .string_utf8(limits)
+            .map_err(|error| format!("{error:?}"))?;
+        assert!(
+            json_false.ends_with(
+                "\"favicon\":\"data:image/png;base64,AA==\",\"enforcesSecureChat\":false}"
+            )
         );
         Ok(())
     }

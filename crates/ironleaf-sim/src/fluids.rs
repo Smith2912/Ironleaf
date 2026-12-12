@@ -1,7 +1,7 @@
 //! Clean-room MC 26.3 flowing fluid simulation, fluid interactions, waterlogging,
 //! and bucket interactions over `ironleaf_model::WorldAccess`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use ironleaf_model::{
     BlockId, BlockPos, DimensionId, EntityWorldAccess, FluidId, VanillaBlockState, VanillaItemId,
@@ -46,7 +46,12 @@ pub const SOUND_FIRE_EXTINGUISH: u16 = 641;
 
 /// Vanilla MC 26.3 level event IDs (`assets/world_event.json` at `2b0e90a6`).
 pub const LEVEL_EVENT_LAVA_FIZZ: u32 = 1501;
+pub const LEVEL_EVENT_BLOCK_DESTROY: u32 = 2001;
 pub const LEVEL_EVENT_WATER_EVAPORATING: u32 = 2009;
+
+/// Vanilla `SpongeBlock` BFS constants (`SpongeBlock.java`).
+pub const SPONGE_MAX_DEPTH: usize = 6;
+pub const SPONGE_MAX_ABSORB: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FluidFamily {
@@ -274,6 +279,23 @@ impl FluidState {
     #[inline]
     pub fn own_height(self) -> f32 {
         f32::from(self.level) / 9.0
+    }
+
+    /// Vanilla `FluidState.getHeight(BlockGetter, BlockPos)`: `1.0` if the block above
+    /// holds the same fluid family, otherwise `own_height()`.
+    #[inline]
+    pub fn height_at(self, world: &dyn WorldAccess, pos: BlockPos) -> f32 {
+        let Some(fam) = self.family() else {
+            return 0.0;
+        };
+        let above = CardinalDirection::Up.offset(pos);
+        if world.geometry().contains_y(above.y)
+            && let Ok(above_state) = world.get_block(above)
+            && FluidState::from_block_state(above_state).family() == Some(fam)
+        {
+            return 1.0;
+        }
+        self.own_height()
     }
 
     /// Vanilla `FluidState.canBeReplacedWith` (`WaterFluid` / `LavaFluid`).
@@ -1255,6 +1277,32 @@ impl FlowingFluidSimulator {
         }
     }
 
+    /// Vanilla `LavaFluid.getSpreadDelay`: multiplies base tick delay (`30` Overworld / `10` Nether)
+    /// by `4` (`120` / `40`) when receding (`!old.falling && !new.falling && new_h > old_h && rng.nextInt(4) != 0`).
+    pub fn get_spread_delay(
+        world: &dyn WorldAccess,
+        pos: BlockPos,
+        old_fluid: FluidState,
+        new_fluid: FluidState,
+        rng_next_int_4: u8,
+    ) -> u32 {
+        let Some(family) = new_fluid.family().or_else(|| old_fluid.family()) else {
+            return 0;
+        };
+        let mut result = family.tick_delay(world.dimension());
+        if family == FluidFamily::Lava
+            && !old_fluid.is_empty()
+            && !new_fluid.is_empty()
+            && !old_fluid.falling
+            && !new_fluid.falling
+            && new_fluid.height_at(world, pos) > old_fluid.height_at(world, pos)
+            && (rng_next_int_4 % 4) != 0
+        {
+            result *= 4;
+        }
+        result
+    }
+
     /// Executes one scheduled fluid tick at `pos` (`FlowingFluid.tick` + `spread`).
     pub fn tick_fluid_at(
         world: &mut dyn WorldAccess,
@@ -1287,7 +1335,8 @@ impl FlowingFluidSimulator {
 
         if !fluid_state.is_source() && !is_waterloggable(state) {
             let new_fluid = Self::get_new_liquid(world, pos, state, family, config);
-            let tick_delay = family.tick_delay(world.dimension());
+            let roll = deterministic_fluid_roll_4(current_tick, pos);
+            let tick_delay = Self::get_spread_delay(world, pos, fluid_state, new_fluid, roll);
 
             if new_fluid.is_empty() {
                 fluid_state = FluidState::EMPTY;
@@ -1407,6 +1456,166 @@ impl FlowingFluidSimulator {
             combined.washed_drops += step.washed_drops;
         }
         combined
+    }
+}
+
+#[inline]
+fn deterministic_fluid_roll_4(current_tick: u64, pos: BlockPos) -> u8 {
+    let mut z = current_tick
+        .wrapping_add((pos.x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .wrapping_add((pos.y as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        .wrapping_add((pos.z as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) & 3) as u8
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpongeAbsorbOutcome {
+    pub absorbed_count: usize,
+    pub converted_to_wet: bool,
+    pub changed_blocks: Vec<(BlockPos, VanillaBlockState)>,
+}
+
+/// Vanilla `SpongeBlock` (`SpongeBlock.java:29-98`): BFS water absorption (`depth <= 6`, `count <= 64`).
+pub struct SpongeBlock;
+
+impl SpongeBlock {
+    const ALL_DIRECTIONS: [CardinalDirection; 6] = [
+        CardinalDirection::Down,
+        CardinalDirection::Up,
+        CardinalDirection::North,
+        CardinalDirection::South,
+        CardinalDirection::West,
+        CardinalDirection::East,
+    ];
+
+    /// Attempts to absorb water around `pos` via vanilla `BlockPos.breadthFirstTraversal`
+    /// (`maxDepth = 6`, `maxCount = 65` -> at most `64` absorbed blocks).
+    pub fn try_absorb_water(
+        world: &mut dyn WorldAccess,
+        entities: &mut dyn EntityWorldAccess,
+        pos: BlockPos,
+    ) -> SpongeAbsorbOutcome {
+        let mut outcome = SpongeAbsorbOutcome::default();
+        let mut queue = VecDeque::new();
+        let mut visited = HashSet::new();
+        queue.push_back((pos, 0_usize));
+        let mut accepted_nodes = 0_usize;
+
+        while let Some((cur, depth)) = queue.pop_front() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            let accepted = if cur == pos {
+                true
+            } else if !world.geometry().contains_y(cur.y) {
+                false
+            } else if let Ok(state) = world.get_block(cur) {
+                let fluid = FluidState::from_block_state(state);
+                let is_water_plant = state_to_block(state).and_then(block_meta).is_some_and(|m| {
+                    matches!(m.name, "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass")
+                });
+                if fluid.family() != Some(FluidFamily::Water) && !is_water_plant {
+                    false
+                } else if is_waterloggable(state) && is_waterlogged(state) {
+                    if let Some(drained) = with_waterlogged(state, false)
+                        && world.set_block(cur, drained).is_ok()
+                    {
+                        outcome.changed_blocks.push((cur, drained));
+                        true
+                    } else {
+                        false
+                    }
+                } else if state_to_block(state)
+                    .and_then(block_meta)
+                    .is_some_and(|m| m.name == "water")
+                {
+                    if world.set_block(cur, VanillaBlockState::AIR).is_ok() {
+                        outcome.changed_blocks.push((cur, VanillaBlockState::AIR));
+                        true
+                    } else {
+                        false
+                    }
+                } else if is_water_plant {
+                    if let Some(bid) = state_to_block(state)
+                        && let Some(item) = washed_block_drop_item(bid)
+                    {
+                        let _ = entities.spawn_item(
+                            [
+                                f64::from(cur.x) + 0.5,
+                                f64::from(cur.y) + 0.5,
+                                f64::from(cur.z) + 0.5,
+                            ],
+                            item,
+                            1,
+                        );
+                    }
+                    let _ = world.remove_block_entity(cur);
+                    if world.set_block(cur, VanillaBlockState::AIR).is_ok() {
+                        outcome.changed_blocks.push((cur, VanillaBlockState::AIR));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !accepted {
+                continue;
+            }
+            accepted_nodes += 1;
+            if accepted_nodes > SPONGE_MAX_ABSORB {
+                break;
+            }
+            if depth < SPONGE_MAX_DEPTH {
+                for dir in Self::ALL_DIRECTIONS {
+                    queue.push_back((dir.offset(cur), depth + 1));
+                }
+            }
+        }
+
+        if accepted_nodes > 1 {
+            outcome.absorbed_count = accepted_nodes - 1;
+            if let Some(wet) = block_from_name("wet_sponge").and_then(default_state)
+                && world.set_block(pos, wet).is_ok()
+            {
+                outcome.converted_to_wet = true;
+                outcome.changed_blocks.push((pos, wet));
+            }
+            entities.emit_level_event(pos, LEVEL_EVENT_BLOCK_DESTROY, 89);
+        }
+        outcome
+    }
+}
+
+/// Vanilla `WetSpongeBlock` (`WetSpongeBlock.java:22-29`): dries immediately in water-evaporating dimensions.
+pub struct WetSpongeBlock;
+
+impl WetSpongeBlock {
+    /// Converts `wet_sponge` at `pos` to `sponge` and emits `levelEvent 2009` when `WATER_EVAPORATES`
+    /// (`DimensionId::Nether`). Returns `true` if dried.
+    pub fn on_place(
+        world: &mut dyn WorldAccess,
+        entities: &mut dyn EntityWorldAccess,
+        pos: BlockPos,
+    ) -> bool {
+        if world.dimension() != DimensionId::Nether {
+            return false;
+        }
+        let Some(dry) = block_from_name("sponge").and_then(default_state) else {
+            return false;
+        };
+        if world.set_block(pos, dry).is_ok() {
+            entities.emit_level_event(pos, LEVEL_EVENT_WATER_EVAPORATING, 0);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -2446,6 +2655,87 @@ mod tests {
                 .map_err(|e| format!("{e:?}"))?,
             state_named("cobblestone")?
         );
+
+        // LavaFluid.getSpreadDelay: 4x delay (120 Overworld / 40 Nether) when receding and rng.nextInt(4) != 0
+        let lava_old = FluidState::flowing(FluidFamily::Lava, 2, false);
+        let lava_new = FluidState::flowing(FluidFamily::Lava, 4, false);
+        let pos_c = BlockPos { x: 0, y: 64, z: 0 };
+        assert_eq!(
+            FlowingFluidSimulator::get_spread_delay(&world, pos_c, lava_old, lava_new, 1),
+            120
+        );
+        assert_eq!(
+            FlowingFluidSimulator::get_spread_delay(&world, pos_c, lava_old, lava_new, 0),
+            30
+        );
+        let nether_world = TestWorld::new(DimensionId::Nether);
+        assert_eq!(
+            FlowingFluidSimulator::get_spread_delay(&nether_world, pos_c, lava_old, lava_new, 2),
+            40
+        );
+        assert_eq!(
+            FlowingFluidSimulator::get_spread_delay(&nether_world, pos_c, lava_old, lava_new, 0),
+            10
+        );
+
+        // SpongeBlock BFS depth <= 6, max 64 absorbed
+        let mut sponge_world = TestWorld::new(DimensionId::Overworld);
+        let mut sponge_entities = TestEntities::default();
+        let sponge_center = BlockPos { x: 0, y: 64, z: 0 };
+        sponge_world
+            .set_block(sponge_center, state_named("sponge")?)
+            .map_err(|e| format!("{e:?}"))?;
+        let water_src = FluidState::source(FluidFamily::Water, false).to_block_state();
+        for dx in -4..=4 {
+            for dz in -4..=4 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                sponge_world
+                    .set_block(
+                        BlockPos {
+                            x: dx,
+                            y: 64,
+                            z: dz,
+                        },
+                        water_src,
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        let absorbed =
+            SpongeBlock::try_absorb_water(&mut sponge_world, &mut sponge_entities, sponge_center);
+        assert_eq!(absorbed.absorbed_count, 64);
+        assert!(absorbed.converted_to_wet);
+        assert_eq!(
+            sponge_world
+                .get_block(sponge_center)
+                .map_err(|e| format!("{e:?}"))?,
+            state_named("wet_sponge")?
+        );
+
+        // WetSpongeBlock dries in Nether and emits levelEvent 2009
+        let mut nether_sponge_world = TestWorld::new(DimensionId::Nether);
+        let mut nether_entities = TestEntities::default();
+        nether_sponge_world
+            .set_block(sponge_center, state_named("wet_sponge")?)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(WetSpongeBlock::on_place(
+            &mut nether_sponge_world,
+            &mut nether_entities,
+            sponge_center
+        ));
+        assert_eq!(
+            nether_sponge_world
+                .get_block(sponge_center)
+                .map_err(|e| format!("{e:?}"))?,
+            state_named("sponge")?
+        );
+        assert!(nether_entities.level_events.contains(&(
+            sponge_center,
+            LEVEL_EVENT_WATER_EVAPORATING,
+            0
+        )));
         Ok(())
     }
 }

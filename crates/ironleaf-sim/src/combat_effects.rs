@@ -15,6 +15,7 @@ pub const POTION_COUNT: usize = 46;
 pub const ENCHANTMENT_COUNT: usize = 43;
 pub const MAX_ANVIL_LEVEL_COST: u32 = 40;
 pub const SHIELD_AXE_DISABLE_TICKS: u32 = 100;
+pub const SHIELD_BLOCK_DELAY_TICKS: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EffectId(pub u8);
@@ -2516,8 +2517,8 @@ impl EffectSet {
         let Some(amp) = self.amplifier(EffectId::RESISTANCE) else {
             return 1.0;
         };
-        let reduction = (0.2 * f32::from(amp.saturating_add(1))).min(1.0);
-        (1.0 - reduction).max(0.0)
+        let absorb = (25_i32 - (i32::from(amp) + 1) * 5).max(0);
+        (absorb as f32) / 25.0
     }
 
     pub fn max_health_bonus(&self) -> f32 {
@@ -3411,29 +3412,72 @@ pub fn calculate_epf(armor_enchants: &[&[(EnchantmentId, u8)]], kind: DamageKind
     total.min(20)
 }
 
-/// Computes Thorns retaliation `(retaliation_damage, extra_armor_durability_cost)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThornsPieceOutcome {
+    pub piece_index: usize,
+    pub damage: f32,
+    pub durability_cost: u32,
+}
+
+/// Evaluates MC 26.3 `thorns.json` per worn armor piece (`15% * level` each, continuous float
+/// `1.0..=5.0` retaliation damage + `2` item durability damage on each triggered piece).
+pub fn thorns_retaliation_per_piece(
+    armor_enchants: &[&[(EnchantmentId, u8)]],
+    piece_rolls: &[(f32, f32)],
+) -> (f32, Vec<ThornsPieceOutcome>) {
+    let mut total_damage = 0.0_f32;
+    let mut outcomes = Vec::new();
+    for (piece_index, piece) in armor_enchants.iter().enumerate() {
+        let lvl = enchant_level(piece, EnchantmentId::THORNS);
+        if lvl == 0 {
+            continue;
+        }
+        let (chance_roll, dmg_roll) = piece_rolls.get(piece_index).copied().unwrap_or((1.0, 0.0));
+        if chance_roll < 0.15 * f32::from(lvl) {
+            let damage = 1.0 + dmg_roll.clamp(0.0, 1.0) * 4.0;
+            total_damage += damage;
+            outcomes.push(ThornsPieceOutcome {
+                piece_index,
+                damage,
+                durability_cost: 2,
+            });
+        }
+    }
+    (total_damage, outcomes)
+}
+
+/// Evaluates MC 26.3 `thorns.json` per worn armor piece using a deterministic `JavaLcg`.
+pub fn thorns_retaliation_seeded(
+    armor_enchants: &[&[(EnchantmentId, u8)]],
+    seed: u64,
+) -> (f32, Vec<ThornsPieceOutcome>) {
+    let mut rng = JavaLcg::new(seed as i64);
+    let mut rolls = Vec::with_capacity(armor_enchants.len());
+    for _ in armor_enchants {
+        let chance_roll = rng.next_float();
+        let dmg_roll = rng.next_float();
+        rolls.push((chance_roll, dmg_roll));
+    }
+    thorns_retaliation_per_piece(armor_enchants, &rolls)
+}
+
+/// Computes Thorns retaliation `(retaliation_damage, total_extra_armor_durability_cost)` per worn piece.
 pub fn thorns_retaliation(
     armor_enchants: &[&[(EnchantmentId, u8)]],
     roll_unit: f32,
     dmg_roll_0_to_3: u8,
 ) -> (f32, u32) {
-    let mut max_thorns = 0_u8;
+    let mut total_damage = 0.0_f32;
+    let mut total_durability = 0_u32;
+    let single_dmg = f32::from((dmg_roll_0_to_3 % 4) + 1);
     for piece in armor_enchants {
-        for &(ench, lvl) in *piece {
-            if ench == EnchantmentId::THORNS {
-                max_thorns = max_thorns.max(lvl);
-            }
+        let lvl = enchant_level(piece, EnchantmentId::THORNS);
+        if lvl > 0 && roll_unit < 0.15 * f32::from(lvl) {
+            total_damage += single_dmg;
+            total_durability = total_durability.saturating_add(2);
         }
     }
-    if max_thorns == 0 {
-        return (0.0, 0);
-    }
-    if roll_unit < 0.15 * f32::from(max_thorns) {
-        let dmg = f32::from((dmg_roll_0_to_3 % 4) + 1);
-        (dmg, 2)
-    } else {
-        (0.0, 0)
-    }
+    (total_damage, total_durability)
 }
 
 /// Returns `true` if an armor piece with `enchants` can be unequipped by a player.
@@ -3754,6 +3798,41 @@ pub fn is_shield_blocking_frontal(
     dot > 0.0
 }
 
+#[inline]
+pub const fn is_shield_warmed_up(shield_use_ticks: u32) -> bool {
+    shield_use_ticks >= SHIELD_BLOCK_DELAY_TICKS
+}
+
+#[inline]
+pub fn is_projectile_blocked_by_shield(
+    defender: &DefenderState,
+    shield_use_ticks: u32,
+    source_pos: [f64; 3],
+    arrow_pierce_level: u8,
+) -> bool {
+    defender.shield_blocking
+        && defender.shield_disable_ticks == 0
+        && is_shield_warmed_up(shield_use_ticks)
+        && arrow_pierce_level == 0
+        && is_shield_blocking_frontal(defender.look_dir, defender.pos, source_pos)
+}
+
+#[inline]
+pub fn sweep_target_damage(
+    base_damage: f32,
+    sweeping_level: u8,
+    nearby_ench_bonus: f32,
+    attack_scale: f32,
+) -> f32 {
+    let ratio = if sweeping_level == 0 {
+        0.0
+    } else {
+        f32::from(sweeping_level) / (f32::from(sweeping_level) + 1.0)
+    };
+    let sweep_base = 1.0 + ratio * base_damage;
+    (sweep_base + nearby_ench_bonus) * attack_scale
+}
+
 pub fn melee_attack(
     attacker: &AttackerState,
     defender: &DefenderState,
@@ -3761,6 +3840,26 @@ pub fn melee_attack(
     weapon: Option<VanillaItemId>,
     weapon_enchants: &[(EnchantmentId, u8)],
     ticks_since_attack: u32,
+) -> MeleeOutcome {
+    melee_attack_with_shield_delay(
+        attacker,
+        defender,
+        defender_armor_enchants,
+        weapon,
+        weapon_enchants,
+        ticks_since_attack,
+        SHIELD_BLOCK_DELAY_TICKS,
+    )
+}
+
+pub fn melee_attack_with_shield_delay(
+    attacker: &AttackerState,
+    defender: &DefenderState,
+    defender_armor_enchants: &[&[(EnchantmentId, u8)]],
+    weapon: Option<VanillaItemId>,
+    weapon_enchants: &[(EnchantmentId, u8)],
+    ticks_since_attack: u32,
+    defender_shield_use_ticks: u32,
 ) -> MeleeOutcome {
     let scale = attack_strength_scale(ticks_since_attack, weapon, &attacker.effects);
     let meta = weapon.and_then(items::item_meta);
@@ -3788,25 +3887,29 @@ pub fn melee_attack(
     if boa > 0 && defender.kind == TargetKind::Arthropod {
         ench_bonus += 2.5 * f32::from(boa);
     }
-    if impaling > 0 && (defender.kind == TargetKind::Aquatic || defender.in_water_or_rain) {
+    if impaling > 0 && defender.kind == TargetKind::Aquatic {
         ench_bonus += 2.5 * f32::from(impaling);
     }
-    if density > 0 && tool_kind == Some(ToolKind::Mace) && attacker.fall_distance > 1.5 {
-        ench_bonus += 0.5 * f32::from(density) * attacker.fall_distance;
-    }
+
+    base *= 0.2 + scale * scale * 0.8;
+    ench_bonus *= scale;
+
     if tool_kind == Some(ToolKind::Mace) && attacker.fall_distance > 1.5 {
         let f = attacker.fall_distance;
-        base += if f <= 3.0 {
+        let smash_base = if f <= 3.0 {
             4.0 * f
         } else if f <= 8.0 {
             12.0 + 2.0 * (f - 3.0)
         } else {
             22.0 + (f - 8.0)
         };
+        let density_bonus = if density > 0 {
+            0.5 * f32::from(density) * f
+        } else {
+            0.0
+        };
+        base += smash_base + density_bonus;
     }
-
-    base *= 0.2 + scale * scale * 0.8;
-    ench_bonus *= scale;
 
     let critical = is_critical_hit(attacker, scale);
     if critical {
@@ -3816,7 +3919,11 @@ pub fn melee_attack(
 
     let is_axe = tool_kind == Some(ToolKind::Axe);
     let frontal = is_shield_blocking_frontal(defender.look_dir, defender.pos, attacker.pos);
-    if defender.shield_blocking && defender.shield_disable_ticks == 0 && frontal {
+    if defender.shield_blocking
+        && defender.shield_disable_ticks == 0
+        && is_shield_warmed_up(defender_shield_use_ticks)
+        && frontal
+    {
         let shield_dur = if raw_damage >= 3.0 {
             (1.0 + raw_damage).floor() as u32
         } else {
@@ -3838,11 +3945,11 @@ pub fn melee_attack(
         };
     }
 
-    let after_res = raw_damage * defender.effects.damage_resistance_factor();
     let after_armor =
-        damage_after_armor(after_res, defender.armor, defender.armor_toughness, breach);
+        damage_after_armor(raw_damage, defender.armor, defender.armor_toughness, breach);
+    let after_res = after_armor * defender.effects.damage_resistance_factor();
     let epf = calculate_epf(defender_armor_enchants, DamageKind::Melee);
-    let final_damage = damage_after_magic_absorb(after_armor, epf);
+    let final_damage = damage_after_magic_absorb(after_res, epf);
 
     let kb_raw =
         0.4 + if attacker.is_sprinting && scale > 0.9 {
@@ -3863,7 +3970,7 @@ pub fn melee_attack(
         } else {
             f32::from(sweeping) / (f32::from(sweeping) + 1.0)
         };
-        1.0 + ratio * raw_damage
+        1.0 + ratio * base
     } else {
         0.0
     };
@@ -4796,6 +4903,133 @@ mod tests {
         assert!(sneak_speed_factor(3) > 0.7);
         assert_eq!(wind_burst_knockback_multiplier(3, 2.0), Some(2.2));
         assert!(lunge_attack(3, false, false, false, 20).is_some());
+
+        // Armor BEFORE Resistance & EPF (LivingEntity.actuallyHurt).
+        let mut res_effects = EffectSet::new();
+        res_effects.apply(ActiveEffect::new(EffectId::RESISTANCE, 100, 0));
+        let res_def = DefenderState {
+            armor: 20.0,
+            armor_toughness: 0.0,
+            effects: res_effects,
+            ..DefenderState::default()
+        };
+        let high_hit_attacker = AttackerState {
+            on_ground: true,
+            ..AttackerState::default()
+        };
+        let sword = items::item_from_name("diamond_sword").ok_or("diamond_sword")?;
+        let sharp_v = [(EnchantmentId::SHARPNESS, 5)];
+        // raw = 1 + 6 + (0.5*5 + 0.5) = 10.0; eff_armor = max(20 - 10/2, 4) = 15.0 -> 10*(1-15/25) = 4.0;
+        // then Resistance I (* 0.8) = 3.2.
+        let hit_out = melee_attack(
+            &high_hit_attacker,
+            &res_def,
+            &[],
+            Some(sword),
+            &sharp_v,
+            100,
+        );
+        assert!((hit_out.final_damage - 3.2).abs() < 1e-4);
+
+        // Mace + Density after cooldown scaling and before 1.5x crit.
+        let mace = items::item_from_name("mace").ok_or("mace")?;
+        let mace_att = AttackerState {
+            on_ground: false,
+            fall_distance: 4.0,
+            ..AttackerState::default()
+        };
+        let mace_def = DefenderState::default();
+        let mace_out = melee_attack(
+            &mace_att,
+            &mace_def,
+            &[],
+            Some(mace),
+            &[(EnchantmentId::DENSITY, 2)],
+            100,
+        );
+        // base = 6.0 (1 + 5 mace), smash = 12 + 2*(4-3) = 14, density = 0.5*2*4 = 4 => 24 * 1.5 crit = 36.0
+        assert!(mace_out.critical);
+        assert!((mace_out.raw_damage - 36.0).abs() < 1e-4);
+
+        // Impaling applies only to TargetKind::Aquatic (not Normal in water/rain).
+        let trident = items::item_from_name("trident").ok_or("trident")?;
+        let wet_normal = DefenderState {
+            kind: TargetKind::Normal,
+            in_water_or_rain: true,
+            ..DefenderState::default()
+        };
+        let aquatic = DefenderState {
+            kind: TargetKind::Aquatic,
+            ..DefenderState::default()
+        };
+        let imp_ench = [(EnchantmentId::IMPALING, 5)];
+        let wet_out = melee_attack(
+            &high_hit_attacker,
+            &wet_normal,
+            &[],
+            Some(trident),
+            &imp_ench,
+            100,
+        );
+        let aq_out = melee_attack(
+            &high_hit_attacker,
+            &aquatic,
+            &[],
+            Some(trident),
+            &imp_ench,
+            100,
+        );
+        assert!((aq_out.raw_damage - wet_out.raw_damage - 12.5).abs() < 1e-4);
+
+        // Shield 5-tick delay & Piercing bypass.
+        let shield_def = DefenderState {
+            shield_blocking: true,
+            look_dir: [0.0, 0.0, -1.0],
+            pos: [0.0, 64.0, 2.0],
+            ..DefenderState::default()
+        };
+        let early = melee_attack_with_shield_delay(
+            &high_hit_attacker,
+            &shield_def,
+            &[],
+            Some(sword),
+            &[],
+            100,
+            4,
+        );
+        assert!(!early.blocked_by_shield);
+        let ready = melee_attack_with_shield_delay(
+            &high_hit_attacker,
+            &shield_def,
+            &[],
+            Some(sword),
+            &[],
+            100,
+            5,
+        );
+        assert!(ready.blocked_by_shield);
+        assert!(!is_projectile_blocked_by_shield(
+            &shield_def,
+            5,
+            [0.0, 64.0, 0.0],
+            1
+        ));
+        assert!(is_projectile_blocked_by_shield(
+            &shield_def,
+            5,
+            [0.0, 64.0, 0.0],
+            0
+        ));
+
+        // Thorns per piece with continuous float 1.0..=5.0 + 2 durability each.
+        let p0 = [(EnchantmentId::THORNS, 3)];
+        let p1 = [(EnchantmentId::THORNS, 2)];
+        let (t_dmg, t_outcomes) =
+            thorns_retaliation_per_piece(&[&p0, &p1], &[(0.1, 0.5), (0.2, 0.25)]);
+        assert_eq!(t_outcomes.len(), 2);
+        assert!((t_dmg - 5.0).abs() < 1e-5); // 3.0 + 2.0
+        assert_eq!(t_outcomes[0].durability_cost, 2);
+        assert_eq!(t_outcomes[1].durability_cost, 2);
         Ok(())
     }
 }

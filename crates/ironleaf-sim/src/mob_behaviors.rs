@@ -1,13 +1,13 @@
 //! Clean-room MC 26.3 bounded A* pathfinding (`<= 200` nodes/mob/tick),
 //! full Overworld/Nether/End mob AI, Villagers & 391 trades, Iron Golems, mounts, and boats.
 
-use crate::combat_effects::{ActiveEffect, EffectId};
+use crate::combat_effects::{ActiveEffect, EffectId, EffectSet};
 use crate::entities::{
     self, BoatState, EntityCategory, EntityDataValue, EntityInstance, EntityKindState,
-    EntityManagerError, EntityPose, EntityShardManager, EntityTypeId, GossipKind, GossipRecord,
-    HORSE_FLAG_SADDLED, HORSE_FLAG_TAME, MAX_NON_PLAYER_ENTITIES_PER_SHARD,
-    MAX_PATHFIND_NODES_PER_MOB_PER_TICK, MountState, SpawnRestrictionLocation, VillagerOffer,
-    VillagerState, data_idx,
+    EntityManagerError, EntityPose, EntityShardManager, EntityTypeId, GOSSIP_DISCARD_THRESHOLD,
+    GossipKind, GossipRecord, HORSE_FLAG_SADDLED, HORSE_FLAG_TAME,
+    MAX_NON_PLAYER_ENTITIES_PER_SHARD, MAX_PATHFIND_NODES_PER_MOB_PER_TICK, MountState,
+    SpawnRestrictionLocation, VillagerOffer, VillagerState, data_idx,
     villager_trades::{
         TradeModifier, VILLAGER_TRADES, VillagerBiomeType, VillagerProfession, VillagerTradeDef,
         profession_level_trade_set, trade_set_by_key,
@@ -762,8 +762,7 @@ pub fn restock_villager(villager: &mut VillagerState, day: u64) -> bool {
         return false;
     }
     for offer in &mut villager.offers {
-        let new_demand = offer.demand + 2 * offer.uses - offer.max_uses;
-        offer.demand = new_demand.max(0);
+        offer.demand = offer.demand + 2 * offer.uses - offer.max_uses;
         offer.uses = 0;
     }
     villager.restocks_today += 1;
@@ -776,31 +775,95 @@ pub fn record_gossip(
     kind: GossipKind,
     delta: i32,
 ) {
-    if let Some(rec) = villager
+    if let Some(idx) = villager
         .gossips
-        .iter_mut()
-        .find(|g| g.target_uuid == target_uuid && g.kind == kind)
+        .iter()
+        .position(|g| g.target_uuid == target_uuid && g.kind == kind)
     {
-        rec.value = (rec.value + delta).clamp(0, kind.max_value());
+        let old = villager.gossips[idx].value;
+        let sum = old.saturating_add(delta);
+        let merged = if sum > kind.max_value() {
+            kind.max_value().max(old)
+        } else {
+            sum
+        };
+        if merged < GOSSIP_DISCARD_THRESHOLD {
+            villager.gossips.remove(idx);
+        } else {
+            villager.gossips[idx].value = merged.min(kind.max_value());
+        }
     } else if villager.gossips.len() < 64 {
-        villager.gossips.push(GossipRecord {
-            target_uuid,
-            kind,
-            value: delta.clamp(0, kind.max_value()),
-        });
+        let clamped = delta.min(kind.max_value());
+        if clamped >= GOSSIP_DISCARD_THRESHOLD {
+            villager.gossips.push(GossipRecord {
+                target_uuid,
+                kind,
+                value: clamped,
+            });
+        }
     }
 }
 
-pub fn update_special_prices(villager: &mut VillagerState, player_uuid: [u8; 16]) {
-    let rep = villager.player_reputation(player_uuid);
-    for offer in &mut villager.offers {
-        if rep != 0 {
-            let diff = -((rep as f32 * offer.price_multiplier).floor() as i32);
-            offer.special_price_diff = diff;
-        } else {
-            offer.special_price_diff = 0;
-        }
+/// Vanilla `GossipContainer.decay()` (`24000`t daily decay, discarding entries `< 2`).
+pub fn decay_villager_gossips(villager: &mut VillagerState) {
+    for g in &mut villager.gossips {
+        g.value -= g.kind.decay_per_day();
     }
+    villager
+        .gossips
+        .retain(|g| g.value >= GOSSIP_DISCARD_THRESHOLD);
+}
+
+pub fn update_special_prices(villager: &mut VillagerState, player_uuid: [u8; 16]) {
+    update_special_prices_with_effects(villager, player_uuid, None);
+}
+
+/// Vanilla `Villager.updateSpecialPrices(Player)` including `Hero of the Village` discount.
+pub fn update_special_prices_with_effects(
+    villager: &mut VillagerState,
+    player_uuid: [u8; 16],
+    player_effects: Option<&EffectSet>,
+) {
+    let rep = villager.player_reputation(player_uuid);
+    let has_hero = player_effects.is_some_and(|e| e.has(EffectId::HERO_OF_THE_VILLAGE));
+    for offer in &mut villager.offers {
+        let mut diff = if rep != 0 {
+            -((rep as f32 * offer.price_multiplier).floor() as i32)
+        } else {
+            0
+        };
+        if has_hero && let Some(effects) = player_effects {
+            let discounted = effects.villager_trade_discount(u32::from(offer.base_cost_a_count));
+            let reduction = i32::from(offer.base_cost_a_count)
+                .saturating_sub(discounted as i32)
+                .max(1);
+            diff -= reduction;
+        }
+        offer.special_price_diff = diff;
+    }
+}
+
+/// Updates special prices for a villager using the player's UUID and active `EffectSet` in `shard`.
+pub fn update_villager_special_prices_for_player(
+    shard: &mut EntityShardManager,
+    villager_id: i32,
+    player_id: i32,
+) -> bool {
+    let Some(player_uuid) = shard.get(player_id).map(|p| p.uuid) else {
+        return false;
+    };
+    let effects = shard.entity_effects(player_id).cloned();
+    let Some(vent) = shard.get_mut(villager_id) else {
+        return false;
+    };
+    let EntityKindState::Mob(ref mut brain) = vent.kind else {
+        return false;
+    };
+    let Some(ref mut villager) = brain.villager else {
+        return false;
+    };
+    update_special_prices_with_effects(villager, player_uuid, effects.as_ref());
+    true
 }
 
 pub const IRON_GOLEM_SPAWN_COOLDOWN_TICKS: u64 = 600;
@@ -1202,7 +1265,7 @@ fn step_boat_motion(
     vel: &mut [f64; 3],
     yaw: &mut f32,
     b: &mut BoatState,
-    in_water: bool,
+    _in_water: bool,
 ) {
     let mut accel = 0.0_f64;
     if b.paddle_left {
@@ -1211,20 +1274,143 @@ fn step_boat_motion(
     if b.paddle_right {
         b.delta_rotation += 1.0;
     }
-    if b.paddle_left != b.paddle_right && !b.paddle_left && !b.paddle_right {
-        accel += 0.005;
-    }
     *yaw = (*yaw + b.delta_rotation).rem_euclid(360.0);
     b.delta_rotation *= 0.9;
     if b.paddle_left && b.paddle_right {
-        accel += if in_water { 0.04 } else { 0.025 };
-    } else if b.paddle_left || b.paddle_right {
+        accel += 0.04;
+    } else if b.paddle_left != b.paddle_right {
         accel += 0.005;
     }
     let rad = f64::from(*yaw).to_radians();
     vel[0] += -rad.sin() * accel;
     vel[2] += rad.cos() * accel;
 }
+
+pub struct PiglinBarterEntry {
+    pub item_name: &'static str,
+    pub weight: u32,
+    pub min_count: u8,
+    pub max_count: u8,
+}
+
+/// Vanilla `gameplay/piglin_bartering.json` (`469` total weight across `19` entries, incl. `dried_ghast`).
+pub const PIGLIN_BARTER_TOTAL_WEIGHT: u32 = 469;
+pub const PIGLIN_BARTER_TABLE: [PiglinBarterEntry; 19] = [
+    PiglinBarterEntry {
+        item_name: "enchanted_book",
+        weight: 5,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "iron_boots",
+        weight: 8,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "potion",
+        weight: 8,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "splash_potion",
+        weight: 8,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "potion",
+        weight: 10,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "iron_nugget",
+        weight: 10,
+        min_count: 10,
+        max_count: 36,
+    },
+    PiglinBarterEntry {
+        item_name: "ender_pearl",
+        weight: 10,
+        min_count: 2,
+        max_count: 4,
+    },
+    PiglinBarterEntry {
+        item_name: "dried_ghast",
+        weight: 10,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "string",
+        weight: 20,
+        min_count: 3,
+        max_count: 9,
+    },
+    PiglinBarterEntry {
+        item_name: "quartz",
+        weight: 20,
+        min_count: 5,
+        max_count: 12,
+    },
+    PiglinBarterEntry {
+        item_name: "obsidian",
+        weight: 40,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "crying_obsidian",
+        weight: 40,
+        min_count: 1,
+        max_count: 3,
+    },
+    PiglinBarterEntry {
+        item_name: "fire_charge",
+        weight: 40,
+        min_count: 1,
+        max_count: 1,
+    },
+    PiglinBarterEntry {
+        item_name: "leather",
+        weight: 40,
+        min_count: 2,
+        max_count: 4,
+    },
+    PiglinBarterEntry {
+        item_name: "soul_sand",
+        weight: 40,
+        min_count: 2,
+        max_count: 8,
+    },
+    PiglinBarterEntry {
+        item_name: "nether_brick",
+        weight: 40,
+        min_count: 2,
+        max_count: 8,
+    },
+    PiglinBarterEntry {
+        item_name: "spectral_arrow",
+        weight: 40,
+        min_count: 6,
+        max_count: 12,
+    },
+    PiglinBarterEntry {
+        item_name: "gravel",
+        weight: 40,
+        min_count: 8,
+        max_count: 16,
+    },
+    PiglinBarterEntry {
+        item_name: "blackstone",
+        weight: 40,
+        min_count: 8,
+        max_count: 16,
+    },
+];
 
 pub fn barter_piglin_gold(
     piglin: &mut EntityInstance,
@@ -1244,21 +1430,19 @@ pub fn barter_piglin_gold(
     if brain.is_baby || brain.piglin_barter_ticks > 0 {
         return None;
     }
-    const BARTER_TABLE: [(&str, u8); 10] = [
-        ("ender_pearl", 3),
-        ("obsidian", 1),
-        ("crying_obsidian", 2),
-        ("fire_charge", 1),
-        ("leather", 3),
-        ("soul_sand", 4),
-        ("nether_brick", 8),
-        ("spectral_arrow", 8),
-        ("gravel", 10),
-        ("quartz", 8),
-    ];
-    let pick = (splitmix64(seed) as usize) % BARTER_TABLE.len();
-    let (drop_name, count) = BARTER_TABLE[pick];
-    let drop_id = items::item_from_name(drop_name)?;
+    let roll = (splitmix64(seed) % u64::from(PIGLIN_BARTER_TOTAL_WEIGHT)) as u32;
+    let mut acc = 0_u32;
+    let mut chosen = &PIGLIN_BARTER_TABLE[PIGLIN_BARTER_TABLE.len() - 1];
+    for entry in &PIGLIN_BARTER_TABLE {
+        acc += entry.weight;
+        if roll < acc {
+            chosen = entry;
+            break;
+        }
+    }
+    let span = u64::from(chosen.max_count - chosen.min_count) + 1;
+    let count = chosen.min_count + (splitmix64(seed ^ 0xA5A5_5A5A) % span) as u8;
+    let drop_id = items::item_from_name(chosen.item_name)?;
     brain.piglin_admiring_item = Some(item);
     brain.piglin_barter_ticks = 120;
     let _ = events.spawn_item(piglin.pos, drop_id, count);
@@ -1490,9 +1674,62 @@ pub fn add_warden_anger(
 }
 
 pub fn propagate_villager_gossip(from: &VillagerState, to: &mut VillagerState) {
+    let seed = from.last_gossip_tick ^ to.last_gossip_tick.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
+    propagate_villager_gossip_seeded(from, to, 5, seed);
+}
+
+/// Vanilla `GossipContainer.transferFrom(source, random, maxCount)` with weighted selection,
+/// `decayPerTransfer`, `DISCARD_THRESHOLD = 2`, and `max(old, decayed)` merge.
+pub fn propagate_villager_gossip_seeded(
+    from: &VillagerState,
+    to: &mut VillagerState,
+    max_count: usize,
+    seed: u64,
+) {
+    if from.gossips.is_empty() || max_count == 0 {
+        return;
+    }
+    let mut ranges: Vec<u64> = Vec::with_capacity(from.gossips.len());
+    let mut total_weight = 0_u64;
     for g in &from.gossips {
-        let share_val = (g.value / 2).max(1);
-        record_gossip(to, g.target_uuid, g.kind, share_val);
+        let w = (g.value * g.kind.weight()).unsigned_abs() as u64;
+        if w > 0 {
+            total_weight += w;
+        }
+        ranges.push(total_weight);
+    }
+    if total_weight == 0 {
+        return;
+    }
+    let mut selected_indices: Vec<usize> = Vec::new();
+    for i in 0..max_count {
+        let choice =
+            splitmix64(seed ^ ((i as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))) % total_weight;
+        let idx = ranges.partition_point(|&end| end <= choice);
+        if idx < from.gossips.len() && !selected_indices.contains(&idx) {
+            selected_indices.push(idx);
+        }
+    }
+    for idx in selected_indices {
+        let g = from.gossips[idx];
+        let decayed = g.value - g.kind.decay_per_transfer();
+        if decayed < GOSSIP_DISCARD_THRESHOLD {
+            continue;
+        }
+        let capped = decayed.min(g.kind.max_value());
+        if let Some(existing) = to
+            .gossips
+            .iter_mut()
+            .find(|e| e.target_uuid == g.target_uuid && e.kind == g.kind)
+        {
+            existing.value = existing.value.max(capped);
+        } else if to.gossips.len() < 64 {
+            to.gossips.push(GossipRecord {
+                target_uuid: g.target_uuid,
+                kind: g.kind,
+                value: capped,
+            });
+        }
     }
 }
 
@@ -1732,7 +1969,7 @@ pub fn tick_shard_entities(
             }
         }
 
-        // Enderman water damage, projectile dodge, & random teleport.
+        // Enderman water/rain damage, projectile dodge, & random teleport.
         if type_id == EntityTypeId::ENDERMAN {
             let projectile_near = snaps.iter().any(|s| {
                 matches!(
@@ -1743,7 +1980,13 @@ pub fn tick_shard_entities(
                         | EntityTypeId::SNOWBALL
                 ) && dist_sq_3d(s.pos, ent.pos) <= 9.0
             });
-            if ent.in_water {
+            let e_bpos = BlockPos {
+                x: ent.pos[0].floor() as i32,
+                y: ent.pos[1].floor() as i32,
+                z: ent.pos[2].floor() as i32,
+            };
+            let in_rain = world.is_raining() && can_see_sky(world, e_bpos);
+            if ent.in_water || in_rain {
                 let _ = ent.apply_damage(1.0, None, world_tick);
                 let _ = try_random_teleport(ent, world, world_tick);
             } else if projectile_near {
@@ -2459,6 +2702,11 @@ pub fn tick_shard_entities(
                                 }
                             }
                         }
+                    }
+
+                    // Daily 24000t gossip decay (`GossipContainer.decay`).
+                    if world_tick > 0 && world_tick % 24_000 == 0 {
+                        decay_villager_gossips(v);
                     }
 
                     // Twice-daily work schedule restock (morning >= 2000, afternoon >= 6000).
@@ -3745,6 +3993,25 @@ pub fn biome_spawn_entries(biome: BiomeId, category: EntityCategory) -> &'static
 
 /// Checks MC 26.3 `Monster.isDarkEnoughToSpawn` rules using `LightLookup` when available,
 /// falling back to dimension/daylight/roof-occlusion checks otherwise.
+#[inline]
+pub fn can_see_sky(world: &dyn WorldAccess, pos: BlockPos) -> bool {
+    let geom = world.geometry();
+    let max_y = geom.min_y + i32::from(geom.height);
+    for y in (pos.y + 1)..max_y {
+        if world
+            .get_block(BlockPos {
+                x: pos.x,
+                y,
+                z: pos.z,
+            })
+            .is_ok_and(|s| blocks_motion(s) || fluid_at(s).is_some())
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn is_dark_enough_to_spawn(
     world: &dyn WorldAccess,
     light: Option<&dyn LightLookup>,
@@ -3753,6 +4020,10 @@ pub fn is_dark_enough_to_spawn(
 ) -> bool {
     let dim = world.dimension();
     if let Some(ll) = light {
+        let sky_l = ll.sky_light(pos);
+        if u64::from(sky_l) > (splitmix64(seed) % 32) {
+            return false;
+        }
         let block_l = ll.block_light(pos);
         let max_block = match dim {
             DimensionId::Nether => 11,
@@ -3761,21 +4032,21 @@ pub fn is_dark_enough_to_spawn(
         if block_l > max_block {
             return false;
         }
-        let sky_l = ll.sky_light(pos);
-        if u64::from(sky_l) > (splitmix64(seed) % 32) {
-            return false;
-        }
         let day_t = world.day_time() % 24_000;
         let night_dark: u8 = if (13_000..=23_000).contains(&day_t) {
             11
         } else {
             0
         };
-        let eff_dark = world.sky_darkness().max(night_dark);
+        let thunder_dark: u8 = if world.is_thundering() { 10 } else { 0 };
+        let eff_dark = world.sky_darkness().max(thunder_dark).max(night_dark);
         let raw = ll.raw_brightness(pos, eff_dark);
         return match dim {
             DimensionId::Nether => raw <= 11,
-            DimensionId::Overworld | DimensionId::End => raw == 0,
+            DimensionId::Overworld | DimensionId::End => {
+                let threshold = (splitmix64(seed ^ 0x9E37_79B9_7F4A_7C15) % 8) as u8;
+                raw <= threshold
+            }
         };
     }
 
@@ -3786,19 +4057,7 @@ pub fn is_dark_enough_to_spawn(
     if !(0..12_500).contains(&day_t) || world.sky_darkness() >= 10 {
         return true;
     }
-    for cy in (pos.y + 1)..=(pos.y + 16) {
-        if world
-            .get_block(BlockPos {
-                x: pos.x,
-                y: cy,
-                z: pos.z,
-            })
-            .is_ok_and(blocks_motion)
-        {
-            return true;
-        }
-    }
-    false
+    !can_see_sky(world, pos)
 }
 
 /// Checks placement, block solidity, fluid, and light rules for spawning `type_id` at `pos`.
@@ -3868,11 +4127,13 @@ pub fn can_spawn_at_pos(
         EntityCategory::Monster => {
             if matches!(
                 type_id,
-                EntityTypeId::HUSK | EntityTypeId::STRAY | EntityTypeId::PHANTOM
-            ) && world.dimension() == DimensionId::Overworld
+                EntityTypeId::HUSK
+                    | EntityTypeId::STRAY
+                    | EntityTypeId::PARCHED
+                    | EntityTypeId::CAMEL_HUSK
+            ) && !can_see_sky(world, pos)
             {
-                // Surface-only check unless underground darkness applies.
-                let _ = &meta;
+                return false;
             }
             is_dark_enough_to_spawn(world, light, pos, seed)
         }
@@ -5055,6 +5316,72 @@ mod tests {
         );
         let pl = shard.get(pid).ok_or("player missing")?;
         assert!(pl.health < 20.0, "warden sonic boom should damage player");
+
+        // Piglin 459-weight barter table check
+        assert_eq!(
+            PIGLIN_BARTER_TABLE.iter().map(|e| e.weight).sum::<u32>(),
+            PIGLIN_BARTER_TOTAL_WEIGHT
+        );
+
+        // Villager gossip caps (MinorPositive=25, MajorPositive=20), daily decay, negative demand & Hero discount
+        assert_eq!(GossipKind::MinorPositive.max_value(), 25);
+        assert_eq!(GossipKind::MajorPositive.max_value(), 20);
+        let mut vstate = VillagerState::new(VillagerBiomeType::Plains, VillagerProfession::Farmer);
+        let puuid = [9_u8; 16];
+        record_gossip(&mut vstate, puuid, GossipKind::MinorPositive, 50);
+        record_gossip(&mut vstate, puuid, GossipKind::MajorPositive, 50);
+        assert_eq!(
+            vstate
+                .gossips
+                .iter()
+                .find(|g| g.kind == GossipKind::MinorPositive)
+                .map(|g| g.value),
+            Some(25)
+        );
+        assert_eq!(
+            vstate
+                .gossips
+                .iter()
+                .find(|g| g.kind == GossipKind::MajorPositive)
+                .map(|g| g.value),
+            Some(20)
+        );
+        decay_villager_gossips(&mut vstate);
+        assert_eq!(
+            vstate
+                .gossips
+                .iter()
+                .find(|g| g.kind == GossipKind::MinorPositive)
+                .map(|g| g.value),
+            Some(24)
+        );
+        vstate.workstation_pos = Some(BlockPos { x: 0, y: 64, z: 0 });
+        vstate.offers.push(VillagerOffer {
+            trade_index: 0,
+            base_cost_a_item: items::item_from_name("emerald").ok_or("emerald")?,
+            base_cost_a_count: 10,
+            cost_b_item: None,
+            cost_b_count: 0,
+            result_item: items::item_from_name("bread").ok_or("bread")?,
+            result_count: 6,
+            uses: 0,
+            max_uses: 16,
+            xp: 1,
+            special_price_diff: 0,
+            price_multiplier: 0.2,
+            demand: 0,
+            enchantment_id: None,
+            enchantment_level: 0,
+            potion_id: None,
+            exploration_decoration: None,
+        });
+        assert!(restock_villager(&mut vstate, 1));
+        assert_eq!(vstate.offers[0].demand, -16);
+        assert_eq!(vstate.offers[0].effective_cost_a(), 10); // max(0, demand) clamps negative demand at price calc
+        let mut hero_eff = EffectSet::new();
+        hero_eff.apply(ActiveEffect::new(EffectId::HERO_OF_THE_VILLAGE, 100, 0));
+        update_special_prices_with_effects(&mut vstate, puuid, Some(&hero_eff));
+        assert!(vstate.offers[0].special_price_diff < 0);
         Ok(())
     }
 }

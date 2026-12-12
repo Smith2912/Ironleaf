@@ -691,7 +691,13 @@ fn unsupported_inbound_roles_preserve_all_active_phases_counts_and_output() -> R
         assert_eq!(
             owner.receive(&[1, 8]).err(),
             Some(ExchangeError::Simple(
-                configuration::ConfigurationError::UnknownPacketId(8)
+                configuration::ConfigurationError::Wire(ironleaf_wire::WireError::Incomplete)
+            ))
+        );
+        assert_eq!(
+            owner.receive(&[1, 10]).err(),
+            Some(ExchangeError::Simple(
+                configuration::ConfigurationError::UnknownPacketId(10)
             ))
         );
         assert!(owner.receive(&[1]).map_err(show)?.is_none());

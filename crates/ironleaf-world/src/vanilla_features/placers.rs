@@ -3,7 +3,7 @@
 //! and fallen trees against a bounded `WorldGenRegion`.
 
 use ironleaf_model::{
-    BlockEntityRecord, BlockEntityTypeId, BlockId, BlockPos, VanillaBlockState, blocks,
+    BlockEntityRecord, BlockEntityTypeId, BlockId, BlockPos, FluidId, VanillaBlockState, blocks,
 };
 
 use crate::vanilla_structures::{
@@ -175,7 +175,7 @@ pub(crate) fn place_static_feature(
         StaticFeature::EndIsland => place_end_island(region, rng, origin),
         StaticFeature::EndPlatform => place_end_platform(region, origin),
         StaticFeature::EndPodium { active } => place_end_podium(region, origin, active),
-        StaticFeature::EndSpike => place_end_spike(region, origin),
+        StaticFeature::EndSpike => place_end_spike(region, rng, origin),
         StaticFeature::FallenTree(tree_idx) => {
             place_fallen_tree(region, rng, eval, origin, tree_idx)
         }
@@ -1653,7 +1653,11 @@ fn place_end_podium(region: &mut dyn WorldGenRegion, origin: [i32; 3], active: b
     true
 }
 
-fn place_end_spike(region: &mut dyn WorldGenRegion, origin: [i32; 3]) -> bool {
+fn place_end_spike(
+    region: &mut dyn WorldGenRegion,
+    rng: &mut WorldgenRandom,
+    origin: [i32; 3],
+) -> bool {
     let Some(obsidian) = def_state("obsidian") else {
         return false;
     };
@@ -1734,6 +1738,9 @@ fn place_end_spike(region: &mut dyn WorldGenRegion, origin: [i32; 3]) -> bool {
             }
         }
         let _ = region.set_block(sx, height, sz, bedrock);
+        if let Some(fire) = def_state("fire") {
+            let _ = region.set_block(sx, height + 1, sz, fire);
+        }
         region.add_entity(PlacedEntityMeta {
             pos: [
                 f64::from(sx) + 0.5,
@@ -1741,7 +1748,7 @@ fn place_end_spike(region: &mut dyn WorldGenRegion, origin: [i32; 3]) -> bool {
                 f64::from(sz) + 0.5,
             ],
             entity_id: "minecraft:end_crystal",
-            yaw: 0.0,
+            yaw: rng.next_float() * 360.0,
             pitch: 0.0,
             item: None,
             persistent: true,
@@ -2033,7 +2040,7 @@ fn place_geode(
 ) -> bool {
     let num_points = eval_int_dist(p.dist_points, rng).max(1);
     let crack_size_adj = f64::from(num_points) / f64::from(p.outer_wall_dist.max(1) as i32);
-    let inner_air = 1.0 / (p.filling_r + 1.0).sqrt();
+    let inner_air = 1.0 / p.filling_r.sqrt();
     let innermost = 1.0 / (p.inner_r + crack_size_adj).sqrt();
     let inner_crust = 1.0 / (p.middle_r + crack_size_adj).sqrt();
     let outer_crust = 1.0 / (p.outer_r + crack_size_adj).sqrt();
@@ -2106,9 +2113,9 @@ fn place_geode(
                     let d2 = f64::from(
                         (x - pt[0]).pow(2) + (y - pt[1]).pow(2) + (z - pt[2]).pow(2) + po,
                     );
-                    dist_shell += 1.0 / d2.max(0.001).sqrt() + n_off;
+                    dist_shell += 1.0 / d2.sqrt() + n_off;
                 }
-                if dist_shell < outer_crust {
+                if dist_shell.is_nan() || dist_shell < outer_crust {
                     continue;
                 }
                 if block_in_tag(region.get_block(x, y, z), p.cannot_replace) {
@@ -2126,10 +2133,18 @@ fn place_geode(
                                 + (z - cp[2]).pow(2)
                                 + p.crack_off,
                         );
-                        dist_crack += 1.0 / d2.max(0.001).sqrt() + n_off;
+                        dist_crack += 1.0 / d2.sqrt() + n_off;
                     }
                     if gen_crack && dist_crack >= crack_size {
                         let _ = region.set_block(x, y, z, air);
+                        for d in Direction::ALL {
+                            let s = d.step();
+                            let np = [x + s[0], y + s[1], z + s[2]];
+                            let adj = region.get_block(np[0], np[1], np[2]);
+                            if blocks::fluid_at(adj).is_some() {
+                                region.schedule_tick(np[0], np[1], np[2], adj);
+                            }
+                        }
                     } else if dist_shell >= innermost {
                         let alt = f64::from(rng.next_float()) < p.alt_layer0_chance;
                         let st = if alt {
@@ -2161,9 +2176,23 @@ fn place_geode(
             for d in Direction::ALL {
                 let s = d.step();
                 let np = [pos[0] + s[0], pos[1] + s[1], pos[2] + s[2]];
-                if blocks::is_air(region.get_block(np[0], np[1], np[2])) {
-                    let oriented =
+                let place_st = region.get_block(np[0], np[1], np[2]);
+                let is_water_source =
+                    blocks::fluid_at(place_st).is_some_and(|(fid, lvl, falling)| {
+                        fid == FluidId::WATER && lvl == 8 && !falling
+                    });
+                let can_grow = blocks::is_air(place_st)
+                    || (blocks::state_to_block(place_st) == blocks::block_from_name("water")
+                        && is_water_source);
+                if can_grow && !block_in_tag(place_st, p.cannot_replace) {
+                    let mut oriented =
                         blocks::with_property(crystal, "facing", d.as_str()).unwrap_or(crystal);
+                    oriented = blocks::with_property(
+                        oriented,
+                        "waterlogged",
+                        if is_water_source { "true" } else { "false" },
+                    )
+                    .unwrap_or(oriented);
                     let _ = region.set_block(np[0], np[1], np[2], oriented);
                     break;
                 }
@@ -2932,17 +2961,41 @@ fn place_ore(
         spheres.push((sx, sy, sz, r));
     }
 
+    for i1 in 0..(size as usize).saturating_sub(1) {
+        if spheres[i1].3 > 0.0 {
+            for i2 in (i1 + 1)..(size as usize) {
+                if spheres[i2].3 > 0.0 {
+                    let dx = spheres[i1].0 - spheres[i2].0;
+                    let dy = spheres[i1].1 - spheres[i2].1;
+                    let dz = spheres[i1].2 - spheres[i2].2;
+                    let zz = spheres[i1].3 - spheres[i2].3;
+                    if zz * zz > dx * dx + dy * dy + dz * dz {
+                        if zz > 0.0 {
+                            spheres[i2].3 = -1.0;
+                        } else {
+                            spheres[i1].3 = -1.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let min_world_y = region.min_y();
+    let max_world_y = min_world_y + (region.height() as i32);
+    let bitset_len = (size_xz.max(1) * size_y.max(1) * size_xz.max(1)) as usize;
+    let mut tested = vec![false; bitset_len];
     let mut placed = false;
     for (sx, sy, sz, r) in spheres {
         if r < 0.0 {
             continue;
         }
-        let min_bx = (sx - r).floor() as i32;
-        let max_bx = (sx + r).floor() as i32;
-        let min_by = (sy - r).floor().max(f64::from(y_start)) as i32;
-        let max_by = (sy + r).floor().min(f64::from(y_start + size_y)) as i32;
-        let min_bz = (sz - r).floor() as i32;
-        let max_bz = (sz + r).floor() as i32;
+        let min_bx = ((sx - r).floor() as i32).max(x_start);
+        let min_by = ((sy - r).floor() as i32).max(y_start);
+        let min_bz = ((sz - r).floor() as i32).max(z_start);
+        let max_bx = ((sx + r).floor() as i32).max(min_bx);
+        let max_by = ((sy + r).floor() as i32).max(min_by);
+        let max_bz = ((sz + r).floor() as i32).max(min_bz);
         for bx in min_bx..=max_bx {
             let dx = (f64::from(bx) + 0.5 - sx) / r;
             if dx * dx >= 1.0 {
@@ -2955,7 +3008,21 @@ fn place_ore(
                 }
                 for bz in min_bz..=max_bz {
                     let dz = (f64::from(bz) + 0.5 - sz) / r;
-                    if dx * dx + dy * dy + dz * dz < 1.0 {
+                    if dx * dx + dy * dy + dz * dz < 1.0 && by >= min_world_y && by < max_world_y {
+                        let bit_idx = ((bx - x_start)
+                            + (by - y_start) * size_xz
+                            + (bz - z_start) * size_xz * size_y)
+                            as usize;
+                        if bit_idx >= tested.len() {
+                            tested.resize(bit_idx + 1, false);
+                        }
+                        if tested[bit_idx] {
+                            continue;
+                        }
+                        tested[bit_idx] = true;
+                        if !region.in_bounds(bx, by, bz) {
+                            continue;
+                        }
                         let cur = region.get_block(bx, by, bz);
                         for tg in targets {
                             if eval_rule_test(tg.target, cur, [bx, by, bz]) {
@@ -3751,7 +3818,7 @@ fn place_spike(
             if xo.abs() == 1 && zo.abs() == 1 {
                 run = rng.next_int_bound(5);
             }
-            while cursor_y > min_y + 1 {
+            while cursor_y > 50 {
                 let cp = [origin[0] + xo, cursor_y, origin[2] + zo];
                 let st = region.get_block(cp[0], cp[1], cp[2]);
                 if !blocks::is_air(st)

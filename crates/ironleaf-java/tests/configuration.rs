@@ -121,17 +121,134 @@ fn exact_empty_roles_and_excluded_component_or_disputed_packets_fail_closed() ->
     }
     assert_eq!(
         decode_clientbound(2, &[10, 0], limits()),
-        Err(ConfigurationError::UnsupportedComponent)
+        Ok(ClientboundConfiguration::Disconnect {
+            reason: ConfigNbt::from_encoded_component(&[10, 0], 1024).map_err(show)?
+        })
     );
-    for id in [-1, 7, 8, 9, 0x13, 0x15] {
+    for id in [-1, 7, 0x15] {
         assert_eq!(
             decode_clientbound(id, &[], limits()),
             Err(ConfigurationError::UnknownPacketId(id))
         );
     }
+    for id in [8, 9, 0x11] {
+        assert_eq!(
+            decode_clientbound(id, &[], limits()),
+            Err(ConfigurationError::Wire(WireError::Incomplete))
+        );
+    }
+    assert_eq!(
+        decode_clientbound(0x13, &[], limits()),
+        Err(ConfigurationError::Nbt(ironleaf_nbt::NbtError::Wire(
+            WireError::Incomplete
+        )))
+    );
     assert_eq!(
         decode_serverbound(8, &[], limits()),
-        Err(ConfigurationError::UnknownPacketId(8))
+        Err(ConfigurationError::Wire(WireError::Incomplete))
+    );
+    assert_eq!(
+        decode_serverbound(10, &[], limits()),
+        Err(ConfigurationError::UnknownPacketId(10))
+    );
+
+    // Round-trip CB 0x02 Disconnect (NBT string & compound), CB 0x08/0x09/0x10/0x11/0x13, SB 0x08.
+    let disconnect_str = ClientboundConfiguration::Disconnect {
+        reason: ConfigNbt::from_encoded_component(&[0x08, 0x00, 0x02, b'h', b'i'], 1024)
+            .map_err(show)?,
+    };
+    let enc = encode_clientbound(&disconnect_str, limits()).map_err(show)?;
+    assert_eq!(
+        decode_clientbound(2, &enc, limits()).map_err(show)?,
+        disconnect_str
+    );
+
+    let pop = ClientboundConfiguration::ResourcePackPop { id: Some([1; 16]) };
+    let enc_pop = encode_clientbound(&pop, limits()).map_err(show)?;
+    assert_eq!(
+        decode_clientbound(8, &enc_pop, limits()).map_err(show)?,
+        pop
+    );
+
+    let push = ClientboundConfiguration::ResourcePackPush {
+        id: [2; 16],
+        url: "https://example.invalid/pack.zip",
+        hash: "0123456789abcdef0123456789abcdef01234567",
+        required: true,
+        prompt: Some(
+            ConfigNbt::from_encoded_component(&[0x08, 0x00, 0x02, b'o', b'k'], 1024)
+                .map_err(show)?,
+        ),
+    };
+    let enc_push = encode_clientbound(&push, limits()).map_err(show)?;
+    assert_eq!(
+        decode_clientbound(9, &enc_push, limits()).map_err(show)?,
+        push
+    );
+
+    let mut details_raw = Vec::new();
+    length(&mut details_raw, 1);
+    text(&mut details_raw, "engine");
+    text(&mut details_raw, "ironleaf");
+    let details = ClientboundConfiguration::CustomReportDetails(
+        ReportDetails::from_encoded(&details_raw, 32).map_err(show)?,
+    );
+    let enc_details = encode_clientbound(&details, limits()).map_err(show)?;
+    assert_eq!(
+        decode_clientbound(0x10, &enc_details, limits()).map_err(show)?,
+        details
+    );
+
+    let mut links_raw = Vec::new();
+    length(&mut links_raw, 2);
+    links_raw.push(1);
+    length(&mut links_raw, 6); // Website
+    text(&mut links_raw, "https://example.invalid/");
+    links_raw.push(0);
+    links_raw.extend_from_slice(&[0x08, 0x00, 0x04, b'H', b'o', b'm', b'e']);
+    text(&mut links_raw, "https://example.invalid/home");
+    let links = ClientboundConfiguration::ServerLinks(
+        ServerLinks::from_encoded(&links_raw, 16, 1024).map_err(show)?,
+    );
+    let enc_links = encode_clientbound(&links, limits()).map_err(show)?;
+    assert_eq!(
+        decode_clientbound(0x11, &enc_links, limits()).map_err(show)?,
+        links
+    );
+
+    // CB 0x13 ShowDialog: context-free compound NBT, no leading VarInt; reject non-compound.
+    let dialog = ClientboundConfiguration::ShowDialog {
+        dialog: ConfigNbt::from_encoded_compound(&[0x0a, 0x00], 1024).map_err(show)?,
+    };
+    let enc_dialog = encode_clientbound(&dialog, limits()).map_err(show)?;
+    assert_eq!(enc_dialog, [0x0a, 0x00]);
+    assert_eq!(
+        decode_clientbound(0x13, &enc_dialog, limits()).map_err(show)?,
+        dialog
+    );
+    assert_eq!(
+        decode_clientbound(0x13, &[0x08, 0x00, 0x02, b'h', b'i'], limits()),
+        Err(ConfigurationError::InvalidNbt)
+    );
+
+    // SB 0x08 CustomClickAction: None (0x00) and Some(compound NBT).
+    let sb_none = ServerboundConfiguration::CustomClickAction {
+        id: "ironleaf:none",
+        payload: None,
+    };
+    let enc_sb_none = encode_serverbound(&sb_none, limits()).map_err(show)?;
+    assert_eq!(
+        decode_serverbound(8, &enc_sb_none, limits()).map_err(show)?,
+        sb_none
+    );
+    let sb_some = ServerboundConfiguration::CustomClickAction {
+        id: "ironleaf:btn",
+        payload: Some(ConfigNbt::from_encoded(&[0x0a, 0x00], 1024).map_err(show)?),
+    };
+    let enc_sb_some = encode_serverbound(&sb_some, limits()).map_err(show)?;
+    assert_eq!(
+        decode_serverbound(8, &enc_sb_some, limits()).map_err(show)?,
+        sb_some
     );
     Ok(())
 }

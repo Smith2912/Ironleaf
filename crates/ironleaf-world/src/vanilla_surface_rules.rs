@@ -964,6 +964,40 @@ impl SurfaceSystem {
         block_z: i32,
         under_fluid: bool,
     ) -> Result<Option<VanillaBlockState>, SurfaceRuleError> {
+        self.top_material_with_gradient(
+            gen_ctx,
+            random_state,
+            arena,
+            sampler_ctx,
+            rule_id,
+            biome,
+            block_x,
+            block_y,
+            block_z,
+            under_fluid,
+            0,
+            0,
+        )
+    }
+
+    /// Evaluates the surface top material at a single position with chunk surface gradient
+    /// `(gradient_x, gradient_z)` matching `SurfaceSystem.topMaterial` (`MaterialSystem.java:223-238`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn top_material_with_gradient(
+        &self,
+        gen_ctx: SurfaceGenerationContext,
+        random_state: &mut VanillaRandomState,
+        arena: &CompiledDensityArena,
+        sampler_ctx: &mut SamplerContext<'_>,
+        rule_id: NamedMaterialRuleId,
+        biome: BiomeId,
+        block_x: i32,
+        block_y: i32,
+        block_z: i32,
+        under_fluid: bool,
+        gradient_x: i32,
+        gradient_z: i32,
+    ) -> Result<Option<VanillaBlockState>, SurfaceRuleError> {
         let vol = DensityVolume::block_grid(1, 1, 1, block_x, block_y, block_z);
         let compiled_rule = CompiledMaterialRule::compile_named(
             rule_id,
@@ -983,7 +1017,7 @@ impl SurfaceSystem {
             vol,
             self.preliminary_surface_graph,
         )?;
-        ctx.update_xz(block_x, block_z, 0, 0);
+        ctx.update_xz(block_x, block_z, gradient_x, gradient_z);
         ctx.update_y(
             1,
             1,

@@ -674,25 +674,35 @@ fn wide_name_identifier_value_and_property_field_limits_use_independent_payloads
         maximum_array_bytes: 0,
         maximum_rest_bytes: 0,
     };
-    for (units, succeeds) in [(32767, true), (32768, false)] {
-        let text = "a".repeat(units);
+    for (units, succeeds) in [(16, true), (17, false)] {
+        let player_name = "a".repeat(units);
         let mut finished = PROFILE.to_vec();
-        finished.extend_from_slice(&string(&text));
+        finished.extend_from_slice(&string(&player_name));
         finished.push(0);
         finished.extend_from_slice(&SESSION);
-        let identifier = string(&text);
-        let mut query = vec![0];
-        query.extend_from_slice(&identifier);
         if succeeds {
             assert_eq!(
                 decode_clientbound(2, &finished, wide)?,
                 Cb::Finished {
                     profile_id: PROFILE,
-                    name: &text,
+                    name: &player_name,
                     properties: Properties::from_slice(&[])?,
                     session_id: SESSION
                 }
             );
+        } else {
+            assert_eq!(
+                decode_clientbound(2, &finished, wide),
+                Err(LoginError::StringLimit)
+            );
+        }
+    }
+    for (units, succeeds) in [(32767, true), (32768, false)] {
+        let text = "a".repeat(units);
+        let identifier = string(&text);
+        let mut query = vec![0];
+        query.extend_from_slice(&identifier);
+        if succeeds {
             assert_eq!(
                 decode_clientbound(5, &identifier, wide)?,
                 Cb::CookieRequest { key: &text }
@@ -706,10 +716,6 @@ fn wide_name_identifier_value_and_property_field_limits_use_independent_payloads
                 }
             );
         } else {
-            assert_eq!(
-                decode_clientbound(2, &finished, wide),
-                Err(LoginError::StringLimit)
-            );
             assert_eq!(
                 decode_clientbound(5, &identifier, wide),
                 Err(LoginError::StringLimit)

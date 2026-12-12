@@ -3060,3 +3060,335 @@ mod tests {
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------------------
+// Clean-Room SHA-256 & BiomeManager Voronoi Zoom (`BiomeManager.java:24-119`)
+// ---------------------------------------------------------------------------
+
+const SHA256_INIT: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+
+const SHA256_K: [u32; 64] = [
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
+];
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut state = SHA256_INIT;
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0_u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut out = [0_u8; 32];
+    for (i, word) in state.into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Exact `BiomeManager.obfuscateSeed(long)` (`Hashing.sha256().hashLong(seed).asLong()`):
+/// little-endian 8-byte SHA-256 digest truncated to its first 8 bytes (little-endian `i64`).
+#[inline]
+pub fn obfuscate_seed(world_seed: i64) -> i64 {
+    let digest = sha256_bytes(&world_seed.to_le_bytes());
+    i64::from_le_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ])
+}
+
+/// Exact `LinearCongruentialGenerator.next(long rval, long c)`.
+#[inline]
+fn lcg_next(rval: i64, c: i64) -> i64 {
+    let step = rval
+        .wrapping_mul(6_364_136_223_846_793_005_i64)
+        .wrapping_add(1_442_695_040_888_963_407_i64);
+    rval.wrapping_mul(step).wrapping_add(c)
+}
+
+#[inline]
+fn get_fiddle(rval: i64) -> f64 {
+    let uniform = f64::from(((rval >> 24).rem_euclid(1024)) as i32) / 1024.0;
+    (uniform - 0.5) * 0.9
+}
+
+#[inline]
+fn get_fiddled_distance(
+    seed: i64,
+    x_rand: i32,
+    y_rand: i32,
+    z_rand: i32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> f64 {
+    let mut rval = lcg_next(seed, i64::from(x_rand));
+    rval = lcg_next(rval, i64::from(y_rand));
+    rval = lcg_next(rval, i64::from(z_rand));
+    rval = lcg_next(rval, i64::from(x_rand));
+    rval = lcg_next(rval, i64::from(y_rand));
+    rval = lcg_next(rval, i64::from(z_rand));
+    let fiddle_x = get_fiddle(rval);
+    rval = lcg_next(rval, seed);
+    let fiddle_y = get_fiddle(rval);
+    rval = lcg_next(rval, seed);
+    let fiddle_z = get_fiddle(rval);
+    let fx = dx + fiddle_x;
+    let fy = dy + fiddle_y;
+    let fz = dz + fiddle_z;
+    fz * fz + fy * fy + fx * fx
+}
+
+/// MC 26.3 `BiomeManager` 4x4x4 Voronoi biome zoom (`BiomeManager.java:10-119`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BiomeManager {
+    biome_zoom_seed: i64,
+}
+
+impl BiomeManager {
+    #[inline]
+    pub fn from_world_seed(world_seed: i64) -> Self {
+        Self {
+            biome_zoom_seed: obfuscate_seed(world_seed),
+        }
+    }
+
+    #[inline]
+    pub const fn from_zoom_seed(biome_zoom_seed: i64) -> Self {
+        Self { biome_zoom_seed }
+    }
+
+    #[inline]
+    pub const fn biome_zoom_seed(&self) -> i64 {
+        self.biome_zoom_seed
+    }
+
+    /// Computes the winning quart coordinate `(qx, qy, qz)` for block `(x, y, z)`.
+    pub fn zoom_quart(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        let abs_x = x - 2;
+        let abs_y = y - 2;
+        let abs_z = z - 2;
+        let parent_x = abs_x >> 2;
+        let parent_y = abs_y >> 2;
+        let parent_z = abs_z >> 2;
+        let fract_x = f64::from(abs_x & 3) / 4.0;
+        let fract_y = f64::from(abs_y & 3) / 4.0;
+        let fract_z = f64::from(abs_z & 3) / 4.0;
+        let mut min_i = 0_usize;
+        let mut min_dist = f64::INFINITY;
+
+        for i in 0..8_usize {
+            let x_even = (i & 4) == 0;
+            let y_even = (i & 2) == 0;
+            let z_even = (i & 1) == 0;
+            let corner_x = if x_even { parent_x } else { parent_x + 1 };
+            let corner_y = if y_even { parent_y } else { parent_y + 1 };
+            let corner_z = if z_even { parent_z } else { parent_z + 1 };
+            let dist_x = if x_even { fract_x } else { fract_x - 1.0 };
+            let dist_y = if y_even { fract_y } else { fract_y - 1.0 };
+            let dist_z = if z_even { fract_z } else { fract_z - 1.0 };
+            let next = get_fiddled_distance(
+                self.biome_zoom_seed,
+                corner_x,
+                corner_y,
+                corner_z,
+                dist_x,
+                dist_y,
+                dist_z,
+            );
+            if min_dist > next {
+                min_i = i;
+                min_dist = next;
+            }
+        }
+
+        let qx = if (min_i & 4) == 0 {
+            parent_x
+        } else {
+            parent_x + 1
+        };
+        let qy = if (min_i & 2) == 0 {
+            parent_y
+        } else {
+            parent_y + 1
+        };
+        let qz = if (min_i & 1) == 0 {
+            parent_z
+        } else {
+            parent_z + 1
+        };
+        (qx, qy, qz)
+    }
+
+    /// Resolves block `(x, y, z)` to a `BiomeId` by zooming into `noise_biome_source(qx, qy, qz)`.
+    #[inline]
+    pub fn get_biome(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        mut noise_biome_source: impl FnMut(i32, i32, i32) -> BiomeId,
+    ) -> BiomeId {
+        let (qx, qy, qz) = self.zoom_quart(x, y, z);
+        noise_biome_source(qx, qy, qz)
+    }
+}
+
+#[cfg(test)]
+mod biome_manager_tests {
+    use super::*;
+
+    #[test]
+    fn sha256_and_biome_manager_voronoi_zoom_match_java() {
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            [
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad,
+            ]
+        );
+        // SHA-256 of 0i64.to_le_bytes() = af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc
+        // Guava Hashing.sha256().hashLong(0L).asLong() = first 8 bytes LE = 0x7a0b_81a1_f570_55af
+        assert_eq!(obfuscate_seed(0), 0x7a0b_81a1_f570_55af_u64 as i64);
+
+        let mgr = BiomeManager::from_world_seed(42);
+        // Corner (qx, qy, qz) must always be one of the 8 surrounding lattice corners of (abs >> 2).
+        for x in -5..=17 {
+            for z in -5..=17 {
+                let (qx, qy, qz) = mgr.zoom_quart(x, 64, z);
+                let px = (x - 2) >> 2;
+                let py = (64 - 2) >> 2;
+                let pz = (z - 2) >> 2;
+                assert!(qx == px || qx == px + 1);
+                assert!(qy == py || qy == py + 1);
+                assert!(qz == pz || qz == pz + 1);
+            }
+        }
+        // Determinism and non-trivial Voronoi jitter across quart boundary x=1..=4
+        let distinct_x: Vec<i32> = (0..16).map(|x| mgr.zoom_quart(x, 64, 8).0).collect();
+        assert!(distinct_x.contains(&0));
+        assert!(distinct_x.contains(&3));
+        // Negative coordinates (e.g. x=0 -> abs_x=-2 -> parent_x=-1, corner can be -1 or 0)
+        assert!(matches!(mgr.zoom_quart(0, 64, 0).0, -1 | 0));
+    }
+}
