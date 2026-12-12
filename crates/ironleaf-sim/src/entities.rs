@@ -9,13 +9,16 @@ pub use registry::{
     SpawnRestrictionLocation, entity_from_name, entity_meta,
 };
 
-use crate::combat_effects::{ActiveEffect, EffectId, EffectSet};
+use crate::combat_effects::{ActiveEffect, EffectId, EffectSet, JavaLcg};
+use crate::fluids::{FluidFamily, FluidState};
+use crate::mob_behaviors::can_see_sky;
 use ironleaf_model::{
     BlockPos, DimensionId, EntityWorldAccess, VanillaBlockState, VanillaItemId, WorldAccess,
     blocks::{
         self, block_from_name, blocks_motion, collision_shapes, fluid_at, get_property, shape_box,
         slipperiness, state_to_block, with_property,
     },
+    items,
 };
 use std::collections::HashMap;
 use villager_trades::{VillagerBiomeType, VillagerProfession};
@@ -1462,6 +1465,319 @@ pub struct FishingBobberState {
     pub biting: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FishingHookState {
+    #[default]
+    Flying,
+    HookedInEntity,
+    Bobbing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FishingLootCategory {
+    Fish,
+    Treasure,
+    Junk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenWaterType {
+    AboveWater,
+    InsideWater,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FishingHookData {
+    pub owner_id: i32,
+    pub state: FishingHookState,
+    pub hooked_entity: Option<i32>,
+    pub biting: bool,
+    pub open_water: bool,
+    pub out_of_water_time: u8,
+    pub life: u16,
+    pub nibble: u16,
+    pub time_until_lured: i32,
+    pub time_until_hooked: i32,
+    pub fish_angle: f32,
+    pub luck: i32,
+    pub lure_level: i32,
+    pub rng: JavaLcg,
+}
+
+impl FishingHookData {
+    pub fn new(owner_id: i32, luck: i32, lure_level: i32, seed: i64) -> Self {
+        Self {
+            owner_id,
+            state: FishingHookState::Flying,
+            hooked_entity: None,
+            biting: false,
+            open_water: true,
+            out_of_water_time: 0,
+            life: 0,
+            nibble: 0,
+            time_until_lured: 0,
+            time_until_hooked: 0,
+            fish_angle: 0.0,
+            luck: luck.max(0),
+            lure_level: lure_level.max(0),
+            rng: JavaLcg::new(seed),
+        }
+    }
+
+    fn next_int_range(&mut self, min: i32, max: i32) -> i32 {
+        if min >= max {
+            min
+        } else {
+            min + self.rng.next_int(max - min + 1)
+        }
+    }
+
+    fn open_water_type_for_block(world: &dyn WorldAccess, pos: BlockPos) -> OpenWaterType {
+        let Ok(state) = world.get_block(pos) else {
+            return OpenWaterType::Invalid;
+        };
+        let is_lily_pad = state_to_block(state)
+            .and_then(blocks::block_meta)
+            .is_some_and(|m| m.name == "lily_pad");
+        if blocks::is_air(state) || is_lily_pad {
+            return OpenWaterType::AboveWater;
+        }
+        if let Some((fid, _, falling)) = fluid_at(state)
+            && fid == ironleaf_model::FluidId::WATER
+            && !falling
+            && collision_shapes(state).is_empty()
+        {
+            return OpenWaterType::InsideWater;
+        }
+        OpenWaterType::Invalid
+    }
+
+    fn open_water_type_for_area(
+        world: &dyn WorldAccess,
+        center: BlockPos,
+        y_offset: i32,
+    ) -> OpenWaterType {
+        let mut expected: Option<OpenWaterType> = None;
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                let p = BlockPos {
+                    x: center.x + dx,
+                    y: center.y + y_offset,
+                    z: center.z + dz,
+                };
+                let t = Self::open_water_type_for_block(world, p);
+                match expected {
+                    None => expected = Some(t),
+                    Some(prev) if prev != t => return OpenWaterType::Invalid,
+                    _ => {}
+                }
+            }
+        }
+        expected.unwrap_or(OpenWaterType::Invalid)
+    }
+
+    /// MC 26.3 `FishingHook.calculateOpenWater`: checks `[-2..=2, -1..=2, -2..=2]`.
+    pub fn calculate_open_water(world: &dyn WorldAccess, block_pos: BlockPos) -> bool {
+        let mut prev = OpenWaterType::Invalid;
+        for y in -1..=2 {
+            let layer = Self::open_water_type_for_area(world, block_pos, y);
+            match layer {
+                OpenWaterType::AboveWater => {
+                    if prev == OpenWaterType::Invalid {
+                        return false;
+                    }
+                }
+                OpenWaterType::InsideWater => {
+                    if prev == OpenWaterType::AboveWater {
+                        return false;
+                    }
+                }
+                OpenWaterType::Invalid => return false,
+            }
+            prev = layer;
+        }
+        true
+    }
+
+    /// Returns `(fish_weight, treasure_weight, junk_weight)` for MC 26.3 `gameplay/fishing`.
+    pub fn loot_weights(open_water: bool, luck: f32) -> (u32, u32, u32) {
+        let fish = (85.0_f32 - luck).floor().max(0.0) as u32;
+        let treasure = if open_water {
+            (5.0_f32 + 2.0_f32 * luck).floor().max(0.0) as u32
+        } else {
+            0
+        };
+        let junk = (10.0_f32 - 2.0_f32 * luck).floor().max(0.0) as u32;
+        (fish, treasure, junk)
+    }
+
+    /// Deterministic fishing loot category selection with Luck of the Sea weights.
+    pub fn select_loot_category_with_roll(
+        open_water: bool,
+        luck: f32,
+        roll_unit: f32,
+    ) -> FishingLootCategory {
+        let (fish, treasure, junk) = Self::loot_weights(open_water, luck);
+        let total = fish + treasure + junk;
+        if total == 0 {
+            return FishingLootCategory::Fish;
+        }
+        let clamped = roll_unit.clamp(0.0, 0.999_999_9);
+        let pick = ((clamped * (total as f32)) as u32).min(total - 1);
+        if pick < junk {
+            FishingLootCategory::Junk
+        } else if pick < junk + treasure {
+            FishingLootCategory::Treasure
+        } else {
+            FishingLootCategory::Fish
+        }
+    }
+
+    pub fn select_loot_category(&mut self, extra_luck: f32) -> FishingLootCategory {
+        let total_luck = (self.luck as f32) + extra_luck;
+        let roll = self.rng.next_float();
+        Self::select_loot_category_with_roll(self.open_water, total_luck, roll)
+    }
+
+    fn tick_catching_fish(&mut self, world: &dyn WorldAccess, block_pos: BlockPos) {
+        let mut fishing_speed = 1_i32;
+        let sky_open = can_see_sky(world, block_pos);
+        if self.rng.next_float() < 0.25 && world.is_raining() && sky_open {
+            fishing_speed += 1;
+        }
+        if self.rng.next_float() < 0.5 && !sky_open {
+            fishing_speed -= 1;
+        }
+
+        if self.nibble > 0 {
+            self.nibble -= 1;
+            if self.nibble == 0 {
+                self.time_until_lured = 0;
+                self.time_until_hooked = 0;
+                self.biting = false;
+            }
+        } else if self.time_until_hooked > 0 {
+            self.time_until_hooked -= fishing_speed;
+            if self.time_until_hooked > 0 {
+                let d1 = self.rng.next_float();
+                let d2 = self.rng.next_float();
+                self.fish_angle += (d1 - d2) * 9.188;
+            } else {
+                self.nibble = self.next_int_range(20, 40) as u16;
+                self.biting = true;
+            }
+        } else if self.time_until_lured > 0 {
+            self.time_until_lured -= fishing_speed;
+            if self.time_until_lured <= 0 {
+                self.fish_angle = self.rng.next_float() * 360.0;
+                self.time_until_hooked = self.next_int_range(20, 80);
+            }
+        } else {
+            let raw = self.next_int_range(100, 600);
+            self.time_until_lured = (raw - self.lure_level * 100).max(1);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FishingHookRetrieveOutcome {
+    pub pulled_entity: Option<i32>,
+    pub caught_category: Option<FishingLootCategory>,
+    pub rod_damage: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FireworkRocketData {
+    pub flight_duration: u8,
+    pub star_count: u8,
+    pub life: u32,
+    pub lifetime: u32,
+    pub attached_entity_id: Option<i32>,
+    pub shot_at_angle: bool,
+    pub owner_id: Option<i32>,
+}
+
+impl FireworkRocketData {
+    /// MC 26.3 `FireworkRocketEntity` lifetime: `10 * (flight + 1) + rand(0..6) + rand(0..7)`.
+    pub fn compute_lifetime(flight_duration: u8, rng: &mut JavaLcg) -> u32 {
+        let flight_count = u32::from(flight_duration) + 1;
+        10 * flight_count + (rng.next_int(6) as u32) + (rng.next_int(7) as u32)
+    }
+
+    pub fn new(flight_duration: u8, star_count: u8, seed: i64) -> Self {
+        let mut rng = JavaLcg::new(seed);
+        let lifetime = Self::compute_lifetime(flight_duration, &mut rng);
+        Self {
+            flight_duration,
+            star_count,
+            life: 0,
+            lifetime,
+            attached_entity_id: None,
+            shot_at_angle: false,
+            owner_id: None,
+        }
+    }
+
+    pub fn new_attached(
+        flight_duration: u8,
+        star_count: u8,
+        attached_entity_id: i32,
+        seed: i64,
+    ) -> Self {
+        let mut d = Self::new(flight_duration, star_count, seed);
+        d.attached_entity_id = Some(attached_entity_id);
+        d.owner_id = Some(attached_entity_id);
+        d
+    }
+
+    #[inline]
+    pub fn base_explosion_damage(&self) -> f32 {
+        firework_base_explosion_damage(self.star_count)
+    }
+}
+
+/// MC 26.3 `Entity.calculateViewVector(pitch, yaw)` unit look vector.
+#[inline]
+pub fn look_vector(yaw_deg: f32, pitch_deg: f32) -> [f64; 3] {
+    let f = f64::from(pitch_deg) * (std::f64::consts::PI / 180.0);
+    let g = -f64::from(yaw_deg) * (std::f64::consts::PI / 180.0);
+    let h = g.cos();
+    let i = g.sin();
+    let j = f.cos();
+    let k = f.sin();
+    [i * j, -k, h * j]
+}
+
+/// MC 26.3 `FireworkRocketEntity` Elytra boost: `v += look * 0.1 + (look * 1.5 - v) * 0.5`.
+#[inline]
+pub fn apply_elytra_firework_boost(vel: &mut [f64; 3], look: [f64; 3]) {
+    vel[0] += look[0] * 0.1 + (look[0] * 1.5 - vel[0]) * 0.5;
+    vel[1] += look[1] * 0.1 + (look[1] * 1.5 - vel[1]) * 0.5;
+    vel[2] += look[2] * 0.1 + (look[2] * 1.5 - vel[2]) * 0.5;
+}
+
+/// MC 26.3 `FireworkRocketEntity` base explosion damage: `5.0 + 2.0 * star_count` when `star_count > 0`.
+#[inline]
+pub fn firework_base_explosion_damage(star_count: u8) -> f32 {
+    if star_count > 0 {
+        5.0 + 2.0 * f32::from(star_count)
+    } else {
+        0.0
+    }
+}
+
+/// MC 26.3 `FireworkRocketEntity` distance-scaled explosion damage within `5.0` blocks.
+#[inline]
+pub fn firework_explosion_damage_at_distance(star_count: u8, distance: f64) -> f32 {
+    let base = firework_base_explosion_damage(star_count);
+    if base <= 0.0 || distance > 5.0 {
+        return 0.0;
+    }
+    let scale = ((5.0 - distance).max(0.0) / 5.0).sqrt() as f32;
+    base * scale
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityKindState {
     Player {
@@ -2644,6 +2960,7 @@ fn step_entity_physics_inner(
                 | ProjectileKind::ShulkerBullet => 0.0,
                 _ => PROJECTILE_GRAVITY,
             },
+            EntityKindState::FishingBobber(_) => PROJECTILE_GRAVITY,
             EntityKindState::Boat(_) | EntityKindState::Minecart(_) => VEHICLE_GRAVITY,
             EntityKindState::FallingBlock(_) | EntityKindState::Item(_) => FALLING_BLOCK_GRAVITY,
             _ => BASE_GRAVITY,
@@ -2959,6 +3276,8 @@ pub struct EntityShardManager {
     cloud_extra: HashMap<i32, AreaEffectCloudExtra>,
     pierced_entities: HashMap<i32, Vec<i32>>,
     boat_status: HashMap<i32, BoatStatus>,
+    fishing_extra: HashMap<i32, FishingHookData>,
+    firework_extra: HashMap<i32, FireworkRocketData>,
     pub(crate) mob_extra: HashMap<i32, MobExtraState>,
 }
 
@@ -2980,6 +3299,8 @@ impl EntityShardManager {
             cloud_extra: HashMap::new(),
             pierced_entities: HashMap::new(),
             boat_status: HashMap::new(),
+            fishing_extra: HashMap::new(),
+            firework_extra: HashMap::new(),
             mob_extra: HashMap::new(),
         }
     }
@@ -3024,12 +3345,172 @@ impl EntityShardManager {
         );
     }
 
+    pub fn set_fishing_hook_data(&mut self, hook_id: i32, data: FishingHookData) {
+        if let Some(ent) = self.get_mut(hook_id)
+            && let EntityKindState::FishingBobber(ref mut fb) = ent.kind
+        {
+            fb.owner_id = data.owner_id;
+            fb.hooked_entity = data.hooked_entity;
+            fb.biting = data.biting;
+        }
+        self.fishing_extra.insert(hook_id, data);
+    }
+
+    pub fn fishing_hook_data(&self, hook_id: i32) -> Option<&FishingHookData> {
+        self.fishing_extra.get(&hook_id)
+    }
+
+    pub fn fishing_hook_data_mut(&mut self, hook_id: i32) -> Option<&mut FishingHookData> {
+        self.fishing_extra.get_mut(&hook_id)
+    }
+
+    pub fn cast_fishing_hook(
+        &mut self,
+        owner_id: i32,
+        luck: i32,
+        lure_level: i32,
+        seed: i64,
+    ) -> Result<i32, EntityManagerError> {
+        let Some((dim, pos, eye_y, yaw, pitch)) = self
+            .get(owner_id)
+            .map(|o| (o.dimension, o.pos, o.eye_pos()[1], o.yaw, o.pitch))
+        else {
+            return Err(EntityManagerError::EntityNotFound(owner_id));
+        };
+        let rad = std::f64::consts::PI / 180.0;
+        let y_cos = (-f64::from(yaw) * rad - std::f64::consts::PI).cos();
+        let y_sin = (-f64::from(yaw) * rad - std::f64::consts::PI).sin();
+        let x_cos = -(-f64::from(pitch) * rad).cos();
+        let x_sin = (-f64::from(pitch) * rad).sin();
+        let spawn_pos = [pos[0] - y_sin * 0.3, eye_y, pos[2] - y_cos * 0.3];
+        let mut data = FishingHookData::new(owner_id, luck, lure_level, seed);
+        let dir = [
+            -y_sin,
+            if x_cos.abs() < 1.0e-6 {
+                0.0
+            } else {
+                (-(x_sin / x_cos)).clamp(-5.0, 5.0)
+            },
+            -y_cos,
+        ];
+        let dist = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+            .sqrt()
+            .max(1.0e-6);
+        let mut tri = || -> f64 {
+            f64::from(data.rng.next_float() - data.rng.next_float()) * 0.0103365 + 0.5
+        };
+        let vel = [
+            dir[0] * (0.6 / dist + tri()),
+            dir[1] * (0.6 / dist + tri()),
+            dir[2] * (0.6 / dist + tri()),
+        ];
+        let hook_id = self.spawn_entity(EntityTypeId::FISHING_BOBBER, dim, spawn_pos)?;
+        if let Some(hook) = self.get_mut(hook_id) {
+            hook.vel = vel;
+            hook.yaw = (vel[0].atan2(vel[2]) * (180.0 / std::f64::consts::PI)) as f32;
+            let h_dist = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+            hook.pitch = (vel[1].atan2(h_dist) * (180.0 / std::f64::consts::PI)) as f32;
+        }
+        self.set_fishing_hook_data(hook_id, data);
+        Ok(hook_id)
+    }
+
+    pub fn retrieve_fishing_hook(&mut self, hook_id: i32) -> Option<FishingHookRetrieveOutcome> {
+        let (hook_pos, on_ground, fb_state) = {
+            let hook = self.get(hook_id)?;
+            let EntityKindState::FishingBobber(fb) = hook.kind else {
+                return None;
+            };
+            (hook.pos, hook.on_ground, fb)
+        };
+        let mut data = self
+            .fishing_extra
+            .get(&hook_id)
+            .copied()
+            .unwrap_or_else(|| {
+                let mut d = FishingHookData::new(fb_state.owner_id, 0, 0, i64::from(hook_id));
+                d.hooked_entity = fb_state.hooked_entity;
+                d.biting = fb_state.biting;
+                d
+            });
+        let owner_pos = self.get(data.owner_id).map(|o| o.pos)?;
+        let mut dmg = 0_u16;
+        let mut pulled_entity = None;
+        let mut caught_category = None;
+
+        if let Some(hid) = data.hooked_entity {
+            if let Some(target) = self.entities.iter_mut().find(|e| e.id == hid && !e.removed) {
+                let is_item = matches!(target.kind, EntityKindState::Item(_));
+                target.vel[0] += (owner_pos[0] - hook_pos[0]) * 0.1;
+                target.vel[1] += (owner_pos[1] - hook_pos[1]) * 0.1;
+                target.vel[2] += (owner_pos[2] - hook_pos[2]) * 0.1;
+                pulled_entity = Some(hid);
+                dmg = if is_item { 3 } else { 5 };
+            }
+        } else if data.nibble > 0 {
+            caught_category = Some(data.select_loot_category(0.0));
+            dmg = 1;
+        }
+        if on_ground {
+            dmg = 2;
+        }
+        if let Some(hook) = self.get_mut(hook_id) {
+            hook.removed = true;
+        }
+        self.fishing_extra.remove(&hook_id);
+        Some(FishingHookRetrieveOutcome {
+            pulled_entity,
+            caught_category,
+            rod_damage: dmg,
+        })
+    }
+
+    pub fn set_firework_data(&mut self, rocket_id: i32, data: FireworkRocketData) {
+        if let Some(ent) = self.get_mut(rocket_id)
+            && let EntityKindState::Projectile(ref mut proj) = ent.kind
+        {
+            proj.owner_id = data.owner_id;
+        }
+        self.firework_extra.insert(rocket_id, data);
+    }
+
+    pub fn firework_data(&self, rocket_id: i32) -> Option<&FireworkRocketData> {
+        self.firework_extra.get(&rocket_id)
+    }
+
+    pub fn firework_data_mut(&mut self, rocket_id: i32) -> Option<&mut FireworkRocketData> {
+        self.firework_extra.get_mut(&rocket_id)
+    }
+
+    pub fn spawn_firework_rocket(
+        &mut self,
+        dim: DimensionId,
+        pos: [f64; 3],
+        data: FireworkRocketData,
+        seed: i64,
+    ) -> Result<i32, EntityManagerError> {
+        let id = self.spawn_entity(EntityTypeId::FIREWORK_ROCKET, dim, pos)?;
+        let mut rng = JavaLcg::new(seed);
+        if let Some(ent) = self.get_mut(id) {
+            if data.attached_entity_id.is_none() && !data.shot_at_angle {
+                let vx = f64::from(rng.next_float() - rng.next_float()) * 0.002297;
+                let vz = f64::from(rng.next_float() - rng.next_float()) * 0.002297;
+                ent.vel = [vx, 0.05, vz];
+            }
+            ent.no_gravity = true;
+        }
+        self.set_firework_data(id, data);
+        Ok(id)
+    }
+
     fn cleanup_entity_side_tables(&mut self, id: i32) {
         self.entity_effects.remove(&id);
         self.cloud_victims.remove(&id);
         self.cloud_extra.remove(&id);
         self.pierced_entities.remove(&id);
         self.boat_status.remove(&id);
+        self.fishing_extra.remove(&id);
+        self.firework_extra.remove(&id);
         self.mob_extra.remove(&id);
     }
 
@@ -3388,6 +3869,29 @@ impl EntityShardManager {
                 }
                 if let Some((epos, power, fire, brk)) = mc_out.explosion {
                     let _ = events.trigger_explosion(epos, power, fire, brk);
+                }
+                continue;
+            }
+
+            if matches!(self.entities[idx].kind, EntityKindState::FishingBobber(_)) {
+                self.step_fishing_hook_at(idx, world, world_tick);
+                continue;
+            }
+
+            if matches!(
+                self.entities[idx].kind,
+                EntityKindState::Projectile(ref p) if p.kind == ProjectileKind::FireworkRocket
+            ) {
+                let fw_hits = self.step_firework_rocket_at(idx, world);
+                for (tid, dmg, src) in fw_hits {
+                    pending_hits.push(DeferredProjHit {
+                        target_id: tid,
+                        damage: dmg,
+                        src_pos: Some(src),
+                        knockback: None,
+                        fire_ticks: 0,
+                        effect: None,
+                    });
                 }
                 continue;
             }
@@ -4466,6 +4970,492 @@ const fn splitmix64_local(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+#[inline]
+fn update_projectile_rotation(ent: &mut EntityInstance) {
+    let h_dist = (ent.vel[0] * ent.vel[0] + ent.vel[2] * ent.vel[2]).sqrt();
+    if h_dist > 1.0e-6 || ent.vel[1].abs() > 1.0e-6 {
+        ent.yaw = (ent.vel[0].atan2(ent.vel[2]) * (180.0 / std::f64::consts::PI)) as f32;
+        ent.pitch = (ent.vel[1].atan2(h_dist) * (180.0 / std::f64::consts::PI)) as f32;
+    }
+}
+
+fn has_block_los(world: &dyn WorldAccess, from: [f64; 3], to: [f64; 3]) -> bool {
+    let min_x = from[0].min(to[0]).floor() as i32;
+    let max_x = from[0].max(to[0]).floor() as i32;
+    let min_y = from[1].min(to[1]).floor() as i32;
+    let max_y = from[1].max(to[1]).floor() as i32;
+    let min_z = from[2].min(to[2]).floor() as i32;
+    let max_z = from[2].max(to[2]).floor() as i32;
+    let mut boxes = Vec::new();
+    for bx in min_x..=max_x {
+        for by in min_y..=max_y {
+            for bz in min_z..=max_z {
+                let bp = BlockPos {
+                    x: bx,
+                    y: by,
+                    z: bz,
+                };
+                if let Ok(state) = world.get_block(bp)
+                    && blocks_motion(state)
+                {
+                    boxes.clear();
+                    for &sid in collision_shapes(state) {
+                        if let Some(box_def) = shape_box(sid) {
+                            boxes.push(EntityAabb {
+                                min: [
+                                    f64::from(bx) + f64::from(box_def.min[0]),
+                                    f64::from(by) + f64::from(box_def.min[1]),
+                                    f64::from(bz) + f64::from(box_def.min[2]),
+                                ],
+                                max: [
+                                    f64::from(bx) + f64::from(box_def.max[0]),
+                                    f64::from(by) + f64::from(box_def.max[1]),
+                                    f64::from(bz) + f64::from(box_def.max[2]),
+                                ],
+                            });
+                        }
+                    }
+                    for b in &boxes {
+                        if ray_intersect_aabb(from, to, b).is_some() {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+impl EntityShardManager {
+    fn step_fishing_hook_at(&mut self, idx: usize, world: &dyn WorldAccess, world_tick: u64) {
+        let self_id = self.entities[idx].id;
+        let dim = self.entities[idx].dimension;
+        let fb_state = match self.entities[idx].kind {
+            EntityKindState::FishingBobber(fb) => fb,
+            _ => return,
+        };
+        let mut data = self
+            .fishing_extra
+            .get(&self_id)
+            .copied()
+            .unwrap_or_else(|| {
+                let mut d = FishingHookData::new(fb_state.owner_id, 0, 0, i64::from(self_id));
+                d.hooked_entity = fb_state.hooked_entity;
+                d.biting = fb_state.biting;
+                d
+            });
+
+        // Owner & 32-block tether check (`shouldStopFishing`).
+        let owner_ok = self
+            .entities
+            .iter()
+            .find(|e| e.id == data.owner_id && !e.removed)
+            .is_some_and(|owner| {
+                if !owner.is_alive() || owner.dimension != dim {
+                    return false;
+                }
+                if let EntityKindState::Player {
+                    held_item: Some(item),
+                    ..
+                } = owner.kind
+                    && items::item_name(item) != Some("fishing_rod")
+                {
+                    return false;
+                }
+                let hpos = self.entities[idx].pos;
+                let dx = hpos[0] - owner.pos[0];
+                let dy = hpos[1] - owner.pos[1];
+                let dz = hpos[2] - owner.pos[2];
+                dx * dx + dy * dy + dz * dz <= 1024.0
+            });
+        if !owner_ok {
+            self.entities[idx].removed = true;
+            return;
+        }
+
+        self.entities[idx].age_ticks = self.entities[idx].age_ticks.saturating_add(1);
+        let age = self.entities[idx].age_ticks;
+        if self.entities[idx].on_ground {
+            data.life = data.life.saturating_add(1);
+            if data.life >= 1200 {
+                self.entities[idx].removed = true;
+                self.fishing_extra.insert(self_id, data);
+                return;
+            }
+        } else {
+            data.life = 0;
+        }
+
+        let pos = self.entities[idx].pos;
+        let block_pos = BlockPos {
+            x: pos[0].floor() as i32,
+            y: pos[1].floor() as i32,
+            z: pos[2].floor() as i32,
+        };
+        let liquid_height = world
+            .get_block(block_pos)
+            .ok()
+            .and_then(|st| {
+                let fs = FluidState::from_block_state(st);
+                (fs.family() == Some(FluidFamily::Water)).then(|| fs.height_at(world, block_pos))
+            })
+            .unwrap_or(0.0);
+        let is_in_water = liquid_height > 0.0;
+        self.entities[idx].in_water = is_in_water;
+
+        let mut early_return = false;
+        match data.state {
+            FishingHookState::Flying => {
+                if data.hooked_entity.is_some() {
+                    self.entities[idx].vel = [0.0; 3];
+                    data.state = FishingHookState::HookedInEntity;
+                    early_return = true;
+                } else if is_in_water {
+                    self.entities[idx].vel[0] *= 0.3;
+                    self.entities[idx].vel[1] *= 0.2;
+                    self.entities[idx].vel[2] *= 0.3;
+                    data.state = FishingHookState::Bobbing;
+                    early_return = true;
+                } else {
+                    let end = [
+                        pos[0] + self.entities[idx].vel[0],
+                        pos[1] + self.entities[idx].vel[1],
+                        pos[2] + self.entities[idx].vel[2],
+                    ];
+                    let mut best: Option<(f64, i32)> = None;
+                    for cand in &self.entities {
+                        if cand.removed || cand.id == self_id || cand.dimension != dim {
+                            continue;
+                        }
+                        if cand.id == data.owner_id && age < 5 {
+                            continue;
+                        }
+                        let is_item = matches!(cand.kind, EntityKindState::Item(_));
+                        let can_hit = is_item
+                            || (cand.is_alive()
+                                && cand.max_health > 0.0
+                                && !matches!(
+                                    cand.kind,
+                                    EntityKindState::Projectile(_)
+                                        | EntityKindState::FishingBobber(_)
+                                        | EntityKindState::AreaEffectCloud(_)
+                                        | EntityKindState::LightningBolt(_)
+                                        | EntityKindState::FallingBlock(_)
+                                ));
+                        if !can_hit {
+                            continue;
+                        }
+                        let mut box_c = cand.aabb();
+                        let margin = 0.425;
+                        box_c.min[0] -= margin;
+                        box_c.min[1] -= margin;
+                        box_c.min[2] -= margin;
+                        box_c.max[0] += margin;
+                        box_c.max[1] += margin;
+                        box_c.max[2] += margin;
+                        if let Some(t) = ray_intersect_aabb(pos, end, &box_c)
+                            && best.is_none_or(|(bt, _)| t < bt)
+                        {
+                            best = Some((t, cand.id));
+                        }
+                    }
+                    if let Some((_, hid)) = best {
+                        data.hooked_entity = Some(hid);
+                    }
+                }
+            }
+            FishingHookState::HookedInEntity => {
+                if let Some(hid) = data.hooked_entity {
+                    if let Some(target_pos) = self
+                        .entities
+                        .iter()
+                        .find(|e| e.id == hid && !e.removed && e.dimension == dim)
+                        .map(|t| {
+                            let (_, th) = t.dimensions();
+                            [t.pos[0], t.pos[1] + th * 0.8, t.pos[2]]
+                        })
+                    {
+                        self.entities[idx].pos = target_pos;
+                    } else {
+                        data.hooked_entity = None;
+                        data.state = FishingHookState::Flying;
+                    }
+                }
+                early_return = true;
+            }
+            FishingHookState::Bobbing => {
+                let vel = self.entities[idx].vel;
+                let mut force = pos[1] + vel[1] - f64::from(block_pos.y) - f64::from(liquid_height);
+                if force.abs() < 0.01 && force != 0.0 {
+                    force += force.signum() * 0.1;
+                }
+                let rf = f64::from(data.rng.next_float());
+                self.entities[idx].vel = [vel[0] * 0.9, vel[1] - force * rf * 0.2, vel[2] * 0.9];
+                if data.nibble == 0 && data.time_until_hooked <= 0 {
+                    data.open_water = true;
+                } else {
+                    data.open_water = data.open_water
+                        && data.out_of_water_time < 10
+                        && FishingHookData::calculate_open_water(world, block_pos);
+                }
+                if is_in_water {
+                    data.out_of_water_time = data.out_of_water_time.saturating_sub(1);
+                    if data.biting {
+                        let mut sync_rng = JavaLcg::new(i64::from(self_id) ^ (world_tick as i64));
+                        let r1 = f64::from(sync_rng.next_float());
+                        let r2 = f64::from(sync_rng.next_float());
+                        self.entities[idx].vel[1] += -0.1 * r1 * r2;
+                    }
+                    data.tick_catching_fish(world, block_pos);
+                } else {
+                    data.out_of_water_time = (data.out_of_water_time + 1).min(10);
+                }
+            }
+        }
+
+        if !early_return {
+            if !is_in_water && !self.entities[idx].on_ground && data.hooked_entity.is_none() {
+                self.entities[idx].vel[1] -= PROJECTILE_GRAVITY;
+            }
+            let (w, h) = self.entities[idx].dimensions();
+            let (next_pos, next_vel, on_ground, horiz, vert) = move_with_collision(
+                self.entities[idx].pos,
+                self.entities[idx].vel,
+                w,
+                h,
+                0.0,
+                world,
+            );
+            self.entities[idx].pos = next_pos;
+            self.entities[idx].vel = next_vel;
+            self.entities[idx].on_ground = on_ground;
+            self.entities[idx].horizontal_collision = horiz;
+            self.entities[idx].vertical_collision = vert;
+            update_projectile_rotation(&mut self.entities[idx]);
+            if data.state == FishingHookState::Flying && (on_ground || horiz) {
+                self.entities[idx].vel = [0.0; 3];
+            }
+            self.entities[idx].vel[0] *= 0.92;
+            self.entities[idx].vel[1] *= 0.92;
+            self.entities[idx].vel[2] *= 0.92;
+        }
+
+        if let EntityKindState::FishingBobber(ref mut fb) = self.entities[idx].kind {
+            fb.owner_id = data.owner_id;
+            fb.hooked_entity = data.hooked_entity;
+            fb.biting = data.biting;
+        }
+        self.entities[idx].data.set(
+            8,
+            EntityDataValue::Int(data.hooked_entity.map_or(0, |id| id + 1)),
+        );
+        self.entities[idx]
+            .data
+            .set(9, EntityDataValue::Boolean(data.biting));
+        self.fishing_extra.insert(self_id, data);
+    }
+
+    fn step_firework_rocket_at(
+        &mut self,
+        idx: usize,
+        world: &dyn WorldAccess,
+    ) -> Vec<(i32, f32, [f64; 3])> {
+        let self_id = self.entities[idx].id;
+        let dim = self.entities[idx].dimension;
+        let mut data = self
+            .firework_extra
+            .get(&self_id)
+            .copied()
+            .unwrap_or_else(|| FireworkRocketData::new(1, 0, i64::from(self_id)));
+
+        let mut entity_hit = false;
+        let pre_pos = self.entities[idx].pos;
+        if let Some(aid) = data.attached_entity_id {
+            let attached_state = self
+                .entities
+                .iter_mut()
+                .find(|e| e.id == aid && !e.removed && e.dimension == dim)
+                .map(|target| {
+                    let is_fall_flying = matches!(
+                        target.kind,
+                        EntityKindState::Player {
+                            fall_flying: true,
+                            ..
+                        }
+                    ) || target.pose == EntityPose::FallFlying;
+                    if is_fall_flying {
+                        let look = look_vector(target.yaw, target.pitch);
+                        apply_elytra_firework_boost(&mut target.vel, look);
+                    }
+                    (target.pos, target.vel)
+                });
+            if let Some((tpos, tvel)) = attached_state {
+                self.entities[idx].pos = tpos;
+                self.entities[idx].vel = tvel;
+            }
+            let cur_pos = self.entities[idx].pos;
+            let end_pos = [
+                cur_pos[0] + self.entities[idx].vel[0],
+                cur_pos[1] + self.entities[idx].vel[1],
+                cur_pos[2] + self.entities[idx].vel[2],
+            ];
+            for cand in &self.entities {
+                if cand.removed
+                    || cand.id == self_id
+                    || cand.id == aid
+                    || Some(cand.id) == data.owner_id
+                    || cand.dimension != dim
+                    || !cand.is_alive()
+                    || cand.max_health <= 0.0
+                    || matches!(
+                        cand.kind,
+                        EntityKindState::Projectile(_)
+                            | EntityKindState::Item(_)
+                            | EntityKindState::XpOrb(_)
+                            | EntityKindState::AreaEffectCloud(_)
+                            | EntityKindState::FallingBlock(_)
+                            | EntityKindState::LightningBolt(_)
+                            | EntityKindState::FishingBobber(_)
+                    )
+                {
+                    continue;
+                }
+                let mut box_c = cand.aabb();
+                let margin = 0.425;
+                box_c.min[0] -= margin;
+                box_c.min[1] -= margin;
+                box_c.min[2] -= margin;
+                box_c.max[0] += margin;
+                box_c.max[1] += margin;
+                box_c.max[2] += margin;
+                if ray_intersect_aabb(cur_pos, end_pos, &box_c).is_some() {
+                    entity_hit = true;
+                    break;
+                }
+            }
+        } else {
+            if !data.shot_at_angle {
+                let horiz_accel = if self.entities[idx].horizontal_collision {
+                    1.0
+                } else {
+                    1.15
+                };
+                self.entities[idx].vel[0] *= horiz_accel;
+                self.entities[idx].vel[1] += 0.04;
+                self.entities[idx].vel[2] *= horiz_accel;
+            }
+            let hand_vel = self.entities[idx].vel;
+            let (w, h) = self.entities[idx].dimensions();
+            let (next_pos, _, on_ground, horiz, vert) =
+                move_with_collision(pre_pos, hand_vel, w, h, 0.0, world);
+            self.entities[idx].pos = next_pos;
+            self.entities[idx].on_ground = on_ground;
+            self.entities[idx].horizontal_collision = horiz;
+            self.entities[idx].vertical_collision = vert;
+            self.entities[idx].vel = hand_vel;
+
+            let age = self.entities[idx].age_ticks;
+            for cand in &self.entities {
+                if cand.removed || cand.id == self_id || cand.dimension != dim {
+                    continue;
+                }
+                if data.owner_id == Some(cand.id) && age < 5 {
+                    continue;
+                }
+                if !cand.is_alive()
+                    || cand.max_health <= 0.0
+                    || matches!(
+                        cand.kind,
+                        EntityKindState::Projectile(_)
+                            | EntityKindState::Item(_)
+                            | EntityKindState::XpOrb(_)
+                            | EntityKindState::AreaEffectCloud(_)
+                            | EntityKindState::FallingBlock(_)
+                            | EntityKindState::LightningBolt(_)
+                            | EntityKindState::FishingBobber(_)
+                    )
+                {
+                    continue;
+                }
+                let mut box_c = cand.aabb();
+                let margin = 0.425;
+                box_c.min[0] -= margin;
+                box_c.min[1] -= margin;
+                box_c.min[2] -= margin;
+                box_c.max[0] += margin;
+                box_c.max[1] += margin;
+                box_c.max[2] += margin;
+                if ray_intersect_aabb(pre_pos, next_pos, &box_c).is_some() {
+                    entity_hit = true;
+                    break;
+                }
+            }
+        }
+
+        update_projectile_rotation(&mut self.entities[idx]);
+        data.life = data.life.saturating_add(1);
+        self.entities[idx].age_ticks = self.entities[idx].age_ticks.saturating_add(1);
+
+        let block_hit =
+            self.entities[idx].horizontal_collision || self.entities[idx].vertical_collision;
+        let should_explode =
+            entity_hit || (block_hit && data.star_count > 0) || data.life > data.lifetime;
+
+        let mut hits = Vec::new();
+        if should_explode {
+            let rocket_pos = self.entities[idx].pos;
+            self.entities[idx].removed = true;
+            let base_damage = data.base_explosion_damage();
+            if base_damage > 0.0 {
+                if let Some(aid) = data.attached_entity_id {
+                    hits.push((aid, base_damage, rocket_pos));
+                }
+                for cand in &self.entities {
+                    if cand.removed
+                        || cand.id == self_id
+                        || Some(cand.id) == data.attached_entity_id
+                        || cand.dimension != dim
+                        || !cand.is_alive()
+                        || cand.max_health <= 0.0
+                        || !matches!(
+                            cand.kind,
+                            EntityKindState::Player { .. }
+                                | EntityKindState::Mob(_)
+                                | EntityKindState::Mount(_)
+                        )
+                    {
+                        continue;
+                    }
+                    let dx = cand.pos[0] - rocket_pos[0];
+                    let dy = cand.pos[1] - rocket_pos[1];
+                    let dz = cand.pos[2] - rocket_pos[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 <= 25.0 {
+                        let (_, ch) = cand.dimensions();
+                        let visible = has_block_los(world, rocket_pos, cand.pos)
+                            || has_block_los(
+                                world,
+                                rocket_pos,
+                                [cand.pos[0], cand.pos[1] + ch * 0.5, cand.pos[2]],
+                            );
+                        if visible {
+                            let dmg =
+                                firework_explosion_damage_at_distance(data.star_count, d2.sqrt());
+                            if dmg > 0.0 {
+                                hits.push((cand.id, dmg, rocket_pos));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.firework_extra.insert(self_id, data);
+        hits
+    }
+}
+
 /// Swept segment `[start, end]` vs `aabb` slab intersection returning earliest `t in [0.0, 1.0]`.
 pub fn ray_intersect_aabb(start: [f64; 3], end: [f64; 3], aabb: &EntityAabb) -> Option<f64> {
     let mut tmin = 0.0_f64;
@@ -5422,6 +6412,257 @@ mod tests {
         let _ = step_entity_physics(fb, &world, &mut ops);
         // (1.0 + 0.1) * 0.95 = 1.045
         assert!((fb.vel[0] - 1.045).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn fishing_hook_open_water_physics_bite_tether_and_loot() -> Result<(), String> {
+        let mut world = MockWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let mut mgr = EntityShardManager::new();
+
+        let water_st = blocks::fluid_to_block_state(ironleaf_model::FluidId::WATER, 8, false);
+        let stone_st = VanillaBlockState(1);
+        let lily_id = block_from_name("lily_pad").ok_or("lily_pad")?;
+        let lily_st = blocks::default_state(lily_id).ok_or("lily_pad default")?;
+
+        // Build a 5x5x2 source water pool at y=62..=63 (x=-2..=2, z=-2..=2) with air above (y=64..=65).
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.blocks.insert(BlockPos { x, y: 62, z }, water_st);
+                world.blocks.insert(BlockPos { x, y: 63, z }, water_st);
+            }
+        }
+        let bobber_block = BlockPos { x: 0, y: 63, z: 0 };
+        assert!(
+            FishingHookData::calculate_open_water(&world, bobber_block),
+            "5x5x2 source water with 2 air layers above should be open water"
+        );
+
+        // Placing a lily pad inside the 5x5 water surface layer (y=63) breaks open water.
+        world.blocks.insert(BlockPos { x: 1, y: 63, z: 1 }, lily_st);
+        assert!(
+            !FishingHookData::calculate_open_water(&world, bobber_block),
+            "lily pad inside y=0 water layer must break open_water"
+        );
+        // Lily pad above water (y=64) still fails because y=64 has mixed water/air? No, y=64 is all air+lily_pad -> ABOVE_WATER!
+        world
+            .blocks
+            .insert(BlockPos { x: 1, y: 63, z: 1 }, water_st);
+        world.blocks.insert(BlockPos { x: 1, y: 64, z: 1 }, lily_st);
+        assert!(
+            FishingHookData::calculate_open_water(&world, bobber_block),
+            "lily pad in ABOVE_WATER layer y=+1 counts as ABOVE_WATER"
+        );
+        world
+            .blocks
+            .insert(BlockPos { x: 1, y: 64, z: 1 }, VanillaBlockState::AIR);
+
+        // Solid block at y=65 within [-2..=2] breaks open water.
+        world
+            .blocks
+            .insert(BlockPos { x: -2, y: 65, z: 2 }, stone_st);
+        assert!(
+            !FishingHookData::calculate_open_water(&world, bobber_block),
+            "solid block at y=+2 within 5x5 must break open_water"
+        );
+        world
+            .blocks
+            .insert(BlockPos { x: -2, y: 65, z: 2 }, VanillaBlockState::AIR);
+
+        // 1. Flying physics: gravity 0.03 and inertia 0.92, then water entry drag (0.3, 0.2, 0.3).
+        let owner_id = mgr.spawn_player([9; 16], DimensionId::Overworld, [0.5, 65.0, 0.5]);
+        let hook_id = mgr
+            .spawn_entity(
+                EntityTypeId::FISHING_BOBBER,
+                DimensionId::Overworld,
+                [0.5, 66.0, 0.5],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        mgr.set_fishing_hook_data(hook_id, FishingHookData::new(owner_id, 2, 2, 12345));
+        if let Some(h) = mgr.get_mut(hook_id) {
+            h.vel = [1.0, 0.0, 0.0];
+        }
+        mgr.tick_non_mob_entities(&mut world, &mut ops);
+        let h_air = mgr.get(hook_id).ok_or("hook after 1 air tick")?;
+        assert!((h_air.vel[0] - 0.92).abs() < 1e-6);
+        assert!((h_air.vel[1] - (-PROJECTILE_GRAVITY * 0.92)).abs() < 1e-6);
+
+        // Move hook into water and verify (0.3, 0.2, 0.3) drag and Bobbing transition.
+        if let Some(h) = mgr.get_mut(hook_id) {
+            h.pos = [0.5, 63.5, 0.5];
+            h.vel = [1.0, -0.5, 0.5];
+        }
+        mgr.tick_non_mob_entities(&mut world, &mut ops);
+        let h_water = mgr.get(hook_id).ok_or("hook in water")?;
+        assert!((h_water.vel[0] - 0.3).abs() < 1e-6);
+        assert!((h_water.vel[1] - (-0.1)).abs() < 1e-6);
+        assert!((h_water.vel[2] - 0.15).abs() < 1e-6);
+        assert_eq!(
+            mgr.fishing_hook_data(hook_id).map(|d| d.state),
+            Some(FishingHookState::Bobbing)
+        );
+
+        // 2. Bite loop: Lure 2 reduces time_until_lured below 400 and reaches biting + nibble 20..=40.
+        let mut bite_seen = false;
+        let mut lured_seen = false;
+        for _ in 0..800 {
+            mgr.tick_non_mob_entities(&mut world, &mut ops);
+            if let Some(d) = mgr.fishing_hook_data(hook_id) {
+                if d.time_until_lured > 0 && !lured_seen {
+                    assert!(d.time_until_lured <= 400, "lure=2 should cap <= 400");
+                    lured_seen = true;
+                }
+                if d.biting {
+                    assert!((20..=40).contains(&d.nibble));
+                    bite_seen = true;
+                    break;
+                }
+            }
+        }
+        assert!(lured_seen && bite_seen, "hook should reach biting state");
+
+        // Retrieve while biting returns Fish/Treasure/Junk and damages rod by 1.
+        let ret = mgr
+            .retrieve_fishing_hook(hook_id)
+            .ok_or("retrieve outcome")?;
+        assert!(ret.caught_category.is_some());
+        assert_eq!(ret.rod_damage, 1);
+        assert!(mgr.get(hook_id).is_none());
+
+        // 3. Tether break beyond 32 blocks.
+        let far_hook = mgr
+            .spawn_entity(
+                EntityTypeId::FISHING_BOBBER,
+                DimensionId::Overworld,
+                [40.0, 65.0, 0.5],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        mgr.set_fishing_hook_data(far_hook, FishingHookData::new(owner_id, 0, 0, 1));
+        mgr.tick_non_mob_entities(&mut world, &mut ops);
+        assert!(
+            mgr.get(far_hook).is_none(),
+            "hook > 32 blocks from owner must break"
+        );
+
+        // 4. Deterministic loot category selection & Luck of the Sea weights.
+        assert_eq!(FishingHookData::loot_weights(false, 3.0), (82, 0, 4));
+        assert_eq!(FishingHookData::loot_weights(true, 3.0), (82, 11, 4));
+        for step in 0..100 {
+            let roll = (step as f32) / 100.0;
+            assert_ne!(
+                FishingHookData::select_loot_category_with_roll(false, 3.0, roll),
+                FishingLootCategory::Treasure,
+                "treasure must never be selected outside open water"
+            );
+        }
+        assert_eq!(
+            FishingHookData::select_loot_category_with_roll(true, 3.0, 0.0),
+            FishingLootCategory::Junk
+        );
+        assert_eq!(
+            FishingHookData::select_loot_category_with_roll(true, 3.0, 0.1),
+            FishingLootCategory::Treasure
+        );
+        assert_eq!(
+            FishingHookData::select_loot_category_with_roll(true, 3.0, 0.5),
+            FishingLootCategory::Fish
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn firework_rocket_fuse_elytra_boost_and_explosion_damage() -> Result<(), String> {
+        let mut world = MockWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let mut mgr = EntityShardManager::new();
+
+        // 1. Fuse lifetime range: 10*(flight+1) + rand(0..6) + rand(0..7)
+        for flight in 1_u8..=3 {
+            for seed in 0_i64..25 {
+                let d = FireworkRocketData::new(flight, 1, seed);
+                let base = 10 * (u32::from(flight) + 1);
+                assert!(
+                    (base..=base + 11).contains(&d.lifetime),
+                    "flight {flight} lifetime {} out of range",
+                    d.lifetime
+                );
+            }
+        }
+
+        // 2. Attached-player Elytra boost along look vector: v += look * 0.1 + (look * 1.5 - v) * 0.5
+        let pid = mgr.spawn_player([5; 16], DimensionId::Overworld, [0.5, 80.0, 0.5]);
+        if let Some(p) = mgr.get_mut(pid) {
+            p.yaw = -90.0; // +X
+            p.pitch = 0.0;
+            p.vel = [0.5, 0.0, 0.0];
+            p.pose = EntityPose::FallFlying;
+            if let EntityKindState::Player {
+                ref mut fall_flying,
+                ..
+            } = p.kind
+            {
+                *fall_flying = true;
+            }
+        }
+        let mut boost_data = FireworkRocketData::new_attached(1, 0, pid, 77);
+        boost_data.lifetime = 5;
+        let boost_id = mgr
+            .spawn_firework_rocket(DimensionId::Overworld, [0.5, 80.0, 0.5], boost_data, 77)
+            .map_err(|e| format!("{e:?}"))?;
+        mgr.tick_non_mob_entities(&mut world, &mut ops);
+        let p_after = mgr.get(pid).ok_or("player after boost")?;
+        // expected vx = 0.5 + 1.0 * 0.1 + (1.5 - 0.5) * 0.5 = 1.1
+        assert!(
+            (p_after.vel[0] - 1.1).abs() < 1e-6,
+            "expected Elytra boosted vx=1.1, got {}",
+            p_after.vel[0]
+        );
+        assert!(p_after.vel[1].abs() < 1e-6);
+        assert!(p_after.vel[2].abs() < 1e-6);
+
+        // Let rocket expire; star_count=0 deals 0 damage to player.
+        for _ in 0..10 {
+            mgr.tick_non_mob_entities(&mut world, &mut ops);
+        }
+        assert!(mgr.get(boost_id).is_none());
+        assert_eq!(mgr.get(pid).ok_or("player")?.health, 20.0);
+
+        // 3. Explosion damage: 5.0 + 2.0 * star_count scaled by distance within 5.0 blocks
+        assert_eq!(firework_base_explosion_damage(0), 0.0);
+        assert_eq!(firework_base_explosion_damage(3), 11.0);
+        assert!((firework_explosion_damage_at_distance(3, 0.0) - 11.0).abs() < 1e-5);
+        assert!(
+            (firework_explosion_damage_at_distance(3, 2.5) - 11.0 * (0.5_f32).sqrt()).abs() < 1e-4
+        );
+        assert_eq!(firework_explosion_damage_at_distance(3, 5.1), 0.0);
+
+        let cow_near = mgr
+            .spawn_entity(EntityTypeId::COW, DimensionId::Overworld, [12.5, 70.0, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let cow_far = mgr
+            .spawn_entity(EntityTypeId::COW, DimensionId::Overworld, [16.5, 70.0, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let mut exp_data = FireworkRocketData::new(1, 2, 99);
+        exp_data.lifetime = 0; // explode on first tick
+        exp_data.shot_at_angle = true;
+        let _ = mgr
+            .spawn_firework_rocket(DimensionId::Overworld, [10.0, 70.0, 0.5], exp_data, 99)
+            .map_err(|e| format!("{e:?}"))?;
+        mgr.tick_non_mob_entities(&mut world, &mut ops);
+        let c_near = mgr.get(cow_near).ok_or("cow_near")?;
+        let c_far = mgr.get(cow_far).ok_or("cow_far")?;
+        // base = 5 + 2*2 = 9.0; near dist=2.5 -> 9 * sqrt(0.5) ~= 6.36396
+        let expected_near = 9.0 * (0.5_f32).sqrt();
+        assert!(
+            ((c_near.max_health - c_near.health) - expected_near).abs() < 0.02,
+            "expected near cow damage ~{expected_near}, got {}",
+            c_near.max_health - c_near.health
+        );
+        assert_eq!(
+            c_far.health, c_far.max_health,
+            "cow at 6.5 blocks (>5.0) must take no firework damage"
+        );
         Ok(())
     }
 }

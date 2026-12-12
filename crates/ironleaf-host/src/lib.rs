@@ -81,6 +81,7 @@ pub enum RunError {
     CommandLimit,
     OutcomeCapacity,
 }
+pub mod commands;
 pub mod keepalive;
 pub mod tick_scheduler;
 pub mod uuid_allowlist;

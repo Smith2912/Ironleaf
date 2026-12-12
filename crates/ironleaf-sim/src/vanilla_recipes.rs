@@ -6,11 +6,12 @@ pub mod data_0;
 pub mod data_1;
 pub mod tags;
 
-use crate::combat_effects::{EffectId, PotionId};
+use crate::combat_effects::{EffectId, EnchantmentId, PotionId};
 use ironleaf_model::{
     VanillaItemId,
     items::{self, ItemTagFlags},
 };
+use std::collections::BTreeMap;
 
 pub use data_0::{SHAPED_RECIPES, ShapedRecipeData};
 pub use data_1::{
@@ -37,6 +38,78 @@ pub fn recipe_by_name(name: &str) -> Option<&'static RecipeIndexEntry> {
 // Crafting Grid Types & Special Recipe Handling
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FireworkShape {
+    SmallBall = 0,
+    LargeBall = 1,
+    Star = 2,
+    Creeper = 3,
+    Burst = 4,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FireworkExplosionData {
+    pub shape: FireworkShape,
+    pub colors: Vec<u32>,
+    pub fade_colors: Vec<u32>,
+    pub has_trail: bool,
+    pub has_twinkle: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FireworksData {
+    pub flight_duration: u8,
+    pub explosions: Vec<FireworkExplosionData>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PotDecorationsData {
+    pub back: VanillaItemId,
+    pub left: VanillaItemId,
+    pub right: VanillaItemId,
+    pub front: VanillaItemId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BannerPatternLayer {
+    pub pattern_id: u16,
+    pub color: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MapPostProcessing {
+    Lock = 0,
+    Scale = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerSlotData {
+    pub slot: u8,
+    pub item: VanillaItemId,
+    pub count: u8,
+    pub damage: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynamicCraftingData {
+    pub fireworks: Option<FireworksData>,
+    pub firework_explosion: Option<FireworkExplosionData>,
+    pub pot_decorations: Option<PotDecorationsData>,
+    pub base_color: Option<u8>,
+    pub banner_patterns: Vec<BannerPatternLayer>,
+    pub enchantments: Vec<(u8, u8)>,
+    pub map_id: Option<i32>,
+    pub map_post_processing: Option<MapPostProcessing>,
+    pub container_contents: Vec<ContainerSlotData>,
+    pub stew_effects: Vec<(EffectId, u16)>,
+    pub book_generation: Option<u8>,
+    pub max_damage: Option<u16>,
+}
+
+pub type SpecialRecipeOutput = DynamicCraftingData;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftingSlotItem {
     pub item: VanillaItemId,
@@ -51,6 +124,13 @@ pub struct CraftingSlotItem {
     pub firework_flight: u8,
     pub firework_explosions: u8,
     pub has_firework_fade: bool,
+    pub max_damage: Option<u16>,
+    pub enchantments: Vec<(u8, u8)>,
+    pub banner_patterns: Vec<BannerPatternLayer>,
+    pub firework_explosion: Option<FireworkExplosionData>,
+    pub firework_explosion_list: Vec<FireworkExplosionData>,
+    pub map_id: Option<i32>,
+    pub container_contents: Vec<ContainerSlotData>,
 }
 
 impl CraftingSlotItem {
@@ -68,6 +148,13 @@ impl CraftingSlotItem {
             firework_flight: 0,
             firework_explosions: 0,
             has_firework_fade: false,
+            max_damage: None,
+            enchantments: Vec::new(),
+            banner_patterns: Vec::new(),
+            firework_explosion: None,
+            firework_explosion_list: Vec::new(),
+            map_id: None,
+            container_contents: Vec::new(),
         }
     }
 
@@ -82,6 +169,44 @@ impl CraftingSlotItem {
         s.potion = Some(potion);
         s
     }
+
+    pub fn with_enchantments(item: VanillaItemId, damage: u16, enchants: Vec<(u8, u8)>) -> Self {
+        let mut s = Self::damaged(item, damage);
+        s.enchantments = enchants;
+        s
+    }
+
+    pub const fn with_map(item: VanillaItemId, map_id: i32, map_scale: u8) -> Self {
+        let mut s = Self::simple(item);
+        s.map_id = Some(map_id);
+        s.map_scale = map_scale;
+        s
+    }
+
+    pub fn with_firework_explosion(item: VanillaItemId, explosion: FireworkExplosionData) -> Self {
+        let mut s = Self::simple(item);
+        s.has_firework_fade = !explosion.fade_colors.is_empty();
+        s.firework_explosion = Some(explosion);
+        s
+    }
+
+    pub fn with_banner_patterns(
+        item: VanillaItemId,
+        base_color: Option<u8>,
+        patterns: Vec<BannerPatternLayer>,
+    ) -> Self {
+        let mut s = Self::simple(item);
+        s.banner_base_color = base_color;
+        s.banner_patterns_len = patterns.len().min(usize::from(u8::MAX)) as u8;
+        s.banner_patterns = patterns;
+        s
+    }
+
+    pub fn with_container(item: VanillaItemId, contents: Vec<ContainerSlotData>) -> Self {
+        let mut s = Self::simple(item);
+        s.container_contents = contents;
+        s
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +217,7 @@ pub struct CraftingGrid {
 }
 
 impl CraftingGrid {
-    pub const fn new_2x2(slots: [Option<CraftingSlotItem>; 4]) -> Self {
+    pub fn new_2x2(slots: [Option<CraftingSlotItem>; 4]) -> Self {
         let [s0, s1, s2, s3] = slots;
         Self {
             width: 2,
@@ -126,6 +251,7 @@ pub struct CraftingOutput {
     pub firework_explosions: u8,
     pub shield_banner_color: Option<u8>,
     pub remainders: [Option<VanillaItemId>; 9],
+    pub dynamic_data: DynamicCraftingData,
 }
 
 impl CraftingOutput {
@@ -150,7 +276,13 @@ impl CraftingOutput {
             firework_explosions: 0,
             shield_banner_color: None,
             remainders: [None; 9],
+            dynamic_data: DynamicCraftingData::default(),
         }
+    }
+
+    #[inline]
+    pub const fn special_data(&self) -> &DynamicCraftingData {
+        &self.dynamic_data
     }
 }
 
@@ -203,6 +335,54 @@ fn dye_rgb(item: VanillaItemId) -> Option<[u8; 3]> {
         "green_dye" => [94, 124, 22],
         "red_dye" => [176, 46, 38],
         "black_dye" => [29, 29, 33],
+        _ => return None,
+    })
+}
+
+/// Returns the MC 26.3 `DyeColor.getFireworkColor()` packed RGB value for a dye item.
+pub fn dye_firework_color(item: VanillaItemId) -> Option<u32> {
+    let name = items::item_name(item)?;
+    Some(match name {
+        "white_dye" => 0xF0_F0_F0,
+        "orange_dye" => 0xEB_88_44,
+        "magenta_dye" => 0xC3_54_CD,
+        "light_blue_dye" => 0x66_89_D3,
+        "yellow_dye" => 0xDE_CF_2A,
+        "lime_dye" => 0x41_CD_34,
+        "pink_dye" => 0xD8_81_98,
+        "gray_dye" => 0x43_43_43,
+        "light_gray_dye" => 0xAB_AB_AB,
+        "cyan_dye" => 0x28_76_97,
+        "purple_dye" => 0x7B_2F_BE,
+        "blue_dye" => 0x25_31_92,
+        "brown_dye" => 0x51_30_1A,
+        "green_dye" => 0x3B_51_1A,
+        "red_dye" => 0xB3_31_2C,
+        "black_dye" => 0x1E_1B_1B,
+        _ => return None,
+    })
+}
+
+/// Returns the MC 26.3 `DyeColor` ID (`0..=15`) for a banner item.
+pub fn banner_dye_color(item: VanillaItemId) -> Option<u8> {
+    let name = items::item_name(item)?;
+    Some(match name {
+        "white_banner" => 0,
+        "orange_banner" => 1,
+        "magenta_banner" => 2,
+        "light_blue_banner" => 3,
+        "yellow_banner" => 4,
+        "lime_banner" => 5,
+        "pink_banner" => 6,
+        "gray_banner" => 7,
+        "light_gray_banner" => 8,
+        "cyan_banner" => 9,
+        "purple_banner" => 10,
+        "blue_banner" => 11,
+        "brown_banner" => 12,
+        "green_banner" => 13,
+        "red_banner" => 14,
+        "black_banner" => 15,
         _ => return None,
     })
 }
@@ -367,6 +547,9 @@ fn match_shapeless(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 recipe.result_count,
             );
             out.stew_effect = recipe.stew_effect.map(|(eid, dur)| (EffectId(eid), dur));
+            if let Some(eff) = out.stew_effect {
+                out.dynamic_data.stew_effects.push(eff);
+            }
             out.remainders = default_remainders(grid);
             return Some(out);
         }
@@ -376,8 +559,8 @@ fn match_shapeless(grid: &CraftingGrid) -> Option<CraftingOutput> {
 
 fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
     let limit = (grid.width * grid.height).min(9);
-    let mut occupied: [(usize, &CraftingSlotItem); 9] =
-        [(0, &const { CraftingSlotItem::simple(VanillaItemId::AIR) }); 9];
+    let empty_slot = CraftingSlotItem::simple(VanillaItemId::AIR);
+    let mut occupied: [(usize, &CraftingSlotItem); 9] = [(0, &empty_slot); 9];
     let mut n = 0_usize;
     for (idx, cell) in grid.slots[..limit].iter().enumerate() {
         if let Some(s) = cell {
@@ -418,6 +601,9 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 } else {
                     1
                 };
+                if res_count == 1 && res_item == inp_slot.item {
+                    continue;
+                }
                 let mut out = CraftingOutput::base(
                     recipe.name,
                     RecipeType::CraftingTransmute,
@@ -428,6 +614,13 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 out.potion = inp_slot.potion;
                 out.dyed_color = inp_slot.dyed_color;
                 out.map_scale = inp_slot.map_scale;
+                out.dynamic_data.max_damage = inp_slot.max_damage;
+                out.dynamic_data.enchantments = inp_slot.enchantments.clone();
+                out.dynamic_data.map_id = inp_slot.map_id;
+                out.dynamic_data.container_contents = inp_slot.container_contents.clone();
+                out.dynamic_data.firework_explosion = inp_slot.firework_explosion.clone();
+                out.dynamic_data.banner_patterns = inp_slot.banner_patterns.clone();
+                out.dynamic_data.base_color = inp_slot.banner_base_color;
                 out.remainders = default_remainders(grid);
                 return Some(out);
             }
@@ -467,6 +660,8 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     );
                     out.damage = tgt_slot.damage;
                     out.dyed_color = Some(mix_dye_colors(tgt_slot.dyed_color, &dyes_buf[..d_len]));
+                    out.dynamic_data.max_damage = tgt_slot.max_damage;
+                    out.dynamic_data.enchantments = tgt_slot.enchantments.clone();
                     return Some(out);
                 }
             }
@@ -499,29 +694,44 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         && grid.height == 3
         && n == 4
         && let Some(pot) = items::item_from_name("decorated_pot")
+        && let (Some(back), Some(left), Some(right), Some(front)) = (
+            grid.slots[1].as_ref(),
+            grid.slots[3].as_ref(),
+            grid.slots[5].as_ref(),
+            grid.slots[7].as_ref(),
+        )
     {
-        let cross_ok = [1, 3, 5, 7].iter().all(|&idx| {
-            grid.slots[idx]
-                .as_ref()
-                .is_some_and(|s| item_in_tag(s.item, "decorated_pot_ingredients"))
-        });
+        let cross_ok = [back.item, left.item, right.item, front.item]
+            .into_iter()
+            .all(|item| item_in_tag(item, "decorated_pot_ingredients"));
         if cross_ok {
-            return Some(CraftingOutput::base(
-                "decorated_pot",
-                RecipeType::CraftingDecoratedPot,
-                pot,
-                1,
-            ));
+            let mut out =
+                CraftingOutput::base("decorated_pot", RecipeType::CraftingDecoratedPot, pot, 1);
+            out.dynamic_data.pot_decorations = Some(PotDecorationsData {
+                back: back.item,
+                left: left.item,
+                right: right.item,
+                front: front.item,
+            });
+            return Some(out);
         }
     }
 
     // 5. Special recipes
     // 5a. Repair item (2 matching damageable items)
-    if n == 2 && occ[0].1.item == occ[1].1.item {
-        let max_dmg = items::max_damage(occ[0].1.item);
+    if n == 2 && occ[0].1.item == occ[1].1.item && occ[0].1.count == 1 && occ[1].1.count == 1 {
+        let max0 = occ[0]
+            .1
+            .max_damage
+            .unwrap_or_else(|| items::max_damage(occ[0].1.item));
+        let max1 = occ[1]
+            .1
+            .max_damage
+            .unwrap_or_else(|| items::max_damage(occ[1].1.item));
+        let max_dmg = max0.max(max1);
         if max_dmg > 0 {
-            let rem0 = max_dmg.saturating_sub(occ[0].1.damage);
-            let rem1 = max_dmg.saturating_sub(occ[1].1.damage);
+            let rem0 = max0.saturating_sub(occ[0].1.damage);
+            let rem1 = max1.saturating_sub(occ[1].1.damage);
             let bonus = max_dmg * 5 / 100;
             let new_rem = rem0.saturating_add(rem1).saturating_add(bonus).min(max_dmg);
             let mut out = CraftingOutput::base(
@@ -531,6 +741,24 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 1,
             );
             out.damage = max_dmg.saturating_sub(new_rem);
+            if occ[0].1.max_damage.is_some() || occ[1].1.max_damage.is_some() {
+                out.dynamic_data.max_damage = Some(max_dmg);
+            }
+            let mut curses: BTreeMap<u8, u8> = BTreeMap::new();
+            for &(eid, lvl) in occ[0]
+                .1
+                .enchantments
+                .iter()
+                .chain(occ[1].1.enchantments.iter())
+            {
+                if EnchantmentId(eid).meta().is_some_and(|m| m.is_curse) {
+                    curses
+                        .entry(eid)
+                        .and_modify(|cur| *cur = (*cur).max(lvl))
+                        .or_insert(lvl);
+                }
+            }
+            out.dynamic_data.enchantments = curses.into_iter().collect();
             return Some(out);
         }
     }
@@ -548,8 +776,15 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         };
         if s_idx < 2
             && occ[s_idx].1.banner_base_color.is_none()
+            && occ[s_idx].1.banner_patterns.is_empty()
+            && occ[s_idx].1.banner_patterns_len == 0
             && items::has_tag(occ[b_idx].1.item, ItemTagFlags::BANNERS)
         {
+            let base_color = occ[b_idx]
+                .1
+                .banner_base_color
+                .or_else(|| banner_dye_color(occ[b_idx].1.item))
+                .unwrap_or(0);
             let mut out = CraftingOutput::base(
                 "shield_decoration",
                 RecipeType::SpecialShieldDecoration,
@@ -557,27 +792,45 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 1,
             );
             out.damage = occ[s_idx].1.damage;
-            out.shield_banner_color = occ[b_idx].1.banner_base_color.or(Some(0));
+            out.shield_banner_color = Some(base_color);
+            out.dynamic_data.base_color = Some(base_color);
+            out.dynamic_data.banner_patterns = occ[b_idx].1.banner_patterns.clone();
+            out.dynamic_data.enchantments = occ[s_idx].1.enchantments.clone();
+            out.dynamic_data.max_damage = occ[s_idx].1.max_damage;
             return Some(out);
         }
     }
 
-    // 5c. Banner duplicate (1 patterned banner + 1 blank banner of same item)
+    // 5c. Banner duplicate (1 patterned banner 1..=6 + 1 blank banner of same item/color)
     if n == 2
         && occ[0].1.item == occ[1].1.item
         && items::has_tag(occ[0].1.item, ItemTagFlags::BANNERS)
+        && match (occ[0].1.banner_base_color, occ[1].1.banner_base_color) {
+            (Some(c0), Some(c1)) => c0 == c1,
+            _ => true,
+        }
     {
-        let p0 = occ[0].1.banner_patterns_len;
-        let p1 = occ[1].1.banner_patterns_len;
-        if (p0 > 0 && p1 == 0) || (p1 > 0 && p0 == 0) {
-            let pat_idx = if p0 > 0 { occ[0].0 } else { occ[1].0 };
+        let p0 = occ[0]
+            .1
+            .banner_patterns_len
+            .max(occ[0].1.banner_patterns.len().min(usize::from(u8::MAX)) as u8);
+        let p1 = occ[1]
+            .1
+            .banner_patterns_len
+            .max(occ[1].1.banner_patterns.len().min(usize::from(u8::MAX)) as u8);
+        if p0 <= 6 && p1 <= 6 && ((p0 > 0 && p1 == 0) || (p1 > 0 && p0 == 0)) {
+            let (pat_grid_idx, pat_slot) = if p0 > 0 { occ[0] } else { occ[1] };
             let mut out = CraftingOutput::base(
                 "banner_duplicate",
                 RecipeType::SpecialBannerDuplicate,
                 occ[0].1.item,
                 1,
             );
-            out.remainders[pat_idx] = Some(occ[0].1.item);
+            out.remainders[pat_grid_idx] = Some(pat_slot.item);
+            out.dynamic_data.banner_patterns = pat_slot.banner_patterns.clone();
+            out.dynamic_data.base_color = pat_slot
+                .banner_base_color
+                .or_else(|| banner_dye_color(pat_slot.item));
             return Some(out);
         }
     }
@@ -612,7 +865,9 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 written,
                 writable_count,
             );
-            out.book_generation = book_gen + 1;
+            let next_gen = book_gen + 1;
+            out.book_generation = next_gen;
+            out.dynamic_data.book_generation = Some(next_gen);
             out.remainders[s_slot] = Some(written);
             return Some(out);
         }
@@ -638,6 +893,8 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         let mut out =
             CraftingOutput::base("map_extending", RecipeType::SpecialMapExtending, fmap, 1);
         out.map_scale = center.map_scale + 1;
+        out.dynamic_data.map_id = center.map_id;
+        out.dynamic_data.map_post_processing = Some(MapPostProcessing::Scale);
         return Some(out);
     }
 
@@ -651,6 +908,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         let mut papers = 0_u8;
         let mut powders = 0_u8;
         let mut stars = 0_u8;
+        let mut explosions = Vec::new();
         let mut ok = true;
         for &(_, s) in occ {
             if s.item == paper {
@@ -659,6 +917,9 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 powders += 1;
             } else if s.item == star {
                 stars += 1;
+                if let Some(ref exp) = s.firework_explosion {
+                    explosions.push(exp.clone());
+                }
             } else {
                 ok = false;
                 break;
@@ -673,6 +934,10 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
             );
             out.firework_flight = powders;
             out.firework_explosions = stars;
+            out.dynamic_data.fireworks = Some(FireworksData {
+                flight_duration: powders,
+                explosions,
+            });
             return Some(out);
         }
     }
@@ -690,20 +955,51 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 .iter()
                 .all(|&(_, s)| s.item == star || items::has_tag(s.item, ItemTagFlags::DYES))
         {
-            return Some(CraftingOutput::base(
-                "firework_star_fade",
-                RecipeType::SpecialFireworkStarFade,
-                star,
-                1,
-            ));
+            let mut star_slot = None;
+            let mut fade_colors = Vec::new();
+            for &(_, s) in occ {
+                if s.item == star {
+                    star_slot = Some(s);
+                } else if let Some(rgb) = dye_firework_color(s.item) {
+                    fade_colors.push(rgb);
+                }
+            }
+            if !fade_colors.is_empty() {
+                let base_exp = star_slot
+                    .and_then(|s| s.firework_explosion.clone())
+                    .unwrap_or(FireworkExplosionData {
+                        shape: FireworkShape::SmallBall,
+                        colors: Vec::new(),
+                        fade_colors: Vec::new(),
+                        has_trail: false,
+                        has_twinkle: false,
+                    });
+                let mut out = CraftingOutput::base(
+                    "firework_star_fade",
+                    RecipeType::SpecialFireworkStarFade,
+                    star,
+                    1,
+                );
+                out.dynamic_data.firework_explosion = Some(FireworkExplosionData {
+                    shape: base_exp.shape,
+                    colors: base_exp.colors,
+                    fade_colors,
+                    has_trail: base_exp.has_trail,
+                    has_twinkle: base_exp.has_twinkle,
+                });
+                return Some(out);
+            }
         }
 
         // Base star: 1 gunpowder + 1..=8 dyes + optional shape/trail/twinkle
         let gp_count = occ.iter().filter(|&&(_, s)| s.item == gunpowder).count();
         if gp_count == 1 && n >= 2 {
-            let mut dyes = 0_u8;
+            let mut colors = Vec::new();
+            let mut shape = FireworkShape::SmallBall;
             let mut shapes = 0_u8;
+            let mut has_trail = false;
             let mut trails = 0_u8;
+            let mut has_twinkle = false;
             let mut twinkles = 0_u8;
             let mut ok = true;
             for &(_, s) in occ {
@@ -711,16 +1007,31 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     continue;
                 }
                 if items::has_tag(s.item, ItemTagFlags::DYES) {
-                    dyes += 1;
+                    if let Some(rgb) = dye_firework_color(s.item) {
+                        colors.push(rgb);
+                    } else {
+                        ok = false;
+                        break;
+                    }
                 } else {
                     let name = items::item_name(s.item).unwrap_or("");
                     if name == "diamond" {
+                        has_trail = true;
                         trails += 1;
                     } else if name == "glowstone_dust" {
+                        has_twinkle = true;
                         twinkles += 1;
-                    } else if matches!(name, "feather" | "fire_charge" | "gold_nugget")
-                        || item_in_tag(s.item, "skulls")
-                    {
+                    } else if name == "fire_charge" {
+                        shape = FireworkShape::LargeBall;
+                        shapes += 1;
+                    } else if name == "gold_nugget" {
+                        shape = FireworkShape::Star;
+                        shapes += 1;
+                    } else if name == "feather" {
+                        shape = FireworkShape::Burst;
+                        shapes += 1;
+                    } else if item_in_tag(s.item, "skulls") {
+                        shape = FireworkShape::Creeper;
                         shapes += 1;
                     } else {
                         ok = false;
@@ -728,13 +1039,17 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     }
                 }
             }
-            if ok && dyes >= 1 && shapes <= 1 && trails <= 1 && twinkles <= 1 {
-                return Some(CraftingOutput::base(
-                    "firework_star",
-                    RecipeType::SpecialFireworkStar,
-                    star,
-                    1,
-                ));
+            if ok && !colors.is_empty() && shapes <= 1 && trails <= 1 && twinkles <= 1 {
+                let mut out =
+                    CraftingOutput::base("firework_star", RecipeType::SpecialFireworkStar, star, 1);
+                out.dynamic_data.firework_explosion = Some(FireworkExplosionData {
+                    shape,
+                    colors,
+                    fade_colors: Vec::new(),
+                    has_trail,
+                    has_twinkle,
+                });
+                return Some(out);
             }
         }
     }
@@ -1137,6 +1452,420 @@ mod tests {
         assert_eq!(r_tip.item, tipped);
         assert_eq!(r_tip.count, 8);
         assert_eq!(r_tip.potion, Some(PotionId::HEALING));
+        Ok(())
+    }
+
+    #[test]
+    fn firework_star_fade_and_rocket_components() -> Result<(), String> {
+        let gunpowder = items::item_from_name("gunpowder").ok_or("gunpowder")?;
+        let paper = items::item_from_name("paper").ok_or("paper")?;
+        let diamond = items::item_from_name("diamond").ok_or("diamond")?;
+        let glowstone = items::item_from_name("glowstone_dust").ok_or("glowstone_dust")?;
+        let fire_charge = items::item_from_name("fire_charge").ok_or("fire_charge")?;
+        let gold_nugget = items::item_from_name("gold_nugget").ok_or("gold_nugget")?;
+        let feather = items::item_from_name("feather").ok_or("feather")?;
+        let skull = items::item_from_name("skeleton_skull").ok_or("skeleton_skull")?;
+        let red_dye = items::item_from_name("red_dye").ok_or("red_dye")?;
+        let blue_dye = items::item_from_name("blue_dye").ok_or("blue_dye")?;
+        let white_dye = items::item_from_name("white_dye").ok_or("white_dye")?;
+        let star = items::item_from_name("firework_star").ok_or("firework_star")?;
+        let rocket = items::item_from_name("firework_rocket").ok_or("firework_rocket")?;
+
+        // Star with LargeBall (fire_charge), trail, twinkle, red + blue dyes
+        let g_star = CraftingGrid::new_3x3([
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(red_dye)),
+            Some(CraftingSlotItem::simple(blue_dye)),
+            Some(CraftingSlotItem::simple(fire_charge)),
+            Some(CraftingSlotItem::simple(diamond)),
+            Some(CraftingSlotItem::simple(glowstone)),
+            None,
+            None,
+            None,
+        ]);
+        let star_out = find_crafting_recipe(&g_star).ok_or("firework_star")?;
+        assert_eq!(star_out.item, star);
+        assert_eq!(star_out.count, 1);
+        let exp = star_out
+            .dynamic_data
+            .firework_explosion
+            .as_ref()
+            .ok_or("missing firework_explosion")?;
+        assert_eq!(exp.shape, FireworkShape::LargeBall);
+        assert_eq!(exp.colors, vec![0xB3_31_2C, 0x25_31_92]);
+        assert!(exp.has_trail);
+        assert!(exp.has_twinkle);
+        assert!(exp.fade_colors.is_empty());
+
+        // Other shape modifiers: gold_nugget -> Star, feather -> Burst, skull -> Creeper
+        for (item, expected_shape) in [
+            (gold_nugget, FireworkShape::Star),
+            (feather, FireworkShape::Burst),
+            (skull, FireworkShape::Creeper),
+        ] {
+            let g = CraftingGrid::new_2x2([
+                Some(CraftingSlotItem::simple(gunpowder)),
+                Some(CraftingSlotItem::simple(white_dye)),
+                Some(CraftingSlotItem::simple(item)),
+                None,
+            ]);
+            let o = find_crafting_recipe(&g).ok_or("shape star")?;
+            assert_eq!(
+                o.dynamic_data.firework_explosion.as_ref().map(|e| e.shape),
+                Some(expected_shape)
+            );
+        }
+
+        // Fade recipe preserves original explosion and sets fade_colors
+        let g_fade = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::with_firework_explosion(star, exp.clone())),
+            Some(CraftingSlotItem::simple(white_dye)),
+            None,
+            None,
+        ]);
+        let fade_out = find_crafting_recipe(&g_fade).ok_or("firework_star_fade")?;
+        let fade_exp = fade_out
+            .dynamic_data
+            .firework_explosion
+            .as_ref()
+            .ok_or("missing fade explosion")?;
+        assert_eq!(fade_exp.shape, FireworkShape::LargeBall);
+        assert_eq!(fade_exp.colors, vec![0xB3_31_2C, 0x25_31_92]);
+        assert_eq!(fade_exp.fade_colors, vec![0xF0_F0_F0]);
+        assert!(fade_exp.has_trail);
+        assert!(fade_exp.has_twinkle);
+
+        // Firework rocket with flight=3 + 2 stars -> yields 3 rockets with explosions copied
+        let g_rocket = CraftingGrid::new_3x3([
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::with_firework_explosion(star, exp.clone())),
+            Some(CraftingSlotItem::with_firework_explosion(
+                star,
+                fade_exp.clone(),
+            )),
+            None,
+            None,
+            None,
+        ]);
+        let r_out = find_crafting_recipe(&g_rocket).ok_or("firework_rocket")?;
+        assert_eq!(r_out.item, rocket);
+        assert_eq!(r_out.count, 3);
+        assert_eq!(r_out.firework_flight, 3);
+        assert_eq!(r_out.firework_explosions, 2);
+        let fw = r_out
+            .dynamic_data
+            .fireworks
+            .as_ref()
+            .ok_or("missing fireworks")?;
+        assert_eq!(fw.flight_duration, 3);
+        assert_eq!(fw.explosions.len(), 2);
+
+        // Reject 4 gunpowder
+        let g_bad = CraftingGrid::new_3x3([
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            Some(CraftingSlotItem::simple(gunpowder)),
+            None,
+            None,
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_bad).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn decorated_pot_shield_banner_and_repair_recipes() -> Result<(), String> {
+        let brick = items::item_from_name("brick").ok_or("brick")?;
+        let sherd_a = items::item_from_name("angler_pottery_sherd").ok_or("angler")?;
+        let sherd_b = items::item_from_name("blade_pottery_sherd").ok_or("blade")?;
+        let sherd_c = items::item_from_name("skull_pottery_sherd").ok_or("skull")?;
+        let pot = items::item_from_name("decorated_pot").ok_or("decorated_pot")?;
+
+        let g_pot = CraftingGrid::new_3x3([
+            None,
+            Some(CraftingSlotItem::simple(sherd_a)),
+            None,
+            Some(CraftingSlotItem::simple(sherd_b)),
+            None,
+            Some(CraftingSlotItem::simple(brick)),
+            None,
+            Some(CraftingSlotItem::simple(sherd_c)),
+            None,
+        ]);
+        let pot_out = find_crafting_recipe(&g_pot).ok_or("decorated_pot")?;
+        assert_eq!(pot_out.item, pot);
+        assert_eq!(
+            pot_out.dynamic_data.pot_decorations,
+            Some(PotDecorationsData {
+                back: sherd_a,
+                left: sherd_b,
+                right: brick,
+                front: sherd_c,
+            })
+        );
+
+        // Shield decoration preserves damage + enchantments and copies banner color + patterns
+        let shield = items::item_from_name("shield").ok_or("shield")?;
+        let red_banner = items::item_from_name("red_banner").ok_or("red_banner")?;
+        let blue_banner = items::item_from_name("blue_banner").ok_or("blue_banner")?;
+        let patterns = vec![
+            BannerPatternLayer {
+                pattern_id: 2,
+                color: 0,
+            },
+            BannerPatternLayer {
+                pattern_id: 5,
+                color: 11,
+            },
+        ];
+        let shield_slot =
+            CraftingSlotItem::with_enchantments(shield, 40, vec![(EnchantmentId::UNBREAKING.0, 3)]);
+        let banner_slot =
+            CraftingSlotItem::with_banner_patterns(red_banner, Some(14), patterns.clone());
+        let g_shield = CraftingGrid::new_2x2([
+            Some(shield_slot.clone()),
+            Some(banner_slot.clone()),
+            None,
+            None,
+        ]);
+        let sh_out = find_crafting_recipe(&g_shield).ok_or("shield_decoration")?;
+        assert_eq!(sh_out.item, shield);
+        assert_eq!(sh_out.damage, 40);
+        assert_eq!(sh_out.shield_banner_color, Some(14));
+        assert_eq!(sh_out.dynamic_data.base_color, Some(14));
+        assert_eq!(sh_out.dynamic_data.banner_patterns, patterns);
+        assert_eq!(
+            sh_out.dynamic_data.enchantments,
+            vec![(EnchantmentId::UNBREAKING.0, 3)]
+        );
+
+        // Already-decorated shield cannot be re-decorated
+        let mut decorated_shield = shield_slot;
+        decorated_shield.banner_base_color = Some(14);
+        let g_shield_dup = CraftingGrid::new_2x2([
+            Some(decorated_shield),
+            Some(CraftingSlotItem::simple(blue_banner)),
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_shield_dup).is_none());
+
+        // Banner duplicate: matching color blank + patterned (1..=6) leaves remainder; >6 rejects
+        let g_bdup = CraftingGrid::new_2x2([
+            Some(banner_slot),
+            Some(CraftingSlotItem::simple(red_banner)),
+            None,
+            None,
+        ]);
+        let bdup_out = find_crafting_recipe(&g_bdup).ok_or("banner_duplicate")?;
+        assert_eq!(bdup_out.item, red_banner);
+        assert_eq!(bdup_out.remainders[0], Some(red_banner));
+        assert_eq!(bdup_out.dynamic_data.banner_patterns, patterns);
+
+        // Reject >6 patterns
+        let seven_patterns = vec![
+            BannerPatternLayer {
+                pattern_id: 1,
+                color: 0,
+            };
+            7
+        ];
+        let g_bdup_7 = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::with_banner_patterns(
+                red_banner,
+                Some(14),
+                seven_patterns,
+            )),
+            Some(CraftingSlotItem::simple(red_banner)),
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_bdup_7).is_none());
+
+        // Reject mismatched banner colors
+        let g_bdup_mismatch = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::with_banner_patterns(
+                red_banner,
+                Some(14),
+                patterns,
+            )),
+            Some(CraftingSlotItem::simple(blue_banner)),
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_bdup_mismatch).is_none());
+
+        // Repair item: 2 iron pickaxes (max_damage 250) + 5% bonus, preserves curses at max level, strips normal enchants
+        let iron_pick = items::item_from_name("iron_pickaxe").ok_or("iron_pickaxe")?;
+        let p0 = CraftingSlotItem::with_enchantments(
+            iron_pick,
+            200, // rem = 50
+            vec![
+                (EnchantmentId::EFFICIENCY.0, 4),
+                (EnchantmentId::VANISHING_CURSE.0, 1),
+            ],
+        );
+        let p1 = CraftingSlotItem::with_enchantments(
+            iron_pick,
+            190, // rem = 60
+            vec![
+                (EnchantmentId::BINDING_CURSE.0, 1),
+                (EnchantmentId::VANISHING_CURSE.0, 2),
+            ],
+        );
+        let g_rep = CraftingGrid::new_2x2([Some(p0), Some(p1), None, None]);
+        let rep_out = find_crafting_recipe(&g_rep).ok_or("repair_item")?;
+        assert_eq!(rep_out.item, iron_pick);
+        // 50 + 60 + floor(250 * 5 / 100) = 50 + 60 + 12 = 122 remaining => damage = 250 - 122 = 128
+        assert_eq!(rep_out.damage, 128);
+        assert_eq!(
+            rep_out.dynamic_data.enchantments,
+            vec![
+                (EnchantmentId::BINDING_CURSE.0, 1),
+                (EnchantmentId::VANISHING_CURSE.0, 2),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn book_map_stew_and_shulker_recipes() -> Result<(), String> {
+        let written = items::item_from_name("written_book").ok_or("written_book")?;
+        let writable = items::item_from_name("writable_book").ok_or("writable_book")?;
+        let mut src_book = CraftingSlotItem::simple(written);
+        src_book.book_generation = 1;
+        let g_book = CraftingGrid::new_2x2([
+            Some(src_book),
+            Some(CraftingSlotItem::simple(writable)),
+            Some(CraftingSlotItem::simple(writable)),
+            None,
+        ]);
+        let book_out = find_crafting_recipe(&g_book).ok_or("book_cloning")?;
+        assert_eq!(book_out.item, written);
+        assert_eq!(book_out.count, 2);
+        assert_eq!(book_out.book_generation, 2);
+        assert_eq!(book_out.dynamic_data.book_generation, Some(2));
+        assert_eq!(book_out.remainders[0], Some(written));
+
+        // Reject generation >= 2
+        let mut gen2_book = CraftingSlotItem::simple(written);
+        gen2_book.book_generation = 2;
+        let g_book_rej = CraftingGrid::new_2x2([
+            Some(gen2_book),
+            Some(CraftingSlotItem::simple(writable)),
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_book_rej).is_none());
+
+        // Map extending + scale >= 4 rejection
+        let fmap = items::item_from_name("filled_map").ok_or("filled_map")?;
+        let paper = items::item_from_name("paper").ok_or("paper")?;
+        let empty_map = items::item_from_name("map").ok_or("map")?;
+        let g_map_ext = CraftingGrid::new_3x3([
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::with_map(fmap, 42, 2)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+        ]);
+        let m_ext = find_crafting_recipe(&g_map_ext).ok_or("map_extending")?;
+        assert_eq!(m_ext.item, fmap);
+        assert_eq!(m_ext.map_scale, 3);
+        assert_eq!(m_ext.dynamic_data.map_id, Some(42));
+        assert_eq!(
+            m_ext.dynamic_data.map_post_processing,
+            Some(MapPostProcessing::Scale)
+        );
+
+        let g_map_ext_max = CraftingGrid::new_3x3([
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::with_map(fmap, 42, 4)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+            Some(CraftingSlotItem::simple(paper)),
+        ]);
+        assert!(find_crafting_recipe(&g_map_ext_max).is_none());
+
+        // Map cloning: 1 filled_map + 3 empty maps -> 4 filled_maps preserving map_id
+        let g_map_clone = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::with_map(fmap, 99, 1)),
+            Some(CraftingSlotItem::simple(empty_map)),
+            Some(CraftingSlotItem::simple(empty_map)),
+            Some(CraftingSlotItem::simple(empty_map)),
+        ]);
+        let m_clone = find_crafting_recipe(&g_map_clone).ok_or("map_cloning")?;
+        assert_eq!(m_clone.item, fmap);
+        assert_eq!(m_clone.count, 4);
+        assert_eq!(m_clone.map_scale, 1);
+        assert_eq!(m_clone.dynamic_data.map_id, Some(99));
+
+        // Suspicious stew with poppy -> Night Vision (15) for 100 ticks
+        let bowl = items::item_from_name("bowl").ok_or("bowl")?;
+        let red_m = items::item_from_name("red_mushroom").ok_or("red_mushroom")?;
+        let brown_m = items::item_from_name("brown_mushroom").ok_or("brown_mushroom")?;
+        let poppy = items::item_from_name("poppy").ok_or("poppy")?;
+        let stew = items::item_from_name("suspicious_stew").ok_or("suspicious_stew")?;
+        let g_stew = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::simple(bowl)),
+            Some(CraftingSlotItem::simple(red_m)),
+            Some(CraftingSlotItem::simple(brown_m)),
+            Some(CraftingSlotItem::simple(poppy)),
+        ]);
+        let stew_out = find_crafting_recipe(&g_stew).ok_or("suspicious_stew")?;
+        assert_eq!(stew_out.item, stew);
+        assert_eq!(stew_out.stew_effect, Some((EffectId::NIGHT_VISION, 100)));
+        assert_eq!(
+            stew_out.dynamic_data.stew_effects,
+            vec![(EffectId::NIGHT_VISION, 100)]
+        );
+
+        // Shulker box coloring preserves container contents & rejects same-color no-op
+        let shulker_plain = items::item_from_name("shulker_box").ok_or("shulker_box")?;
+        let shulker_cyan = items::item_from_name("cyan_shulker_box").ok_or("cyan_shulker_box")?;
+        let cyan_dye = items::item_from_name("cyan_dye").ok_or("cyan_dye")?;
+        let diamond = items::item_from_name("diamond").ok_or("diamond")?;
+        let contents = vec![ContainerSlotData {
+            slot: 3,
+            item: diamond,
+            count: 16,
+            damage: 0,
+        }];
+        let g_shulker = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::with_container(
+                shulker_plain,
+                contents.clone(),
+            )),
+            Some(CraftingSlotItem::simple(cyan_dye)),
+            None,
+            None,
+        ]);
+        let shulker_out = find_crafting_recipe(&g_shulker).ok_or("cyan_shulker_box")?;
+        assert_eq!(shulker_out.item, shulker_cyan);
+        assert_eq!(shulker_out.dynamic_data.container_contents, contents);
+
+        // Re-dyeing cyan_shulker_box with cyan_dye is rejected as no-op
+        let g_shulker_noop = CraftingGrid::new_2x2([
+            Some(CraftingSlotItem::simple(shulker_cyan)),
+            Some(CraftingSlotItem::simple(cyan_dye)),
+            None,
+            None,
+        ]);
+        assert!(find_crafting_recipe(&g_shulker_noop).is_none());
         Ok(())
     }
 }
