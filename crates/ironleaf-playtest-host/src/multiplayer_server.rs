@@ -6670,19 +6670,28 @@ impl MultiplayerWorld {
         let new_pos = [x, y, z];
         let yaw = wrap_degrees(yaw);
         let pitch = wrap_degrees(pitch).clamp(-90.0, 90.0);
+        self.pending_intents
+            .retain(|intent| intent.player_uuid != t_uuid);
         if cur_dim != dest_dim {
             if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&t_uuid) {
-                rp.dimension = dest_dim;
+                rp.yaw = yaw;
+                rp.pitch = pitch;
             }
-            self.coordinator
+            if self
+                .coordinator
                 .runtime_mut()
-                .update_player_movement(t_uuid, new_pos, yaw, pitch, grounded, None, None);
+                .travel_player_dimension(t_uuid, dest_dim, new_pos)
+                .is_err()
+            {
+                return;
+            }
             let _ = self
                 .coordinator
                 .set_player_position(t_uuid, new_pos, [yaw, pitch]);
-            self.handle_runtime_dimension_changed_event(
-                t_uuid, cur_dim, dest_dim, new_pos, yaw, pitch,
-            );
+            self.coordinator
+                .runtime_mut()
+                .update_player_movement(t_uuid, new_pos, yaw, pitch, grounded, None, None);
+            self.flush_all_runtime_events();
             return;
         }
         let _ = self
@@ -8125,7 +8134,8 @@ impl MultiplayerWorld {
         }
     }
 
-    fn sync_runtime_entities_and_player_damage(&mut self) {
+    fn sync_runtime_entities_and_player_damage(&mut self) -> Vec<[u8; 16]> {
+        let mut fatal_uuids = Vec::new();
         let player_keys: Vec<(i32, [u8; 16], VanillaDimensionId, bool)> = self
             .players
             .iter()
@@ -8221,7 +8231,11 @@ impl MultiplayerWorld {
                     cp.air_ticks = prev_air;
                 }
                 if died {
+                    self.pending_intents
+                        .retain(|intent| intent.player_uuid != uuid);
+                    let _ = self.coordinator.set_player_health_dead(uuid, 0.0);
                     self.coordinator.mark_player_dead(uuid);
+                    fatal_uuids.push(uuid);
                 }
                 if let Some(p) = self.players.get_mut(&eid) {
                     p.health = health;
@@ -8342,6 +8356,7 @@ impl MultiplayerWorld {
         }
         self.last_runtime_entity_poses
             .retain(|k, _| live_keys.contains(k));
+        fatal_uuids
     }
 
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
@@ -8397,13 +8412,44 @@ impl MultiplayerWorld {
             .coordinator
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
+        let mut handled_fatal_uuids: Vec<[u8; 16]> = Vec::new();
+        for ev in &report.vitals_events {
+            if ev.dead
+                && let Some(p) = self.players.get_mut(&ev.entity_id)
+            {
+                p.dead = true;
+            }
+        }
+        for event in &report.combat_events {
+            if let CombatEvent::Death {
+                victim_uuid,
+                victim_entity_id,
+                ..
+            } = event
+            {
+                if let Some(p) = self.players.get_mut(victim_entity_id) {
+                    p.dead = true;
+                }
+                handled_fatal_uuids.push(*victim_uuid);
+            }
+        }
+        handled_fatal_uuids.extend(self.players.values().filter_map(|p| {
+            (!p.dead
+                && self
+                    .coordinator
+                    .runtime()
+                    .players
+                    .get(&p.uuid)
+                    .is_some_and(|rp| rp.health <= 0.0))
+            .then_some(p.uuid)
+        }));
         self.flush_all_runtime_events();
 
         for event in report.combat_events.iter().cloned() {
             self.emit_combat_event(event);
         }
         self.sync_open_machines_and_active_actions();
-        self.sync_runtime_entities_and_player_damage();
+        handled_fatal_uuids.extend(self.sync_runtime_entities_and_player_damage());
         let invalid_container_uuids = self.coordinator.runtime_mut().validate_open_containers();
         for inv_uuid in invalid_container_uuids {
             if let Some(&eid) = self.uuid_to_entity.get(&inv_uuid)
@@ -8423,6 +8469,12 @@ impl MultiplayerWorld {
         self.flush_all_runtime_events();
 
         for ev in &report.vitals_events {
+            if !ev.dead
+                && (handled_fatal_uuids.contains(&ev.player_uuid)
+                    || self.players.get(&ev.entity_id).is_some_and(|p| p.dead))
+            {
+                continue;
+            }
             let mut death_name = None;
             if let Some(player) = self.players.get_mut(&ev.entity_id) {
                 let health_or_food_changed = (ev.health - player.health).abs() > 1.0e-6
@@ -8697,6 +8749,8 @@ impl MultiplayerWorld {
         let Some(&eid) = self.uuid_to_entity.get(&player_uuid) else {
             return;
         };
+        self.pending_intents
+            .retain(|intent| intent.player_uuid != player_uuid);
         let Some(dim_wire_id) = vanilla_dimension_type_wire_id(to.as_str()) else {
             return;
         };
@@ -9573,6 +9627,9 @@ impl MultiplayerWorld {
                             }
                         }
                         if became_dead {
+                            self.pending_intents
+                                .retain(|intent| intent.player_uuid != player_uuid);
+                            let _ = self.coordinator.set_player_health_dead(player_uuid, 0.0);
                             self.coordinator.mark_player_dead(player_uuid);
                             let pname = self
                                 .players
@@ -16079,6 +16136,254 @@ mod tests {
                 .ok_or("missing e1")?
                 .pending_disconnect
         );
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn cross_dimension_tp_migrates_runtime_entity_without_clobbering_destination()
+    -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let e1 = world.admit_player([1; 16], "Alice".to_owned(), Vec::new())?;
+        let e2 = world.admit_player([2; 16], "Bob".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, e1)?;
+        send_accept_tp(&mut world, e2)?;
+        if let Some(p1) = world.players.get_mut(&e1) {
+            p1.op_level = 4;
+        }
+
+        let old_rt_eid = world
+            .coordinator
+            .runtime()
+            .players
+            .get(&[1; 16])
+            .ok_or("missing Alice runtime player")?
+            .entity_id;
+
+        // Occupy the exact same dimension-local entity ID in Nether with an unrelated mob.
+        let nether_mob_pos = [30.0, 70.0, 30.0];
+        let mut mob_eid = world
+            .coordinator
+            .runtime_mut()
+            .spawn_mob(
+                VanillaDimensionId::Nether,
+                EntityTypeId::ZOMBIE,
+                nether_mob_pos,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        while mob_eid < old_rt_eid {
+            mob_eid = world
+                .coordinator
+                .runtime_mut()
+                .spawn_mob(
+                    VanillaDimensionId::Nether,
+                    EntityTypeId::ZOMBIE,
+                    nether_mob_pos,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(mob_eid, old_rt_eid);
+
+        let bob_nether_pos = [12.5, 70.0, -8.5];
+        world
+            .coordinator
+            .runtime_mut()
+            .travel_player_dimension([2; 16], VanillaDimensionId::Nether, bob_nether_pos)
+            .map_err(|e| format!("{e:?}"))?;
+        world.flush_all_runtime_events();
+        send_accept_tp(&mut world, e2)?;
+
+        if let Some(p1) = world.players.get_mut(&e1) {
+            p1.outbound.clear();
+        }
+        world.handle_command(e1, "/tp Alice Bob");
+
+        let frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        let respawn_count = frames
+            .iter()
+            .filter(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_RESPAWN_ID)
+            .count();
+        assert_eq!(respawn_count, 1);
+
+        // Flushing runtime events again must not emit a duplicate Respawn packet.
+        world.flush_all_runtime_events();
+        let extra_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Alice")?.outbound)?;
+        assert_eq!(
+            extra_frames
+                .iter()
+                .filter(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_RESPAWN_ID)
+                .count(),
+            0
+        );
+
+        let rt = world.coordinator.runtime();
+        assert!(
+            rt.dim_runtime(VanillaDimensionId::Overworld)
+                .entities
+                .get(old_rt_eid)
+                .is_none_or(|e| e.removed),
+            "Alice's old Overworld entity must be removed after cross-dimension /tp"
+        );
+        let alice_rp = rt
+            .players
+            .get(&[1; 16])
+            .ok_or("missing Alice runtime player after tp")?;
+        assert_eq!(alice_rp.dimension, VanillaDimensionId::Nether);
+        assert_ne!(alice_rp.entity_id, old_rt_eid);
+        assert_eq!(alice_rp.position, bob_nether_pos);
+
+        let migrated_ent = rt
+            .dim_runtime(VanillaDimensionId::Nether)
+            .entities
+            .get(alice_rp.entity_id)
+            .ok_or("missing migrated Alice entity in Nether")?;
+        assert!(!migrated_ent.removed);
+        assert_eq!(migrated_ent.pos, bob_nether_pos);
+
+        let mob_after = rt
+            .dim_runtime(VanillaDimensionId::Nether)
+            .entities
+            .get(mob_eid)
+            .ok_or("missing colliding Nether mob")?;
+        assert_eq!(
+            mob_after.pos, nether_mob_pos,
+            "unrelated Nether entity sharing Alice's old entity_id must not be modified"
+        );
+
+        let alice_session = world.players.get(&e1).ok_or("missing Alice session")?;
+        assert_eq!(alice_session.dimension, VanillaDimensionId::Nether);
+        assert_eq!(alice_session.position, bob_nether_pos);
+
+        let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn immediate_respawn_on_fatal_runtime_lava_damage_syncs_death_drops_and_respawn()
+    -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let e1 = world.admit_player([1; 16], "Burner".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, e1)?;
+        world.step_world_tick()?;
+
+        let dim = VanillaDimensionId::Overworld;
+        let spawn_pos = world.players.get(&e1).ok_or("missing Burner")?.position;
+        let lava_block = BlockPos {
+            x: (spawn_pos[0].floor() as i32) + 5,
+            y: spawn_pos[1].floor() as i32,
+            z: (spawn_pos[2].floor() as i32) + 5,
+        };
+        let lava_pos = [
+            f64::from(lava_block.x) + 0.5,
+            f64::from(lava_block.y),
+            f64::from(lava_block.z) + 0.5,
+        ];
+
+        let diamond = vanilla_items::item_from_name("diamond").ok_or("missing diamond")?;
+        {
+            let rt = world.coordinator.runtime_mut();
+            rt.set_gamerule("immediate_respawn", "true")?;
+            rt.set_keep_inventory(false);
+            rt.set_client_loaded([1; 16]);
+            rt.set_block_by_name(
+                dim,
+                BlockPos {
+                    x: lava_block.x,
+                    y: lava_block.y - 1,
+                    z: lava_block.z,
+                },
+                "stone",
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            rt.set_block_by_name(dim, lava_block, "lava")
+                .map_err(|e| format!("{e:?}"))?;
+            rt.set_block(
+                dim,
+                BlockPos {
+                    x: lava_block.x,
+                    y: lava_block.y + 1,
+                    z: lava_block.z,
+                },
+                VanillaBlockState::AIR,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            if let Some(rp) = rt.players.get_mut(&[1; 16]) {
+                rp.health = 2.0;
+                rp.invulnerable_ticks = 0;
+                rp.slots[0] = Some(RuntimeItemStack::new(diamond, 1));
+            }
+        }
+        world
+            .coordinator
+            .set_player_position([1; 16], lava_pos, [0.0, 0.0])
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(sp) = world.coordinator.player_mut(&[1; 16]) {
+            sp.health = 2.0;
+            sp.food = 20;
+            sp.saturation = 5.0;
+            sp.food_tick_timer = 9;
+        }
+        if let Some(p1) = world.players.get_mut(&e1) {
+            p1.position = lava_pos;
+            p1.health = 2.0;
+            p1.outbound.clear();
+        }
+
+        world.step_world_tick()?;
+
+        let frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing Burner")?.outbound)?;
+        let saw_zero_health = frames.iter().any(|(id, p)| {
+            *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, p),
+                    Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health <= 0.0
+                )
+        });
+        assert!(
+            saw_zero_health,
+            "expected SetHealth(0.0) frame before immediate respawn"
+        );
+        let kill_idx = frames
+            .iter()
+            .position(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_PLAYER_COMBAT_KILL_ID)
+            .ok_or("missing PlayerCombatKill frame on fatal runtime lava damage")?;
+        let respawn_idx = frames
+            .iter()
+            .position(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_RESPAWN_ID)
+            .ok_or("missing Respawn frame on immediate_respawn=true")?;
+        assert!(
+            kill_idx < respawn_idx,
+            "PlayerCombatKill must be emitted before Respawn"
+        );
+
+        let rt = world.coordinator.runtime();
+        let rp = rt.players.get(&[1; 16]).ok_or("missing runtime player")?;
+        assert!(
+            rp.slots[0].is_none(),
+            "keep_inventory=false must drop inventory on fatal runtime damage before respawn"
+        );
+        assert!(
+            rt.list_dimension_entities(dim)
+                .iter()
+                .any(|s| s.type_id == EntityTypeId::ITEM),
+            "dropped item entity must spawn at death location"
+        );
+        assert_eq!(rp.health, 20.0);
+        assert!(!rp.waiting_for_respawn);
+        assert_ne!(rp.position, lava_pos);
+
+        let p1 = world.players.get(&e1).ok_or("missing Burner session")?;
+        assert!(!p1.dead);
+        assert_eq!(p1.health, 20.0);
+        assert_eq!(p1.position, rp.position);
 
         let _ = world.coordinator.shutdown();
         Ok(())

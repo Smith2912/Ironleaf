@@ -77,8 +77,9 @@ use ironleaf_sim::{
         smithing_craft, stonecutter_craft, stonecutter_options, vanilla_fuel_burn_ticks,
     },
     world_ticks::{
-        FallingBlockManager, RANDOM_TICK_SPEED, RandomTickEngine, ScheduledTickQueue, TickKind,
-        TickRng, WeatherState, is_falling_block, tick_precipitation_at,
+        FallingBlockManager, MAX_RANDOM_TICK_SPEED, RANDOM_TICK_SPEED, RandomTickEngine,
+        ScheduledTickQueue, TickKind, TickRng, WeatherState, is_falling_block,
+        tick_precipitation_at,
     },
 };
 use ironleaf_storage::{
@@ -224,7 +225,7 @@ impl GameRuleMap {
             ("players_nether_portal_creative_delay", 0, 0, i32::MAX),
             ("players_nether_portal_default_delay", 80, 0, i32::MAX),
             ("players_sleeping_percentage", 100, 0, i32::MAX),
-            ("random_tick_speed", 3, 0, i32::MAX),
+            ("random_tick_speed", 3, 0, MAX_RANDOM_TICK_SPEED as i32),
             ("respawn_radius", 10, 0, i32::MAX),
         ];
         for &(k, value, min, max) in ints {
@@ -434,6 +435,8 @@ impl ItemCooldowns {
     }
 }
 
+const MAX_TRACKED_BEACONS_PER_DIM: usize = 256;
+
 /// Active beacon state persisted inside [`DimensionRuntime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RuntimeBeaconState {
@@ -518,6 +521,9 @@ impl From<AnvilError> for WorldRuntimeError {
         Self::Anvil(value)
     }
 }
+
+/// Hard operational budget on total random-tick block samples per dimension per tick.
+pub const MAX_RANDOM_TICKS_PER_DIM_TICK: u32 = 16_384;
 
 /// Configuration for creating a [`WorldRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2337,16 +2343,22 @@ impl WorldRuntime {
         let weather = WeatherState::new();
         let dragon_fight = EndDragonFight::new(config.seed);
 
+        let mut clamped_config = config.clone();
+        clamped_config.random_tick_speed =
+            clamped_config.random_tick_speed.min(MAX_RANDOM_TICK_SPEED);
         let mut gamerules = GameRuleMap::new();
-        let _ = gamerules.set("random_tick_speed", &config.random_tick_speed.to_string());
-        let difficulty = if config.difficulty_normal_or_hard {
+        let _ = gamerules.set(
+            "random_tick_speed",
+            &clamped_config.random_tick_speed.to_string(),
+        );
+        let difficulty = if clamped_config.difficulty_normal_or_hard {
             2
         } else {
             1
         };
 
         Ok(Self {
-            config: config.clone(),
+            config: clamped_config,
             dimensions,
             overworld,
             nether,
@@ -2409,7 +2421,9 @@ impl WorldRuntime {
             }
             "random_tick_speed" => {
                 self.config.random_tick_speed =
-                    u32::try_from(self.gamerules.rule_i32("random_tick_speed").max(0)).unwrap_or(3);
+                    u32::try_from(self.gamerules.rule_i32("random_tick_speed").max(0))
+                        .unwrap_or(RANDOM_TICK_SPEED)
+                        .min(MAX_RANDOM_TICK_SPEED);
             }
             _ => {}
         }
@@ -2667,6 +2681,13 @@ impl WorldRuntime {
         let is_thundering = self.weather.is_thundering();
         let world_tick = self.world_tick;
         let day_time = self.day_time;
+
+        if old_state != new_state
+            && block_name(old_state) == Some("beacon")
+            && block_name(new_state) != Some("beacon")
+        {
+            self.dim_runtime_mut(dim).beacons.remove(&pos);
+        }
 
         if old_state != new_state
             && state_to_block(old_state) != state_to_block(new_state)
@@ -4983,13 +5004,11 @@ impl WorldRuntime {
 
         let next_crouch = crouching.unwrap_or(old_crouch);
         let next_sprint = sprinting.unwrap_or(old_sprint);
-        let next_height = if fall_flying {
-            0.6
-        } else if next_crouch {
-            1.5
-        } else {
-            1.8
-        };
+        let next_fall_flying = fall_flying && !on_ground;
+        let in_water = self.is_in_water_at(dim, [target_x, target_y, target_z], eid);
+        let swimming = in_water && next_sprint;
+        let next_pose = resolve_player_pose(sleeping, next_fall_flying, next_crouch, swimming);
+        let next_height = collision_height_for_pose(next_pose);
         if !spectator
             && self.player_move_collides_with_new_solid(
                 dim,
@@ -5008,7 +5027,6 @@ impl WorldRuntime {
         let dx = target_x - old_pos[0];
         let dy = target_y - old_pos[1];
         let dz = target_z - old_pos[2];
-        let in_water = self.is_in_water_at(dim, [target_x, target_y, target_z], eid);
         let is_climbing = self.is_climbing_at(dim, [target_x, target_y, target_z]);
         let no_blocks_around =
             self.no_solid_blocks_around_player(dim, [target_x, target_y, target_z], next_height);
@@ -5022,12 +5040,9 @@ impl WorldRuntime {
             p.on_ground = on_ground;
             p.crouching = next_crouch;
             p.sprinting = next_sprint;
-            if on_ground && p.fall_flying {
-                p.fall_flying = false;
-            }
-            let swimming = in_water && p.sprinting;
-            p.pose = resolve_player_pose(p.sleeping, p.fall_flying, p.crouching, swimming);
-            p.eye_height = eye_height_for_pose(p.pose);
+            p.fall_flying = next_fall_flying;
+            p.pose = next_pose;
+            p.eye_height = eye_height_for_pose(next_pose);
 
             if on_ground || in_water || is_climbing {
                 if on_ground && p.fall_distance > 0.0 && !creative && !spectator && !in_water {
@@ -5564,16 +5579,22 @@ impl WorldRuntime {
                 self.dim_runtime_mut(to_dim)
                     .entities
                     .spawn_player(player_uuid, to_dim, dest_pos);
+            if let Some(ent) = self.dim_runtime_mut(to_dim).entities.get_mut(new_eid) {
+                ent.yaw = yaw;
+                ent.pitch = pitch;
+            }
             if let Some(p) = self.players.get_mut(&player_uuid) {
                 p.dimension = to_dim;
                 p.entity_id = new_eid;
                 p.position = dest_pos;
+                p.first_good_pos = dest_pos;
                 p.velocity = [0.0; 3];
             }
             self.sync_player_entity_metadata(player_uuid);
         } else {
             let eid = if let Some(p) = self.players.get_mut(&player_uuid) {
                 p.position = dest_pos;
+                p.first_good_pos = dest_pos;
                 p.velocity = [0.0; 3];
                 Some(p.entity_id)
             } else {
@@ -5583,6 +5604,8 @@ impl WorldRuntime {
                 && let Some(e) = self.dim_runtime_mut(to_dim).entities.get_mut(id)
             {
                 e.pos = dest_pos;
+                e.yaw = yaw;
+                e.pitch = pitch;
             }
         }
         let _ = DATA_KEPT_ALL;
@@ -6077,7 +6100,6 @@ impl WorldRuntime {
         let drowning_damage = self.gamerules.rule_bool("drowning_damage");
         let fire_damage = self.gamerules.rule_bool("fire_damage");
         let freeze_damage = self.gamerules.rule_bool("freeze_damage");
-        let immediate_respawn = self.gamerules.rule_bool("immediate_respawn");
         for uuid in uuids {
             if self
                 .players
@@ -6338,9 +6360,7 @@ impl WorldRuntime {
             if !rescued_by_totem {
                 self.sync_player_entity_metadata_inner(uuid, false, effect_health_delta);
             }
-            if immediate_respawn && self.players.get(&uuid).is_some_and(|p| p.health <= 0.0) {
-                let _ = self.respawn_player(uuid);
-            } else {
+            if self.players.get(&uuid).is_some_and(|p| p.health > 0.0) {
                 self.collect_pickups_for_player(uuid);
                 self.check_player_portal(uuid)?;
             }
@@ -6409,7 +6429,7 @@ impl WorldRuntime {
     ) -> Result<(), WorldRuntimeError> {
         let sky_dark = weather_sky_darkness(&self.weather);
         let weather_snapshot = self.weather.clone();
-        let random_tick_speed = self.config.random_tick_speed;
+        let random_tick_speed = self.config.random_tick_speed.min(MAX_RANDOM_TICK_SPEED);
         let world_tick = self.world_tick;
         let day_time = self.day_time;
         self.rng_seed = mob_behaviors::splitmix64(self.rng_seed ^ world_tick);
@@ -6661,18 +6681,32 @@ impl WorldRuntime {
                     }
                 }
 
+                let total_sections = env_snapshots.len().saturating_mul(geom.section_count);
+                let effective_random_tick_speed = if random_tick_speed == 0 || total_sections == 0 {
+                    0
+                } else {
+                    let section_divisor = u32::try_from(total_sections).unwrap_or(u32::MAX).max(1);
+                    let per_section_budget =
+                        (MAX_RANDOM_TICKS_PER_DIM_TICK / section_divisor).max(1);
+                    random_tick_speed.min(per_section_budget)
+                };
+                let mut remaining_random_ticks = MAX_RANDOM_TICKS_PER_DIM_TICK;
                 for (cpos, env) in &env_snapshots {
                     for sec_idx in 0..geom.section_count {
-                        let sec_y = (geom.min_y >> 4) + (sec_idx as i32);
-                        let _ = RandomTickEngine::tick_section(
-                            &mut bridge,
-                            env,
-                            &mut ev,
-                            *cpos,
-                            sec_y,
-                            random_tick_speed,
-                            &mut rng,
-                        );
+                        let section_ticks = effective_random_tick_speed.min(remaining_random_ticks);
+                        if section_ticks > 0 {
+                            remaining_random_ticks -= section_ticks;
+                            let sec_y = (geom.min_y >> 4) + (sec_idx as i32);
+                            let _ = RandomTickEngine::tick_section(
+                                &mut bridge,
+                                env,
+                                &mut ev,
+                                *cpos,
+                                sec_y,
+                                section_ticks,
+                                &mut rng,
+                            );
+                        }
                     }
                     if dim == DimensionId::Overworld
                         && weather_snapshot.is_raining()
@@ -7283,6 +7317,13 @@ impl WorldRuntime {
     /// Clears player effects (always) and inventory/XP (unless `keep_inventory`),
     /// spawning ground item & XP orb entities at death position.
     pub fn handle_player_death(&mut self, player_uuid: [u8; 16]) -> Result<(), WorldRuntimeError> {
+        if self
+            .players
+            .get(&player_uuid)
+            .is_some_and(|p| p.waiting_for_respawn)
+        {
+            return Ok(());
+        }
         let _ = self.close_container(player_uuid);
         let (dim, pos, old_level, drops) = {
             let player = self
@@ -7349,9 +7390,6 @@ impl WorldRuntime {
                 .push(RuntimeEvent::PlayerExperienceChanged { player_uuid });
             self.pending_events
                 .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
-        }
-        if self.gamerules.rule_bool("immediate_respawn") {
-            let _ = self.respawn_player(player_uuid);
         }
         Ok(())
     }
@@ -11263,20 +11301,28 @@ impl WorldRuntime {
         if !valid_primary {
             return Ok(false);
         }
+        let Some(prim) = primary_effect else {
+            self.dim_runtime_mut(dim).beacons.remove(&beacon_pos);
+            return Ok(true);
+        };
         let sec = if levels >= 4 {
-            secondary_effect.filter(|&e| e == EffectId::REGENERATION || Some(e) == primary_effect)
+            secondary_effect.filter(|&e| e == EffectId::REGENERATION || e == prim)
         } else {
             None
         };
-        self.dim_runtime_mut(dim).beacons.insert(
+        let beacons = &mut self.dim_runtime_mut(dim).beacons;
+        if !beacons.contains_key(&beacon_pos) && beacons.len() >= MAX_TRACKED_BEACONS_PER_DIM {
+            return Ok(false);
+        }
+        beacons.insert(
             beacon_pos,
             RuntimeBeaconState {
                 levels,
-                primary: primary_effect,
+                primary: Some(prim),
                 secondary: sec,
             },
         );
-        self.apply_beacon_effects_at(dim, beacon_pos, levels, primary_effect, sec);
+        self.apply_beacon_effects_at(dim, beacon_pos, levels, Some(prim), sec);
         Ok(true)
     }
 
@@ -11332,10 +11378,52 @@ impl WorldRuntime {
             DimensionId::Nether,
             DimensionId::End,
         ] {
-            for (&pos, &st) in &self.dim_runtime(dim).beacons {
-                if st.levels > 0 && st.primary.is_some() {
-                    active.push((dim, pos, st.levels, st.primary, st.secondary));
+            let cached: Vec<(BlockPos, RuntimeBeaconState)> = self
+                .dim_runtime(dim)
+                .beacons
+                .iter()
+                .map(|(&pos, &st)| (pos, st))
+                .collect();
+            let mut to_remove = Vec::new();
+            let mut to_update = Vec::new();
+            for (pos, st) in cached {
+                if self.get_block(dim, pos).ok().and_then(block_name) != Some("beacon") {
+                    to_remove.push(pos);
+                    continue;
                 }
+                let Some(prim) = st.primary else {
+                    to_remove.push(pos);
+                    continue;
+                };
+                let levels = self.compute_beacon_pyramid_levels(dim, pos);
+                if levels == 0 || !is_valid_beacon_primary(levels, prim) {
+                    to_remove.push(pos);
+                    continue;
+                }
+                let sec = if levels >= 4 {
+                    st.secondary
+                        .filter(|&e| e == EffectId::REGENERATION || e == prim)
+                } else {
+                    None
+                };
+                if levels != st.levels || sec != st.secondary {
+                    to_update.push((
+                        pos,
+                        RuntimeBeaconState {
+                            levels,
+                            primary: Some(prim),
+                            secondary: sec,
+                        },
+                    ));
+                }
+                active.push((dim, pos, levels, Some(prim), sec));
+            }
+            let beacons = &mut self.dim_runtime_mut(dim).beacons;
+            for pos in to_remove {
+                beacons.remove(&pos);
+            }
+            for (pos, updated) in to_update {
+                beacons.insert(pos, updated);
             }
         }
         for (dim, pos, levels, primary, secondary) in active {
@@ -14270,6 +14358,16 @@ pub const fn eye_height_for_pose(pose: EntityPose) -> f32 {
     }
 }
 
+pub const fn collision_height_for_pose(pose: EntityPose) -> f64 {
+    match pose {
+        EntityPose::Standing => 1.8,
+        EntityPose::Crouching => 1.5,
+        EntityPose::Swimming | EntityPose::FallFlying | EntityPose::SpinAttack => 0.6,
+        EntityPose::Sleeping => 0.2,
+        _ => 1.8,
+    }
+}
+
 const fn resolve_player_pose(
     sleeping: bool,
     fall_flying: bool,
@@ -16526,12 +16624,22 @@ mod tests {
             "1/2 players sleeping must skip night at 50%"
         );
 
-        // immediate_respawn = true auto-respawns on death
+        // immediate_respawn = true defers respawn until host calls respawn_player
         rt.set_gamerule("keep_inventory", "true")?;
         assert!(rt.keep_inventory());
         rt.set_gamerule("immediate_respawn", "true")?;
         rt.handle_player_death(p2).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(rt.players.get(&p2).map(|p| p.health), Some(0.0));
+        assert_eq!(
+            rt.players.get(&p2).map(|p| p.waiting_for_respawn),
+            Some(true)
+        );
+        let _ = rt.respawn_player(p2).map_err(|e| format!("{e:?}"))?;
         assert_eq!(rt.players.get(&p2).map(|p| p.health), Some(20.0));
+        assert_eq!(
+            rt.players.get(&p2).map(|p| p.waiting_for_respawn),
+            Some(false)
+        );
         Ok(())
     }
 
@@ -17242,6 +17350,213 @@ mod tests {
             .locate_nearest_biome_or_structure(dim, BlockPos { x: 0, y: 64, z: 0 }, "plains", 5000)
             .map_err(|e| format!("{e:?}"))?;
         assert!(found_plains.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn random_tick_speed_gamerule_and_config_are_bounded() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 901,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: u32::MAX,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+
+        assert_eq!(rt.config.random_tick_speed, MAX_RANDOM_TICK_SPEED);
+        assert_eq!(
+            rt.get_gamerule("random_tick_speed").as_deref(),
+            Some("4096")
+        );
+        assert!(rt.set_gamerule("random_tick_speed", "2147483647").is_err());
+        assert_eq!(rt.config.random_tick_speed, MAX_RANDOM_TICK_SPEED);
+
+        rt.set_gamerule("random_tick_speed", "4096")?;
+        assert_eq!(rt.config.random_tick_speed, MAX_RANDOM_TICK_SPEED);
+        rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        assert_eq!(rt.world_tick, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sprint_swimming_uses_swimming_collision_height_in_one_block_tunnel() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 902,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let puuid = [0xC1; 16];
+        rt.admit_or_get_player(puuid, "Swimmer".to_owned());
+        let dim = DimensionId::Overworld;
+        let stone = block_from_name("stone")
+            .and_then(default_state)
+            .ok_or("missing stone")?;
+        let water = block_from_name("water")
+            .and_then(default_state)
+            .ok_or("missing water")?;
+
+        for x in 3..=9 {
+            rt.set_block(dim, BlockPos { x, y: 63, z: 0 }, stone)
+                .map_err(|e| format!("{e:?}"))?;
+            rt.set_block(dim, BlockPos { x, y: 64, z: 0 }, water)
+                .map_err(|e| format!("{e:?}"))?;
+            let ceiling = if x >= 6 {
+                stone
+            } else {
+                VanillaBlockState::AIR
+            };
+            rt.set_block(dim, BlockPos { x, y: 65, z: 0 }, ceiling)
+                .map_err(|e| format!("{e:?}"))?;
+            rt.set_block(dim, BlockPos { x, y: 66, z: 0 }, VanillaBlockState::AIR)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+
+        rt.update_player_movement(
+            puuid,
+            [5.3, 64.0, 0.5],
+            0.0,
+            0.0,
+            false,
+            Some(false),
+            Some(false),
+        );
+        assert!(rt.set_client_loaded(puuid));
+
+        let non_sprint = rt.validate_and_apply_player_move(
+            puuid,
+            [6.2, 64.0, 0.5],
+            0.0,
+            0.0,
+            false,
+            Some(false),
+            Some(false),
+        );
+        assert!(!non_sprint.accepted && non_sprint.rubber_band.is_some());
+
+        let swim_move = rt.validate_and_apply_player_move(
+            puuid,
+            [6.2, 64.0, 0.5],
+            0.0,
+            0.0,
+            false,
+            Some(false),
+            Some(true),
+        );
+        assert!(swim_move.accepted && swim_move.rubber_band.is_none());
+        let player = rt.players.get(&puuid).ok_or("missing player")?;
+        assert_eq!(player.pose, EntityPose::Swimming);
+        assert!((player.eye_height - 0.4).abs() < 1e-4);
+        assert_eq!(player.position, [6.2, 64.0, 0.5]);
+        Ok(())
+    }
+
+    #[test]
+    fn beacon_pulses_revalidate_dismantled_and_downgraded_beacons() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 903,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let puuid = [0xD1; 16];
+        rt.admit_or_get_player(puuid, "Beaconer".to_owned());
+        let dim = DimensionId::Overworld;
+        let bpos = BlockPos { x: 0, y: 64, z: 0 };
+
+        for layer in 1..=4_i32 {
+            rt.fill_blocks_by_name(
+                dim,
+                BlockPos {
+                    x: -layer,
+                    y: 64 - layer,
+                    z: -layer,
+                },
+                BlockPos {
+                    x: layer,
+                    y: 64 - layer,
+                    z: layer,
+                },
+                "iron_block",
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        }
+        rt.set_block_by_name(dim, bpos, "beacon")
+            .map_err(|e| format!("{e:?}"))?;
+        rt.update_player_movement(puuid, [0.5, 65.0, 0.5], 0.0, 0.0, true, None, None);
+
+        assert!(
+            rt.set_beacon_effects(
+                puuid,
+                bpos,
+                Some(EffectId::STRENGTH),
+                Some(EffectId::REGENERATION),
+            )
+            .map_err(|e| format!("{e:?}"))?
+        );
+
+        // Downgrade pyramid from level 4 to level 3: drops REGENERATION, keeps STRENGTH.
+        rt.set_block(dim, BlockPos { x: 4, y: 60, z: 4 }, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(p) = rt.players.get_mut(&puuid) {
+            p.effects = EffectSet::new();
+        }
+        for _ in 0..80 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(
+            rt.dim_runtime(dim)
+                .beacons
+                .get(&bpos)
+                .map(|st| (st.levels, st.primary, st.secondary)),
+            Some((3, Some(EffectId::STRENGTH), None))
+        );
+        let p_after_l3 = rt.players.get(&puuid).ok_or("missing player")?;
+        assert!(p_after_l3.effects.has(EffectId::STRENGTH));
+        assert!(!p_after_l3.effects.has(EffectId::REGENERATION));
+
+        // Downgrade pyramid from level 3 to level 2: STRENGTH becomes invalid so entry is removed.
+        rt.set_block(dim, BlockPos { x: 3, y: 61, z: 3 }, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        if let Some(p) = rt.players.get_mut(&puuid) {
+            p.effects = EffectSet::new();
+        }
+        for _ in 0..80 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        assert!(!rt.dim_runtime(dim).beacons.contains_key(&bpos));
+        assert!(
+            !rt.players
+                .get(&puuid)
+                .ok_or("missing player")?
+                .effects
+                .has(EffectId::STRENGTH)
+        );
+
+        // Breaking the beacon block directly removes its cached entry immediately and stops HASTE.
+        assert!(
+            rt.set_beacon_effects(puuid, bpos, Some(EffectId::HASTE), None)
+                .map_err(|e| format!("{e:?}"))?
+        );
+        rt.set_block(dim, bpos, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!rt.dim_runtime(dim).beacons.contains_key(&bpos));
+        if let Some(p) = rt.players.get_mut(&puuid) {
+            p.effects = EffectSet::new();
+        }
+        for _ in 0..80 {
+            rt.step_tick().map_err(|e| format!("{e:?}"))?;
+        }
+        assert!(
+            !rt.players
+                .get(&puuid)
+                .ok_or("missing player")?
+                .effects
+                .has(EffectId::HASTE)
+        );
         Ok(())
     }
 }

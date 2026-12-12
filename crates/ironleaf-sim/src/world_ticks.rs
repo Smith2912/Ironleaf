@@ -26,6 +26,8 @@ pub const MAX_FALL_TIME_TICKS: u32 = 600;
 
 /// Vanilla `GameRules.RANDOM_TICK_SPEED` default.
 pub const RANDOM_TICK_SPEED: u32 = 3;
+/// Hard operational cap on random-tick samples per 16x16x16 section per tick.
+pub const MAX_RANDOM_TICK_SPEED: u32 = 4_096;
 
 /// Vanilla `ServerLevel` weather duration/delay bounds (in ticks).
 pub const RAIN_DELAY_MIN: u32 = 12_000;
@@ -1467,14 +1469,15 @@ impl RandomTickEngine {
         rng: &mut TickRng,
     ) -> RandomTickSummary {
         let mut summary = RandomTickSummary::default();
-        if random_tick_speed == 0 {
+        let clamped_speed = random_tick_speed.min(MAX_RANDOM_TICK_SPEED);
+        if clamped_speed == 0 {
             return summary;
         }
         let min_x = chunk.x * 16;
         let min_y = section_y * 16;
         let min_z = chunk.z * 16;
 
-        for _ in 0..random_tick_speed {
+        for _ in 0..clamped_speed {
             let lx = rng.next_int(16) as i32;
             let ly = rng.next_int(16) as i32;
             let lz = rng.next_int(16) as i32;
@@ -4064,6 +4067,58 @@ mod tests {
             }
         }
         assert!(extinguished);
+        Ok(())
+    }
+
+    #[test]
+    fn random_tick_section_clamps_extreme_speed_to_bound() -> Result<(), String> {
+        let mut world_clamped = TestWorld::new(DimensionId::Overworld);
+        let mut world_exact = TestWorld::new(DimensionId::Overworld);
+        let env = TestEnv::default();
+        let mut entities_clamped = TestEntities::default();
+        let mut entities_exact = TestEntities::default();
+        let grass = state_named("grass_block")?;
+        let chunk = ChunkPos { x: 0, z: 0 };
+        for y in 64..80 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let pos = BlockPos { x, y, z };
+                    world_clamped
+                        .set_block(pos, grass)
+                        .map_err(|e| format!("{e:?}"))?;
+                    world_exact
+                        .set_block(pos, grass)
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+            }
+        }
+        let mut rng_clamped = TickRng::new(12345);
+        let mut rng_exact = TickRng::new(12345);
+        let sum_clamped = RandomTickEngine::tick_section(
+            &mut world_clamped,
+            &env,
+            &mut entities_clamped,
+            chunk,
+            4,
+            u32::MAX,
+            &mut rng_clamped,
+        );
+        let sum_exact = RandomTickEngine::tick_section(
+            &mut world_exact,
+            &env,
+            &mut entities_exact,
+            chunk,
+            4,
+            MAX_RANDOM_TICK_SPEED,
+            &mut rng_exact,
+        );
+        assert!(
+            sum_clamped.blocks_ticked > 0
+                && sum_clamped.blocks_ticked <= MAX_RANDOM_TICK_SPEED as usize
+        );
+        assert_eq!(sum_clamped.blocks_ticked, sum_exact.blocks_ticked);
+        assert_eq!(sum_clamped.blocks_mutated, sum_exact.blocks_mutated);
+        assert_eq!(rng_clamped.next_int(1000), rng_exact.next_int(1000));
         Ok(())
     }
 }
