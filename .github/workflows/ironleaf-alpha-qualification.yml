@@ -44,7 +44,6 @@ jobs:
           native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
           printf '%s  %s\n' \
             '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726' "$native/bootstrap_openssl359.sh" \
-            '1ad6ca0369a581d48943f0a8caa42cf6c41ca3737276640905813435e561f994' "$native/bootstrap_storage693886.sh" \
             | sha256sum --strict --check
           export SOURCE_DIR="$PWD/source"
           export STORAGE_OWNED
@@ -56,9 +55,17 @@ jobs:
           export CARGO_INCREMENTAL=0
           export CARGO_PROFILE_DEV_DEBUG=0
           export CARGO_PROFILE_TEST_DEBUG=0
-          export STORAGE_RUSTUP_LAUNCHER
-          STORAGE_RUSTUP_LAUNCHER=$(command -v rustup)
-          bash "$native/bootstrap_storage693886.sh"
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-gnu
+          tool="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin"
+          cargo="$tool/cargo"
+          rustc="$tool/rustc"
+          printf '%s  %s\n' \
+            e951141cc55a6cd7b9876d187bd30a3720e6086b99413af95e3b8de1cdd72f14 "$cargo" \
+            f3834d26669b03f6855fa54bd2381443123e860167bc0c7a8dd137e5cf6e5e4f "$rustc" \
+            | sha256sum --strict --check
+          export PATH="$tool:$PATH"
+          # The workspace lock includes the optional Railway dependencies.
+          "$cargo" fetch --locked --manifest-path "$SOURCE_DIR/Cargo.toml"
           bash "$native/bootstrap_openssl359.sh" build
           bash "$native/bootstrap_openssl359.sh" install
           export IRONLEAF_OPENSSL_359_PREFIX="$STORAGE_OWNED/openssl"
@@ -68,8 +75,6 @@ jobs:
           export OPENSSL_CONF=/dev/null
           export OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
           "$OPENSSL_DIR/bin/openssl" version | grep -E '^OpenSSL 3\.5\.9 '
-          cargo="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo"
-          rustc="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/rustc"
           cd "$SOURCE_DIR"
           RUSTC="$rustc" "$cargo" fmt --all -- --check
           RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked --jobs 2 -- -D warnings

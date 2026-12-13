@@ -493,10 +493,15 @@ dependencies = [
 name = "ironleaf-java"
 version = "0.1.0"
 dependencies = [
+ "ironleaf-model",
  "ironleaf-nbt",
  "ironleaf-wire",
  "ring",
 ]
+
+[[package]]
+name = "ironleaf-model"
+version = "0.1.0"
 
 [[package]]
 name = "ironleaf-native-offline-candidate"
@@ -511,6 +516,10 @@ version = "0.1.0"
 dependencies = [
  "ironleaf-wire",
 ]
+
+[[package]]
+name = "ironleaf-session-policy"
+version = "0.1.0"
 
 [[package]]
 name = "ironleaf-session-service-candidate"
@@ -1625,6 +1634,3 @@ dependencies = [
  "quote",
  "syn 3.0.8",
 ]
-[[package]]
-name = "ironleaf-session-policy"
-version = "0.1.0"
