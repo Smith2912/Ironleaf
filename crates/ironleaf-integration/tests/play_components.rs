@@ -241,6 +241,28 @@ fn identical_patches_stack_across_different_counts_and_respect_removals() -> Res
 }
 
 #[test]
+fn survival_repair_retains_custom_max_damage_after_round_trip() -> Result<(), String> {
+    use ironleaf_sim::vanilla_recipes::{CraftingGrid, find_crafting_recipe};
+
+    for (max, damage, expected) in [(10_000, 9_000, 7_500), (60_000, 54_000, 45_000)] {
+        let input = stack("diamond_sword", vec![C::MaxDamage(max), C::Damage(damage)])?;
+        let slot = input.to_crafting_slot_item();
+        let grid = CraftingGrid::new_2x2([Some(slot.clone()), None, None, Some(slot)]);
+        let recipe = find_crafting_recipe(&grid).ok_or("repair recipe")?;
+        let repaired = RuntimeItemStack::from_crafting_output(&recipe);
+        let wire = repaired.to_java_stack();
+        assert_eq!(
+            wire.component(DATA_COMPONENT_MAX_DAMAGE),
+            Some(&C::MaxDamage(max))
+        );
+        let restored = RuntimeItemStack::from_java_stack(&wire).ok_or("repaired sword")?;
+        assert_eq!(i32::from(restored.max_damage()), max);
+        assert_eq!(restored.damage, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn crafting_retains_firework_star_data_and_map_ids() -> Result<(), String> {
     use ironleaf_sim::vanilla_recipes::{CraftingGrid, find_crafting_recipe};
     let star = FireworkExplosionData {

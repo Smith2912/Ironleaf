@@ -738,7 +738,8 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         if max_dmg > 0 {
             let rem0 = max0.saturating_sub(occ[0].1.damage);
             let rem1 = max1.saturating_sub(occ[1].1.damage);
-            let bonus = max_dmg * 5 / 100;
+            // Five percent without overflowing custom u16 durability values.
+            let bonus = max_dmg / 20;
             let new_rem = rem0.saturating_add(rem1).saturating_add(bonus).min(max_dmg);
             let mut out = CraftingOutput::base(
                 "repair_item",
