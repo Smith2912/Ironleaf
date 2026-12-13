@@ -1045,8 +1045,13 @@ fn sign_sides_keep_style_and_wax_and_large_bundles_reencode() -> Result<(), Stri
                 color: None,
                 bold: Some(true),
             },
-            Text::Plain(String::new()),
-            Text::Plain(String::new()),
+            Text::Rich(Box::new(TextComponentNode {
+                text: Some("three".into()),
+                italic: Some(true),
+                ..Default::default()
+            })),
+            // Unknown style inside a list root must survive as a complete NBT value.
+            Text::RawTag(b"\x09\x0a\0\0\0\x01\x08\0\x04text\0\x01a\x01\0\x03new\x01\0".to_vec()),
         ],
         filtered: Some(std::array::from_fn(|_| Text::Plain(String::new()))),
         color: 14,
@@ -1057,7 +1062,13 @@ fn sign_sides_keep_style_and_wax_and_large_bundles_reencode() -> Result<(), Stri
         ItemDataComponent::SignTextBack(Box::new(side)),
         ItemDataComponent::Waxed(()),
     ];
-    let tag = stack.sign_block_entity().map_err(show)?.ok_or("sign")?;
+    let limits = InventoryLimits::vanilla_extended();
+    let wire = encode_vanilla_optional_stack(Some(&stack), limits).map_err(show)?;
+    let decoded = decode_vanilla_optional_stack(&wire, limits)
+        .map_err(show)?
+        .ok_or("sign stack")?;
+    assert_eq!(decoded, stack);
+    let tag = decoded.sign_block_entity().map_err(show)?.ok_or("sign")?;
     let ValueView::Compound(root) = tag.value().map_err(show)? else {
         return Err("compound".into());
     };
@@ -1082,7 +1093,6 @@ fn sign_sides_keep_style_and_wax_and_large_bundles_reencode() -> Result<(), Stri
             assert_eq!((list.element_tag(), list.len()), (kind, 4));
         }
     }
-    let limits = InventoryLimits::vanilla_extended();
     stack.added_components = vec![ItemDataComponent::BundleContents(vec![
         plain_stack(1, 1)?;
         1024

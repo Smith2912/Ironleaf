@@ -1,6 +1,7 @@
 //! Structured item component payloads for protocol 777. Field order is wire order.
 //! The same field definitions drive both directions, including nested predicates.
 use super::*;
+use crate::multiplayer_packets::{encode_nbt_field_header, encode_nbt_string_field};
 use InventoryCodecError::ComponentPatch as INVALID;
 
 type ResultOf<T> = Result<T, InventoryCodecError>;
@@ -1158,13 +1159,12 @@ impl VanillaItemStack {
         if front.is_none() && back.is_none() && !waxed {
             return Ok(None);
         }
-        let mut out = vec![10, 1];
-        append_mutf8_prefixed(&mut out, "is_waxed", MAX_TEXT_BYTES)?;
+        let mut out = vec![10];
+        encode_nbt_field_header(&mut out, 1, "is_waxed").map_err(|_| INVALID)?;
         out.push(u8::from(waxed));
         for (key, side) in [("front_text", front), ("back_text", back)] {
             if let Some(C::SignTextFront(side) | C::SignTextBack(side)) = side {
-                out.push(10);
-                append_mutf8_prefixed(&mut out, key, MAX_TEXT_BYTES)?;
+                encode_nbt_field_header(&mut out, 10, key).map_err(|_| INVALID)?;
                 side.write_nbt(&mut out)?;
                 out.push(0);
             }
@@ -1195,9 +1195,8 @@ impl SignTextData {
             "black",
         ];
         let color = COLORS.get(self.color as usize).ok_or(INVALID)?;
-        append_nbt_string_entry(out, "color", color)?;
-        out.push(1);
-        append_mutf8_prefixed(out, "has_glowing_text", MAX_TEXT_BYTES)?;
+        encode_nbt_string_field(out, "color", color).map_err(|_| INVALID)?;
+        encode_nbt_field_header(out, 1, "has_glowing_text").map_err(|_| INVALID)?;
         out.push(u8::from(self.glowing));
         for (key, messages) in [
             ("messages", Some(&self.messages)),
@@ -1207,20 +1206,21 @@ impl SignTextData {
             let compounds = lines
                 .iter()
                 .any(|line| !matches!(line, TextComponentNbt::Plain(_)));
-            out.push(9);
-            append_mutf8_prefixed(out, key, MAX_TEXT_BYTES)?;
+            encode_nbt_field_header(out, 9, key).map_err(|_| INVALID)?;
             out.push(if compounds { 10 } else { 8 });
             out.extend_from_slice(&4_i32.to_be_bytes());
             for line in lines {
                 let mut encoded = Vec::new();
                 append_text_nbt(&mut encoded, line)?;
-                if compounds && encoded[0] == 8 {
-                    out.push(8);
-                    append_mutf8_prefixed(out, "text", MAX_TEXT_BYTES)?;
-                    out.extend_from_slice(&encoded[1..]);
+                let (&kind, payload) = encoded.split_first().ok_or(INVALID)?;
+                if compounds && kind != 10 {
+                    // A preserved list root needs an unnamed wrapper inside a compound list.
+                    let name = if kind == 8 { "text" } else { "" };
+                    encode_nbt_field_header(out, kind, name).map_err(|_| INVALID)?;
+                    out.extend_from_slice(payload);
                     out.push(0);
                 } else {
-                    out.extend_from_slice(&encoded[1..]);
+                    out.extend_from_slice(payload);
                 }
                 if out.len() > MAX_RAW_COMPONENT_BYTES {
                     return Err(INVALID);

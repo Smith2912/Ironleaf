@@ -1,5 +1,7 @@
 //! Isolated original configuration transcript with explicit caller data.
 //! Completion supplies no authentication, registry meaning or live-play permission.
+mod inline;
+
 use crate::{
     configuration::{
         self, ClientInformation, ClientboundConfiguration, ConfigurationError, ConfigurationLimits,
@@ -229,22 +231,26 @@ impl ExchangeLimits {
                 maximum_cookie_bytes: 512,
                 maximum_list_entries: 64,
             },
+            // Aggregate limits for one inline RegistryData packet. Each unnamed
+            // root is separately limited, including during lazy view iteration.
             nested: NestedLimits {
-                maximum_payload_bytes: 4096,
-                maximum_entries: 256,
-                maximum_text_bytes: 4096,
-                maximum_nbt_bytes: 512,
-                maximum_nbt_nodes: 64,
-                maximum_work_units: 100_000,
+                maximum_payload_bytes: 131_072,
+                maximum_entries: VANILLA_TAG_GROUPS.len()
+                    + VANILLA_TAGS.len()
+                    + VANILLA_TAG_MEMBERS.len(),
+                maximum_text_bytes: 131_072,
+                maximum_nbt_bytes: 131_072,
+                maximum_nbt_nodes: 16_384,
+                maximum_work_units: 32_000_000,
                 nbt: NbtLimits {
-                    maximum_bytes: 512,
-                    maximum_depth: 8,
-                    maximum_tags: 64,
-                    maximum_collection_length: 64,
-                    maximum_string_bytes: 256,
+                    maximum_bytes: 65_536,
+                    maximum_depth: 16,
+                    maximum_tags: 8192,
+                    maximum_collection_length: 256,
+                    maximum_string_bytes: 1024,
                 },
             },
-            maximum_plan_frames: 35,
+            maximum_plan_frames: 36,
             maximum_queued_bytes: 524_288,
             maximum_inbound_frames: 64,
             maximum_validation_work: MAX_WORK,
@@ -380,6 +386,7 @@ pub struct ConfigurationExchange {
     limits: ExchangeLimits,
     core_finish_start: Option<usize>,
     compression_threshold: Option<usize>,
+    full_vanilla: bool,
 }
 fn same(a: &str, b: &str, work: &mut usize) -> Result<bool, ExchangeError> {
     let cost = a
@@ -546,6 +553,7 @@ impl ConfigurationExchange {
             limits,
             core_finish_start: Some(finish_start),
             compression_threshold: None,
+            full_vanilla: false,
         })
     }
     /// Fixed core plan with the mandatory brand/features preamble. No input here
@@ -554,24 +562,35 @@ impl ConfigurationExchange {
         preamble: &[CandidateConfigurationPayload<'_>],
         limits: ExchangeLimits,
     ) -> Result<Self, ExchangeError> {
-        if limits.maximum_plan_frames < PREVIEW_FRAMES + 2 {
+        use CandidateConfigurationPayload::Simple;
+        use ClientboundConfiguration::{CustomPayload, Features, ServerLinks};
+
+        if limits.maximum_plan_frames < PREVIEW_FRAMES + preamble.len() {
             return Err(ExchangeError::PlanLimit);
         }
+        // Vanilla sends configured server links between the brand and features.
         let [
-            CandidateConfigurationPayload::Simple(
-                brand @ ClientboundConfiguration::CustomPayload { identifier, .. },
-            ),
-            CandidateConfigurationPayload::Simple(features @ ClientboundConfiguration::Features(_)),
+            Simple(CustomPayload {
+                identifier: "minecraft:brand",
+                ..
+            }),
+            middle @ ..,
+            Simple(Features(_)),
         ] = preamble
         else {
             return Err(ExchangeError::InvalidPlan);
         };
-        if *identifier != "minecraft:brand" {
+        if !middle.is_empty()
+            && !matches!(middle, [Simple(ServerLinks(links))] if !links.is_empty())
+        {
             return Err(ExchangeError::InvalidPlan);
         }
         let mut exchange = Self::new_core_profile(limits)?;
         let mut frames = Vec::new();
-        for packet in [brand, features] {
+        for value in preamble {
+            let Simple(packet) = value else {
+                return Err(ExchangeError::InvalidPlan);
+            };
             let body = configuration::encode_clientbound(packet, limits.simple)
                 .map_err(ExchangeError::Simple)?;
             let frame = encode_uncompressed(packet.id(), &body, limits.frame)
@@ -611,8 +630,8 @@ impl ConfigurationExchange {
         plan.compare_pre_offer(&self.offer, self.limits.frame)
             .ok_or(ExchangeError::InvalidPlan)
     }
-    /// This phase is reachable for core only after this exchange validated its
-    /// own exact known-packs reply. No caller claim can advance that phase.
+    /// Compare the selected stream only after this exchange validated the peer's
+    /// reply. An inline fallback cannot match an omitted-data digest.
     pub fn compare_digest_sequence(
         &self,
         plan: &crate::configuration_digest::DigestPlanV1,
@@ -632,6 +651,8 @@ impl ConfigurationExchange {
         )
         .ok_or(ExchangeError::InvalidPlan)
     }
+    /// Size of the currently selected stream. Full vanilla exchanges initially
+    /// plan for core and replan on a non-matching reply, before any data drains.
     pub fn output_plan(&self) -> ExchangeOutputPlan {
         let finish_bytes = match (self.core_finish_start, self.compression_threshold) {
             (Some(start), _) => self.data.len() - start,
@@ -891,6 +912,7 @@ impl ConfigurationExchange {
             limits,
             core_finish_start: None,
             compression_threshold: None,
+            full_vanilla: false,
         })
     }
 
@@ -903,7 +925,10 @@ impl ConfigurationExchange {
     /// `water`, `lava`, `entity_floatable`) to the uncompressed core profile before
     /// `with_compression_threshold`. Preserves existing registry indices `0..=25`.
     pub fn with_multiplayer_runtime_additions(mut self) -> Result<Self, ExchangeError> {
-        if !self.is_initial_output_boundary() || self.compression_threshold.is_some() {
+        if !self.is_initial_output_boundary()
+            || self.compression_threshold.is_some()
+            || self.full_vanilla
+        {
             return Err(ExchangeError::UnexpectedPacket);
         }
         let Some(finish_start) = self.core_finish_start else {
@@ -1071,7 +1096,10 @@ impl ConfigurationExchange {
     /// `timeline`, `potion`, `game_event`, `dialog`, `point_of_interest_type`),
     /// preserving all core indices.
     pub fn with_full_vanilla_runtime_additions(mut self) -> Result<Self, ExchangeError> {
-        if !self.is_initial_output_boundary() || self.compression_threshold.is_some() {
+        if !self.is_initial_output_boundary()
+            || self.compression_threshold.is_some()
+            || self.full_vanilla
+        {
             return Err(ExchangeError::UnexpectedPacket);
         }
         let Some(finish_start) = self.core_finish_start else {
@@ -1170,6 +1198,12 @@ impl ConfigurationExchange {
                             }
                         }
                     }
+                    configuration_nested::decode_clientbound(
+                        0x0e,
+                        &new_payload,
+                        self.limits.nested,
+                    )
+                    .map_err(ExchangeError::Nested)?;
                     let frame = encode_uncompressed(0x0e, &new_payload, self.limits.frame)
                         .map_err(ExchangeError::Wire)?;
                     rebuilt
@@ -1209,6 +1243,7 @@ impl ConfigurationExchange {
             return Err(ExchangeError::QueueLimit);
         }
 
+        self.full_vanilla = true;
         self.data = rebuilt;
         self.core_finish_start = Some(new_finish_start);
         Ok(self)
@@ -1379,7 +1414,7 @@ impl ConfigurationExchange {
     }
 
     fn transition_phase(
-        &self,
+        &mut self,
         packet: &ServerboundConfiguration<'_>,
     ) -> Result<ExchangePhase, ExchangeError> {
         match (self.phase, packet) {
@@ -1392,7 +1427,12 @@ impl ConfigurationExchange {
                         })
                         && entries.next().is_none();
                     if !exact {
-                        return Err(ExchangeError::Core(CorePreviewError::PackMismatch));
+                        if !self.full_vanilla {
+                            return Err(ExchangeError::Core(CorePreviewError::PackMismatch));
+                        }
+                        // Only the exact offered tuple authorizes elision. Treat
+                        // all other well-formed replies as an empty trusted set.
+                        self.inline_registry_values()?;
                     }
                 } else if !packs.is_empty() {
                     return Err(ExchangeError::SelectedPacks);

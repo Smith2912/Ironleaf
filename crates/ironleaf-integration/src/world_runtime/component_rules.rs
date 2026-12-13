@@ -578,6 +578,7 @@ impl RuntimeItemStack {
 fn plain_text(text: &TextComponentNbt) -> Option<String> {
     match text {
         TextComponentNbt::Plain(s) | TextComponentNbt::Compound { text: s, .. } => Some(s.clone()),
+        TextComponentNbt::Rich(node) => node.text.clone().or_else(|| node.fallback.clone()),
         TextComponentNbt::RawTag(_) => None,
     }
 }

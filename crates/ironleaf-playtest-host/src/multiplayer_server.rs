@@ -146,8 +146,34 @@ pub(crate) fn play_limits() -> PlayLimits {
 
 pub(crate) fn core_exchange_with_compression(
     threshold: usize,
+    bug_report_url: Option<&str>,
 ) -> Result<ConfigurationExchange, String> {
-    let exchange = ConfigurationExchange::new_core_profile(ExchangeLimits::vanilla_full())
+    use ironleaf_java::configuration::{
+        ClientboundConfiguration as Packet, Identifiers, ServerLinks,
+    };
+    use ironleaf_java::configuration_frame::CandidateConfigurationPayload::Simple;
+
+    let limits = ExchangeLimits::vanilla_full();
+    let mut preamble = vec![Simple(Packet::CustomPayload {
+        identifier: "minecraft:brand",
+        payload: b"\x08Ironleaf",
+    })];
+    let mut link = vec![1, 1, 0]; // one known label, Bug Report
+    if let Some(url) = bug_report_url {
+        if url.len() > limits.simple.maximum_payload_bytes {
+            return Err("server link exceeds configuration budget".into());
+        }
+        let (prefix, n) = encode_varint(url.len() as i32);
+        link.extend_from_slice(&prefix[..n]);
+        link.extend_from_slice(url.as_bytes());
+        preamble.push(Simple(Packet::ServerLinks(
+            ServerLinks::from_encoded(&link, 1, 0).map_err(|e| format!("{e:?}"))?,
+        )));
+    }
+    preamble.push(Simple(Packet::Features(
+        Identifiers::from_encoded(b"\x01\x11minecraft:vanilla", 1).map_err(|e| format!("{e:?}"))?,
+    )));
+    let exchange = ConfigurationExchange::new_core_profile_with_preamble(&preamble, limits)
         .map_err(|e| format!("{e:?}"))?
         .with_full_vanilla_runtime_additions()
         .map_err(|e| format!("{e:?}"))?;
@@ -10409,45 +10435,12 @@ mod runtime_server {
         Ok(out)
     }
 
-    async fn drive_connection(
+    async fn exchange_keys(
         stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) {
-        if let Err(err) = handle_connection(stream, config, factory, world).await {
-            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
-        }
-    }
-
-    async fn handle_connection(
-        stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) -> Result<(), &'static str> {
-        let _ = stream.set_nodelay(true);
-        let started = Instant::now();
-        let auth_deadline = started + AUTH_WINDOW;
-        let whole_deadline =
-            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
-
-        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
-            Ok(InitialKind::Status) => {
-                crate::railway_playtest::serve_status(
-                    stream,
-                    started + crate::railway_status::STATUS_LIMIT,
-                )
-                .await
-                .map_err(|_| "status request failed")?;
-                return Ok(());
-            }
-            Ok(InitialKind::Login) => {
-                println!("Original Ironleaf multiplayer connection classified: login.");
-            }
-            Err(_) => return Err("initial handshake classification failed"),
-        }
-
+        factory: &NativeLoginFactory,
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+    ) -> Result<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner, &'static str> {
         let login = factory
             .mint_login(SessionPolicy::Multiplayer)
             .map_err(|_| "native login key minting failed")?;
@@ -10505,6 +10498,157 @@ mod runtime_server {
                 }
             }
         }
+        Ok(owner)
+    }
+
+    async fn finish_login(
+        session: &mut BoundedSessionOwner<'_>,
+        uuid: [u8; 16],
+        pump: &mut OutboundPump,
+    ) -> Result<Vec<u8>, &'static str> {
+        let transfer_frames = encode_compression_and_finished(session, uuid)
+            .map_err(|_| "login transfer framing failed")?;
+        pump.enqueue_raw(&transfer_frames);
+
+        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
+        let mut inbound = Vec::new();
+        let ack_deadline = Instant::now() + CONFIG_WINDOW;
+        loop {
+            if Instant::now() >= ack_deadline {
+                return Err("login acknowledged timeout");
+            }
+            let wrote = pump
+                .poll_flush(session, || None)
+                .map_err(|_| "login transfer write failed")?;
+            let read = read_more_plaintext(session, &mut inbound)
+                .map_err(|_| "login acknowledged read failed")?;
+
+            if pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+                && !inbound.is_empty()
+                && let Some(frame) =
+                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
+                        .map_err(|_| "login acknowledged decode failed")?
+            {
+                let consumed = frame.consumed;
+                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
+                    .map_err(|_| "login acknowledged packet invalid")?;
+                if !matches!(packet, ServerboundLogin::Acknowledged) {
+                    return Err("unexpected login packet while awaiting Acknowledged");
+                }
+                inbound.drain(..consumed);
+                break;
+            }
+            if !wrote && !read {
+                tokio::time::sleep(IO_POLL_BURST).await;
+            }
+        }
+
+        // Retain any coalesced configuration bytes on the original connection.
+        Ok(inbound)
+    }
+
+    /// One real online-mode login, with no world, save, or Play admission.
+    #[test]
+    #[ignore = "requires a signed-in Java 26.3 client and live Minecraft services"]
+    fn live_mojang_login() -> Result<(), &'static str> {
+        let factory = NativeLoginFactory::new(KeyMode::LegacyLogin1024)
+            .map_err(|_| "native factory failed")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "loopback bind failed")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "listener setup failed")?;
+        let address = listener.local_addr().map_err(|_| "missing local address")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "runtime setup failed")?;
+        runtime.block_on(async {
+            eprintln!("Use Direct Connection to join {address} within 120 seconds.");
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let stream = loop {
+                if Instant::now() >= deadline {
+                    return Err("no client connected");
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(25)).await
+                    }
+                    Err(_) => return Err("accept failed"),
+                }
+            };
+            drop(listener);
+            let start = Instant::now();
+            let auth = start + AUTH_WINDOW;
+            if !matches!(
+                crate::railway_playtest::initial_kind(&stream, auth).await,
+                Ok(InitialKind::Login)
+            ) {
+                return Err("expected a protocol 777 direct login");
+            }
+            let mut owner =
+                exchange_keys(stream, &factory, auth, start + Duration::from_secs(60)).await?;
+            let mut session = owner
+                .obtain_bounded_session()
+                .await
+                .map_err(|_| "online verification failed")?;
+            let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
+            finish_login(&mut session, uuid, &mut OutboundPump::new()).await?;
+            let identity = session
+                .session_identity()
+                .map_err(|_| "lost session identity")?;
+            let receipt = session
+                .close_checked()
+                .map_err(|_| "session close failed")?;
+            assert!(receipt.matches(&identity));
+            Ok(())
+        })
+    }
+
+    async fn drive_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) {
+        if let Err(err) = handle_connection(stream, config, factory, world).await {
+            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
+        }
+    }
+
+    async fn handle_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) -> Result<(), &'static str> {
+        let _ = stream.set_nodelay(true);
+        let started = Instant::now();
+        let auth_deadline = started + AUTH_WINDOW;
+        let whole_deadline =
+            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
+
+        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
+            Ok(InitialKind::Status) => {
+                crate::railway_playtest::serve_status(
+                    stream,
+                    started + crate::railway_status::STATUS_LIMIT,
+                )
+                .await
+                .map_err(|_| "status request failed")?;
+                return Ok(());
+            }
+            Ok(InitialKind::Login) => {
+                println!("Original Ironleaf multiplayer connection classified: login.");
+            }
+            Err(_) => return Err("initial handshake classification failed"),
+        }
+
+        let mut owner = exchange_keys(stream, &factory, auth_deadline, whole_deadline).await?;
         let mut session = owner.obtain_bounded_session().await.map_err(|err| {
             eprintln!("Original Ironleaf multiplayer Mojang auth failed: {err:?}");
             "Mojang authentication or cipher cutover failed"
@@ -10546,50 +10690,12 @@ mod runtime_server {
             return Err(reason);
         }
 
-        let transfer_frames = encode_compression_and_finished(&session, uuid)
-            .map_err(|_| "login transfer framing failed")?;
-        pump.enqueue_raw(&transfer_frames);
-
-        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
-        let mut inbound = Vec::new();
-        let ack_deadline = Instant::now() + CONFIG_WINDOW;
-        loop {
-            if Instant::now() >= ack_deadline {
-                return Err("login acknowledged timeout");
-            }
-            let wrote = pump
-                .poll_flush(&mut session, || None)
-                .map_err(|_| "login transfer write failed")?;
-            let read = read_more_plaintext(&mut session, &mut inbound)
-                .map_err(|_| "login acknowledged read failed")?;
-
-            if pump.is_drained()
-                && session
-                    .cipher_output()
-                    .map_err(|_| "cipher output check failed")?
-                    .is_empty()
-                && !inbound.is_empty()
-                && let Some(frame) =
-                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
-                        .map_err(|_| "login acknowledged decode failed")?
-            {
-                let consumed = frame.consumed;
-                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
-                    .map_err(|_| "login acknowledged packet invalid")?;
-                if !matches!(packet, ServerboundLogin::Acknowledged) {
-                    return Err("unexpected login packet while awaiting Acknowledged");
-                }
-                inbound.drain(..consumed);
-                break;
-            }
-            if !wrote && !read {
-                tokio::time::sleep(IO_POLL_BURST).await;
-            }
-        }
+        let mut inbound = finish_login(&mut session, uuid, &mut pump).await?;
 
         // Configuration exchange (with compression enabled at threshold=256).
-        let mut configuration = core_exchange_with_compression(COMPRESSION_THRESHOLD)
-            .map_err(|_| "configuration initialization failed")?;
+        let mut configuration =
+            core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())
+                .map_err(|_| "configuration initialization failed")?;
         let config_deadline = Instant::now() + CONFIG_WINDOW;
         loop {
             if Instant::now() >= config_deadline {
@@ -10971,6 +11077,100 @@ mod tests {
     }
 
     #[test]
+    fn compressed_configuration_startup_and_empty_packs() -> Result<(), String> {
+        use ironleaf_java::configuration::{
+            ClientboundConfiguration as Packet, ServerLinkLabel, decode_clientbound,
+        };
+        use std::ffi::OsStr;
+
+        for invalid in [
+            "",
+            "https://",
+            "https://user@host/",
+            "http://host/",
+            "https://host/\n",
+        ] {
+            assert!(
+                test_config()?
+                    .with_bug_report_url(Some(OsStr::new(invalid)))
+                    .is_err()
+            );
+        }
+        for url in [None, Some("https://example.org/issues")] {
+            let config = test_config()?
+                .with_bug_report_url(url.map(OsStr::new))
+                .map_err(|e| format!("{e:?}"))?;
+            let mut exchange =
+                core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())?;
+            let mut offer = exchange.peek_output().ok_or("missing offer")?;
+            let mut ids = vec![];
+            let limits = ExchangeLimits::vanilla_full();
+            while !offer.is_empty() {
+                let frame = decode_compressed(offer, COMPRESSION_THRESHOLD, limits.frame)
+                    .map_err(|e| format!("{e:?}"))?
+                    .ok_or("truncated preamble")?;
+                ids.push(frame.id);
+                match decode_clientbound(frame.id, &frame.payload, limits.simple)
+                    .map_err(|e| format!("{e:?}"))?
+                {
+                    Packet::CustomPayload {
+                        identifier,
+                        payload,
+                    } => {
+                        assert_eq!(identifier, "minecraft:brand");
+                        assert_eq!(payload, b"\x08Ironleaf");
+                    }
+                    Packet::ServerLinks(links) => {
+                        assert_eq!(links.len(), 1);
+                        let entry = links.iter().next().ok_or("missing link")?;
+                        assert_eq!(entry.label, ServerLinkLabel::Known(0));
+                        assert_eq!(Some(entry.link), url);
+                    }
+                    Packet::Features(features) => {
+                        assert!(features.iter().eq(["minecraft:vanilla"]))
+                    }
+                    Packet::KnownPacks(packs) => {
+                        assert_eq!(packs.len(), 1);
+                        let core = packs.iter().next().ok_or("missing core")?;
+                        assert_eq!(
+                            (core.namespace, core.id, core.version),
+                            ("minecraft", "core", "26.3")
+                        );
+                    }
+                    _ => return Err("unexpected startup packet".into()),
+                }
+                offer = &offer[frame.consumed..];
+            }
+            assert_eq!(
+                ids,
+                if url.is_some() {
+                    vec![1, 0x11, 0x0d, 0x0f]
+                } else {
+                    vec![1, 0x0d, 0x0f]
+                }
+            );
+            exchange
+                .consume_written(exchange.output_plan().offer_bytes)
+                .map_err(|e| format!("{e:?}"))?;
+            let decline = encode_compressed(7, &[0], COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                exchange
+                    .receive_consumed(&decline)
+                    .map_err(|e| format!("{e:?}"))?,
+                Some(decline.len())
+            );
+            let data = exchange.peek_output().ok_or("missing fallback")?;
+            let first = decode_compressed(data, COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("missing biomes")?;
+            assert_eq!(first.id, 7);
+            assert!(first.payload.windows(11).any(|v| v == b"temperature"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn admit_two_players_stages_join_chunks_and_remote_visibility() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_test_with_radius(
@@ -10981,7 +11181,7 @@ mod tests {
         )?;
         assert_eq!(TICK_INTERVAL, Duration::from_millis(50));
         assert_eq!(CHECKPOINT_INTERVAL_TICKS, 100);
-        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         assert_eq!(
             exchange.compression_threshold(),
             Some(COMPRESSION_THRESHOLD)
@@ -12728,7 +12928,7 @@ mod tests {
         // VarInt(240) = [0xf0, 0x01], EOF_MARKER = 255
         assert_eq!(decoded.payload.as_ref(), &[1, 1, 1, 0xf0, 0x01, 255]);
 
-        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         let offer_len = exchange.peek_output().ok_or("missing offer")?.len();
         exchange
             .consume_written(offer_len)
