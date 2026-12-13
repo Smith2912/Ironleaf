@@ -15,3 +15,7 @@ ironleaf-wire = { path = "../ironleaf-wire" }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "vanilla_diff"
+test = true

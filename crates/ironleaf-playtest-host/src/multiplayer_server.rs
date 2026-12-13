@@ -4,6 +4,13 @@
 //! checkpoints, cached `stage_single_editor_chunk_compressed_cached` chunk streaming,
 //! remote player visibility, PvP combat, fall damage, and chat/commands.
 #![forbid(unsafe_code)]
+mod chat;
+mod commands;
+mod maps;
+mod movement;
+mod play;
+mod progress;
+mod scoreboard;
 
 use crate::{
     multiplayer_host::{
@@ -24,20 +31,19 @@ use ironleaf_integration::{
     loading_state::encode_candidate_state,
     normal_region::{
         AIR, ALLIUM, AZURE_BLUET, BLUE_ORCHID, BROWN_MUSHROOM, CAVE_VINES_LIT,
-        CAVE_VINES_PLANT_LIT, CHEST, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CORNFLOWER,
-        DANDELION, DEAD_BUSH, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM, FERN, GRASS, KELP,
-        KELP_PLANT, LILY_PAD, MOSS_CARPET, OAK_PLANKS_ITEM, OXEYE_DAISY, PINK_PETALS, POPPY,
-        RED_MUSHROOM, RED_SAND, RED_TULIP, SEAGRASS, SHORT_GRASS, SNOW_LAYER, SUGAR_CANE,
-        SUNFLOWER_LOWER, SUNFLOWER_UPPER, SURFACE, TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH,
-        WALL_TORCH_EAST, WALL_TORCH_NORTH, WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER,
-        is_region_breakable, is_region_replaceable, is_region_underwater_flora,
-        legacy_to_vanilla_block, legacy_to_vanilla_item, region_placeable_block,
-        region_terrain_state_id, region_tool_spec, region_wire_item_id,
+        CAVE_VINES_PLANT_LIT, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CORNFLOWER, DANDELION,
+        DEAD_BUSH, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM, FERN, KELP, KELP_PLANT, LILY_PAD,
+        MOSS_CARPET, OAK_PLANKS_ITEM, OXEYE_DAISY, PINK_PETALS, POPPY, RED_MUSHROOM, RED_TULIP,
+        SEAGRASS, SHORT_GRASS, SNOW_LAYER, SUGAR_CANE, SUNFLOWER_LOWER, SUNFLOWER_UPPER, SURFACE,
+        TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
+        WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, is_region_breakable, is_region_replaceable,
+        is_region_underwater_flora, legacy_to_vanilla_block, legacy_to_vanilla_item,
+        region_placeable_block, region_terrain_state_id, region_tool_spec, region_wire_item_id,
         resolve_structure_chest_loot,
     },
     world_runtime::{
         ContainerClickResult, OpenedContainerInfo, RuntimeContainerKind, RuntimeEntitySnapshot,
-        RuntimeEvent, RuntimeItemStack,
+        RuntimeEvent, RuntimeItemStack, damage_player_shield, melee_guard,
     },
 };
 use ironleaf_java::{
@@ -62,8 +68,8 @@ use ironleaf_java::{
     multiplayer_packets::{
         self, BossEventOperation, ClientCommandAction, ClientboundMultiplayer, ContainerClickMode,
         DifficultyWire, EntityDataEntry, EntityDataValue, EntityPose, EquipmentEntry,
-        EquipmentSlot, ExplosionParticleEntry, GameModeWire, Hand, HolderSetWire, HumanoidArm,
-        MerchantItemCost, MerchantOfferWire, NbtTextComponent, PLAYER_ENTITY_TYPE_ID,
+        EquipmentSlot, ExplosionParticleEntry, GameModeWire, Hand, HashedItemClaim, HolderSetWire,
+        HumanoidArm, MerchantItemCost, MerchantOfferWire, NbtTextComponent, PLAYER_ENTITY_TYPE_ID,
         PLAYER_INFO_ADD_PLAYER, PLAYER_INFO_UPDATE_GAME_MODE, PLAYER_INFO_UPDATE_HAT,
         PLAYER_INFO_UPDATE_LATENCY, PLAYER_INFO_UPDATE_LISTED, ParticleData, PlayerCommandAction,
         PlayerInfoEntry, PlayerInputFlags, PositionMoveRotationWire, ProfileProperty, RespawnInfo,
@@ -82,10 +88,9 @@ use ironleaf_nbt::{NbtLimits, text::Mutf8Limits, text_write::encode_prefixed_mut
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     combat_effects::{
-        self, ActiveEffect, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId,
-        EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion, block_break_ticks,
-        calculate_epf, damage_after_armor, damage_after_magic_absorb,
-        melee_attack_with_shield_delay,
+        self, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId, EffectSet,
+        EnchantmentId, PotionId, TargetKind, apply_potion_with_duration_scale, block_break_ticks,
+        calculate_epf, melee_attack_with_stats,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
@@ -97,7 +102,7 @@ use ironleaf_sim::{
 };
 use ironleaf_wire::{
     frame::{FrameLimits, encode_compressed},
-    primitive::{Reader, decode_varint, encode_varint},
+    primitive::{Reader, encode_varint},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -147,8 +152,34 @@ pub(crate) fn play_limits() -> PlayLimits {
 
 pub(crate) fn core_exchange_with_compression(
     threshold: usize,
+    bug_report_url: Option<&str>,
 ) -> Result<ConfigurationExchange, String> {
-    let exchange = ConfigurationExchange::new_core_profile(ExchangeLimits::vanilla_full())
+    use ironleaf_java::configuration::{
+        ClientboundConfiguration as Packet, Identifiers, ServerLinks,
+    };
+    use ironleaf_java::configuration_frame::CandidateConfigurationPayload::Simple;
+
+    let limits = ExchangeLimits::vanilla_full();
+    let mut preamble = vec![Simple(Packet::CustomPayload {
+        identifier: "minecraft:brand",
+        payload: b"\x08Ironleaf",
+    })];
+    let mut link = vec![1, 1, 0]; // one known label, Bug Report
+    if let Some(url) = bug_report_url {
+        if url.len() > limits.simple.maximum_payload_bytes {
+            return Err("server link exceeds configuration budget".into());
+        }
+        let (prefix, n) = encode_varint(url.len() as i32);
+        link.extend_from_slice(&prefix[..n]);
+        link.extend_from_slice(url.as_bytes());
+        preamble.push(Simple(Packet::ServerLinks(
+            ServerLinks::from_encoded(&link, 1, 0).map_err(|e| format!("{e:?}"))?,
+        )));
+    }
+    preamble.push(Simple(Packet::Features(
+        Identifiers::from_encoded(b"\x01\x11minecraft:vanilla", 1).map_err(|e| format!("{e:?}"))?,
+    )));
+    let exchange = ConfigurationExchange::new_core_profile_with_preamble(&preamble, limits)
         .map_err(|e| format!("{e:?}"))?
         .with_full_vanilla_runtime_additions()
         .map_err(|e| format!("{e:?}"))?;
@@ -390,6 +421,7 @@ pub(crate) enum ActiveUseKind {
     Food,
     Drink,
     Bow,
+    Trident,
     Shield,
 }
 
@@ -405,6 +437,12 @@ pub(crate) struct ActiveUseItem {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PlayerSessionState {
+    chat: ironleaf_java::signed_chat::SignedMessageChain,
+    chat_sequence: i32,
+    chat_visibility: multiplayer_packets::ChatVisibilityWire,
+    brand: Option<String>,
+    pending_ping: Option<i32>,
+    progress: progress::Progress,
     pub entity_id: i32,
     pub uuid: [u8; 16],
     pub name: String,
@@ -460,6 +498,7 @@ pub(crate) struct PlayerSessionState {
     pub cooldowns: BTreeMap<String, u64>,
     pub pending_disconnect: bool,
     pub pending_teleport_pos: Option<[f64; 3]>,
+    movement: movement::Tracker,
     pub outbound: VecDeque<Vec<u8>>,
 }
 
@@ -471,11 +510,7 @@ impl PlayerSessionState {
     }
 
     pub(crate) fn bump_container_state_id(&mut self) -> i32 {
-        self.container_state_id = if self.container_state_id == i32::MAX {
-            1
-        } else {
-            self.container_state_id + 1
-        };
+        self.container_state_id = self.container_state_id.wrapping_add(1) & 0x7fff;
         self.container_state_id
     }
     fn push_frame(&mut self, frame: Vec<u8>) {
@@ -491,6 +526,7 @@ impl PlayerSessionState {
 
     fn info_entry(&self) -> PlayerInfoEntry {
         PlayerInfoEntry {
+            chat_session: self.chat.session().cloned(),
             uuid: self.uuid,
             name: self.name.clone(),
             properties: self.properties.clone(),
@@ -622,6 +658,12 @@ fn block_overlaps_player(pos: BlockPos, ppos: [f64; 3]) -> bool {
 }
 
 pub(crate) struct MultiplayerWorld {
+    editors: play::Editors,
+    maps: Vec<maps::Survey>,
+    board: scoreboard::Scoreboard,
+    offline_progress: BTreeMap<[u8; 16], progress::Progress>,
+    operators: Option<crate::railway_config::MultiUuidAllowlist>,
+    chat_authority: Option<Vec<u8>>,
     pub coordinator: Box<MultiplayerWorldCoordinator>,
     pub profile: Box<CandidateCoreProfile>,
     pub world_seed: i64,
@@ -634,10 +676,7 @@ pub(crate) struct MultiplayerWorld {
     pub pending_intents: Vec<PlayerTickIntent>,
     pub prev_raining_broadcast: bool,
     pub difficulty: DifficultyWire,
-    pub last_runtime_entity_poses: BTreeMap<(VanillaDimensionId, i32), RuntimeEntityPose>,
 }
-
-type RuntimeEntityPose = ([f64; 3], f32, f32, f32);
 
 struct MachineSyncUpdate {
     eid: i32,
@@ -802,7 +841,12 @@ impl MultiplayerWorld {
             pending_intents: Vec::new(),
             prev_raining_broadcast,
             difficulty: DifficultyWire::Normal,
-            last_runtime_entity_poses: BTreeMap::new(),
+            operators: config.operators().cloned(),
+            chat_authority: chat::authority()?,
+            maps: Vec::new(),
+            editors: Default::default(),
+            board: Default::default(),
+            offline_progress: BTreeMap::new(),
         })
     }
 
@@ -1075,6 +1119,16 @@ impl MultiplayerWorld {
         }
 
         let mut player = PlayerSessionState {
+            chat: Default::default(),
+            chat_sequence: 0,
+            chat_visibility: multiplayer_packets::ChatVisibilityWire::Full,
+            brand: None,
+            pending_ping: None,
+            progress: self
+                .offline_progress
+                .get(&uuid)
+                .cloned()
+                .unwrap_or_default(),
             entity_id,
             uuid,
             name: name.clone(),
@@ -1113,7 +1167,11 @@ impl MultiplayerWorld {
             last_living_flags: 0,
             block_head_in_water: false,
             game_mode: GameModeWire::Survival,
-            op_level: 2,
+            op_level: match &self.operators {
+                None => 2, // Existing trusted playtest policy.
+                Some(operators) if operators.contains(&uuid) => 4,
+                Some(_) => 0,
+            },
             invulnerable: false,
             mayfly: false,
             flying: false,
@@ -1130,6 +1188,7 @@ impl MultiplayerWorld {
             cooldowns: BTreeMap::new(),
             pending_disconnect: false,
             pending_teleport_pos: Some(start_pos),
+            movement: movement::Tracker::default(),
             outbound: VecDeque::new(),
         };
 
@@ -1248,6 +1307,10 @@ impl MultiplayerWorld {
             if existing.dimension == active_dim {
                 existing_spawn_frames
                     .push(encode_multiplayer_frame(&existing.add_entity_packet())?);
+                if let Some(frame) = self.player_attribute_frame(existing.entity_id, existing.uuid)
+                {
+                    existing_spawn_frames.push(frame);
+                }
                 existing_spawn_frames.push(encode_multiplayer_frame(
                     &ClientboundMultiplayer::EntityPositionSync {
                         entity_id: existing.entity_id,
@@ -1264,6 +1327,7 @@ impl MultiplayerWorld {
         }
         let all_info_frame = encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
             actions: PLAYER_INFO_ADD_PLAYER
+                | multiplayer_packets::PLAYER_INFO_INITIALIZE_CHAT
                 | PLAYER_INFO_UPDATE_GAME_MODE
                 | PLAYER_INFO_UPDATE_LISTED
                 | PLAYER_INFO_UPDATE_LATENCY
@@ -1271,6 +1335,21 @@ impl MultiplayerWorld {
             entries: tab_entries,
         })?;
         player.push_frame(all_info_frame);
+        for packet in self.board.snapshot() {
+            player.push_frame(encode_multiplayer_frame(&packet)?);
+        }
+        player.push_frame(encode_multiplayer_frame(
+            &ClientboundMultiplayer::TabList {
+                header: NbtTextComponent::literal("Ironleaf"),
+                footer: NbtTextComponent::literal("Multiplayer"),
+            },
+        )?);
+        player.push_frame(encode_multiplayer_frame(
+            &player.progress.recipe_settings(),
+        )?);
+        if let Some(update) = player.progress.initial() {
+            player.push_frame(encode_multiplayer_frame(&update)?);
+        }
         for frame in existing_spawn_frames {
             player.push_frame(frame);
         }
@@ -1279,6 +1358,7 @@ impl MultiplayerWorld {
             .runtime()
             .list_dimension_entities(active_dim)
         {
+            player.movement.spawn(&snap);
             for frame in encode_entity_spawn_frames(&snap) {
                 player.push_frame(frame);
             }
@@ -1287,6 +1367,7 @@ impl MultiplayerWorld {
         let join_info_frame =
             encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
                 actions: PLAYER_INFO_ADD_PLAYER
+                    | multiplayer_packets::PLAYER_INFO_INITIALIZE_CHAT
                     | PLAYER_INFO_UPDATE_GAME_MODE
                     | PLAYER_INFO_UPDATE_LISTED
                     | PLAYER_INFO_UPDATE_LATENCY
@@ -1294,6 +1375,7 @@ impl MultiplayerWorld {
                 entries: vec![player.info_entry()],
             })?;
         let join_entity_frame = encode_multiplayer_frame(&player.add_entity_packet())?;
+        let join_attributes = self.player_attribute_frame(player.entity_id, player.uuid);
         let join_sync_frame =
             encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
                 entity_id: player.entity_id,
@@ -1311,12 +1393,16 @@ impl MultiplayerWorld {
                 other.push_frame(join_entity_frame.clone());
                 other.push_frame(join_sync_frame.clone());
                 other.push_frame(join_equip_frame.clone());
+                if let Some(frame) = &join_attributes {
+                    other.push_frame(frame.clone());
+                }
             }
             other.push_frame(join_chat_frame.clone());
         }
         player.push_frame(join_chat_frame);
 
         self.uuid_to_entity.insert(uuid, entity_id);
+        self.offline_progress.remove(&uuid);
         self.players.insert(entity_id, player);
         Ok(entity_id)
     }
@@ -1326,17 +1412,14 @@ impl MultiplayerWorld {
         uuid: [u8; 16],
         state_id: i32,
     ) -> Result<Vec<u8>, &'static str> {
-        let mut slots: Vec<Option<VanillaItemStack>> = vec![None; MENU_SLOTS];
-        if let Some(rp) = self.coordinator.runtime().players.get(&uuid) {
-            for (slot_idx, opt) in rp.slots.iter().enumerate() {
-                if let Some(rstack) = opt
-                    && let Some(menu_slot) = Self::player_slot_to_inventory_menu_slot_full(slot_idx)
-                    && menu_slot < slots.len()
-                {
-                    slots[menu_slot] = Some(rstack.to_java_stack());
-                }
-            }
-        }
+        let slots = self
+            .coordinator
+            .runtime()
+            .menu_slots(uuid, 0)
+            .ok_or("missing player inventory")?
+            .iter()
+            .map(|slot| slot.as_ref().map(RuntimeItemStack::to_java_stack))
+            .collect();
         let carried = self
             .coordinator
             .runtime()
@@ -1514,17 +1597,8 @@ impl MultiplayerWorld {
         {
             frames.push(gamerules_frame);
         }
-        if let Ok(attributes) = self
-            .coordinator
-            .runtime()
-            .compute_player_attributes(player.uuid)
-            && let Ok(attr_frame) =
-                encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
-                    entity_id: player.entity_id,
-                    attributes,
-                })
-        {
-            frames.push(attr_frame);
+        if let Some(frame) = self.player_attribute_frame(player.entity_id, player.uuid) {
+            frames.push(frame);
         }
         if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid)
             && let Ok(xp_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetExperience {
@@ -1567,6 +1641,10 @@ impl MultiplayerWorld {
             return;
         };
         self.uuid_to_entity.remove(&player.uuid);
+        if self.offline_progress.len() >= 128 {
+            self.offline_progress.pop_first();
+        }
+        self.offline_progress.insert(player.uuid, player.progress);
         self.pending_intents
             .retain(|intent| intent.player_uuid != player.uuid);
         let _ = self.coordinator.retire_player(player.uuid);
@@ -1588,6 +1666,13 @@ impl MultiplayerWorld {
     }
 
     pub(crate) fn handle_client_packet(&mut self, entity_id: i32, packet_id: i32, payload: &[u8]) {
+        if self
+            .players
+            .get(&entity_id)
+            .is_none_or(|p| p.pending_disconnect)
+        {
+            return;
+        }
         match packet_id {
             0x00 => {
                 // AcceptTeleportation: MC 26.3 includes id + pos/rot, while legacy callers
@@ -1670,7 +1755,7 @@ impl MultiplayerWorld {
                     self.set_player_game_mode(entity_id, mode);
                 }
             }
-            multiplayer_packets::SERVERBOUND_CLIENT_TICK_END_ID => {
+            multiplayer_packets::SERVERBOUND_CLIENT_TICK_END_ID if payload.is_empty() => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
                     if !player.received_movement_this_tick {
                         player.known_movement = [0.0; 3];
@@ -1686,6 +1771,35 @@ impl MultiplayerWorld {
                     multiplayer_packets::decode_serverbound(packet_id, payload)
                 {
                     self.handle_command_suggestion(entity_id, id, &command);
+                }
+            }
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID => {
+                if let Some(p) = self.players.get(&entity_id)
+                    && !p.dead
+                    && p.op_level >= 2
+                    && p.game_mode == GameModeWire::Creative
+                    && self.coordinator.runtime().rule_bool("command_blocks_work")
+                    && let Ok(ServerboundMultiplayer::SetCommandMinecart {
+                        entity_id: cart,
+                        command,
+                        track_output,
+                    }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    let shard = &mut self
+                        .coordinator
+                        .runtime_mut()
+                        .dim_runtime_mut(p.dimension)
+                        .entities;
+                    if shard.get(cart).is_some_and(|e| {
+                        e.pos
+                            .iter()
+                            .zip(p.position)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f64>()
+                            <= 36.0
+                    }) {
+                        shard.configure_command_cart(cart, command, track_output);
+                    }
                 }
             }
             multiplayer_packets::SERVERBOUND_SET_GAME_RULE_ID => {
@@ -1727,6 +1841,9 @@ impl MultiplayerWorld {
                         .edit_writable_book(uuid, slot_idx, pages, title, sign)
                         .unwrap_or(false)
                     {
+                        if sign {
+                            self.advance_player(entity_id, progress::WRITE);
+                        }
                         self.coordinator.mark_dirty();
                         self.send_player_inventory_slot(entity_id, slot_idx);
                         self.broadcast_equipment_in_dim(entity_id);
@@ -1757,7 +1874,7 @@ impl MultiplayerWorld {
                     if self
                         .coordinator
                         .runtime_mut()
-                        .set_beacon_effects(uuid, beacon_pos, primary, secondary)
+                        .purchase_beacon_effects(uuid, beacon_pos, primary, secondary)
                         .unwrap_or(false)
                     {
                         self.coordinator.mark_dirty();
@@ -1845,12 +1962,16 @@ impl MultiplayerWorld {
             }
             multiplayer_packets::SERVERBOUND_CLIENT_INFORMATION_ID => {
                 if let Ok(ServerboundMultiplayer::ClientInformation {
+                    chat_visibility,
                     view_distance,
                     model_customisation,
                     main_hand,
                     ..
                 }) = multiplayer_packets::decode_serverbound(packet_id, payload)
                 {
+                    if let Some(p) = self.players.get_mut(&entity_id) {
+                        p.chat_visibility = chat_visibility;
+                    }
                     self.handle_client_information(
                         entity_id,
                         view_distance,
@@ -1871,7 +1992,7 @@ impl MultiplayerWorld {
                     }
                 }
             }
-            multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID => {
+            multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID if payload.is_empty() => {
                 if let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) {
                     let _ = self.coordinator.runtime_mut().set_client_loaded(uuid);
                 }
@@ -2078,10 +2199,33 @@ impl MultiplayerWorld {
                         self.disconnect_player(entity_id, "Invalid move vehicle packet received");
                         return;
                     }
-                    if let Some(p) = self.players.get_mut(&entity_id) {
-                        p.position = position;
-                        p.yaw = y_rot;
-                        p.pitch = x_rot;
+                    if let Some(p) = self.players.get_mut(&entity_id)
+                        && let Some(rider) = self.coordinator.runtime().players.get(&p.uuid)
+                    {
+                        let shard = &self
+                            .coordinator
+                            .runtime()
+                            .dim_runtime(rider.dimension)
+                            .entities;
+                        let Some(vehicle) = shard
+                            .get(rider.entity_id)
+                            .and_then(|e| e.riding_entity_id)
+                            .and_then(|id| shard.get(id))
+                            .filter(|e| e.passenger_ids.first() == Some(&rider.entity_id))
+                        else {
+                            return;
+                        };
+                        let discrepancy = vehicle
+                            .pos
+                            .iter()
+                            .zip(position)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f64>();
+                        let (position, y_rot, x_rot) = if discrepancy > 4.0 {
+                            (vehicle.pos, vehicle.yaw, vehicle.pitch)
+                        } else {
+                            (position, y_rot, x_rot)
+                        };
                         if let Ok(mv_frame) =
                             encode_multiplayer_frame(&ClientboundMultiplayer::MoveVehicle {
                                 position,
@@ -2100,12 +2244,14 @@ impl MultiplayerWorld {
                     && let Some((uuid, dim)) =
                         self.players.get(&entity_id).map(|p| (p.uuid, p.dimension))
                 {
-                    let _ = self.coordinator.runtime_mut().step_player_mount_or_boat(
+                    if !self.coordinator.runtime_mut().step_player_mount_or_boat(
                         uuid,
                         RiderVehicleInput::default(),
                         Some(left),
                         Some(right),
-                    );
+                    ) {
+                        return;
+                    }
                     let boat_eid = self
                         .coordinator
                         .runtime()
@@ -2205,25 +2351,15 @@ impl MultiplayerWorld {
             multiplayer_packets::SERVERBOUND_SWING_ID => {
                 self.handle_pvp_swing(entity_id);
             }
-            multiplayer_packets::SERVERBOUND_CHAT_ID => {
-                if let Ok(ServerboundMultiplayer::Chat { message, .. }) =
-                    multiplayer_packets::decode_serverbound(packet_id, payload)
+            multiplayer_packets::SERVERBOUND_CHAT_ID
+            | multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID
+            | multiplayer_packets::SERVERBOUND_CHAT_COMMAND_SIGNED_ID
+            | multiplayer_packets::SERVERBOUND_CHAT_ACK_ID
+            | multiplayer_packets::SERVERBOUND_CHAT_SESSION_UPDATE_ID => {
+                if !multiplayer_packets::decode_serverbound(packet_id, payload)
+                    .is_ok_and(|packet| self.process_chat(entity_id, packet).is_ok())
                 {
-                    self.handle_chat(entity_id, &message);
-                }
-            }
-            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_ID => {
-                if let Ok(ServerboundMultiplayer::ChatCommand { command }) =
-                    multiplayer_packets::decode_serverbound(packet_id, payload)
-                {
-                    self.handle_command(entity_id, &command);
-                }
-            }
-            multiplayer_packets::SERVERBOUND_CHAT_COMMAND_SIGNED_ID => {
-                if let Ok(ServerboundMultiplayer::ChatCommandSigned { command, .. }) =
-                    multiplayer_packets::decode_serverbound(packet_id, payload)
-                {
-                    self.handle_command(entity_id, &command);
+                    self.disconnect_player(entity_id, "Chat validation failed");
                 }
             }
             multiplayer_packets::SERVERBOUND_CLIENT_COMMAND_ID => {
@@ -2242,7 +2378,11 @@ impl MultiplayerWorld {
                                 player.push_frame(gf);
                             }
                         }
-                        ClientCommandAction::RequestStats => {}
+                        ClientCommandAction::RequestStats => {
+                            if let Some(p) = self.players.get_mut(&entity_id) {
+                                p.progress.send_stats(&mut p.outbound);
+                            }
+                        }
                     }
                 }
             }
@@ -2261,29 +2401,16 @@ impl MultiplayerWorld {
                 }
             }
             multiplayer_packets::SERVERBOUND_CONTAINER_CLICK_ID => {
-                if let Ok(ServerboundMultiplayer::ContainerClick {
-                    container_id,
-                    state_id,
-                    slot_num,
-                    button_num,
-                    mode,
-                    ..
-                }) = multiplayer_packets::decode_serverbound(packet_id, payload)
-                    && container_id >= 0
+                if let Ok(click @ ServerboundMultiplayer::ContainerClick { .. }) =
+                    multiplayer_packets::decode_serverbound(packet_id, payload)
                 {
-                    self.handle_container_click(
-                        entity_id,
-                        container_id,
-                        state_id,
-                        slot_num,
-                        button_num,
-                        mode,
-                    );
+                    self.handle_container_click(entity_id, click);
                 }
             }
-            // Harmless advisory Play packets (sprint, crouch, ping, tick end, etc.)
             _ => {
-                let _ = (decode_varint, payload);
+                if let Ok(packet) = multiplayer_packets::decode_serverbound(packet_id, payload) {
+                    self.handle_extra_play(entity_id, packet);
+                }
             }
         }
     }
@@ -2443,6 +2570,7 @@ impl MultiplayerWorld {
         if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
             rp.creative = mode == GameModeWire::Creative;
             rp.spectator = mode == GameModeWire::Spectator;
+            rp.adventure = mode == GameModeWire::Adventure;
             rp.allow_flight = mayfly;
         }
         if let Ok(info_frame) =
@@ -2505,15 +2633,49 @@ impl MultiplayerWorld {
         if dead || !instabuild {
             return;
         }
-        let runtime_stack = item.and_then(|wire| {
-            let raw_id = u32::try_from(wire.item_id).ok()?;
-            let vid = VanillaItemId(raw_id);
-            if !vid.is_valid() || wire.count <= 0 {
-                return None;
+        let runtime_stack = if let Some(wire) = item {
+            // Reject malformed, duplicate and conflicting overrides atomically.
+            // A rejected stack must never become a slot-clear request.
+            let mut seen = [false; gameplay_inventory::VANILLA_DATA_COMPONENT_COUNT as usize];
+            for id in wire
+                .added_components
+                .iter()
+                .map(|(id, _)| id)
+                .chain(&wire.removed_components)
+            {
+                let Some(flag) = seen.get_mut(*id as usize) else {
+                    return;
+                };
+                if std::mem::replace(flag, true) {
+                    return;
+                }
             }
-            let cnt = wire.count.clamp(1, 99) as u8;
-            Some(RuntimeItemStack::new(vid, cnt))
-        });
+            let mut added_components = Vec::new();
+            for (id, bytes) in wire.added_components {
+                let Ok(value) = gameplay_inventory::ItemDataComponent::decode_payload(id, &bytes)
+                else {
+                    return;
+                };
+                added_components.push(value);
+            }
+            let Ok(count) = u8::try_from(wire.count) else {
+                return;
+            };
+            let Some(stack) = RuntimeItemStack::from_java_stack(&VanillaItemStack {
+                item_id: wire.item_id,
+                count,
+                added_components,
+                removed_components: wire.removed_components,
+            }) else {
+                return;
+            };
+            if count > stack.max_stack_size() {
+                return;
+            }
+            Some(stack)
+        } else {
+            None
+        };
 
         if slot == -1 {
             if let Some(st) = runtime_stack {
@@ -2534,7 +2696,7 @@ impl MultiplayerWorld {
         self.coordinator.mark_dirty();
         self.send_player_inventory_slot(entity_id, rp_slot_idx);
         self.broadcast_equipment_in_dim(entity_id);
-        if (36..=39).contains(&rp_slot_idx) {
+        if (36..=40).contains(&rp_slot_idx) || rp_slot_idx < 9 {
             self.emit_player_attributes(entity_id);
         }
     }
@@ -3631,6 +3793,9 @@ impl MultiplayerWorld {
         if let Some(cp) = self.coordinator.player_mut(&uuid) {
             cp.selected_slot = slot;
         }
+        if changed {
+            self.emit_player_attributes(entity_id);
+        }
         self.broadcast_player_shared_flags_if_changed(entity_id);
         let equip_frame = self
             .players
@@ -3768,7 +3933,7 @@ impl MultiplayerWorld {
         else {
             return;
         };
-        let Some((crouching, sprinting, on_fire)) =
+        let Some((crouching, sprinting, on_fire, spinning)) =
             self.coordinator.runtime().players.get(&uuid).map(|rp| {
                 let fire = self
                     .coordinator
@@ -3777,7 +3942,7 @@ impl MultiplayerWorld {
                     .entities
                     .get(rp.entity_id)
                     .is_some_and(|e| e.fire_ticks > 0);
-                (rp.crouching, rp.sprinting, fire)
+                (rp.crouching, rp.sprinting, fire, rp.riptide_ticks > 0)
             })
         else {
             return;
@@ -3790,7 +3955,7 @@ impl MultiplayerWorld {
             Some(u) if u.hand == Hand::Off => 0x03,
             Some(_) => 0x01,
             None => 0x00,
-        };
+        } | (u8::from(spinning) << 2);
         if shared == prev_shared && living == prev_living {
             return;
         }
@@ -3859,7 +4024,8 @@ impl MultiplayerWorld {
             let mut rt_arr: [Option<RuntimeItemStack>; 27] = std::array::from_fn(|_| None);
             for (idx, d) in drops.into_iter().take(27).enumerate() {
                 if d.count > 0 && d.item.is_valid() {
-                    rt_arr[idx] = Some(RuntimeItemStack::new(d.item, d.count));
+                    rt_arr[idx] =
+                        Some(ironleaf_integration::world_runtime::runtime_stack_from_loot_drop(&d));
                 }
             }
             self.coordinator
@@ -3972,6 +4138,15 @@ impl MultiplayerWorld {
         cur_vs: VanillaBlockState,
         selected_slot: u8,
     ) -> bool {
+        if vanilla_blocks::is_air(cur_vs)
+            || vanilla_blocks::hardness(cur_vs) < 0.
+            || !self
+                .coordinator
+                .runtime()
+                .permits_break_at(uuid, pos, cur_vs)
+        {
+            return false;
+        }
         let is_underwater_flora =
             vanilla_to_legacy_block_state(cur_vs).is_some_and(is_region_underwater_flora);
         if let Some(bname) = vanilla_blocks::state_to_block(cur_vs)
@@ -4010,6 +4185,12 @@ impl MultiplayerWorld {
         {
             return false;
         }
+        if let Some(block) = vanilla_blocks::state_to_block(cur_vs)
+            && let Some(p) = self.players.get_mut(&entity_id)
+        {
+            p.progress.increment(0, i32::from(block.0), 1);
+        }
+        self.advance_player(entity_id, progress::MINE);
         if is_underwater_flora {
             let water_vs = legacy_to_vanilla_block(WATER);
             let _ = self
@@ -4103,6 +4284,20 @@ impl MultiplayerWorld {
                     rp.shield_blocking = false;
                 }
                 if let Some(au) = active_use
+                    && au.kind == ActiveUseKind::Trident
+                    && !dead
+                    && self.coordinator.runtime_mut().release_trident(
+                        uuid,
+                        au.slot_idx,
+                        self.world_tick.saturating_sub(au.start_tick).min(72000) as u32,
+                    )
+                {
+                    self.coordinator.mark_dirty();
+                    self.flush_runtime_events_for_player(uuid);
+                    self.send_player_inventory_slot(entity_id, au.slot_idx);
+                    self.broadcast_equipment_in_dim(entity_id);
+                }
+                if let Some(au) = active_use
                     && au.kind == ActiveUseKind::Bow
                     && !dead
                 {
@@ -4159,6 +4354,9 @@ impl MultiplayerWorld {
                             .entities
                             .spawn_entity(EntityTypeId::ARROW, player_dim, spawn)
                         {
+                            self.coordinator
+                                .runtime_mut()
+                                .player_game_event(uuid, "projectile_shoot");
                             if let Some(ent) = self
                                 .coordinator
                                 .runtime_mut()
@@ -4240,6 +4438,7 @@ impl MultiplayerWorld {
                 let current_legacy = current_vs.and_then(vanilla_to_legacy_block_state);
                 let breakable_vs = current_vs.is_some_and(|vs| {
                     !vanilla_blocks::is_air(vs)
+                        && self.coordinator.runtime().permits_break_at(uuid, pos, vs)
                         && vanilla_blocks::hardness(vs) >= 0.0
                         && current_legacy.is_none_or(is_region_breakable)
                 });
@@ -4253,7 +4452,7 @@ impl MultiplayerWorld {
                         && breakable_vs
                         && let Some(cur_vs) = current_vs
                     {
-                        let (held_vid, eff_level, effects, in_water_without_aqua) = {
+                        let (held_vid, eff_level, effects, in_water_without_aqua, mining) = {
                             let head_water = self.player_head_in_water(player_dim, ppos);
                             let rp = self.coordinator.runtime().players.get(&uuid);
                             let held = rp.and_then(|p| p.held_item());
@@ -4272,17 +4471,33 @@ impl MultiplayerWorld {
                                 eff,
                                 rp.map_or_else(EffectSet::new, |p| p.effects.clone()),
                                 head_water && !aqua,
+                                held.and_then(|stack| stack.mining_properties(cur_vs)),
                             )
                         };
-                        let required_ticks = block_break_ticks(
-                            cur_vs,
-                            held_vid,
-                            eff_level,
-                            &effects,
-                            in_water_without_aqua,
-                            grounded,
-                        )
-                        .unwrap_or(1)
+                        let required_ticks = if let Some((speed, correct)) = mining {
+                            let speed = ironleaf_sim::combat_effects::modified_mining_speed(
+                                speed,
+                                eff_level,
+                                &effects,
+                                in_water_without_aqua,
+                                grounded,
+                            );
+                            ironleaf_sim::combat_effects::mining_ticks(
+                                vanilla_blocks::hardness(cur_vs),
+                                speed,
+                                correct,
+                            )
+                        } else {
+                            block_break_ticks(
+                                cur_vs,
+                                held_vid,
+                                eff_level,
+                                &effects,
+                                in_water_without_aqua,
+                                grounded,
+                            )
+                        }
+                        .unwrap_or(u32::MAX)
                         .max(1);
                         if instant_break || required_ticks <= 1 {
                             if let Some(player) = self.players.get_mut(&entity_id) {
@@ -4454,19 +4669,11 @@ impl MultiplayerWorld {
                 return;
             }
             if !spectator {
-                let held_item_opt = self
-                    .coordinator
-                    .runtime()
-                    .players
-                    .get(&uuid)
-                    .and_then(|rp| rp.slots.get(active_slot_idx))
-                    .and_then(|s| s.as_ref())
-                    .map(|s| s.item);
                 let prev_day_time = self.coordinator.day_time();
                 let interacted = self
                     .coordinator
                     .runtime_mut()
-                    .interact_block_with_face(uuid, clicked, held_item_opt, cardinal_face)
+                    .interact_with_slot(uuid, clicked, active_slot_idx, cardinal_face)
                     .unwrap_or(false);
                 if interacted {
                     self.coordinator.sync_day_time_from_runtime();
@@ -4527,6 +4734,29 @@ impl MultiplayerWorld {
                 z: clicked.z.saturating_add(dz),
             }
         };
+        if !dead
+            && !spectator
+            && in_reach
+            && block_aabb_distance_sq(eye_pos, default_target_pos) <= max_reach_sq
+            && let Ok(Some(_)) = self.coordinator.runtime_mut().use_spawn_egg(
+                uuid,
+                active_slot_idx,
+                clicked,
+                default_target_pos,
+            )
+        {
+            self.coordinator.mark_dirty();
+            self.flush_runtime_events_for_player(uuid);
+            self.send_player_inventory_slot(entity_id, active_slot_idx);
+            self.broadcast_equipment_in_dim(entity_id);
+            if let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(ack) =
+                    encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(use_on.sequence))
+            {
+                player.push_frame(ack);
+            }
+            return;
+        }
         let mut placed = false;
         let placeable_vs = if spectator {
             None
@@ -4534,6 +4764,22 @@ impl MultiplayerWorld {
             self.held_placeable_vanilla_for(uuid, selected_slot, use_on.hand)
         };
         if !dead && let Some(base_vs) = placeable_vs {
+            let prewritten_sign = self
+                .coordinator
+                .runtime()
+                .players
+                .get(&uuid)
+                .and_then(|rp| rp.slots[active_slot_idx].as_ref())
+                .is_some_and(|stack| {
+                    let java = stack.to_java_stack();
+                    [
+                        gameplay_inventory::DATA_COMPONENT_SIGN_TEXT_FRONT,
+                        gameplay_inventory::DATA_COMPONENT_SIGN_TEXT_BACK,
+                        gameplay_inventory::DATA_COMPONENT_WAXED,
+                    ]
+                    .iter()
+                    .any(|&id| java.component(id).is_some())
+                });
             let saved_stack = if instabuild {
                 self.coordinator
                     .runtime()
@@ -4573,6 +4819,13 @@ impl MultiplayerWorld {
                         offhand,
                     )
             {
+                self.advance_player(entity_id, progress::BUILD);
+                if let Some(item) =
+                    vanilla_blocks::state_to_block(base_vs).and_then(vanilla_blocks::block_to_item)
+                    && let Some(p) = self.players.get_mut(&entity_id)
+                {
+                    p.progress.increment(2, item.0 as i32, 1);
+                }
                 if let Some(orig) = saved_stack
                     && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
                 {
@@ -4605,6 +4858,7 @@ impl MultiplayerWorld {
                 self.send_player_inventory_slot(entity_id, active_slot_idx);
                 self.broadcast_equipment_in_dim(entity_id);
                 if base_name.ends_with("_sign")
+                    && !prewritten_sign
                     && let Some(player) = self.players.get_mut(&entity_id)
                     && let Ok(sf) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::OpenSignEditor {
@@ -4648,11 +4902,29 @@ impl MultiplayerWorld {
         let Some(dim) = self.players.get(&entity_id).map(|p| p.dimension) else {
             return;
         };
+        let animation = self
+            .players
+            .get(&entity_id)
+            .and_then(|p| self.coordinator.runtime().players.get(&p.uuid))
+            .and_then(|rp| rp.held_item())
+            .and_then(|stack| {
+                let java = stack.to_java_stack();
+                let gameplay_inventory::ItemDataComponent::AttackAnimation(anim) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_ATTACK_ANIMATION)?
+                else {
+                    return None;
+                };
+                Some((
+                    SwingAnimationKind::from_i32(anim.animation).ok()?,
+                    anim.duration,
+                ))
+            });
+        let (animation, duration) = animation.unwrap_or((SwingAnimationKind::Whack, 6));
         let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SwingAnimation {
             entity_id,
             hand: Hand::Main,
-            animation: SwingAnimationKind::Whack,
-            duration: 6,
+            animation,
+            duration,
         }) else {
             return;
         };
@@ -4664,7 +4936,13 @@ impl MultiplayerWorld {
     }
 
     fn handle_pvp_attack(&mut self, attacker_id: i32, target_id: i32) {
-        if attacker_id == target_id {
+        if attacker_id == target_id
+            || self
+                .players
+                .get(&attacker_id)
+                .zip(self.players.get(&target_id))
+                .is_some_and(|(a, b)| self.board.allies(&a.name, &b.name))
+        {
             return;
         }
         let Some((attacker_uuid, attacker_dim, session_att_pos, attacker_dead, att_eye_h)) =
@@ -4734,7 +5012,18 @@ impl MultiplayerWorld {
             let dx = def_pos_chk[0] - attacker_pos[0];
             let dy = def_pos_chk[1] - (attacker_pos[1] + att_eye_h);
             let dz = def_pos_chk[2] - attacker_pos[2];
-            if dx * dx + dy * dy + dz * dz > 36.0 {
+            if !self
+                .coordinator
+                .runtime()
+                .players
+                .get(&attacker_uuid)
+                .is_some_and(|att| {
+                    att.can_attack_at(
+                        dx * dx + dy * dy + dz * dz,
+                        self.coordinator.runtime().world_tick,
+                    )
+                })
+            {
                 return;
             }
             let is_raining = attacker_dim == VanillaDimensionId::Overworld
@@ -4766,6 +5055,7 @@ impl MultiplayerWorld {
                 def_shield_blocking,
                 def_shield_disable,
                 def_shield_use_ticks,
+                blocking_item,
                 def_effects,
                 def_armor_enchants,
                 def_armor,
@@ -4779,16 +5069,7 @@ impl MultiplayerWorld {
                     .iter()
                     .filter_map(|s| s.as_ref().map(RuntimeItemStack::enchantments))
                     .collect();
-                let mut armor = 0.0_f32;
-                let mut toughness = 0.0_f32;
-                let mut kb_res = 0.0_f32;
-                for item in rp.slots[36..40].iter().flatten() {
-                    if let Some(meta) = vanilla_items::item_meta(item.item) {
-                        armor += meta.armor;
-                        toughness += meta.armor_toughness;
-                        kb_res += meta.knockback_resistance;
-                    }
-                }
+                let (armor, toughness, kb_res) = rp.equipment_defense();
                 (
                     rp.position,
                     rp.yaw,
@@ -4797,6 +5078,7 @@ impl MultiplayerWorld {
                     rp.shield_blocking,
                     rp.shield_disable_ticks,
                     rp.shield_use_ticks,
+                    rp.blocking_item().cloned(),
                     rp.effects.clone(),
                     ench_vecs,
                     armor,
@@ -4823,7 +5105,11 @@ impl MultiplayerWorld {
                 let acos = apitch.cos();
                 let att_state = AttackerState {
                     on_ground: att.on_ground,
-                    fall_distance: att.fall_distance,
+                    fall_distance: if att.fall_flying {
+                        0.0
+                    } else {
+                        att.fall_distance
+                    },
                     is_climbing: att_is_climbing,
                     in_water: att_in_water,
                     is_sprinting: att.sprinting,
@@ -4841,27 +5127,32 @@ impl MultiplayerWorld {
                     armor: def_armor,
                     armor_toughness: def_toughness,
                     knockback_resistance: def_kb_res,
-                    shield_blocking: def_shield_blocking,
+                    shield_blocking: def_shield_blocking && blocking_item.is_some(),
                     shield_disable_ticks: def_shield_disable,
                     look_dir: [-dyaw.sin() * dcos, -dpitch.sin(), dyaw.cos() * dcos],
                     pos: def_pos,
                     effects: def_effects,
                 };
                 let held_stack = att.held_item();
-                let weapon = held_stack.map(|s| s.item);
+                let weapon = att.melee_stats();
                 let weapon_enchants = held_stack
                     .map(RuntimeItemStack::enchantments)
                     .unwrap_or_default();
                 let ench_refs: Vec<&[(EnchantmentId, u8)]> =
                     def_armor_enchants.iter().map(Vec::as_slice).collect();
-                melee_attack_with_shield_delay(
+                melee_attack_with_stats(
                     &att_state,
                     &def_state,
                     &ench_refs,
                     weapon,
                     &weapon_enchants,
                     ticks_since,
-                    def_shield_use_ticks,
+                    melee_guard(
+                        blocking_item.as_ref(),
+                        def_shield_use_ticks,
+                        held_stack.and_then(RuntimeItemStack::attack_damage_type),
+                        weapon.disable_ticks,
+                    ),
                 )
             };
             if outcome.blocked_by_shield {
@@ -4873,25 +5164,7 @@ impl MultiplayerWorld {
                         rp.shield_use_ticks = 0;
                         disabled_ticks = outcome.shield_disabled_ticks;
                     }
-                    if outcome.shield_durability_damage > 0 {
-                        for idx in [usize::from(rp.selected_slot.min(8)), 40] {
-                            if let Some(ref mut s) = rp.slots[idx]
-                                && vanilla_items::item_name(s.item) == Some("shield")
-                            {
-                                let next_dmg = s
-                                    .damage
-                                    .saturating_add(outcome.shield_durability_damage as u16);
-                                let max_dur =
-                                    vanilla_items::item_meta(s.item).map_or(336, |m| m.max_damage);
-                                if next_dmg >= max_dur && max_dur > 0 {
-                                    rp.slots[idx] = None;
-                                } else {
-                                    s.damage = next_dmg;
-                                }
-                                break;
-                            }
-                        }
-                    }
+                    damage_player_shield(rp, outcome.shield_durability_damage);
                 }
                 if disabled_ticks > 0 {
                     let _ = self.coordinator.runtime_mut().set_item_cooldown(
@@ -4910,7 +5183,21 @@ impl MultiplayerWorld {
                 self.send_player_inventory_slot(target_id, 40);
                 self.broadcast_equipment_in_dim(target_id);
                 self.broadcast_player_shared_flags_if_changed(target_id);
-                return;
+                if outcome.final_damage <= 0. {
+                    return;
+                }
+            }
+            if outcome.final_damage > 0.
+                && let Some(att) = self
+                    .coordinator
+                    .runtime_mut()
+                    .players
+                    .get_mut(&attacker_uuid)
+                && att.damage_held_weapon()
+            {
+                let slot = usize::from(att.selected_slot.min(8));
+                self.send_player_inventory_slot(attacker_id, slot);
+                self.broadcast_equipment_in_dim(attacker_id);
             }
             let rescued = if outcome.final_damage >= def_health {
                 if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&def_uuid) {
@@ -4928,6 +5215,9 @@ impl MultiplayerWorld {
                 false
             };
             if rescued {
+                self.coordinator
+                    .runtime_mut()
+                    .finish_smash(attacker_uuid, &outcome);
                 self.coordinator
                     .sync_runtime_player_vitals_to_coordinator(def_uuid);
                 let (h, food, sat, sel, effects) = self
@@ -4980,7 +5270,11 @@ impl MultiplayerWorld {
                 target_id,
                 Some(outcome.final_damage),
             ) {
+                self.coordinator
+                    .runtime_mut()
+                    .finish_smash(attacker_uuid, &outcome);
                 self.emit_combat_event(event);
+                self.flush_runtime_events_for_player(attacker_uuid);
             }
             return;
         }
@@ -4993,7 +5287,18 @@ impl MultiplayerWorld {
             let dx = attacker_pos[0] - snap.position[0];
             let dy = (attacker_pos[1] + att_eye_h) - snap.position[1];
             let dz = attacker_pos[2] - snap.position[2];
-            if dx * dx + dy * dy + dz * dz > 36.0 {
+            if !self
+                .coordinator
+                .runtime()
+                .players
+                .get(&attacker_uuid)
+                .is_some_and(|att| {
+                    att.can_attack_at(
+                        dx * dx + dy * dy + dz * dz,
+                        self.coordinator.runtime().world_tick,
+                    )
+                })
+            {
                 return;
             }
             let attacker_yaw = (dz.atan2(dx).to_degrees() as f32) - 90.0;
@@ -5057,17 +5362,6 @@ impl MultiplayerWorld {
         }
     }
 
-    /// Leave headroom in `outbound` for vitals, combat, chunk, and lifecycle packets
-    /// so high-frequency mob movement frames never starve critical updates.
-    fn push_best_effort_frame_to_all(&mut self, frame: Vec<u8>) {
-        let cap = MAX_OUTBOUND_QUEUE_FRAMES / 2;
-        for player in self.players.values_mut() {
-            if player.outbound.len() < cap {
-                player.push_frame(frame.clone());
-            }
-        }
-    }
-
     /// Encode an `AddEntity` Play frame for a mob entity (reusable both for live
     /// spawn broadcasts and for sending existing mobs to joining players).
     pub(crate) fn mob_spawn_frame(spec: &MobSpawnSpec) -> Option<Vec<u8>> {
@@ -5092,7 +5386,7 @@ impl MultiplayerWorld {
         }
     }
 
-    /// Broadcast a mob position + head rotation update (`EntityPositionSync` + `RotateHead`).
+    /// Broadcast a mob movement using each recipient's last queued pose.
     pub(crate) fn broadcast_mob_move(
         &mut self,
         entity_id: i32,
@@ -5102,22 +5396,15 @@ impl MultiplayerWorld {
         head_yaw: f32,
         grounded: bool,
     ) {
-        if let Ok(pos_frame) =
-            encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                entity_id,
-                position,
-                yaw,
-                pitch,
-                on_ground: grounded,
-            })
-        {
-            self.push_best_effort_frame_to_all(pos_frame);
-        }
-        if let Ok(head_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-            entity_id,
+        let pose = movement::Pose {
+            position,
+            yaw,
+            pitch,
             head_yaw,
-        }) {
-            self.push_best_effort_frame_to_all(head_frame);
+            on_ground: grounded,
+        };
+        for player in self.players.values_mut() {
+            player.movement.send(entity_id, pose, &mut player.outbound);
         }
     }
 
@@ -5153,6 +5440,11 @@ impl MultiplayerWorld {
     pub(crate) fn broadcast_mob_remove(&mut self, entity_ids: Vec<i32>) {
         if entity_ids.is_empty() {
             return;
+        }
+        for player in self.players.values_mut() {
+            for id in &entity_ids {
+                player.movement.remove(*id);
+            }
         }
         if let Ok(frame) =
             encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(entity_ids))
@@ -5314,6 +5606,11 @@ impl MultiplayerWorld {
             self.push_frame_to_dim(victim_dim, dmg_frame);
         }
         if died {
+            if let Some((aid, _, _)) = &attacker_info
+                && *aid != target_id
+            {
+                self.count_score(*aid, "playerKillCount");
+            }
             let death_text = match (source, attacker_info) {
                 (DamageKind::Melee, Some((_, _, attacker_name))) => {
                     format!("{victim_name} was slain by {attacker_name}")
@@ -5539,9 +5836,7 @@ impl MultiplayerWorld {
 
         self.coordinator.mark_dirty();
         self.broadcast_equipment_in_dim(actor_entity_id);
-        if wire_cid == 0 {
-            self.emit_player_attributes(actor_entity_id);
-        }
+        self.emit_player_attributes(actor_entity_id);
         self.flush_runtime_events_for_player(actor_uuid);
     }
 
@@ -5589,6 +5884,92 @@ impl MultiplayerWorld {
         }
     }
 
+    fn play_component_sound(
+        &mut self,
+        eid: i32,
+        sound: &gameplay_inventory::ComponentSound,
+        volume: f32,
+    ) {
+        use gameplay_inventory::RegistryOrDirect;
+        let Some(player) = self.players.get(&eid) else {
+            return;
+        };
+        let [x, y, z] = player.position;
+        let sound = match sound {
+            RegistryOrDirect::Reference(id) => SoundHolder::Reference(*id),
+            RegistryOrDirect::Direct(data) => SoundHolder::Direct {
+                location: data.id.clone(),
+                fixed_range: data.fixed_range.map(|f| f.get()),
+            },
+        };
+        if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Sound {
+            sound,
+            source: SoundSource::Players,
+            x_scaled_8: (x * 8.) as i32,
+            y_scaled_8: (y * 8.) as i32,
+            z_scaled_8: (z * 8.) as i32,
+            volume,
+            pitch: 1.,
+            seed: self.world_seed ^ self.world_tick as i64,
+        }) {
+            self.push_frame_to_dim(player.dimension, frame);
+        }
+    }
+
+    // Search only loaded blocks and require solid support and a clear landing.
+    fn random_consume_teleport(&mut self, eid: i32, diameter: f32) {
+        let Some(p) = self.players.get(&eid) else {
+            return;
+        };
+        let (dim, [x, y, z], yaw, pitch) = (p.dimension, p.position, p.yaw, p.pitch);
+        let diameter = diameter.clamp(0., 128.);
+        if diameter <= 0. {
+            return;
+        }
+        let mut rng =
+            combat_effects::JavaLcg::new(self.world_seed ^ self.world_tick as i64 ^ i64::from(eid));
+        for _ in 0..16 {
+            let mut offset = || f64::from((rng.next_float() - 0.5) * diameter);
+            let mut feet = BlockPos {
+                x: (x + offset()).floor() as i32,
+                y: (y + offset()).floor() as i32,
+                z: (z + offset()).floor() as i32,
+            };
+            for _ in 0..64 {
+                let below = BlockPos {
+                    y: feet.y.saturating_sub(1),
+                    ..feet
+                };
+                let Some(state) = self.current_block_at_in_dim(dim, below) else {
+                    break;
+                };
+                if vanilla_blocks::blocks_motion(state) {
+                    let head = BlockPos {
+                        y: feet.y.saturating_add(1),
+                        ..feet
+                    };
+                    if [feet, head].into_iter().all(|pos| {
+                        self.current_block_at_in_dim(dim, pos)
+                            .is_some_and(vanilla_blocks::is_air)
+                    }) {
+                        self.teleport_player_to(
+                            eid,
+                            dim,
+                            f64::from(feet.x) + 0.5,
+                            f64::from(feet.y),
+                            f64::from(feet.z) + 0.5,
+                            yaw,
+                            pitch,
+                        );
+                        return;
+                    }
+                    break;
+                }
+                feet = below;
+            }
+        }
+    }
+
     fn handle_use_item(&mut self, entity_id: i32, hand: Hand, sequence: i32) {
         let Some((uuid, player_dim, selected_slot, dead, ppos, yaw, pitch)) =
             self.players.get(&entity_id).map(|p| {
@@ -5618,21 +5999,82 @@ impl MultiplayerWorld {
                 .get(&uuid)
                 .and_then(|rp| {
                     let stack = rp.slots.get(slot_idx)?.as_ref()?;
-                    let meta = vanilla_items::item_meta(stack.item)?;
-                    let name = vanilla_items::item_name(stack.item).unwrap_or("");
+                    let name = vanilla_items::item_name(stack.item)?;
+                    let java = stack.to_java_stack();
+                    if java
+                        .removed_components
+                        .contains(&gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                        && (stack.food_properties().is_some()
+                            || matches!(
+                                name,
+                                "potion" | "milk_bucket" | "honey_bottle" | "ominous_bottle"
+                            ))
+                    {
+                        return None;
+                    }
+                    if stack
+                        .use_cooldown()
+                        .is_some_and(|(group, _)| rp.item_cooldowns.is_on_cooldown(&group))
+                    {
+                        return None;
+                    }
+                    let duration =
+                        match java.component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE) {
+                            Some(gameplay_inventory::ItemDataComponent::Consumable(data)) => {
+                                Some(((data.seconds.get() * 20.) as u32).max(1))
+                            }
+                            _ => None,
+                        };
+                    let food = stack.food_properties();
                     Some((
                         stack.item,
                         name,
-                        meta.is_food,
-                        meta.always_eat,
+                        food.is_some() || duration.is_some(),
+                        food.is_none_or(|(_, _, always)| always),
+                        duration,
                         rp.food,
                         rp.shield_disable_ticks,
+                        stack.blocks_attacks(),
+                        java,
                     ))
                 });
-            if let Some((item_id, item_name, is_food, always_eat, food, shield_disable)) = item_info
+            if let Some((
+                item_id,
+                item_name,
+                is_food,
+                always_eat,
+                duration,
+                food,
+                shield_disable,
+                blocks_attacks,
+                java,
+            )) = item_info
             {
+                use gameplay_inventory::{ItemDataComponent as C, RegistryOrDirect};
                 let start_tick = self.world_tick;
-                if item_name == "shield" {
+                if let Some(C::UseEffects(effects)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_USE_EFFECTS)
+                    && !effects.can_sprint
+                    && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
+                {
+                    rp.sprinting = false;
+                }
+                if let Some(C::InteractAnimation(anim)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_INTERACT_ANIMATION)
+                    && let Ok(animation) = SwingAnimationKind::from_i32(anim.animation)
+                    && let Ok(frame) =
+                        encode_multiplayer_frame(&ClientboundMultiplayer::SwingAnimation {
+                            entity_id,
+                            hand,
+                            animation,
+                            duration: anim.duration,
+                        })
+                {
+                    self.push_frame_to_dim(player_dim, frame);
+                }
+                if item_name == "map" {
+                    let _ = self.create_map(entity_id, slot_idx);
+                } else if blocks_attacks {
                     if shield_disable == 0 {
                         if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
                             rp.shield_blocking = true;
@@ -5649,7 +6091,13 @@ impl MultiplayerWorld {
                         }
                         self.broadcast_player_shared_flags_if_changed(entity_id);
                     }
-                } else if item_name == "bow" {
+                } else if item_name == "ender_eye" {
+                    if self.coordinator.runtime_mut().launch_eye(uuid, slot_idx) {
+                        self.coordinator.mark_dirty();
+                        self.flush_runtime_events_for_player(uuid);
+                        self.send_player_inventory_slot(entity_id, slot_idx);
+                    }
+                } else if matches!(item_name, "bow" | "trident") {
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5657,7 +6105,11 @@ impl MultiplayerWorld {
                             slot_idx,
                             start_tick,
                             duration_ticks: 72_000,
-                            kind: ActiveUseKind::Bow,
+                            kind: if item_name == "trident" {
+                                ActiveUseKind::Trident
+                            } else {
+                                ActiveUseKind::Bow
+                            },
                         });
                     }
                     self.broadcast_player_shared_flags_if_changed(entity_id);
@@ -5665,7 +6117,7 @@ impl MultiplayerWorld {
                     item_name,
                     "potion" | "milk_bucket" | "honey_bottle" | "ominous_bottle"
                 ) {
-                    let dur = if item_name == "honey_bottle" { 40 } else { 32 };
+                    let dur = duration.unwrap_or(if item_name == "honey_bottle" { 40 } else { 32 });
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5693,7 +6145,7 @@ impl MultiplayerWorld {
                         }
                         return;
                     }
-                    let dur = if item_name == "dried_kelp" { 16 } else { 32 };
+                    let dur = duration.unwrap_or(if item_name == "dried_kelp" { 16 } else { 32 });
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5727,7 +6179,49 @@ impl MultiplayerWorld {
                     {
                         p.push_frame(bf);
                     }
-                } else if item_name == "goat_horn" {
+                } else if let Some(C::Instrument(instrument)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_INSTRUMENT)
+                    && let RegistryOrDirect::Direct(data) = instrument.as_ref()
+                {
+                    let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) else {
+                        return;
+                    };
+                    let Some(stack) = rp.slots[slot_idx].as_mut() else {
+                        return;
+                    };
+                    let (group, ticks) = stack.use_cooldown().unwrap_or_else(|| {
+                        (
+                            format!("minecraft:{item_name}"),
+                            (20. * data.use_duration.get()) as u32,
+                        )
+                    });
+                    if !rp.item_cooldowns.is_on_cooldown(&group) {
+                        if !rp.creative && stack.max_damage() > 0 {
+                            stack.damage = stack.damage.saturating_add(
+                                u16::try_from(data.durability_damage).unwrap_or(u16::MAX),
+                            );
+                            if stack.damage >= stack.max_damage() {
+                                rp.slots[slot_idx] = None;
+                            }
+                        }
+                        self.play_component_sound(
+                            entity_id,
+                            &data.sound,
+                            (data.range.get() / 16.).max(0.),
+                        );
+                        let _ = self
+                            .coordinator
+                            .runtime_mut()
+                            .set_item_cooldown(uuid, &group, ticks);
+                        self.flush_cooldown_notifications();
+                        self.send_player_inventory_slot(entity_id, slot_idx);
+                        self.coordinator.mark_dirty();
+                    }
+                } else if item_name == "goat_horn"
+                    && !java
+                        .removed_components
+                        .contains(&gameplay_inventory::DATA_COMPONENT_INSTRUMENT)
+                {
                     if !self
                         .coordinator
                         .runtime()
@@ -5794,6 +6288,9 @@ impl MultiplayerWorld {
                             .entities
                             .spawn_entity(proj_type, player_dim, spawn)
                         {
+                            self.coordinator
+                                .runtime_mut()
+                                .player_game_event(uuid, "projectile_shoot");
                             if let Some(ent) = self
                                 .coordinator
                                 .runtime_mut()
@@ -5900,19 +6397,23 @@ impl MultiplayerWorld {
         self.close_player_container(entity_id, container_id);
     }
 
-    fn handle_container_click(
-        &mut self,
-        entity_id: i32,
-        container_id: i32,
-        state_id: i32,
-        slot_num: i16,
-        button_num: i8,
-        mode: ContainerClickMode,
-    ) {
+    fn handle_container_click(&mut self, entity_id: i32, click: ServerboundMultiplayer) {
+        let ServerboundMultiplayer::ContainerClick {
+            container_id,
+            state_id,
+            slot_num,
+            button_num,
+            mode,
+            changed_slots,
+            carried,
+        } = click
+        else {
+            return;
+        };
         let Some((uuid, is_valid_window, is_creative, spectator, dead, server_state_id)) =
             self.players.get(&entity_id).map(|p| {
                 let valid = if container_id == 0 {
-                    true
+                    p.open_container.is_none()
                 } else {
                     p.open_container
                         .is_some_and(|(active_id, _)| active_id == container_id)
@@ -5930,12 +6431,21 @@ impl MultiplayerWorld {
             return;
         };
 
-        if !is_valid_window
-            || (container_id != 0
-                && !self
-                    .coordinator
-                    .runtime()
-                    .is_open_container_still_valid(uuid))
+        if !is_valid_window {
+            if let Some(active) = self
+                .players
+                .get(&entity_id)
+                .map(|p| p.open_container.map_or(0, |c| c.0))
+            {
+                self.resync_container_state(entity_id, uuid, active);
+            }
+            return;
+        }
+        if container_id != 0
+            && !self
+                .coordinator
+                .runtime()
+                .is_open_container_still_valid(uuid)
         {
             self.close_player_container(entity_id, container_id);
             if let Some(player) = self.players.get_mut(&entity_id)
@@ -5957,6 +6467,10 @@ impl MultiplayerWorld {
             return;
         }
 
+        let Some(before) = self.coordinator.runtime().menu_slots(uuid, container_id) else {
+            self.resync_container_state(entity_id, uuid, container_id);
+            return;
+        };
         let mut mismatched_state = state_id != server_state_id;
         let mut handled_special = false;
 
@@ -6067,7 +6581,33 @@ impl MultiplayerWorld {
             }
         }
 
-        if mismatched_state {
+        let runtime = self.coordinator.runtime();
+        let matches = |claim: &Option<HashedItemClaim>, actual: &Option<RuntimeItemStack>| match (
+            claim, actual,
+        ) {
+            (None, None) => true,
+            (Some(predicted), Some(stack)) => predicted.matches_stack(&stack.to_java_stack()),
+            _ => false,
+        };
+        let predictions_ok = runtime
+            .players
+            .get(&uuid)
+            .is_some_and(|p| matches(&carried, &p.cursor))
+            && runtime.menu_slots(uuid, container_id).is_some_and(|after| {
+                let mut seen = vec![false; after.len()];
+                changed_slots.iter().all(|(index, claim)| {
+                    let idx = *index as usize;
+                    after.get(idx).is_some_and(|stack| {
+                        !std::mem::replace(&mut seen[idx], true) && matches(claim, stack)
+                    })
+                }) && before.len() == after.len()
+                    && before
+                        .iter()
+                        .zip(after.iter())
+                        .enumerate()
+                        .all(|(idx, (old, new))| seen[idx] || old == new)
+            });
+        if mismatched_state || !predictions_ok {
             self.resync_container_state(entity_id, uuid, container_id);
         }
     }
@@ -6090,7 +6630,10 @@ impl MultiplayerWorld {
             {
                 p.push_frame(inv_frame);
             }
-        } else if let Some(player) = self.players.get_mut(&entity_id) {
+        } else if let Some(menu) = self.coordinator.runtime().menu_slots(uuid, container_id)
+            && let Some(player) = self.players.get_mut(&entity_id)
+        {
+            player.open_machine_slots = menu;
             let items: Vec<Option<SlotItemStack>> = player
                 .open_machine_slots
                 .iter()
@@ -6263,6 +6806,7 @@ impl MultiplayerWorld {
         }
         sort_chunks_by_distance(&mut outer, center_chunk);
 
+        let mut respawn_movement = movement::Tracker::default();
         let mut entity_respawn_frames = Vec::new();
         let mut remove_ids = Vec::new();
         for (&other_id, other) in &self.players {
@@ -6275,6 +6819,9 @@ impl MultiplayerWorld {
             }
             if let Ok(add) = encode_multiplayer_frame(&other.add_entity_packet()) {
                 entity_respawn_frames.push(add);
+                if let Some(frame) = self.player_attribute_frame(other.entity_id, other.uuid) {
+                    entity_respawn_frames.push(frame);
+                }
             }
             if let Ok(sync) =
                 encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
@@ -6305,6 +6852,7 @@ impl MultiplayerWorld {
             if snap.type_id == EntityTypeId::PLAYER {
                 continue;
             }
+            respawn_movement.spawn(&snap);
             entity_respawn_frames.extend(encode_entity_spawn_frames(&snap));
         }
 
@@ -6417,15 +6965,6 @@ impl MultiplayerWorld {
         if let Ok(air_frame) = encode_player_air_supply_frame(entity_id, 300) {
             frames.push(air_frame);
         }
-        if let Ok(attributes) = self.coordinator.runtime().compute_player_attributes(uuid)
-            && let Ok(attr_frame) =
-                encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
-                    entity_id,
-                    attributes,
-                })
-        {
-            frames.push(attr_frame);
-        }
         let boss = &self.coordinator.runtime().dragon_fight.boss_event;
         let next_boss_visible = respawn_dim == VanillaDimensionId::End && boss.visible;
         if next_boss_visible {
@@ -6457,6 +6996,7 @@ impl MultiplayerWorld {
             return;
         };
         player.dimension = respawn_dim;
+        player.movement = respawn_movement;
         player.dead = false;
         player.health = health;
         player.last_food = food;
@@ -6507,6 +7047,7 @@ impl MultiplayerWorld {
         }
         self.broadcast_player_shared_flags_if_changed(entity_id);
         self.broadcast_equipment_in_dim(entity_id);
+        self.emit_player_attributes(entity_id);
 
         self.pending_intents.push(PlayerTickIntent {
             player_uuid: uuid,
@@ -6516,25 +7057,6 @@ impl MultiplayerWorld {
             selected_slot: None,
             action: None,
         });
-    }
-
-    fn handle_chat(&mut self, entity_id: i32, message: &str) {
-        let Some(sender_name) = self.players.get(&entity_id).map(|p| p.name.clone()) else {
-            return;
-        };
-        let sanitized: String = message
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(256)
-            .collect();
-        if sanitized.is_empty() {
-            return;
-        }
-        if let Ok(frame) = encode_system_chat_frame(format!("<{sender_name}> {sanitized}")) {
-            for player in self.players.values_mut() {
-                player.push_frame(frame.clone());
-            }
-        }
     }
 
     fn encode_set_time_frame(&self) -> Result<Vec<u8>, &'static str> {
@@ -6550,18 +7072,24 @@ impl MultiplayerWorld {
         })
     }
 
+    fn player_attribute_frame(&self, entity_id: i32, uuid: [u8; 16]) -> Option<Vec<u8>> {
+        let attributes = self
+            .coordinator
+            .runtime()
+            .compute_player_attributes(uuid)
+            .ok()?;
+        encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
+            entity_id,
+            attributes,
+        })
+        .ok()
+    }
+
     fn emit_player_attributes(&mut self, entity_id: i32) {
-        let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid) else {
-            return;
-        };
-        if let Ok(attributes) = self.coordinator.runtime().compute_player_attributes(uuid)
-            && let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::UpdateAttributes {
-                entity_id,
-                attributes,
-            })
-            && let Some(player) = self.players.get_mut(&entity_id)
+        if let Some(player) = self.players.get(&entity_id)
+            && let Some(frame) = self.player_attribute_frame(entity_id, player.uuid)
         {
-            player.push_frame(frame);
+            self.push_frame_to_dim(player.dimension, frame);
         }
     }
 
@@ -6615,6 +7143,7 @@ impl MultiplayerWorld {
         uuid: [u8; 16],
         death_text: String,
     ) {
+        self.count_score(entity_id, "deathCount");
         let state_id = self
             .players
             .get_mut(&entity_id)
@@ -6890,7 +7419,8 @@ impl MultiplayerWorld {
 
         let requires_op = !matches!(
             parsed,
-            ParsedCommand::Help { .. }
+            ParsedCommand::Multiplayer(_)
+                | ParsedCommand::Help { .. }
                 | ParsedCommand::List { .. }
                 | ParsedCommand::Tell { .. }
                 | ParsedCommand::Seed
@@ -6908,10 +7438,35 @@ impl MultiplayerWorld {
         }
 
         match parsed {
+            ParsedCommand::Schedule {
+                name,
+                delay,
+                replace,
+            } => {
+                let reply = self
+                    .coordinator
+                    .schedule_function(&name, delay, replace)
+                    .unwrap_or_else(str::to_owned);
+                send_reply(self, entity_id, reply);
+            }
+            ParsedCommand::Multiplayer(cmd) => {
+                let reply = self
+                    .multiplayer_command(entity_id, cmd)
+                    .unwrap_or_else(|err| err.into());
+                if !reply.is_empty() {
+                    send_reply(self, entity_id, reply);
+                }
+            }
             ParsedCommand::Help { command } => {
                 let msg = match command.as_deref() {
-                    Some(name) => format!("Help for /{}: see Brigadier command syntax", name.trim_start_matches('/')),
-                    None => "Commands: /help, /list, /tell, /seed, /time, /gamemode, /tp, /give, /clear, /locate, /weather, /gamerule, /kill, /effect, /summon, /setblock, /fill, /xp, /difficulty, /say, /spawnpoint, /setworldspawn".to_owned(),
+                    Some(name) => format!(
+                        "Help for /{}: see Brigadier command syntax",
+                        name.trim_start_matches('/')
+                    ),
+                    None => format!(
+                        "Commands: /{}",
+                        ironleaf_host::commands::permitted_commands(caller_op).join(", /")
+                    ),
                 };
                 send_reply(self, entity_id, msg);
             }
@@ -7970,28 +8525,47 @@ impl MultiplayerWorld {
                 .players
                 .get(&eid)
                 .map_or(VanillaDimensionId::Overworld, |p| p.dimension);
-            let mut updated_vitals: Option<(f32, i32, f32)> = None;
+            let mut previous_health = None;
             let mut effects_changed = false;
             let mut consumed_ok = false;
             let mut chorus_cooldown_used = false;
+            let mut world_effects = Vec::new();
+            let mut cooldown = None;
+            let mut overflow = None;
             if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
                 && let Some(stack) = rp.slots.get(au.slot_idx).and_then(|s| s.clone())
                 && stack.item == au.item
             {
                 consumed_ok = true;
+                let before = (rp.health, rp.food, rp.saturation);
+                let java = stack.to_java_stack();
+                cooldown = stack.use_cooldown();
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
                 match au.kind {
                     ActiveUseKind::Food => {
-                        if item_name == "chorus_fruit" {
-                            chorus_cooldown_used = true;
-                        }
-                        if let Some(meta) = vanilla_items::item_meta(au.item)
-                            && meta.is_food
+                        if item_name == "chorus_fruit"
+                            && java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
                         {
-                            rp.food = rp.food.saturating_add(meta.nutrition).min(20);
-                            rp.saturation =
-                                (rp.saturation + meta.saturation).min(f32::from(rp.food));
-                            if item_name == "golden_apple" {
+                            chorus_cooldown_used = !java
+                                .removed_components
+                                .contains(&gameplay_inventory::DATA_COMPONENT_USE_COOLDOWN);
+                            world_effects.push(gameplay_inventory::ConsumeEffect::Teleport(
+                                gameplay_inventory::TeleportEffect {
+                                    diameter: gameplay_inventory::FiniteF32::from(16_u8),
+                                    directional_particles: false,
+                                },
+                            ));
+                        }
+                        if let Some((nutrition, saturation, _)) = stack.food_properties() {
+                            rp.food = rp.food.saturating_add(nutrition).min(20);
+                            rp.saturation = (rp.saturation + saturation).min(f32::from(rp.food));
+                            if java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
+                                && item_name == "golden_apple"
+                            {
                                 rp.effects
                                     .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
                                         EffectId::REGENERATION,
@@ -8005,7 +8579,11 @@ impl MultiplayerWorld {
                                         0,
                                     ));
                                 effects_changed = true;
-                            } else if item_name == "enchanted_golden_apple" {
+                            } else if java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
+                                && item_name == "enchanted_golden_apple"
+                            {
                                 rp.effects
                                     .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
                                         EffectId::REGENERATION,
@@ -8032,7 +8610,6 @@ impl MultiplayerWorld {
                                     ));
                                 effects_changed = true;
                             }
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     ActiveUseKind::Drink => {
@@ -8042,7 +8619,21 @@ impl MultiplayerWorld {
                         } else if item_name == "potion"
                             && let Some(pid) = stack.potion_id()
                         {
-                            let (heal, dmg) = apply_potion(&mut rp.effects, pid, 1.0, false);
+                            let duration_scale = match java
+                                .component(gameplay_inventory::DATA_COMPONENT_POTION_DURATION_SCALE)
+                            {
+                                Some(
+                                    gameplay_inventory::ItemDataComponent::PotionDurationScale(v),
+                                ) => v.get(),
+                                _ => 1.,
+                            };
+                            let (heal, dmg) = apply_potion_with_duration_scale(
+                                &mut rp.effects,
+                                pid,
+                                1.,
+                                duration_scale,
+                                false,
+                            );
                             if heal > 0.0 {
                                 rp.health = (rp.health + heal).min(rp.max_health);
                             }
@@ -8050,13 +8641,11 @@ impl MultiplayerWorld {
                                 rp.health = (rp.health - dmg).max(0.0);
                             }
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         } else if item_name == "honey_bottle" {
                             rp.food = rp.food.saturating_add(6).min(20);
                             rp.saturation = (rp.saturation + 1.2).min(f32::from(rp.food));
                             rp.effects.remove(EffectId::POISON);
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     _ => {}
@@ -8073,34 +8662,105 @@ impl MultiplayerWorld {
                 } else {
                     None
                 };
-                if let Some(ref mut cur) = rp.slots[au.slot_idx] {
+                if let Some(gameplay_inventory::ItemDataComponent::Consumable(data)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                {
+                    world_effects.extend(
+                        data.effects
+                            .iter()
+                            .filter(|e| {
+                                matches!(
+                                    e,
+                                    gameplay_inventory::ConsumeEffect::PlaySound(_)
+                                        | gameplay_inventory::ConsumeEffect::Teleport(_)
+                                )
+                            })
+                            .cloned(),
+                    );
+                    effects_changed |=
+                        rp.consume_effects(&data.effects, (self.world_tick ^ eid as u64) as i64);
+                }
+                if let Some(gameplay_inventory::ItemDataComponent::OminousBottleAmplifier(level)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_OMINOUS_BOTTLE_AMPLIFIER)
+                {
+                    rp.effects.apply(combat_effects::ActiveEffect::new(
+                        EffectId::BAD_OMEN,
+                        120_000,
+                        (*level).min(4) as u8,
+                    ));
+                    effects_changed = true;
+                }
+                if let Some(gameplay_inventory::ItemDataComponent::SuspiciousStewEffects(list)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS)
+                {
+                    for e in list {
+                        if (e.effect_id as usize) < ironleaf_sim::combat_effects::EFFECT_COUNT {
+                            effects_changed |=
+                                rp.apply_consumed_effect(combat_effects::ActiveEffect::new(
+                                    EffectId(e.effect_id as u8),
+                                    e.duration,
+                                    0,
+                                ));
+                        }
+                    }
+                }
+                if before != (rp.health, rp.food, rp.saturation) {
+                    previous_health = Some(before.0);
+                }
+                let remainder =
+                    match java.component(gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) {
+                        Some(gameplay_inventory::ItemDataComponent::UseRemainder(stack)) => {
+                            RuntimeItemStack::from_java_stack(stack)
+                        }
+                        _ if java
+                            .removed_components
+                            .contains(&gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) =>
+                        {
+                            None
+                        }
+                        _ => replacement_item.map(|rep| RuntimeItemStack::new(rep, 1)),
+                    };
+                if !rp.creative
+                    && let Some(cur) = rp.slots[au.slot_idx].as_mut()
+                {
                     if cur.count > 1 {
                         cur.count -= 1;
-                        if let Some(rep) = replacement_item {
-                            let rem = rp.give_item(rep, 1);
-                            let _ = rem;
+                        if let Some(rep) = remainder {
+                            overflow = rp.give_stack(rep).map(|s| (rp.position, s));
                         }
                     } else {
-                        rp.slots[au.slot_idx] =
-                            replacement_item.map(|rep| RuntimeItemStack::new(rep, 1));
+                        rp.slots[au.slot_idx] = remainder;
                     }
                 }
             }
             if consumed_ok {
-                self.coordinator.mark_dirty();
-                if let Some((health, food, saturation)) = updated_vitals
-                    && let Some(p) = self.players.get_mut(&eid)
-                {
-                    p.health = health;
-                    p.last_food = food;
-                    p.last_saturation = saturation;
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health,
-                        food,
-                        saturation,
-                    }) {
-                        p.push_frame(hf);
+                self.coordinator.runtime_mut().player_game_event(
+                    uuid,
+                    if matches!(au.kind, ActiveUseKind::Drink) {
+                        "drink"
+                    } else {
+                        "eat"
+                    },
+                );
+                for effect in world_effects {
+                    match effect {
+                        gameplay_inventory::ConsumeEffect::PlaySound(sound) => {
+                            self.play_component_sound(eid, &sound, 1.)
+                        }
+                        gameplay_inventory::ConsumeEffect::Teleport(data) => {
+                            self.random_consume_teleport(eid, data.diameter.get())
+                        }
+                        _ => {}
                     }
+                }
+                self.coordinator.mark_dirty();
+                if let Some(health) = previous_health {
+                    self.coordinator
+                        .runtime_mut()
+                        .finish_consumption_vitals(uuid, health);
+                    self.coordinator
+                        .sync_runtime_player_vitals_to_coordinator(uuid);
+                    self.flush_runtime_events_for_player(uuid);
                 }
                 if let Ok(done_ev) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
@@ -8117,7 +8777,19 @@ impl MultiplayerWorld {
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
                     self.flush_runtime_events_for_player(uuid);
                 }
-                if chorus_cooldown_used {
+                if let Some((pos, stack)) = overflow {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .spawn_item_stack_entity(dim, pos, stack);
+                }
+                if let Some((group, ticks)) = cooldown {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .set_item_cooldown(uuid, &group, ticks);
+                    self.flush_cooldown_notifications();
+                } else if chorus_cooldown_used {
                     let _ = self
                         .coordinator
                         .runtime_mut()
@@ -8144,6 +8816,13 @@ impl MultiplayerWorld {
         for (eid, uuid, dim, session_dead) in player_keys {
             if session_dead {
                 continue;
+            }
+            if self
+                .players
+                .get(&eid)
+                .is_some_and(|p| p.last_living_flags & 4 != 0)
+            {
+                self.broadcast_player_shared_flags_if_changed(eid);
             }
             let rt_player_eid = self
                 .coordinator
@@ -8185,10 +8864,19 @@ impl MultiplayerWorld {
                     let final_dmg = if blocked {
                         0.0
                     } else {
-                        let after_res = raw * rp.effects.damage_resistance_factor();
-                        let after_armor = damage_after_armor(after_res, armor, toughness, 0);
                         let epf = calculate_epf(&ench_refs, SimDamageKind::Melee);
-                        damage_after_magic_absorb(after_armor, epf)
+                        let damage = combat_effects::mitigate_damage(
+                            raw,
+                            SimDamageKind::Melee,
+                            armor,
+                            toughness,
+                            0,
+                            &rp.effects,
+                            epf,
+                        );
+                        let absorbed = rp.absorption.min(damage);
+                        rp.absorption -= absorbed;
+                        damage - absorbed
                     };
                     if final_dmg > 0.0 {
                         rp.health = (rp.health - final_dmg).max(0.0);
@@ -8295,9 +8983,8 @@ impl MultiplayerWorld {
 
         let active_dims: BTreeSet<VanillaDimensionId> =
             self.players.values().map(|p| p.dimension).collect();
-        let mut live_keys = BTreeSet::new();
         for dim in active_dims {
-            let snapshots: Vec<(i32, [f64; 3], f32, f32, f32, bool)> = self
+            let live = self
                 .coordinator
                 .runtime()
                 .dim_runtime(dim)
@@ -8305,63 +8992,33 @@ impl MultiplayerWorld {
                 .entities()
                 .iter()
                 .filter(|e| !e.removed && e.type_id != EntityTypeId::PLAYER)
-                .map(|e| (e.id, e.pos, e.yaw, e.pitch, e.head_yaw, e.on_ground))
+                .map(|e| {
+                    (
+                        e.id,
+                        movement::Pose {
+                            position: e.pos,
+                            yaw: e.yaw,
+                            pitch: e.pitch,
+                            head_yaw: e.head_yaw,
+                            on_ground: e.on_ground,
+                        },
+                    )
+                })
                 .collect();
-            for (eid, pos, yaw, pitch, head_yaw, on_ground) in snapshots {
-                live_keys.insert((dim, eid));
-                let changed = self.last_runtime_entity_poses.get(&(dim, eid)).is_none_or(
-                    |&(lp, ly, lpit, lhy)| {
-                        (pos[0] - lp[0]).abs() > 1e-4
-                            || (pos[1] - lp[1]).abs() > 1e-4
-                            || (pos[2] - lp[2]).abs() > 1e-4
-                            || (yaw - ly).abs() > 0.5
-                            || (pitch - lpit).abs() > 0.5
-                            || (head_yaw - lhy).abs() > 0.5
-                    },
-                );
-                if !changed {
-                    continue;
-                }
-                self.last_runtime_entity_poses
-                    .insert((dim, eid), (pos, yaw, pitch, head_yaw));
-                let cap = MAX_OUTBOUND_QUEUE_FRAMES / 2;
-                if let Ok(pos_frame) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                        entity_id: eid,
-                        position: pos,
-                        yaw,
-                        pitch,
-                        on_ground,
-                    })
-                {
-                    for player in self.players.values_mut() {
-                        if player.dimension == dim && player.outbound.len() < cap {
-                            player.push_frame(pos_frame.clone());
-                        }
-                    }
-                }
-                if let Ok(head_frame) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-                        entity_id: eid,
-                        head_yaw,
-                    })
-                {
-                    for player in self.players.values_mut() {
-                        if player.dimension == dim && player.outbound.len() < cap {
-                            player.push_frame(head_frame.clone());
-                        }
-                    }
-                }
+            for player in self.players.values_mut().filter(|p| p.dimension == dim) {
+                player.movement.sync(&live, &mut player.outbound);
             }
         }
-        self.last_runtime_entity_poses
-            .retain(|k, _| live_keys.contains(k));
         fatal_uuids
     }
 
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
         self.world_tick = self.world_tick.saturating_add(1);
+        if self.world_tick % 5 == 0 {
+            self.update_maps();
+        }
         for p in self.players.values_mut() {
+            p.progress.increment(8, 1, 1); // custom play time in ticks
             p.cooldowns.retain(|_, rem| {
                 *rem = rem.saturating_sub(1);
                 *rem > 0
@@ -8412,6 +9069,18 @@ impl MultiplayerWorld {
             .coordinator
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
+        let runtime = self.coordinator.runtime();
+        for p in self.players.values_mut() {
+            if let Some(rider) = runtime.players.get(&p.uuid)
+                && runtime
+                    .dim_runtime(rider.dimension)
+                    .entities
+                    .get(rider.entity_id)
+                    .is_some_and(|e| e.riding_entity_id.is_some())
+            {
+                p.position = rider.position;
+            }
+        }
         let mut handled_fatal_uuids: Vec<[u8; 16]> = Vec::new();
         for ev in &report.vitals_events {
             if ev.dead
@@ -8673,6 +9342,12 @@ impl MultiplayerWorld {
                 let now = Instant::now();
                 for player in self.players.values_mut() {
                     if !player.pending_disconnect && player.last_keepalive_id.is_none() {
+                        if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Ping {
+                            id: ka_id as i32,
+                        }) {
+                            player.pending_ping = Some(ka_id as i32);
+                            player.push_frame(frame);
+                        }
                         player.last_keepalive_id = Some(ka_id);
                         player.last_keepalive_sent_at = Some(now);
                         player.push_frame(ka_frame.clone());
@@ -8749,6 +9424,9 @@ impl MultiplayerWorld {
         let Some(&eid) = self.uuid_to_entity.get(&player_uuid) else {
             return;
         };
+        if from != to {
+            self.advance_player(eid, progress::TRAVEL);
+        }
         self.pending_intents
             .retain(|intent| intent.player_uuid != player_uuid);
         let Some(dim_wire_id) = vanilla_dimension_type_wire_id(to.as_str()) else {
@@ -8841,6 +9519,9 @@ impl MultiplayerWorld {
             if other.dimension == to {
                 if let Ok(add) = encode_multiplayer_frame(&other.add_entity_packet()) {
                     dest_entity_frames.push(add);
+                    if let Some(frame) = self.player_attribute_frame(other.entity_id, other.uuid) {
+                        dest_entity_frames.push(frame);
+                    }
                 }
                 if let Ok(eq) = encode_multiplayer_frame(&self.equipment_packet_for(other)) {
                     dest_entity_frames.push(eq);
@@ -8849,8 +9530,10 @@ impl MultiplayerWorld {
                 old_ids.push(other_id);
             }
         }
+        let mut dest_movement = movement::Tracker::default();
         for snap in self.coordinator.runtime().list_dimension_entities(to) {
             if snap.type_id != EntityTypeId::PLAYER {
+                dest_movement.spawn(&snap);
                 dest_entity_frames.extend(encode_entity_spawn_frames(&snap));
             }
         }
@@ -8896,6 +9579,7 @@ impl MultiplayerWorld {
 
         if let Some(player) = self.players.get_mut(&eid) {
             player.dimension = to;
+            player.movement = dest_movement;
             player.position = pos;
             player.last_broadcast_pos = pos;
             player.yaw = yaw;
@@ -8967,11 +9651,90 @@ impl MultiplayerWorld {
                 }
             }
             self.broadcast_player_shared_flags_if_changed(eid);
+            self.emit_player_attributes(eid);
         }
     }
 
     fn flush_runtime_events_for_player(&mut self, _uuid: [u8; 16]) {
         self.flush_all_runtime_events();
+    }
+
+    // Cart commands have no player identity. Only dispatch world actions with
+    // an explicit cart origin and a loaded destination. Never impersonate a rider.
+    fn run_command_cart(&mut self, dim: VanillaDimensionId, id: i32) {
+        let rt = self.coordinator.runtime();
+        if !rt.rule_bool("command_blocks_work") {
+            return;
+        }
+        let shard = &rt.dim_runtime(dim).entities;
+        let Some((raw, _track)) = shard.cart_command(id) else {
+            return;
+        };
+        let Some(cart) = shard.get(id).filter(|e| !e.removed) else {
+            return;
+        };
+        let origin = cart.pos;
+        let loaded = |pos: [f64; 3]| {
+            pos.iter().all(|v| v.is_finite() && v.abs() <= 29_999_984.0)
+                && (-64.0..320.0).contains(&pos[1])
+                && rt.dimensions.dimension(dim).store().is_loaded(ChunkPos {
+                    x: (pos[0].floor() as i32).div_euclid(16),
+                    z: (pos[2].floor() as i32).div_euclid(16),
+                })
+        };
+        match parse_command(raw) {
+            Ok(ParsedCommand::Say { message }) => {
+                if let Ok(frame) = encode_system_chat_frame(format!("[@] {message}")) {
+                    self.push_frame_to_all(frame);
+                }
+            }
+            Ok(ParsedCommand::Summon { entity, x, y, z }) => {
+                let pos = [
+                    x.map_or(origin[0], |c| c.resolve(origin[0])),
+                    y.map_or(origin[1], |c| c.resolve(origin[1])),
+                    z.map_or(origin[2], |c| c.resolve(origin[2])),
+                ];
+                if loaded(pos)
+                    && entity.trim_start_matches("minecraft:") != "player"
+                    && self
+                        .coordinator
+                        .runtime_mut()
+                        .summon_entity_by_name(dim, &entity, pos)
+                        .is_ok()
+                {
+                    self.coordinator.mark_dirty();
+                }
+            }
+            Ok(ParsedCommand::SetBlock {
+                x,
+                y,
+                z,
+                block,
+                mode,
+            }) if mode != SetBlockMode::Destroy => {
+                let pos = [
+                    x.resolve(origin[0]),
+                    y.resolve(origin[1]),
+                    z.resolve(origin[2]),
+                ];
+                if !loaded(pos) {
+                    return;
+                }
+                let [x, y, z] = pos.map(|v| v.floor() as i32);
+                let at = BlockPos { x, y, z };
+                if (mode != SetBlockMode::Keep
+                    || rt.get_block(dim, at).is_ok_and(vanilla_blocks::is_air))
+                    && self
+                        .coordinator
+                        .runtime_mut()
+                        .set_block_by_name(dim, at, &block)
+                        .is_ok()
+                {
+                    self.coordinator.mark_dirty();
+                }
+            }
+            _ => {}
+        }
     }
 
     fn flush_all_runtime_events(&mut self) {
@@ -9230,6 +9993,26 @@ impl MultiplayerWorld {
                         self.broadcast_equipment_in_dim(eid);
                     }
                 }
+                RuntimeEvent::CommandMinecartActivated {
+                    dimension,
+                    entity_id,
+                    ..
+                } => self.run_command_cart(dimension, entity_id),
+                RuntimeEvent::PearlTeleport { player_uuid, pos } => {
+                    if let Some((&eid, p)) =
+                        self.players.iter().find(|(_, p)| p.uuid == player_uuid)
+                    {
+                        self.teleport_player_to(
+                            eid,
+                            p.dimension,
+                            pos[0],
+                            pos[1],
+                            pos[2],
+                            p.yaw,
+                            p.pitch,
+                        );
+                    }
+                }
                 RuntimeEvent::PlayerExperienceChanged { player_uuid } => {
                     if let Some(&eid) = self.uuid_to_entity.get(&player_uuid)
                         && let Some(rp) = self.coordinator.runtime().players.get(&player_uuid)
@@ -9294,6 +10077,21 @@ impl MultiplayerWorld {
                         self.emit_player_attributes(eid);
                     }
                 }
+                RuntimeEvent::PlayerImpulse {
+                    player_uuid,
+                    velocity,
+                } => {
+                    if let Some(&entity_id) = self.uuid_to_entity.get(&player_uuid)
+                        && let Some(p) = self.players.get_mut(&entity_id)
+                        && let Ok(frame) =
+                            encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
+                                entity_id,
+                                velocity,
+                            })
+                    {
+                        p.push_frame(frame);
+                    }
+                }
                 RuntimeEvent::PlayerInventoryChanged { player_uuid } => {
                     if let Some(&eid) = self.uuid_to_entity.get(&player_uuid) {
                         let state_id = self
@@ -9332,6 +10130,11 @@ impl MultiplayerWorld {
                             })
                         {
                             player.push_frame(of);
+                        }
+                        if let Some(slots) = self.coordinator.runtime().open_cart_slots(player_uuid)
+                        {
+                            player.open_machine_slots = slots;
+                            self.resync_container_state(eid, player_uuid, i32::from(container_id));
                         }
                     }
                 }
@@ -9553,8 +10356,14 @@ impl MultiplayerWorld {
                         .entity_snapshot(dimension, entity_id)
                         && snap.type_id != EntityTypeId::PLAYER
                     {
-                        for f in encode_entity_spawn_frames(&snap) {
-                            self.push_frame_to_dim(dimension, f);
+                        let frames = encode_entity_spawn_frames(&snap);
+                        for player in self
+                            .players
+                            .values_mut()
+                            .filter(|p| p.dimension == dimension)
+                        {
+                            player.movement.spawn(&snap);
+                            player.outbound.extend(frames.iter().cloned());
                         }
                     }
                 }
@@ -9562,8 +10371,13 @@ impl MultiplayerWorld {
                     dimension,
                     entity_id,
                 } => {
-                    self.last_runtime_entity_poses
-                        .remove(&(dimension, entity_id));
+                    for player in self
+                        .players
+                        .values_mut()
+                        .filter(|p| p.dimension == dimension)
+                    {
+                        player.movement.remove(entity_id);
+                    }
                     if let Ok(f) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![
                             entity_id,
@@ -9825,6 +10639,52 @@ mod runtime_server {
         }
     }
 
+    /// Combine already framed packets without waiting for more. The pump
+    /// handles larger chunk frames in segments and retains partial writes.
+    fn take_play_batch(queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
+        let mut batch = queue.pop_front()?;
+        while let Some(next) = queue.front() {
+            if batch.len() + next.len() > SEGMENT {
+                break;
+            }
+            batch.extend_from_slice(next);
+            queue.pop_front();
+        }
+        Some(batch)
+    }
+
+    #[test]
+    fn movement_batches_preserve_frame_order_and_large_packets() -> Result<(), String> {
+        let mut queue = VecDeque::new();
+        for entity_id in 1..=512 {
+            queue.push_back(encode_multiplayer_frame(
+                &ClientboundMultiplayer::MoveEntityPos {
+                    entity_id,
+                    delta: [100, 0, 0],
+                    on_ground: true,
+                },
+            )?);
+        }
+        let expected: Vec<u8> = queue.iter().flatten().copied().collect();
+        let large = vec![42; SEGMENT + 1];
+        queue.push_back(large.clone());
+        queue.push_back(vec![1, 2]);
+        let mut received = Vec::new();
+        let mut batches = 0;
+        while received.len() < expected.len() {
+            let bytes = take_play_batch(&mut queue).ok_or("missing batch")?;
+            assert!(bytes.len() <= SEGMENT);
+            received.extend(bytes);
+            batches += 1;
+        }
+        assert!(batches <= 2);
+        assert_eq!(received, expected);
+        assert_eq!(take_play_batch(&mut queue), Some(large));
+        assert_eq!(take_play_batch(&mut queue), Some(vec![1, 2]));
+        assert_eq!(take_play_batch(&mut queue), None);
+        Ok(())
+    }
+
     struct OutboundPump {
         active_slice: Vec<u8>,
         offset: usize,
@@ -9981,45 +10841,12 @@ mod runtime_server {
         Ok(out)
     }
 
-    async fn drive_connection(
+    async fn exchange_keys(
         stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) {
-        if let Err(err) = handle_connection(stream, config, factory, world).await {
-            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
-        }
-    }
-
-    async fn handle_connection(
-        stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) -> Result<(), &'static str> {
-        let _ = stream.set_nodelay(true);
-        let started = Instant::now();
-        let auth_deadline = started + AUTH_WINDOW;
-        let whole_deadline =
-            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
-
-        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
-            Ok(InitialKind::Status) => {
-                crate::railway_playtest::serve_status(
-                    stream,
-                    started + crate::railway_status::STATUS_LIMIT,
-                )
-                .await
-                .map_err(|_| "status request failed")?;
-                return Ok(());
-            }
-            Ok(InitialKind::Login) => {
-                println!("Original Ironleaf multiplayer connection classified: login.");
-            }
-            Err(_) => return Err("initial handshake classification failed"),
-        }
-
+        factory: &NativeLoginFactory,
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+    ) -> Result<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner, &'static str> {
         let login = factory
             .mint_login(SessionPolicy::Multiplayer)
             .map_err(|_| "native login key minting failed")?;
@@ -10077,6 +10904,157 @@ mod runtime_server {
                 }
             }
         }
+        Ok(owner)
+    }
+
+    async fn finish_login(
+        session: &mut BoundedSessionOwner<'_>,
+        uuid: [u8; 16],
+        pump: &mut OutboundPump,
+    ) -> Result<Vec<u8>, &'static str> {
+        let transfer_frames = encode_compression_and_finished(session, uuid)
+            .map_err(|_| "login transfer framing failed")?;
+        pump.enqueue_raw(&transfer_frames);
+
+        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
+        let mut inbound = Vec::new();
+        let ack_deadline = Instant::now() + CONFIG_WINDOW;
+        loop {
+            if Instant::now() >= ack_deadline {
+                return Err("login acknowledged timeout");
+            }
+            let wrote = pump
+                .poll_flush(session, || None)
+                .map_err(|_| "login transfer write failed")?;
+            let read = read_more_plaintext(session, &mut inbound)
+                .map_err(|_| "login acknowledged read failed")?;
+
+            if pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+                && !inbound.is_empty()
+                && let Some(frame) =
+                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
+                        .map_err(|_| "login acknowledged decode failed")?
+            {
+                let consumed = frame.consumed;
+                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
+                    .map_err(|_| "login acknowledged packet invalid")?;
+                if !matches!(packet, ServerboundLogin::Acknowledged) {
+                    return Err("unexpected login packet while awaiting Acknowledged");
+                }
+                inbound.drain(..consumed);
+                break;
+            }
+            if !wrote && !read {
+                tokio::time::sleep(IO_POLL_BURST).await;
+            }
+        }
+
+        // Retain any coalesced configuration bytes on the original connection.
+        Ok(inbound)
+    }
+
+    /// One real online-mode login, with no world, save, or Play admission.
+    #[test]
+    #[ignore = "requires a signed-in Java 26.3 client and live Minecraft services"]
+    fn live_mojang_login() -> Result<(), &'static str> {
+        let factory = NativeLoginFactory::new(KeyMode::LegacyLogin1024)
+            .map_err(|_| "native factory failed")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "loopback bind failed")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "listener setup failed")?;
+        let address = listener.local_addr().map_err(|_| "missing local address")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "runtime setup failed")?;
+        runtime.block_on(async {
+            eprintln!("Use Direct Connection to join {address} within 120 seconds.");
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let stream = loop {
+                if Instant::now() >= deadline {
+                    return Err("no client connected");
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(25)).await
+                    }
+                    Err(_) => return Err("accept failed"),
+                }
+            };
+            drop(listener);
+            let start = Instant::now();
+            let auth = start + AUTH_WINDOW;
+            if !matches!(
+                crate::railway_playtest::initial_kind(&stream, auth).await,
+                Ok(InitialKind::Login)
+            ) {
+                return Err("expected a protocol 777 direct login");
+            }
+            let mut owner =
+                exchange_keys(stream, &factory, auth, start + Duration::from_secs(60)).await?;
+            let mut session = owner
+                .obtain_bounded_session()
+                .await
+                .map_err(|_| "online verification failed")?;
+            let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
+            finish_login(&mut session, uuid, &mut OutboundPump::new()).await?;
+            let identity = session
+                .session_identity()
+                .map_err(|_| "lost session identity")?;
+            let receipt = session
+                .close_checked()
+                .map_err(|_| "session close failed")?;
+            assert!(receipt.matches(&identity));
+            Ok(())
+        })
+    }
+
+    async fn drive_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) {
+        if let Err(err) = handle_connection(stream, config, factory, world).await {
+            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
+        }
+    }
+
+    async fn handle_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) -> Result<(), &'static str> {
+        let _ = stream.set_nodelay(true);
+        let started = Instant::now();
+        let auth_deadline = started + AUTH_WINDOW;
+        let whole_deadline =
+            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
+
+        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
+            Ok(InitialKind::Status) => {
+                crate::railway_playtest::serve_status(
+                    stream,
+                    started + crate::railway_status::STATUS_LIMIT,
+                )
+                .await
+                .map_err(|_| "status request failed")?;
+                return Ok(());
+            }
+            Ok(InitialKind::Login) => {
+                println!("Original Ironleaf multiplayer connection classified: login.");
+            }
+            Err(_) => return Err("initial handshake classification failed"),
+        }
+
+        let mut owner = exchange_keys(stream, &factory, auth_deadline, whole_deadline).await?;
         let mut session = owner.obtain_bounded_session().await.map_err(|err| {
             eprintln!("Original Ironleaf multiplayer Mojang auth failed: {err:?}");
             "Mojang authentication or cipher cutover failed"
@@ -10118,50 +11096,12 @@ mod runtime_server {
             return Err(reason);
         }
 
-        let transfer_frames = encode_compression_and_finished(&session, uuid)
-            .map_err(|_| "login transfer framing failed")?;
-        pump.enqueue_raw(&transfer_frames);
-
-        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
-        let mut inbound = Vec::new();
-        let ack_deadline = Instant::now() + CONFIG_WINDOW;
-        loop {
-            if Instant::now() >= ack_deadline {
-                return Err("login acknowledged timeout");
-            }
-            let wrote = pump
-                .poll_flush(&mut session, || None)
-                .map_err(|_| "login transfer write failed")?;
-            let read = read_more_plaintext(&mut session, &mut inbound)
-                .map_err(|_| "login acknowledged read failed")?;
-
-            if pump.is_drained()
-                && session
-                    .cipher_output()
-                    .map_err(|_| "cipher output check failed")?
-                    .is_empty()
-                && !inbound.is_empty()
-                && let Some(frame) =
-                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
-                        .map_err(|_| "login acknowledged decode failed")?
-            {
-                let consumed = frame.consumed;
-                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
-                    .map_err(|_| "login acknowledged packet invalid")?;
-                if !matches!(packet, ServerboundLogin::Acknowledged) {
-                    return Err("unexpected login packet while awaiting Acknowledged");
-                }
-                inbound.drain(..consumed);
-                break;
-            }
-            if !wrote && !read {
-                tokio::time::sleep(IO_POLL_BURST).await;
-            }
-        }
+        let mut inbound = finish_login(&mut session, uuid, &mut pump).await?;
 
         // Configuration exchange (with compression enabled at threshold=256).
-        let mut configuration = core_exchange_with_compression(COMPRESSION_THRESHOLD)
-            .map_err(|_| "configuration initialization failed")?;
+        let mut configuration =
+            core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())
+                .map_err(|_| "configuration initialization failed")?;
         let config_deadline = Instant::now() + CONFIG_WINDOW;
         loop {
             if Instant::now() >= config_deadline {
@@ -10246,7 +11186,7 @@ mod runtime_server {
                 .poll_flush(&mut session, || {
                     let mut w = world.borrow_mut();
                     let p = w.players.get_mut(&entity_id)?;
-                    p.outbound.pop_front()
+                    take_play_batch(&mut p.outbound)
                 })
                 .map_err(|_| "play write failed")?
             {
@@ -10308,7 +11248,7 @@ mod runtime_server {
                     let _ = pump.poll_flush(&mut session, || {
                         let mut w = world.borrow_mut();
                         let p = w.players.get_mut(&entity_id)?;
-                        p.outbound.pop_front()
+                        take_play_batch(&mut p.outbound)
                     });
                     let done = pump.is_drained()
                         && world
@@ -10328,6 +11268,8 @@ mod runtime_server {
 
             if progressed {
                 last_activity = Instant::now();
+                // Continuous inbound traffic must also let the world and other clients run.
+                tokio::task::yield_now().await;
             } else {
                 let pause = if last_activity.elapsed() < Duration::from_millis(50) {
                     IO_POLL_BURST
@@ -10351,6 +11293,17 @@ mod runtime_server {
             persistence,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
+    }
+
+    pub(super) fn finish_world(world: &mut MultiplayerWorld) -> Result<(), RailwayError> {
+        // shutdown_in_place enqueues dirty state, drains the writer and joins it.
+        // Never signal a clean stop when the last checkpoint was refused.
+        world.coordinator.mark_dirty();
+        world
+            .coordinator
+            .shutdown_in_place()
+            .map(|_| ())
+            .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))
     }
 
     pub(crate) fn run_with_shutdown(
@@ -10410,6 +11363,9 @@ mod runtime_server {
         let tick_world = world.clone();
         local.spawn_local(async move {
             let mut interval = tokio::time::interval(TICK_INTERVAL);
+            // Replaying missed ticks back-to-back on this single thread would
+            // starve socket writes and deliver movement in bursts.
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 if let Err(err) = tick_world.borrow_mut().step_world_tick()
@@ -10417,6 +11373,7 @@ mod runtime_server {
                 {
                     eprintln!("multiplayer world tick warning: {err}");
                 }
+                tokio::task::yield_now().await;
             }
         });
 
@@ -10476,20 +11433,7 @@ mod runtime_server {
         if let Some(ref marker) = shutdown_marker {
             let _ = std::fs::remove_file(marker);
         }
-        match Rc::try_unwrap(world) {
-            Ok(world_owned) => {
-                let mut inner = world_owned.into_inner();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown();
-            }
-            Err(shared_world) => {
-                let mut inner = shared_world.borrow_mut();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown_in_place();
-            }
-        }
+        finish_world(&mut world.borrow_mut())?;
         run_result?;
         Ok(RailwayOutcome::NoCheckpoint)
     }
@@ -10517,7 +11461,10 @@ pub(crate) fn run_with_shutdown(
 mod tests {
     use super::*;
     use crate::railway_config::RailwayWorldMode;
-    use ironleaf_integration::normal_region::{APPLE_ITEM, STONE_PICKAXE_ITEM};
+    use ironleaf_integration::normal_region::{
+        APPLE_ITEM, CHEST, GRASS, RED_SAND, STONE_PICKAXE_ITEM,
+    };
+    use ironleaf_sim::combat_effects::ActiveEffect;
     use ironleaf_wire::frame::decode_compressed;
 
     fn test_config() -> Result<RailwayConfig, String> {
@@ -10529,7 +11476,40 @@ mod tests {
         .map_err(|e| format!("{e:?}"))
     }
 
-    fn decode_all_outbound(queue: &mut VecDeque<Vec<u8>>) -> Result<Vec<(i32, Vec<u8>)>, String> {
+    #[cfg(feature = "railway-playtest")]
+    #[test]
+    fn multiplayer_shutdown_reports_failed_save_and_keeps_last_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ironleaf-shutdown-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        world.coordinator.mark_dirty();
+        let generation = world
+            .coordinator
+            .flush_persistence()
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(generation.is_some());
+        let checkpoint = dir.join("region.ilrg");
+        let before = std::fs::read(&checkpoint)?;
+        world.step_world_tick()?;
+        std::fs::write(dir.join("region.ilrg.tmp"), b"collision")?;
+        assert!(matches!(
+            runtime_server::finish_world(&mut world),
+            Err(crate::railway_playtest::RailwayError::Setup(
+                "final multiplayer checkpoint failed"
+            ))
+        ));
+        assert_eq!(std::fs::read(checkpoint)?, before);
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    pub(super) fn decode_all_outbound(
+        queue: &mut VecDeque<Vec<u8>>,
+    ) -> Result<Vec<(i32, Vec<u8>)>, String> {
         let mut out = Vec::new();
         while let Some(frame_bytes) = queue.pop_front() {
             let parsed =
@@ -10543,6 +11523,346 @@ mod tests {
     }
 
     #[test]
+    fn multiplayer_progress_statistics_frame_limits() -> Result<(), String> {
+        let mut player = progress::Progress::default();
+        let mut queue = VecDeque::new();
+        player.send_stats(&mut queue);
+        let limit = multiplayer_packets::MAXIMUM_ENTRIES * 8;
+        for id in 0..=limit {
+            player.increment(0, id as i32, 1);
+        }
+        player.send_stats(&mut queue);
+        let frames = decode_all_outbound(&mut queue)?;
+        assert_eq!(frames.len(), 3);
+        for ((id, payload), expected) in frames.into_iter().zip([0, limit, 1]) {
+            let ClientboundMultiplayer::AwardStats { stats } =
+                multiplayer_packets::decode_clientbound(id, &payload)
+                    .map_err(|e| format!("{e:?}"))?
+            else {
+                return Err("Expected statistics".into());
+            };
+            assert_eq!(stats.len(), expected);
+            if expected == 1 {
+                assert_eq!(stats, vec![(0, limit as i32, 1)]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiplayer_progress_commands_chat_and_late_join() -> Result<(), String> {
+        use multiplayer_packets::{
+            ClientboundMultiplayer as C, RecipeBookTypeWire, ServerboundMultiplayer as S,
+        };
+        fn send(world: &mut MultiplayerWorld, eid: i32, pkt: S) -> Result<(), String> {
+            let bytes =
+                multiplayer_packets::encode_serverbound(&pkt).map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(eid, pkt.id(), &bytes);
+            Ok(())
+        }
+        fn drain(world: &mut MultiplayerWorld, eid: i32) -> Result<Vec<C>, String> {
+            let queue = &mut world
+                .players
+                .get_mut(&eid)
+                .ok_or("Missing player")?
+                .outbound;
+            Ok(decode_all_outbound(queue)?
+                .into_iter()
+                .filter_map(|(id, bytes)| multiplayer_packets::decode_clientbound(id, &bytes).ok())
+                .collect())
+        }
+        let config = test_config()?
+            .with_operator_uuids_csv("01010101-0101-0101-0101-010101010101")
+            .map_err(|_| "operator config")?;
+        let mut w = MultiplayerWorld::open_test_with_radius(&config, YardPolicy::Material64, 4, 1)?;
+        let alice = w.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        assert_eq!(w.players[&alice].op_level, 4);
+        let initial = drain(&mut w, alice)?;
+        assert!(initial.iter().any(
+            |c| matches!(c,C::UpdateAdvancements{should_reset:true,added,..} if added.len()==5)
+        ));
+        w.set_player_op_level(alice, 0);
+        w.handle_command(alice, "scoreboard objectives add denied dummy");
+        assert!(w.board.snapshot().is_empty());
+        w.set_player_op_level(alice, 2);
+        for cmd in [
+            "scoreboard objectives add points dummy",
+            "scoreboard players set @s points 4",
+            "scoreboard players add @s points 3",
+            "scoreboard objectives setdisplay sidebar points",
+            "team add green",
+            "team join green Alice",
+            "team modify green friendlyFire false",
+            "advancement grant @s only ironleaf:author",
+        ] {
+            send(
+                &mut w,
+                alice,
+                S::ChatCommand {
+                    command: cmd.into(),
+                },
+            )?;
+        }
+        send(
+            &mut w,
+            alice,
+            S::RecipeBookChangeSettings {
+                book_type: RecipeBookTypeWire::Smoker,
+                open: true,
+                filtering: true,
+            },
+        )?;
+        send(&mut w, alice, S::RecipeBookSeenRecipe { recipe_id: 10000 })?;
+        send(
+            &mut w,
+            alice,
+            S::SeenAdvancements {
+                tab: Some(progress::ROOT.into()),
+            },
+        )?;
+        send(
+            &mut w,
+            alice,
+            S::EntityTagQuery {
+                transaction_id: 12,
+                entity_id: alice,
+            },
+        )?;
+        send(
+            &mut w,
+            alice,
+            S::ClientCommand(ClientCommandAction::RequestStats),
+        )?;
+        let updates = drain(&mut w, alice)?;
+        assert!(updates.iter().any(|c|matches!(c,C::UpdateAdvancements{should_reset:false,progress,..} if progress.len()==1)));
+        assert!(
+            updates
+                .iter()
+                .any(|c| matches!(c,C::RecipeBookSettings(s) if s.smoker.open&&s.smoker.filtering))
+        );
+        assert!(updates.iter().any(|c| matches!(
+            c,
+            C::TagQuery {
+                transaction_id: 12,
+                tag: Some(_)
+            }
+        )));
+        assert!(updates.iter().any(|c| matches!(c, C::AwardStats { .. })));
+        assert!(w.players[&alice].progress.recipes.is_empty());
+        let bob = w.admit_player([2; 16], "Bob".into(), Vec::new())?;
+        let snapshot = drain(&mut w, bob)?;
+        assert!(
+            snapshot
+                .iter()
+                .any(|c| matches!(c,C::SetScore{owner,score:7,..} if owner=="Alice"))
+        );
+        assert!(
+            snapshot
+                .iter()
+                .any(|c| matches!(c,C::SetPlayerTeam{name,..} if name=="green"))
+        );
+        assert!(
+            !snapshot.iter().any(
+                |c| matches!(c,C::SetObjective{objective_name,..} if objective_name=="denied")
+            )
+        );
+        assert_eq!(w.players[&bob].op_level, 0);
+        w.handle_command(alice, "op Bob");
+        assert_eq!(w.players[&bob].op_level, 0);
+        w.set_player_op_level(alice, 4);
+        w.handle_command(alice, "op Bob");
+        assert_eq!(w.players[&bob].op_level, 4);
+        w.handle_command(alice, "deop Bob");
+        assert_eq!(w.players[&bob].op_level, 0);
+        w.set_player_op_level(alice, 2);
+        w.handle_command(alice, "team join green Bob");
+        assert!(w.board.allies("Alice", "Bob"));
+        w.handle_command(alice, "title Bob title Hello world");
+        send(
+            &mut w,
+            alice,
+            S::Chat {
+                message: "hi".into(),
+                timestamp_ms: 1,
+                salt: 1,
+                signature: None,
+                last_seen_offset: 0,
+                last_seen_acknowledged: [0; 3],
+                last_seen_checksum: 0,
+            },
+        )?;
+        let packets = drain(&mut w, bob)?;
+        assert!(
+            packets
+                .iter()
+                .any(|c| matches!(c,C::PlayerChat{body,global_index:0,..} if body.content=="hi"))
+        );
+        assert!(packets.iter().any(|c| matches!(c, C::SetTitleText { .. })));
+        let map = vanilla_items::item_from_name("map").ok_or("empty map")?;
+        w.coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&[1; 16])
+            .ok_or("Alice")?
+            .slots[40] = Some(RuntimeItemStack::new(map, 1));
+        w.handle_use_item(alice, Hand::Off, 10);
+        w.handle_command(alice, "particle angry_villager");
+        let results = drain(&mut w, alice)?;
+        assert!(results.iter().any(|c|matches!(c,C::MapItemData{color_patch:Some(patch),..} if patch.map_colors.len()==16_384)));
+        assert!(
+            results
+                .iter()
+                .any(|c| matches!(c, C::LevelParticles { .. }))
+        );
+        let [x, y, z] = w.players[&alice].position.map(|c| c.floor() as i32);
+        let xyz = [x, y + 3, z];
+        let pos = BlockPos { x, y: y + 3, z };
+        w.coordinator
+            .runtime_mut()
+            .set_block_by_name(VanillaDimensionId::Overworld, pos, "command_block")
+            .map_err(|e| e.to_string())?;
+        let edit = S::SetCommandBlock {
+            pos: xyz,
+            command: "say edited".into(),
+            mode: multiplayer_packets::CommandBlockModeWire::Redstone,
+            track_output: true,
+            conditional: false,
+            automatic: false,
+        };
+        send(&mut w, alice, edit.clone())?;
+        assert!(
+            !drain(&mut w, alice)?
+                .iter()
+                .any(|c| matches!(c, C::BlockEntityData { .. }))
+        );
+        w.set_player_game_mode(alice, GameModeWire::Creative);
+        send(&mut w, alice, edit)?;
+        send(
+            &mut w,
+            alice,
+            S::BlockEntityTagQuery {
+                transaction_id: 23,
+                pos: xyz,
+            },
+        )?;
+        let packets = drain(&mut w, alice)?;
+        assert!(packets.iter().any(|c|matches!(c,C::TagQuery{transaction_id:23,tag:Some(nbt)} if nbt.windows(10).any(|w|w==b"say edited"))));
+        w.set_player_op_level(bob, 0);
+        send(
+            &mut w,
+            bob,
+            S::BlockEntityTagQuery {
+                transaction_id: 25,
+                pos: xyz,
+            },
+        )?;
+        assert!(drain(&mut w, bob)?.iter().any(|c| matches!(
+            c,
+            C::TagQuery {
+                transaction_id: 25,
+                tag: None
+            }
+        )));
+        send(&mut w, bob, S::ChatAck { offset: 1 })?;
+        assert!(w.players[&bob].pending_disconnect);
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_configuration_startup_and_empty_packs() -> Result<(), String> {
+        use ironleaf_java::configuration::{
+            ClientboundConfiguration as Packet, ServerLinkLabel, decode_clientbound,
+        };
+        use std::ffi::OsStr;
+
+        for invalid in [
+            "",
+            "https://",
+            "https://user@host/",
+            "http://host/",
+            "https://host/\n",
+        ] {
+            assert!(
+                test_config()?
+                    .with_bug_report_url(Some(OsStr::new(invalid)))
+                    .is_err()
+            );
+        }
+        for url in [None, Some("https://example.org/issues")] {
+            let config = test_config()?
+                .with_bug_report_url(url.map(OsStr::new))
+                .map_err(|e| format!("{e:?}"))?;
+            let mut exchange =
+                core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())?;
+            let mut offer = exchange.peek_output().ok_or("missing offer")?;
+            let mut ids = vec![];
+            let limits = ExchangeLimits::vanilla_full();
+            while !offer.is_empty() {
+                let frame = decode_compressed(offer, COMPRESSION_THRESHOLD, limits.frame)
+                    .map_err(|e| format!("{e:?}"))?
+                    .ok_or("truncated preamble")?;
+                ids.push(frame.id);
+                match decode_clientbound(frame.id, &frame.payload, limits.simple)
+                    .map_err(|e| format!("{e:?}"))?
+                {
+                    Packet::CustomPayload {
+                        identifier,
+                        payload,
+                    } => {
+                        assert_eq!(identifier, "minecraft:brand");
+                        assert_eq!(payload, b"\x08Ironleaf");
+                    }
+                    Packet::ServerLinks(links) => {
+                        assert_eq!(links.len(), 1);
+                        let entry = links.iter().next().ok_or("missing link")?;
+                        assert_eq!(entry.label, ServerLinkLabel::Known(0));
+                        assert_eq!(Some(entry.link), url);
+                    }
+                    Packet::Features(features) => {
+                        assert!(features.iter().eq(["minecraft:vanilla"]))
+                    }
+                    Packet::KnownPacks(packs) => {
+                        assert_eq!(packs.len(), 1);
+                        let core = packs.iter().next().ok_or("missing core")?;
+                        assert_eq!(
+                            (core.namespace, core.id, core.version),
+                            ("minecraft", "core", "26.3")
+                        );
+                    }
+                    _ => return Err("unexpected startup packet".into()),
+                }
+                offer = &offer[frame.consumed..];
+            }
+            assert_eq!(
+                ids,
+                if url.is_some() {
+                    vec![1, 0x11, 0x0d, 0x0f]
+                } else {
+                    vec![1, 0x0d, 0x0f]
+                }
+            );
+            exchange
+                .consume_written(exchange.output_plan().offer_bytes)
+                .map_err(|e| format!("{e:?}"))?;
+            let decline = encode_compressed(7, &[0], COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                exchange
+                    .receive_consumed(&decline)
+                    .map_err(|e| format!("{e:?}"))?,
+                Some(decline.len())
+            );
+            let data = exchange.peek_output().ok_or("missing fallback")?;
+            let first = decode_compressed(data, COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("missing biomes")?;
+            assert_eq!(first.id, 7);
+            assert!(first.payload.windows(11).any(|v| v == b"temperature"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn admit_two_players_stages_join_chunks_and_remote_visibility() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_test_with_radius(
@@ -10553,7 +11873,7 @@ mod tests {
         )?;
         assert_eq!(TICK_INTERVAL, Duration::from_millis(50));
         assert_eq!(CHECKPOINT_INTERVAL_TICKS, 100);
-        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         assert_eq!(
             exchange.compression_threshold(),
             Some(COMPRESSION_THRESHOLD)
@@ -11162,6 +12482,202 @@ mod tests {
         assert!(alice_refuse_frames.iter().any(|(id, _)| *id == 0x08));
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn survival_predictions_and_observer_attributes() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let uuid = [1; 16];
+        let actor = world.admit_player(uuid, "Crafter".into(), Vec::new())?;
+        let peer = world.admit_player([2; 16], "Observer".into(), Vec::new())?;
+        send_accept_tp(&mut world, actor)?;
+        world.flush_all_runtime_events();
+        let item = vanilla_items::item_from_name("stone").ok_or("stone")?;
+        let player = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("actor")?;
+        player.slots[9] = Some(RuntimeItemStack::new(item, 3));
+        player.cursor = None;
+        world
+            .players
+            .get_mut(&peer)
+            .ok_or("observer")?
+            .outbound
+            .clear();
+        world.emit_player_attributes(actor);
+        let frames =
+            decode_all_outbound(&mut world.players.get_mut(&peer).ok_or("observer")?.outbound)?;
+        assert!(
+            frames
+                .iter()
+                .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_UPDATE_ATTRIBUTES_ID)
+        );
+        let session = world.players.get_mut(&actor).ok_or("actor")?;
+        session.container_state_id = 32767;
+        assert_eq!(session.bump_container_state_id(), 0);
+        for (count, expect_sync) in [(3, false), (8, true)] {
+            let actor_session = world.players.get_mut(&actor).ok_or("actor")?;
+            actor_session.outbound.clear();
+            let claim = Some(HashedItemClaim {
+                item_id: item.0 as i32,
+                count,
+                added_components: vec![],
+                removed_components: vec![],
+            });
+            let (slot, carried) = if expect_sync {
+                (claim, None)
+            } else {
+                (None, claim)
+            };
+            let bytes =
+                multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::ContainerClick {
+                    container_id: 0,
+                    state_id: actor_session.container_state_id,
+                    slot_num: 9,
+                    button_num: 0,
+                    mode: ContainerClickMode::Pickup,
+                    changed_slots: vec![(9, slot)],
+                    carried,
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            world.handle_client_packet(
+                actor,
+                multiplayer_packets::SERVERBOUND_CONTAINER_CLICK_ID,
+                &bytes,
+            );
+            let frames =
+                decode_all_outbound(&mut world.players.get_mut(&actor).ok_or("actor")?.outbound)?;
+            assert_eq!(frames.iter().any(|(id,_)|*id==multiplayer_packets::CLIENTBOUND_CONTAINER_SET_CONTENT_ID),expect_sync);
+        }
+        let player = world
+            .coordinator
+            .runtime()
+            .players
+            .get(&uuid)
+            .ok_or("actor")?;
+        assert_eq!(player.slots[9].as_ref().map(|s| s.count), Some(3));
+        assert!(player.cursor.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn drinking_syncs_instant_effects_and_scales_only_timed_effects() -> Result<(), String> {
+        use gameplay_inventory::{self as c, ItemDataComponent as C};
+
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 8, 0)?;
+        let uuid = [1; 16];
+        let eid = world
+            .admit_player(uuid, "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let potion = vanilla_items::item_from_name("potion").ok_or("potion")?;
+        let instant = |id: EffectId, amplifier| {
+            c::ConsumeEffect::Apply(c::ApplyEffects {
+                probability: 1_u8.into(),
+                effects: vec![c::MobEffectInstanceWire {
+                    effect_id: i32::from(id.0),
+                    details: c::MobEffectDetails {
+                        amplifier,
+                        duration: 1,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        hidden_effect: None,
+                    },
+                }],
+            })
+        };
+        let consumable = |effect| {
+            C::Consumable(c::ConsumableData {
+                seconds: 1_u8.into(),
+                animation: 2,
+                sound: c::RegistryOrDirect::Reference(0),
+                has_particles: false,
+                effects: vec![effect],
+            })
+        };
+        let mut totem = RuntimeItemStack::new(
+            vanilla_items::item_from_name("totem_of_undying").ok_or("totem")?,
+            1,
+        )
+        .to_java_stack();
+        totem.added_components.push(C::DeathProtection(vec![instant(
+            EffectId::INSTANT_HEALTH,
+            1,
+        )]));
+        world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("runtime")?
+            .slots[40] = Some(RuntimeItemStack::from_java_stack(&totem).ok_or("custom totem")?);
+
+        for (pid, scale, extra, expected) in [
+            (
+                PotionId::SWIFTNESS,
+                2.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 0))),
+                14.,
+            ),
+            (PotionId::HEALING, 0.5, None, 18.),
+            (
+                PotionId::WATER,
+                1.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 2))),
+                9.,
+            ),
+        ] {
+            let mut stack = RuntimeItemStack::new(potion, 1);
+            stack.with_potion_id(Some(pid));
+            let mut java = stack.to_java_stack();
+            java.added_components.push(C::PotionDurationScale(
+                c::FiniteF32::new(scale).map_err(|e| format!("{e:?}"))?,
+            ));
+            java.added_components.extend(extra);
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            player.outbound.clear();
+            world
+                .coordinator
+                .runtime_mut()
+                .players
+                .get_mut(&uuid)
+                .ok_or("runtime")?
+                .slots[usize::from(player.selected_slot)] =
+                Some(RuntimeItemStack::from_java_stack(&java).ok_or("custom potion")?);
+            world.handle_use_item(eid, Hand::Main, 1);
+            world.world_tick += 32;
+            world.sync_open_machines_and_active_actions();
+            assert!(world.sync_runtime_entities_and_player_damage().is_empty());
+            let rp = world
+                .coordinator
+                .runtime()
+                .players
+                .get(&uuid)
+                .ok_or("runtime")?;
+            assert_eq!(rp.health, expected);
+            assert_eq!(
+                rp.effects.get(EffectId::SPEED).map(|e| e.duration),
+                Some(7200)
+            );
+            assert_eq!(
+                world.coordinator.player(&uuid).ok_or("coordinator")?.health,
+                expected
+            );
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            assert_eq!(player.health, expected);
+            let packets = decode_all_outbound(&mut player.outbound)?;
+            assert!(packets.iter().any(|(id, bytes)| matches!(
+                multiplayer_packets::decode_clientbound(*id, bytes),
+                Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health == expected
+            )));
+        }
         Ok(())
     }
 
@@ -11874,6 +13390,71 @@ mod tests {
             assert!(saw_remove);
         }
 
+        // Exercise the production tick path too. Starting above the terrain
+        // keeps every mob moving regardless of its random idle decisions.
+        let origin = world.players[&e1].position;
+        let mut positions = BTreeMap::new();
+        for (i, ty) in [
+            EntityTypeId::PIG,
+            EntityTypeId::COW,
+            EntityTypeId::SHEEP,
+            EntityTypeId::ZOMBIE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = [origin[0] + i as f64 * 2.0, origin[1] + 32.0, origin[2]];
+            let id = world
+                .coordinator
+                .runtime_mut()
+                .spawn_mob(VanillaDimensionId::Overworld, ty, pos)
+                .map_err(|e| e.to_string())?;
+            positions.insert(id, pos);
+        }
+        world.flush_all_runtime_events();
+        world.players.get_mut(&e1).ok_or("viewer")?.outbound.clear();
+        for _ in 0..16 {
+            world.step_world_tick()?;
+            let frames =
+                decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("viewer")?.outbound)?;
+            for (id, bytes) in frames {
+                match decode_clientbound(id, &bytes) {
+                    Ok(
+                        ClientboundMultiplayer::MoveEntityPos {
+                            entity_id, delta, ..
+                        }
+                        | ClientboundMultiplayer::MoveEntityPosRot {
+                            entity_id, delta, ..
+                        },
+                    ) => {
+                        if let Some(pos) = positions.get_mut(&entity_id) {
+                            for axis in 0..3 {
+                                pos[axis] += f64::from(delta[axis]) / 4096.0;
+                            }
+                        }
+                    }
+                    Ok(ClientboundMultiplayer::EntityPositionSync { entity_id, .. })
+                        if positions.contains_key(&entity_id) =>
+                    {
+                        return Err("unexpected mob correction".into());
+                    }
+                    _ => {}
+                }
+            }
+            for (&id, client) in &positions {
+                let server = world
+                    .coordinator
+                    .runtime()
+                    .overworld
+                    .entities
+                    .get(id)
+                    .ok_or("mob")?;
+                for (a, b) in client.iter().zip(server.pos) {
+                    assert!((a - b).abs() <= 1.0 / 4096.0, "mob {id} drifted");
+                }
+            }
+        }
+
         let _ = world.coordinator.shutdown();
         Ok(())
     }
@@ -11946,6 +13527,41 @@ mod tests {
         for eid in [e1, e2] {
             if let Some(p) = world.players.get_mut(&eid) {
                 p.outbound.clear();
+            }
+        }
+
+        // Alice saw the spawn live and Bob joined later. Back up Bob's queue
+        // for one tick and verify the next delta uses his own spawn baseline.
+        world
+            .players
+            .get_mut(&e2)
+            .ok_or("Bob")?
+            .outbound
+            .resize(MAX_OUTBOUND_QUEUE_FRAMES / 2, Vec::new());
+        for step in 1..=2 {
+            world
+                .coordinator
+                .runtime_mut()
+                .overworld
+                .entities
+                .get_mut(pig_id)
+                .ok_or("missing pig")?
+                .pos[0] += 0.125;
+            world.sync_runtime_entities_and_player_damage();
+            for eid in [e1, e2] {
+                let queue = &mut world.players.get_mut(&eid).ok_or("viewer")?.outbound;
+                if eid == e2 && step == 1 {
+                    assert_eq!(queue.len(), MAX_OUTBOUND_QUEUE_FRAMES / 2);
+                    queue.clear();
+                    continue;
+                }
+                let expected = if eid == e2 { 1024 } else { 512 };
+                let moves = decode_all_outbound(queue)?;
+                assert!(moves.iter().any(|(id, bytes)| matches!(
+                    decode_clientbound(*id, bytes),
+                    Ok(ClientboundMultiplayer::MoveEntityPos { entity_id, delta, .. })
+                        if entity_id == pig_id && delta == [expected, 0, 0]
+                )));
             }
         }
 
@@ -12300,7 +13916,7 @@ mod tests {
         // VarInt(240) = [0xf0, 0x01], EOF_MARKER = 255
         assert_eq!(decoded.payload.as_ref(), &[1, 1, 1, 0xf0, 0x01, 255]);
 
-        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         let offer_len = exchange.peek_output().ok_or("missing offer")?.len();
         exchange
             .consume_written(offer_len)
@@ -14445,6 +16061,9 @@ mod tests {
             .admit_player([1; 16], "Alice".into(), Vec::new())
             .map_err(str::to_owned)?;
 
+        let peer = world
+            .admit_player([2; 16], "Observer".into(), Vec::new())
+            .map_err(str::to_owned)?;
         let client_handle = std::thread::spawn(move || -> Result<(), String> {
             let mut stream = TcpStream::connect(addr).map_err(|e| e.to_string())?;
             stream
@@ -14455,7 +16074,8 @@ mod tests {
             let mut tmp = [0u8; 4096];
             let mut saw_join = false;
             let mut chunk_count = 0_usize;
-            while !saw_join || chunk_count < 1 {
+            let mut saw_peer_attributes = false;
+            while !saw_join || chunk_count < 1 || !saw_peer_attributes {
                 let n = stream.read(&mut tmp).map_err(|e| e.to_string())?;
                 if n == 0 {
                     break;
@@ -14469,11 +16089,20 @@ mod tests {
                         saw_join = true;
                     } else if pkt.id == 0x2e {
                         chunk_count += 1;
+                    } else if pkt.id == multiplayer_packets::CLIENTBOUND_UPDATE_ATTRIBUTES_ID
+                        && let Ok(ClientboundMultiplayer::UpdateAttributes {
+                            entity_id,
+                            attributes,
+                        }) = decode_clientbound(pkt.id, &pkt.payload)
+                        && entity_id == peer
+                        && !attributes.is_empty()
+                    {
+                        saw_peer_attributes = true;
                     }
                     buf.drain(..consumed);
                 }
             }
-            assert!(saw_join && chunk_count >= 1);
+            assert!(saw_join && chunk_count >= 1 && saw_peer_attributes);
 
             // Send real compressed VarInt frame for `/time set noon` over TCP socket.
             let cmd =
@@ -14569,6 +16198,7 @@ mod tests {
             .join()
             .map_err(|_| "tcp client thread panicked".to_owned())??;
 
+        world.remove_player(peer);
         world.remove_player(e1);
         world
             .coordinator
@@ -15246,7 +16876,10 @@ mod tests {
                 item: Some(UntrustedSlotStackWire {
                     item_id: gold_block.0 as i32,
                     count: 16,
-                    added_components: Vec::new(),
+                    added_components: vec![(
+                        gameplay_inventory::DATA_COMPONENT_MAX_STACK_SIZE,
+                        vec![32],
+                    )],
                     removed_components: Vec::new(),
                 }),
             })
@@ -15267,6 +16900,40 @@ mod tests {
             Some((gold_block, 16))
         );
 
+        let held = world
+            .coordinator
+            .runtime()
+            .players
+            .get(&[1; 16])
+            .and_then(|p| p.held_item())
+            .cloned()
+            .ok_or("missing creative stack")?;
+        assert_eq!(held.max_stack_size(), 32);
+        for patch in [
+            vec![(1, vec![100])],
+            vec![(1, vec![1, 1])],
+            vec![(1, vec![32]), (1, vec![64])],
+        ] {
+            world.handle_set_creative_mode_slot(
+                eid,
+                36,
+                Some(UntrustedSlotStackWire {
+                    item_id: gold_block.0 as i32,
+                    count: 1,
+                    added_components: patch,
+                    removed_components: Vec::new(),
+                }),
+            );
+            assert_eq!(
+                world
+                    .coordinator
+                    .runtime()
+                    .players
+                    .get(&[1; 16])
+                    .and_then(|p| p.held_item()),
+                Some(&held)
+            );
+        }
         let pick_bytes =
             multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::PickItemFromBlock {
                 pos: [chest_pos.x, chest_pos.y, chest_pos.z],
@@ -15325,6 +16992,97 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn command_cart_checks_operator_mode_and_dispatches_from_cart() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 1, 0)?;
+        let player = world.admit_player([1; 16], "Operator".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, player)?;
+        let p = world.players.get(&player).ok_or("player")?;
+        let (dim, pos) = (p.dimension, p.position);
+        let cart = world
+            .coordinator
+            .runtime_mut()
+            .spawn_mob(dim, EntityTypeId::COMMAND_BLOCK_MINECART, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        let packet =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::SetCommandMinecart {
+                entity_id: cart,
+                command: "say test".to_owned(),
+                track_output: true,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.set_player_game_mode(player, GameModeWire::Creative);
+        world.set_player_op_level(player, 0);
+        world.handle_client_packet(
+            player,
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID,
+            &packet,
+        );
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .cart_command(cart)
+                .is_none()
+        );
+        world.set_player_op_level(player, 2);
+        world.handle_client_packet(
+            player,
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID,
+            &packet,
+        );
+        assert_eq!(
+            world
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .cart_command(cart),
+            Some(("say test", true))
+        );
+        world
+            .players
+            .get_mut(&player)
+            .ok_or("player")?
+            .outbound
+            .clear();
+        let query = ServerboundMultiplayer::EntityTagQuery {
+            transaction_id: 19,
+            entity_id: cart,
+        };
+        world.handle_client_packet(
+            player,
+            query.id(),
+            &multiplayer_packets::encode_serverbound(&query).map_err(|e| format!("{e:?}"))?,
+        );
+        let replies = decode_all_outbound(
+            &mut world
+                .players
+                .get_mut(&player)
+                .ok_or("missing player")?
+                .outbound,
+        )?;
+        assert!(replies.iter().any(|(id, bytes)| matches!(
+            multiplayer_packets::decode_clientbound(*id, bytes),
+            Ok(ClientboundMultiplayer::TagQuery { transaction_id: 19, tag: Some(data) })
+            if data.windows(8).any(|word|word == b"say test")
+        )));
+        world.run_command_cart(dim, cart);
+        assert!(
+            !world
+                .players
+                .get(&player)
+                .ok_or("player")?
+                .outbound
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -15451,33 +17209,6 @@ mod tests {
         send_accept_tp(&mut world, e1)?;
         send_accept_tp(&mut world, e2)?;
 
-        // Ender Pearl emits Cooldown (0x16) and spawns pearl
-        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
-        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
-            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
-        }
-        if let Some(p) = world.players.get_mut(&e1) {
-            p.outbound.clear();
-        }
-        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
-            hand: Hand::Main,
-            sequence: 1,
-            y_rot: 0.0,
-            x_rot: 0.0,
-        })
-        .map_err(|e| format!("{e:?}"))?;
-        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
-        let cd_frames =
-            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
-        assert!(cd_frames.iter().any(|(id, payload)| {
-            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
-                && matches!(
-                    multiplayer_packets::decode_clientbound(*id, payload),
-                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
-                    if cooldown_group == "minecraft:ender_pearl"
-                )
-        }));
-
         // Water suppresses falling crit + Totem rescues lethal PvP hit with EntityEvent(35)
         let water_vs = legacy_to_vanilla_block(WATER);
         let att_pos = world.players.get(&e1).ok_or("missing e1")?.position;
@@ -15486,11 +17217,12 @@ mod tests {
             y: (att_pos[1] + 1.62).floor() as i32,
             z: att_pos[2].floor() as i32,
         };
-        let _ = world.coordinator.runtime_mut().set_block(
-            VanillaDimensionId::Overworld,
-            att_head,
-            water_vs,
-        );
+        world
+            .coordinator
+            .runtime_mut()
+            .set_block(VanillaDimensionId::Overworld, att_head, water_vs)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(world.player_head_in_water(VanillaDimensionId::Overworld, att_pos));
         let totem = vanilla_items::item_from_name("totem_of_undying").ok_or("missing totem")?;
         if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[2; 16]) {
             rp.health = 1.0;
@@ -15542,6 +17274,13 @@ mod tests {
         }
         for _ in 0..25 {
             world.step_world_tick()?;
+            assert!(
+                world
+                    .players
+                    .get(&e1)
+                    .ok_or("missing e1")?
+                    .block_head_in_water
+            );
         }
         let drown_frames =
             decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
@@ -15551,6 +17290,35 @@ mod tests {
                     multiplayer_packets::decode_clientbound(*id, payload),
                     Ok(ClientboundMultiplayer::EntityEvent { entity_id, event_id: 67 })
                     if entity_id == e1
+                )
+        }));
+
+        // Throw last. An impact can teleport the player out of the water
+        // during the breathing and drowning checks above.
+        // Ender Pearl emits Cooldown (0x16) and spawns pearl
+        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
+        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
+            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
+        }
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
+        let cd_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(cd_frames.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
+                    if cooldown_group == "minecraft:ender_pearl"
                 )
         }));
 

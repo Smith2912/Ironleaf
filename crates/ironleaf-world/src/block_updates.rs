@@ -14,6 +14,10 @@ use ironleaf_model::{
 };
 
 use crate::ChunkStore;
+use crate::vanilla_features::{BlockTagId, block_in_tag};
+use ironleaf_model::tags::has_block_tag as tagged;
+mod support;
+pub use support::tick_support;
 
 pub const MAX_NEIGHBOR_UPDATES: usize = 1_000_000;
 
@@ -158,12 +162,16 @@ pub struct UpdateSummary {
     pub processed: usize,
     pub mutated: Vec<(BlockPos, VanillaBlockState, VanillaBlockState)>,
     pub dropped: Vec<(BlockPos, VanillaBlockState)>,
+    pub block_ticks: Vec<(BlockPos, u32)>,
     pub fluid_ticks: Vec<BlockPos>,
     pub falling_triggers: Vec<BlockPos>,
     pub truncated: bool,
 }
 
 trait UpdateBackend {
+    fn time(&self) -> u64 {
+        0
+    }
     fn get(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError>;
     fn set(
         &mut self,
@@ -177,6 +185,9 @@ trait UpdateBackend {
 struct WorldAccessBackend<'a>(&'a mut dyn WorldAccess);
 
 impl UpdateBackend for WorldAccessBackend<'_> {
+    fn time(&self) -> u64 {
+        self.0.world_tick()
+    }
     fn get(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError> {
         self.0.get_block(pos)
     }
@@ -375,13 +386,15 @@ fn process_neighbor_pos(
     let mut mutated_here = false;
     let mut after = current;
 
-    if let Some(next) = compute_updated_state(backend, pos, current)
+    if let Some(next) = support::neighbor_state(backend, pos, current, summary)
         && next != current
         && let Ok(prev) = backend.set(pos, next)
     {
         mutated_here = true;
         after = next;
-        if is_air(next) && !is_air(prev) {
+        if (is_air(next) || (block_name_of(next) == Some("water") && is_waterlogged(prev)))
+            && !is_air(prev)
+        {
             summary.dropped.push((pos, prev));
         }
         summary.mutated.push((pos, prev, next));
@@ -475,16 +488,11 @@ fn has_sturdy_support(
     {
         return false;
     }
-    let sf = blocks::side_flags(st);
-    match dir_from_support {
-        Direction::Up => (sf & 0x02) != 0 || is_solid(st) || blocks_motion(st),
-        Direction::Down => (sf & 0x01) != 0 || is_solid(st),
-        _ => sf == 0xff || (sf & dir_from_support.side_flag_bit()) != 0 || is_solid(st),
-    }
+    is_face_sturdy(st, dir_from_support)
 }
 
 fn is_full_sturdy_face(state: VanillaBlockState) -> bool {
-    !is_air(state) && blocks::side_flags(state) == 0xff && is_solid(state)
+    !is_air(state) && blocks::side_flags(state) & 0x3f == 0x3f && is_solid(state)
 }
 
 #[inline]
@@ -513,47 +521,43 @@ fn compute_updated_state(
     let bid = state_to_block(state)?;
     let name = block_meta(bid)?.name;
 
-    if name.ends_with("_stairs") {
+    if tagged(state, "stairs") {
         return update_stairs(backend, pos, state);
     }
-    if name.ends_with("_fence") {
+    if tagged(state, "fences") {
         return update_fence(backend, pos, state, name);
     }
-    if name.ends_with("_fence_gate") {
+    if tagged(state, "fence_gates") {
         return update_fence_gate(backend, pos, state);
     }
-    if name.ends_with("_wall") {
+    if tagged(state, "walls") {
         return update_wall(backend, pos, state);
     }
-    if name == "glass_pane"
-        || name.ends_with("_stained_glass_pane")
-        || name == "iron_bars"
-        || name.ends_with("_bars")
-    {
+    if is_pane_or_bars(state) {
         return update_pane_or_bars(backend, pos, state);
     }
-    if is_pairable_chest(name) {
+    if matches!(name, "chest" | "trapped_chest") || tagged(state, "copper_chests") {
         return update_chest(backend, pos, state, bid);
     }
-    if name.ends_with("_door") {
+    if tagged(state, "doors") {
         return update_door(backend, pos, state, bid);
     }
-    if name.ends_with("_trapdoor") {
+    if tagged(state, "trapdoors") {
         return update_trapdoor(backend, pos, state);
     }
     if is_tall_plant(name) {
         return update_tall_plant(backend, pos, state, bid, name);
     }
-    if name.ends_with("_bed") {
+    if tagged(state, "beds") {
         return update_bed(backend, pos, state, bid);
     }
     if name == "scaffolding" {
         return update_scaffolding(backend, pos, state);
     }
-    if name == "farmland" {
+    if matches!(name, "farmland" | "dirt_path") {
         return update_farmland(backend, pos, state);
     }
-    if name.ends_with("_concrete_powder") {
+    if tagged(state, "concrete_powders") {
         return update_concrete_powder(backend, pos, state, name);
     }
     if name == "pointed_dripstone" {
@@ -586,8 +590,61 @@ fn compute_updated_state(
     if matches!(name, "attached_pumpkin_stem" | "attached_melon_stem") {
         return update_attached_stem(backend, pos, state, name);
     }
-    if needs_support_check(name) {
-        return check_support(backend, pos, state, name);
+    if block_in_tag(state, BlockTagId::Leaves) {
+        return support::leaves(backend, pos, state);
+    }
+    if name == "bell" {
+        return support::bell(backend, pos, state);
+    }
+    if tagged(state, "candles")
+        || tagged(state, "candle_cakes")
+        || matches!(name, "frogspawn" | "cake")
+        || block_in_tag(state, BlockTagId::FlowerPots)
+    {
+        let below = Direction::Down.offset(pos);
+        let ok = match name {
+            "frogspawn" => backend
+                .get(below)
+                .is_ok_and(|s| fluid_at(s).is_some_and(|(f, _, _)| f.is_water())),
+            "cake" => backend.get(below).is_ok_and(is_solid),
+            _ => support::center(backend, below, Direction::Up),
+        };
+        return (!ok).then(|| replacement_for_broken(state));
+    }
+    if name == "ladder" || name == "tripwire_hook" {
+        let dir = Direction::from_name(get_property(state, "facing")?)?;
+        return (!has_sturdy_support(backend, dir.opposite().offset(pos), dir))
+            .then(|| replacement_for_broken(state));
+    }
+    if name == "big_dripleaf"
+        && backend
+            .get(Direction::Up.offset(pos))
+            .ok()
+            .and_then(block_name_of)
+            == Some("big_dripleaf")
+    {
+        let stem = default_state_by_name("big_dripleaf_stem")?;
+        return with_property(
+            with_property(stem, "facing", get_property(state, "facing")?)?,
+            "waterlogged",
+            get_property(state, "waterlogged")?,
+        );
+    }
+    if needs_support_check(state, name) {
+        if let Some(broken) = check_support(backend, pos, state, name) {
+            return Some(broken);
+        }
+        if name == "chorus_plant" {
+            let mut next = state;
+            for d in Direction::UPDATE_ORDER {
+                let n = backend.get(d.offset(pos)).ok().and_then(block_name_of);
+                let connected = matches!(n, Some("chorus_plant" | "chorus_flower"))
+                    || (d == Direction::Down && n == Some("end_stone"));
+                next = with_property(next, d.as_str(), if connected { "true" } else { "false" })?;
+            }
+            return Some(next);
+        }
+        return support::growing(backend, pos, state, name);
     }
 
     None
@@ -598,7 +655,7 @@ fn compute_updated_state(
 // ---------------------------------------------------------------------------
 
 fn is_stairs(state: VanillaBlockState) -> bool {
-    block_name_of(state).is_some_and(|n| n.ends_with("_stairs"))
+    tagged(state, "stairs")
 }
 
 fn can_take_stairs_shape(
@@ -675,12 +732,12 @@ pub(crate) fn fence_connects_to(
     let Some(n_name) = block_name_of(neighbor) else {
         return false;
     };
-    if n_name.ends_with("_fence") {
+    if tagged(neighbor, "fences") {
         let self_is_nether = self_name == "nether_brick_fence";
         let other_is_nether = n_name == "nether_brick_fence";
         return self_is_nether == other_is_nether;
     }
-    if n_name.ends_with("_fence_gate")
+    if tagged(neighbor, "fence_gates")
         && let Some(gate_facing) = get_property(neighbor, "facing").and_then(Direction::from_name)
     {
         return gate_facing != dir && gate_facing != dir.opposite();
@@ -705,18 +762,10 @@ fn update_fence(
 }
 
 fn is_wall_connectable(neighbor: VanillaBlockState, dir: Direction) -> bool {
-    let Some(n_name) = block_name_of(neighbor) else {
-        return false;
-    };
-    if n_name.ends_with("_wall")
-        || n_name == "iron_bars"
-        || n_name.ends_with("_bars")
-        || n_name == "glass_pane"
-        || n_name.ends_with("_stained_glass_pane")
-    {
+    if tagged(neighbor, "walls") || is_pane_or_bars(neighbor) {
         return true;
     }
-    if n_name.ends_with("_fence_gate")
+    if tagged(neighbor, "fence_gates")
         && let Some(gate_facing) = get_property(neighbor, "facing").and_then(Direction::from_name)
     {
         return gate_facing != dir && gate_facing != dir.opposite();
@@ -725,19 +774,7 @@ fn is_wall_connectable(neighbor: VanillaBlockState, dir: Direction) -> bool {
 }
 
 fn is_wall_post_override(state: VanillaBlockState) -> bool {
-    block_name_of(state).is_some_and(|n| {
-        matches!(
-            n,
-            "torch"
-                | "soul_torch"
-                | "redstone_torch"
-                | "copper_torch"
-                | "tripwire"
-                | "cactus_flower"
-        ) || n.ends_with("_sign")
-            || n.ends_with("_banner")
-            || n.ends_with("_pressure_plate")
-    })
+    tagged(state, "wall_post_override")
 }
 
 fn is_above_covering_box(above: VanillaBlockState, target_xz: [f32; 4]) -> bool {
@@ -774,7 +811,7 @@ fn update_wall(
         .get(Direction::Up.offset(pos))
         .unwrap_or(VanillaBlockState::AIR);
     let above_full = is_full_sturdy_face(above);
-    let above_is_wall = block_name_of(above).is_some_and(|n| n.ends_with("_wall"));
+    let above_is_wall = tagged(above, "walls");
 
     let mut updated = state;
     let mut side_vals = ["none"; 4]; // N, S, W, E
@@ -838,9 +875,7 @@ fn update_fence_gate(
     let is_wall_at = |dir: Direction| {
         backend
             .get(dir.offset(pos))
-            .ok()
-            .and_then(block_name_of)
-            .is_some_and(|n| n.ends_with("_wall"))
+            .is_ok_and(|s| tagged(s, "walls"))
     };
     let in_wall = is_wall_at(cw) || is_wall_at(ccw);
     let mut updated = with_property(state, "in_wall", if in_wall { "true" } else { "false" })?;
@@ -854,19 +889,31 @@ fn update_fence_gate(
     Some(updated)
 }
 
-fn pane_connects_to(neighbor: VanillaBlockState) -> bool {
-    let Some(n_name) = block_name_of(neighbor) else {
-        return false;
-    };
-    n_name == "glass_pane"
-        || n_name.ends_with("_stained_glass_pane")
-        || n_name == "iron_bars"
-        || n_name.ends_with("_bars")
-        || n_name.ends_with("_wall")
-        || n_name == "glass"
-        || n_name.ends_with("_stained_glass")
-        || n_name == "tinted_glass"
-        || is_full_sturdy_face(neighbor)
+// The block registry has a bars tag but no glass pane tag.
+fn is_pane_or_bars(state: VanillaBlockState) -> bool {
+    tagged(state, "bars")
+        || matches!(
+            block_name_of(state),
+            Some(
+                "glass_pane"
+                    | "white_stained_glass_pane"
+                    | "orange_stained_glass_pane"
+                    | "magenta_stained_glass_pane"
+                    | "light_blue_stained_glass_pane"
+                    | "yellow_stained_glass_pane"
+                    | "lime_stained_glass_pane"
+                    | "pink_stained_glass_pane"
+                    | "gray_stained_glass_pane"
+                    | "light_gray_stained_glass_pane"
+                    | "cyan_stained_glass_pane"
+                    | "purple_stained_glass_pane"
+                    | "blue_stained_glass_pane"
+                    | "brown_stained_glass_pane"
+                    | "green_stained_glass_pane"
+                    | "red_stained_glass_pane"
+                    | "black_stained_glass_pane"
+            )
+        )
 }
 
 fn update_pane_or_bars(
@@ -876,7 +923,9 @@ fn update_pane_or_bars(
 ) -> Option<VanillaBlockState> {
     let mut updated = state;
     for dir in Direction::HORIZONTAL {
-        let conn = backend.get(dir.offset(pos)).is_ok_and(pane_connects_to);
+        let conn = backend.get(dir.offset(pos)).is_ok_and(|n| {
+            is_pane_or_bars(n) || tagged(n, "walls") || is_face_sturdy(n, dir.opposite())
+        });
         updated = with_property(updated, dir.as_str(), if conn { "true" } else { "false" })?;
     }
     Some(updated)
@@ -885,10 +934,6 @@ fn update_pane_or_bars(
 // ---------------------------------------------------------------------------
 // 3. Chest Pairing (single / left / right)
 // ---------------------------------------------------------------------------
-
-fn is_pairable_chest(name: &str) -> bool {
-    name == "chest" || name == "trapped_chest" || name.ends_with("copper_chest")
-}
 
 fn update_chest(
     backend: &dyn UpdateBackend,
@@ -1032,12 +1077,12 @@ fn update_tall_plant(
         let below_ok = backend.get(Direction::Down.offset(pos)).is_ok_and(|dn| {
             if name == "tall_seagrass" {
                 has_sturdy_support(backend, Direction::Down.offset(pos), Direction::Up)
-                    && block_name_of(dn) != Some("magma_block")
+                    && !tagged(dn, "cannot_support_seagrass")
             } else if name == "small_dripleaf" {
-                block_name_of(dn)
-                    .is_some_and(|n| matches!(n, "clay" | "moss_block") || is_soil_block(n))
+                tagged(dn, "supports_small_dripleaf")
+                    || (is_waterlogged(state) && tagged(dn, "supports_big_dripleaf"))
             } else {
-                block_name_of(dn).is_some_and(is_soil_block)
+                tagged(dn, "supports_vegetation")
             }
         });
         if !above_ok || !below_ok {
@@ -1096,7 +1141,7 @@ fn is_gravity_block_state(state: VanillaBlockState) -> bool {
                 | "damaged_anvil"
                 | "dragon_egg"
                 | "pointed_dripstone"
-        ) || name.ends_with("_concrete_powder")
+        ) || tagged(state, "concrete_powders")
     })
 }
 
@@ -1231,24 +1276,6 @@ fn update_pointed_dripstone(
     with_property(state, "thickness", new_thickness)
 }
 
-fn maintains_farmland(name: &str) -> bool {
-    matches!(
-        name,
-        "pumpkin_stem"
-            | "attached_pumpkin_stem"
-            | "melon_stem"
-            | "attached_melon_stem"
-            | "beetroots"
-            | "carrots"
-            | "potatoes"
-            | "torchflower_crop"
-            | "torchflower"
-            | "pitcher_crop"
-            | "wheat"
-            | "moving_piston"
-    ) || name.ends_with("_fence_gate")
-}
-
 fn update_farmland(
     backend: &dyn UpdateBackend,
     pos: BlockPos,
@@ -1257,7 +1284,11 @@ fn update_farmland(
     let above = backend
         .get(Direction::Up.offset(pos))
         .unwrap_or(VanillaBlockState::AIR);
-    if is_solid(above) && !block_name_of(above).is_some_and(maintains_farmland) {
+    if is_solid(above)
+        && !tagged(above, "maintains_farmland")
+        && !tagged(above, "fence_gates")
+        && block_name_of(above) != Some("moving_piston")
+    {
         return default_state_by_name("dirt");
     }
     None
@@ -1601,8 +1632,8 @@ fn is_redstone_connectable(state: VanillaBlockState, dir: Direction) -> bool {
             | "tripwire_hook"
             | "sculk_sensor"
             | "calibrated_sculk_sensor"
-    ) || name.ends_with("_button")
-        || name.ends_with("_pressure_plate")
+    ) || tagged(state, "buttons")
+        || tagged(state, "pressure_plates")
     {
         return true;
     }
@@ -1666,6 +1697,11 @@ fn get_direct_signal_at(
         return 0;
     };
     match name {
+        "sculk_sensor" | "calibrated_sculk_sensor" if dir == Direction::Up => {
+            get_property(state, "power")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0)
+        }
         "redstone_wire" => {
             if suppress_wire {
                 0
@@ -1712,7 +1748,7 @@ fn get_direct_signal_at(
                 0
             }
         }
-        _ if name.ends_with("_button") => {
+        _ if tagged(state, "buttons") => {
             if get_property(state, "powered") == Some("true")
                 && face_attached_signal_dir(state) == Some(dir)
             {
@@ -1721,7 +1757,7 @@ fn get_direct_signal_at(
                 0
             }
         }
-        _ if name.ends_with("_pressure_plate") && dir == Direction::Up => {
+        _ if tagged(state, "pressure_plates") && dir == Direction::Up => {
             pressure_plate_power(state, name)
         }
         _ => 0,
@@ -1751,6 +1787,14 @@ fn get_own_signal_at(
         return 0;
     };
     match name {
+        "sculk_sensor" | "calibrated_sculk_sensor"
+            if name == "sculk_sensor"
+                || get_property(state, "facing") != Some(dir.opposite().as_str()) =>
+        {
+            get_property(state, "power")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0)
+        }
         "redstone_wire" => {
             if suppress_wire || dir == Direction::Down {
                 return 0;
@@ -1802,14 +1846,14 @@ fn get_own_signal_at(
                 0
             }
         }
-        _ if name.ends_with("_button") => {
+        _ if tagged(state, "buttons") => {
             if get_property(state, "powered") == Some("true") {
                 15
             } else {
                 0
             }
         }
-        _ if name.ends_with("_pressure_plate") => pressure_plate_power(state, name),
+        _ if tagged(state, "pressure_plates") => pressure_plate_power(state, name),
         "detector_rail" | "lectern" | "lightning_rod" => {
             if get_property(state, "powered") == Some("true") {
                 15
@@ -1882,9 +1926,8 @@ fn update_redstone_wire(
     for (idx, dir) in Direction::HORIZONTAL.iter().enumerate() {
         let side_pos = dir.offset(pos);
         let side_state = backend.get(side_pos).unwrap_or(VanillaBlockState::AIR);
-        let is_placeable_above = block_name_of(side_state)
-            .is_some_and(|n| n.ends_with("_trapdoor"))
-            || can_wire_survive_on(backend, side_pos);
+        let is_placeable_above =
+            tagged(side_state, "trapdoors") || can_wire_survive_on(backend, side_pos);
         let conn = if can_connect_up
             && is_placeable_above
             && backend
@@ -2234,7 +2277,7 @@ fn update_attached_stem(
     let below = backend
         .get(Direction::Down.offset(pos))
         .unwrap_or(VanillaBlockState::AIR);
-    if block_name_of(below) != Some("farmland") {
+    if !tagged(below, "supports_crops") {
         return Some(VanillaBlockState::AIR);
     }
     let facing = Direction::from_name(get_property(state, "facing")?)?;
@@ -2257,7 +2300,7 @@ fn update_attached_stem(
     None
 }
 
-fn needs_support_check(name: &str) -> bool {
+fn needs_support_check(state: VanillaBlockState, name: &str) -> bool {
     matches!(
         name,
         "torch"
@@ -2347,52 +2390,36 @@ fn needs_support_check(name: &str) -> bool {
             | "large_amethyst_bud"
             | "medium_amethyst_bud"
             | "small_amethyst_bud"
-    ) || name.ends_with("_lantern")
-        || name.ends_with("_carpet")
-        || name.ends_with("_button")
-        || name.ends_with("_pressure_plate")
-        || name.ends_with("_sapling")
-        || name.ends_with("_sign")
-        || name.ends_with("_banner")
-        || name.ends_with("_coral")
-        || name.ends_with("_coral_fan")
-        || name.ends_with("_coral_wall_fan")
+    ) || [
+        "lanterns",
+        "wool_carpets",
+        "buttons",
+        "pressure_plates",
+        "saplings",
+        "all_signs",
+        "banners",
+        "corals",
+        "wall_corals",
+    ]
+    .into_iter()
+    .any(|tag| tagged(state, tag))
+        || matches!(name, "moss_carpet" | "pale_moss_carpet")
+        || dead_coral(name)
 }
 
-fn is_soil_block(name: &str) -> bool {
-    matches!(
-        name,
-        "grass_block"
-            | "dirt"
-            | "coarse_dirt"
-            | "rooted_dirt"
-            | "podzol"
-            | "mycelium"
-            | "moss_block"
-            | "pale_moss_block"
-            | "mud"
-            | "muddy_mangrove_roots"
-            | "farmland"
-    )
-}
-
-fn is_nether_soil_block(name: &str) -> bool {
-    is_soil_block(name) || matches!(name, "crimson_nylium" | "warped_nylium" | "soul_soil")
+fn dead_coral(name: &str) -> bool {
+    name.strip_prefix("dead_")
+        .and_then(default_state_by_name)
+        .is_some_and(|live| tagged(live, "corals") || tagged(live, "wall_corals"))
 }
 
 fn is_ceiling_hanging_sign_support(backend: &dyn UpdateBackend, up_pos: BlockPos) -> bool {
-    if has_sturdy_support(backend, up_pos, Direction::Down) {
-        return true;
-    }
-    backend
-        .get(up_pos)
-        .ok()
-        .and_then(block_name_of)
-        .is_some_and(|n| {
-            n.ends_with("_hanging_sign")
-                || n.ends_with("_fence")
-                || n.ends_with("_wall")
-                || n.ends_with("chain")
+    support::center(backend, up_pos, Direction::Down)
+        || backend.get(up_pos).is_ok_and(|s| {
+            tagged(s, "all_hanging_signs")
+                || tagged(s, "chains")
+                || tagged(s, "fences")
+                || tagged(s, "walls")
         })
 }
 
@@ -2408,7 +2435,7 @@ fn can_wall_hanging_sign_survive(
         let Ok(attach_state) = backend.get(attach_pos) else {
             return false;
         };
-        if block_name_of(attach_state).is_some_and(|n| n.ends_with("_wall_hanging_sign")) {
+        if tagged(attach_state, "wall_hanging_signs") {
             return get_property(attach_state, "facing")
                 .and_then(Direction::from_name)
                 .is_some_and(|other_facing| {
@@ -2434,8 +2461,19 @@ fn check_support(
             }
         }
         "torch" | "soul_torch" | "redstone_torch" | "copper_torch" | "comparator"
-        | "leaf_litter" | "sea_pickle" => {
-            if !has_sturdy_support(backend, Direction::Down.offset(pos), Direction::Up) {
+        | "leaf_litter" => {
+            if !support::center(backend, Direction::Down.offset(pos), Direction::Up) {
+                return Some(broken);
+            }
+        }
+        "sea_pickle" => {
+            let below = backend.get(Direction::Down.offset(pos)).ok()?;
+            if !is_face_sturdy(below, Direction::Up)
+                && !collision_shapes(below)
+                    .iter()
+                    .filter_map(|&id| shape_box(id))
+                    .any(|b| b.max[1] >= 1. && b.min[1] < 1.)
+            {
                 return Some(broken);
             }
         }
@@ -2443,7 +2481,11 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !is_full_sturdy_face(below) {
+            if tagged(below, "cannot_support_snow_layer")
+                || !(tagged(below, "support_override_snow_layer")
+                    || is_face_sturdy(below, Direction::Up)
+                    || get_property(below, "layers") == Some("8"))
+            {
                 return Some(broken);
             }
         }
@@ -2463,7 +2505,7 @@ fn check_support(
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
             let below_ok =
-                block_name_of(below).is_some_and(|n| matches!(n, "sand" | "red_sand" | "cactus"));
+                tagged(below, "supports_cactus") || block_name_of(below) == Some("cactus");
             let side_blocked = Direction::HORIZONTAL.iter().any(|dir| {
                 backend.get(dir.offset(pos)).is_ok_and(|n| {
                     blocks_motion(n) || fluid_at(n).is_some_and(|(fid, _, _)| fid.is_lava())
@@ -2476,7 +2518,7 @@ fn check_support(
         "cactus_flower" => {
             let down_pos = Direction::Down.offset(pos);
             let below = backend.get(down_pos).unwrap_or(VanillaBlockState::AIR);
-            let ok = block_name_of(below) == Some("cactus")
+            let ok = tagged(below, "support_override_cactus_flower")
                 || has_sturdy_support(backend, down_pos, Direction::Up);
             if !ok {
                 return Some(broken);
@@ -2487,12 +2529,12 @@ fn check_support(
             let below = backend.get(below_pos).unwrap_or(VanillaBlockState::AIR);
             let below_name = block_name_of(below).unwrap_or("air");
             if below_name != "sugar_cane" {
-                let soil_ok =
-                    is_soil_block(below_name) || below_name == "sand" || below_name == "red_sand";
+                let soil_ok = tagged(below, "supports_sugar_cane");
                 let water_adj = Direction::HORIZONTAL.iter().any(|dir| {
-                    backend
-                        .get(dir.offset(below_pos))
-                        .is_ok_and(|n| fluid_at(n).is_some_and(|(fid, _, _)| fid.is_water()))
+                    backend.get(dir.offset(below_pos)).is_ok_and(|n| {
+                        tagged(n, "supports_sugar_cane_adjacently")
+                            || fluid_at(n).is_some_and(|(fid, _, _)| fid.is_water())
+                    })
                 });
                 if !soil_ok || !water_adj {
                     return Some(broken);
@@ -2504,7 +2546,7 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if block_name_of(below) != Some("farmland") {
+            if !tagged(below, "supports_crops") {
                 return Some(broken);
             }
         }
@@ -2516,7 +2558,14 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !block_name_of(below).is_some_and(is_soil_block) {
+            if !tagged(
+                below,
+                if name == "wither_rose" {
+                    "supports_wither_rose"
+                } else {
+                    "supports_vegetation"
+                },
+            ) {
                 return Some(broken);
             }
         }
@@ -2524,7 +2573,7 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !block_name_of(below).is_some_and(|n| is_soil_block(n) || n == "clay") {
+            if !tagged(below, "supports_azalea") {
                 return Some(broken);
             }
         }
@@ -2532,11 +2581,7 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let ok = block_name_of(below).is_some_and(|n| {
-                is_soil_block(n)
-                    || matches!(n, "sand" | "red_sand" | "terracotta")
-                    || n.ends_with("_terracotta")
-            });
+            let ok = tagged(below, "supports_dry_vegetation");
             if !ok {
                 return Some(broken);
             }
@@ -2554,7 +2599,14 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !block_name_of(below).is_some_and(is_nether_soil_block) {
+            let tag = match name {
+                "crimson_fungus" => "supports_crimson_fungus",
+                "warped_fungus" => "supports_warped_fungus",
+                "crimson_roots" => "supports_crimson_roots",
+                "warped_roots" => "supports_warped_roots",
+                _ => "supports_nether_sprouts",
+            };
+            if !tagged(below, tag) {
                 return Some(broken);
             }
         }
@@ -2562,7 +2614,7 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if block_name_of(below) != Some("soul_sand") {
+            if !tagged(below, "supports_nether_wart") {
                 return Some(broken);
             }
         }
@@ -2571,7 +2623,7 @@ fn check_support(
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
             let ok = fluid_at(below).is_some_and(|(fid, _, _)| fid.is_water())
-                || matches!(block_name_of(below), Some("ice" | "frosted_ice"));
+                || tagged(below, "supports_lily_pad");
             if !ok {
                 return Some(broken);
             }
@@ -2601,8 +2653,8 @@ fn check_support(
         "pale_hanging_moss" => {
             let up_pos = Direction::Up.offset(pos);
             let above = backend.get(up_pos).unwrap_or(VanillaBlockState::AIR);
-            let ok = block_name_of(above)
-                .is_some_and(|n| n == "pale_hanging_moss" || n.ends_with("_leaves"))
+            let ok = block_name_of(above) == Some("pale_hanging_moss")
+                || tagged(above, "leaves")
                 || has_sturdy_support(backend, up_pos, Direction::Down);
             if !ok {
                 return Some(broken);
@@ -2630,7 +2682,7 @@ fn check_support(
             let below_name = block_name_of(below);
             let ok = matches!(below_name, Some("kelp" | "kelp_plant"))
                 || (has_sturdy_support(backend, down_pos, Direction::Up)
-                    && below_name != Some("magma_block"));
+                    && !tagged(below, "cannot_support_kelp"));
             if !ok {
                 return Some(blocks::fluid_to_block_state(FluidId::WATER, 8, false));
             }
@@ -2639,7 +2691,7 @@ fn check_support(
             let down_pos = Direction::Down.offset(pos);
             let below = backend.get(down_pos).unwrap_or(VanillaBlockState::AIR);
             let ok = has_sturdy_support(backend, down_pos, Direction::Up)
-                && block_name_of(below) != Some("magma_block");
+                && !tagged(below, "cannot_support_seagrass");
             if !ok {
                 return Some(blocks::fluid_to_block_state(FluidId::WATER, 8, false));
             }
@@ -2648,18 +2700,7 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let ok = block_name_of(below).is_some_and(|n| {
-                matches!(
-                    n,
-                    "bamboo"
-                        | "bamboo_sapling"
-                        | "sand"
-                        | "red_sand"
-                        | "gravel"
-                        | "suspicious_sand"
-                        | "suspicious_gravel"
-                ) || is_soil_block(n)
-            });
+            let ok = tagged(below, "supports_bamboo");
             if !ok {
                 return Some(broken);
             }
@@ -2668,12 +2709,8 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let ok = block_name_of(below).is_some_and(|n| {
-                matches!(
-                    n,
-                    "big_dripleaf_stem" | "big_dripleaf" | "clay" | "moss_block"
-                ) || is_soil_block(n)
-            });
+            let ok = tagged(below, "supports_big_dripleaf")
+                || block_name_of(below) == Some("big_dripleaf_stem");
             if !ok {
                 return Some(broken);
             }
@@ -2685,9 +2722,8 @@ fn check_support(
             let above = backend
                 .get(Direction::Up.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let below_ok = block_name_of(below).is_some_and(|n| {
-                matches!(n, "big_dripleaf_stem" | "clay" | "moss_block") || is_soil_block(n)
-            });
+            let below_ok = tagged(below, "supports_big_dripleaf")
+                || block_name_of(below) == Some("big_dripleaf_stem");
             let above_ok = matches!(
                 block_name_of(above),
                 Some("big_dripleaf_stem" | "big_dripleaf")
@@ -2701,14 +2737,14 @@ fn check_support(
                 let above = backend
                     .get(Direction::Up.offset(pos))
                     .unwrap_or(VanillaBlockState::AIR);
-                if block_name_of(above) != Some("mangrove_leaves") {
+                if !tagged(above, "supports_hanging_mangrove_propagule") {
                     return Some(broken);
                 }
             } else {
                 let below = backend
                     .get(Direction::Down.offset(pos))
                     .unwrap_or(VanillaBlockState::AIR);
-                if !block_name_of(below).is_some_and(|n| is_soil_block(n) || n == "clay") {
+                if !tagged(below, "supports_mangrove_propagule") {
                     return Some(broken);
                 }
             }
@@ -2718,10 +2754,7 @@ fn check_support(
             let log = backend
                 .get(facing.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !matches!(
-                block_name_of(log),
-                Some("jungle_log" | "stripped_jungle_log" | "jungle_wood" | "stripped_jungle_wood")
-            ) {
+            if !tagged(log, "supports_cocoa") {
                 return Some(broken);
             }
         }
@@ -2729,19 +2762,20 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let below_ok = matches!(block_name_of(below), Some("chorus_plant" | "end_stone"));
+            let below_ok = block_name_of(below) == Some("chorus_plant")
+                || tagged(below, "supports_chorus_flower");
             if !below_ok {
                 let mut adj_plants = 0_usize;
-                let mut any_air_below_adj = false;
+                let mut obstructed = false;
                 for dir in Direction::HORIZONTAL {
                     let np = dir.offset(pos);
                     if backend.get(np).ok().and_then(block_name_of) == Some("chorus_plant") {
                         adj_plants += 1;
-                    } else if backend.get(Direction::Down.offset(np)).is_ok_and(is_air) {
-                        any_air_below_adj = true;
+                    } else if !backend.get(np).is_ok_and(is_air) {
+                        obstructed = true;
                     }
                 }
-                if !(is_air(below) && adj_plants == 1 && any_air_below_adj) {
+                if !(is_air(below) && adj_plants == 1 && !obstructed) {
                     return Some(broken);
                 }
             }
@@ -2750,7 +2784,8 @@ fn check_support(
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            let below_ok = matches!(block_name_of(below), Some("chorus_plant" | "end_stone"));
+            let below_ok = block_name_of(below) == Some("chorus_plant")
+                || tagged(below, "supports_chorus_plant");
             if !below_ok {
                 let horiz_supported = Direction::HORIZONTAL.iter().any(|dir| {
                     let np = dir.offset(pos);
@@ -2775,18 +2810,20 @@ fn check_support(
                 return Some(broken);
             }
         }
-        _ if name == "lantern" || name.ends_with("_lantern") => {
+        _ if tagged(state, "lanterns") => {
             let hanging = get_property(state, "hanging") == Some("true");
             let support_dir = if hanging {
                 Direction::Up
             } else {
                 Direction::Down
             };
-            if !has_sturdy_support(backend, support_dir.offset(pos), support_dir.opposite()) {
+            if !support::center(backend, support_dir.offset(pos), support_dir.opposite()) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_carpet") => {
+        _ if tagged(state, "wool_carpets")
+            || matches!(name, "moss_carpet" | "pale_moss_carpet") =>
+        {
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
@@ -2794,7 +2831,7 @@ fn check_support(
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_button") => {
+        _ if tagged(state, "buttons") => {
             let face = get_property(state, "face")?;
             let support_dir = match face {
                 "floor" => Direction::Down,
@@ -2805,48 +2842,52 @@ fn check_support(
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_pressure_plate") => {
+        _ if tagged(state, "pressure_plates") => {
             if !has_sturdy_support(backend, Direction::Down.offset(pos), Direction::Up) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_sapling") => {
+        _ if tagged(state, "saplings") => {
             let below = backend
                 .get(Direction::Down.offset(pos))
                 .unwrap_or(VanillaBlockState::AIR);
-            if !block_name_of(below).is_some_and(is_soil_block) {
+            if !tagged(below, "supports_vegetation") {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_coral_wall_fan") => {
+        _ if tagged(state, "wall_corals")
+            || (dead_coral(name) && get_property(state, "facing").is_some()) =>
+        {
             let facing = Direction::from_name(get_property(state, "facing")?)?;
             if !has_sturdy_support(backend, facing.opposite().offset(pos), facing) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_coral") || name.ends_with("_coral_fan") => {
+        _ if tagged(state, "corals") || dead_coral(name) => {
             if !has_sturdy_support(backend, Direction::Down.offset(pos), Direction::Up) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_wall_hanging_sign") => {
+        _ if tagged(state, "wall_hanging_signs") => {
             let facing = Direction::from_name(get_property(state, "facing")?)?;
             if !can_wall_hanging_sign_survive(backend, pos, facing) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_hanging_sign") => {
+        _ if tagged(state, "ceiling_hanging_signs") => {
             if !is_ceiling_hanging_sign_support(backend, Direction::Up.offset(pos)) {
                 return Some(broken);
             }
         }
-        _ if name.ends_with("_wall_sign") || name.ends_with("_wall_banner") => {
+        _ if tagged(state, "wall_signs")
+            || (tagged(state, "banners") && get_property(state, "facing").is_some()) =>
+        {
             let facing = Direction::from_name(get_property(state, "facing")?)?;
             if !has_sturdy_support(backend, facing.opposite().offset(pos), facing) {
                 return Some(broken);
             }
         }
-        _ if (name.ends_with("_sign") || name.ends_with("_banner"))
+        _ if (tagged(state, "standing_signs") || tagged(state, "banners"))
             && !has_sturdy_support(backend, Direction::Down.offset(pos), Direction::Up) =>
         {
             return Some(broken);
@@ -3336,8 +3377,6 @@ mod tests {
         // 4. Farmland reverts to dirt when solid block placed above
         let farmland = default_state(block_from_name("farmland").ok_or(WorldError::Unavailable)?)
             .ok_or(WorldError::Unavailable)?;
-        let dirt = default_state(block_from_name("dirt").ok_or(WorldError::Unavailable)?)
-            .ok_or(WorldError::Unavailable)?;
         set_vanilla(
             &mut store,
             BlockPos {
@@ -3355,7 +3394,7 @@ mod tests {
             },
             stone,
         )?;
-        propagate_neighbor_updates_in_store(
+        let summary = propagate_neighbor_updates_in_store(
             &mut store,
             BlockPos {
                 x: 12,
@@ -3363,6 +3402,17 @@ mod tests {
                 z: 12,
             },
             false,
+        );
+        assert_eq!(
+            summary.block_ticks,
+            vec![(
+                BlockPos {
+                    x: 12,
+                    y: 10,
+                    z: 12
+                },
+                1
+            )]
         );
         assert_eq!(
             get_vanilla(
@@ -3373,7 +3423,7 @@ mod tests {
                     z: 12
                 }
             )?,
-            dirt
+            farmland
         );
 
         // 5. Redstone wire power propagation and lamp activation
@@ -3536,49 +3586,6 @@ mod tests {
         );
 
         // 2. Waterlogged trapdoor schedules Fluids.WATER tick (delay=5) via WorldAccess
-        struct RecordingWorld {
-            store: ChunkStore,
-            fluid_ticks: Vec<(BlockPos, u32, i8)>,
-        }
-        impl WorldAccess for RecordingWorld {
-            fn dimension(&self) -> ironleaf_model::DimensionId {
-                ironleaf_model::DimensionId::Overworld
-            }
-            fn get_block(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError> {
-                self.store.block(pos).map(|b| VanillaBlockState(b.0))
-            }
-            fn set_block(
-                &mut self,
-                pos: BlockPos,
-                state: VanillaBlockState,
-            ) -> Result<VanillaBlockState, WorldError> {
-                self.store
-                    .set_block(pos, BlockState(state.0))
-                    .map(|b| VanillaBlockState(b.0))
-            }
-            fn get_block_entity(
-                &self,
-                _pos: BlockPos,
-            ) -> Option<&ironleaf_model::BlockEntityRecord> {
-                None
-            }
-            fn set_block_entity(
-                &mut self,
-                _record: ironleaf_model::BlockEntityRecord,
-            ) -> Result<(), WorldError> {
-                Ok(())
-            }
-            fn remove_block_entity(
-                &mut self,
-                _pos: BlockPos,
-            ) -> Option<ironleaf_model::BlockEntityRecord> {
-                None
-            }
-            fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
-                self.fluid_ticks.push((pos, delay, priority));
-            }
-        }
-
         let mut rec = RecordingWorld {
             store: ChunkStore::new(BlockState(0), 2, 1000),
             fluid_ticks: Vec::new(),
@@ -3609,6 +3616,188 @@ mod tests {
             propagate_neighbor_updates_in_store_with_limit(&mut rec.store, td_pos, true, Some(1));
         assert!(trunc_summary.truncated);
 
+        Ok(())
+    }
+    struct RecordingWorld {
+        store: ChunkStore,
+        fluid_ticks: Vec<(BlockPos, u32, i8)>,
+    }
+    impl WorldAccess for RecordingWorld {
+        fn dimension(&self) -> ironleaf_model::DimensionId {
+            ironleaf_model::DimensionId::Overworld
+        }
+        fn get_block(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError> {
+            self.store.block(pos).map(|b| VanillaBlockState(b.0))
+        }
+        fn set_block(
+            &mut self,
+            pos: BlockPos,
+            state: VanillaBlockState,
+        ) -> Result<VanillaBlockState, WorldError> {
+            self.store
+                .set_block(pos, BlockState(state.0))
+                .map(|b| VanillaBlockState(b.0))
+        }
+        fn get_block_entity(&self, _pos: BlockPos) -> Option<&ironleaf_model::BlockEntityRecord> {
+            None
+        }
+        fn set_block_entity(
+            &mut self,
+            _record: ironleaf_model::BlockEntityRecord,
+        ) -> Result<(), WorldError> {
+            Ok(())
+        }
+        fn remove_block_entity(
+            &mut self,
+            _pos: BlockPos,
+        ) -> Option<ironleaf_model::BlockEntityRecord> {
+            None
+        }
+        fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: u32, priority: i8) {
+            self.fluid_ticks.push((pos, delay, priority));
+        }
+    }
+
+    fn test_world() -> Result<RecordingWorld, WorldError> {
+        let mut rec = RecordingWorld {
+            store: ChunkStore::new(BlockState(0), 2, 8192),
+            fluid_ticks: Vec::new(),
+        };
+        rec.store.load_chunk(ChunkPos { x: 0, z: 0 })?;
+        Ok(rec)
+    }
+
+    #[test]
+    fn delayed_support_rechecks_all_families() -> Result<(), WorldError> {
+        let mut world = test_world()?;
+        let pos = BlockPos { x: 8, y: 10, z: 8 };
+        let below = Direction::Down.offset(pos);
+        for name in [
+            "scaffolding",
+            "bamboo",
+            "twisting_vines",
+            "big_dripleaf",
+            "kelp",
+        ] {
+            let state = default_state_by_name(name).ok_or(WorldError::Unavailable)?;
+            world.set_block(pos, state)?;
+            let updates = propagate_neighbor_updates(&mut world, below, false);
+            assert!(updates.block_ticks.contains(&(pos, 1)), "{name}");
+            assert_eq!(world.get_block(pos)?, state);
+            assert_eq!(tick_support(&mut world, pos)?, Some(state), "{name}");
+        }
+        let leaves = default_state_by_name("oak_leaves").ok_or(WorldError::Unavailable)?;
+        world.set_block(pos, leaves)?;
+        world.set_block(
+            below,
+            default_state_by_name("oak_log").ok_or(WorldError::Unavailable)?,
+        )?;
+        assert!(
+            propagate_neighbor_updates(&mut world, below, false)
+                .block_ticks
+                .contains(&(pos, 1))
+        );
+        assert_eq!(world.get_block(pos)?, leaves);
+        tick_support(&mut world, pos)?;
+        assert_eq!(get_property(world.get_block(pos)?, "distance"), Some("1"));
+        world.set_block(
+            pos,
+            default_state_by_name("farmland").ok_or(WorldError::Unavailable)?,
+        )?;
+        let above = Direction::Up.offset(pos);
+        world.set_block(
+            above,
+            default_state_by_name("stone").ok_or(WorldError::Unavailable)?,
+        )?;
+        assert!(
+            propagate_neighbor_updates(&mut world, above, false)
+                .block_ticks
+                .contains(&(pos, 1))
+        );
+        tick_support(&mut world, pos)?;
+        assert_eq!(block_name_of(world.get_block(pos)?), Some("dirt"));
+        Ok(())
+    }
+
+    #[test]
+    fn saplings_use_configured_trees_and_preserve_failed_attempts() -> Result<(), WorldError> {
+        let mut world = test_world()?;
+        let pos = BlockPos { x: 8, y: 10, z: 8 };
+        world.set_block(
+            Direction::Down.offset(pos),
+            default_state_by_name("dirt").ok_or(WorldError::Unavailable)?,
+        )?;
+        for (name, grown) in [("dark_oak_sapling", false), ("oak_sapling", true)] {
+            let state = default_state_by_name(name).ok_or(WorldError::Unavailable)?;
+            world.set_block(pos, state)?;
+            assert_eq!(
+                crate::vanilla_features::grow_sapling(
+                    &mut world,
+                    pos,
+                    state_to_block(state).ok_or(WorldError::Unavailable)?,
+                    42
+                )?,
+                grown
+            );
+            if grown {
+                assert_eq!(block_name_of(world.get_block(pos)?), Some("oak_log"));
+            } else {
+                assert_eq!(world.get_block(pos)?, state);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn support_tags_waterlogging_and_timed_neighbors() -> Result<(), WorldError> {
+        let pos = BlockPos { x: 8, y: 10, z: 8 };
+        let below = Direction::Down.offset(pos);
+        let mut world = test_world()?;
+        let state = |name: &str| default_state_by_name(name).ok_or(WorldError::Unavailable);
+        for name in [
+            "bell",
+            "candle",
+            "amethyst_cluster",
+            "hanging_roots",
+            "lantern",
+            "mangrove_propagule",
+            "sea_pickle",
+            "oak_sign",
+            "oak_wall_sign",
+            "tube_coral",
+            "tube_coral_wall_fan",
+        ] {
+            let s = state(name)?;
+            world.set_block(pos, s)?;
+            let summary = propagate_neighbor_updates(&mut world, pos, true);
+            assert!(summary.dropped.contains(&(pos, s)), "{name}");
+            assert_eq!(world.get_block(pos)?, replacement_for_broken(s), "{name}");
+        }
+        let conduit = with_property(state("conduit")?, "waterlogged", "true")
+            .ok_or(WorldError::Unavailable)?;
+        world.set_block(pos, conduit)?;
+        assert!(
+            propagate_neighbor_updates(&mut world, pos, true)
+                .fluid_ticks
+                .contains(&pos)
+        );
+        assert_eq!(world.get_block(pos)?, conduit);
+        world.set_block(pos, state("water")?)?;
+        world.set_block(below, state("soul_sand")?)?;
+        assert!(
+            propagate_neighbor_updates(&mut world, below, false)
+                .block_ticks
+                .contains(&(pos, 20))
+        );
+        world.set_block(pos, state("tube_coral_block")?)?;
+        assert!(
+            propagate_neighbor_updates(&mut world, pos, true)
+                .block_ticks
+                .iter()
+                .any(|&(p, d)| p == pos && (60..100).contains(&d))
+        );
+        tick_support(&mut world, pos)?;
+        assert_eq!(world.get_block(pos)?, state("dead_tube_coral_block")?);
         Ok(())
     }
 }

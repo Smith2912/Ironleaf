@@ -573,6 +573,7 @@ struct ShardDeltaBudget {
 }
 
 pub struct MultiplayerWorldCoordinator {
+    functions: functions::Functions,
     allowlist: MultiUuidAllowlist,
     yard_policy: YardPolicy,
     world_seed: i64,
@@ -610,6 +611,7 @@ pub struct MultiplayerWorldCoordinator {
     dirty_since_enqueue: bool,
 }
 
+mod functions;
 impl MultiplayerWorldCoordinator {
     /// Open or initialize the shared multi-player Overworld coordinator using
     /// `STREAMING_OVERWORLD_RADIUS` (`radius = 12`) and optional `AsyncRegionWriter`.
@@ -946,6 +948,8 @@ impl MultiplayerWorldCoordinator {
             base_ground,
             base_inventory_max_count,
             async_writer,
+            functions: functions::Functions::load(config.region_save_dir())
+                .map_err(MultiplayerError::Assembly)?,
             dirty_since_enqueue: false,
         })
     }
@@ -2677,6 +2681,7 @@ impl MultiplayerWorldCoordinator {
             self.day_time = (self.runtime.day_time % 24_000) as i64;
             self.dirty_since_enqueue = true;
         }
+        self.run_due_functions();
         let checkpoint_enqueued_generation = match self.auto_checkpoint_interval {
             Some(interval)
                 if self.dirty_since_enqueue
@@ -5124,6 +5129,26 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_function_files_are_bounded_and_validated() -> Result<(), String> {
+        let dir = TempDir::new("functions")?;
+        let folder = dir.0.join("functions/demo/nested");
+        fs::create_dir_all(&folder).map_err(show)?;
+        let file = folder.join("reset.mcfunction");
+        fs::write(&file, "# reset\ntime set day\nsetblock 1 65 2 stone").map_err(show)?;
+        let registry = functions::Functions::load(Some(&dir.0))?;
+        assert_eq!(
+            registry
+                .resolve("demo:nested/reset")
+                .ok_or("missing function")?
+                .len(),
+            2
+        );
+        fs::write(&file, "time set 5\n".repeat(65)).map_err(show)?;
+        assert!(functions::Functions::load(Some(&dir.0)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn day_night_cycle_wraps_at_24000_and_time_freeze_resume_work() -> Result<(), String> {
         let u1_str = "01010101-0101-0101-0101-010101010101";
         let config = RailwayConfig::new(u1_str)
@@ -5173,6 +5198,19 @@ mod tests {
                 .map_err(show)?
                 .contains("world_time=3")
         );
+        coord.register_function("test:later", "time add 10")?;
+        coord.register_function("test:start", "time set 40\nschedule function test:later 1t")?;
+        coord.register_function_tag("test:batch", &["test:start", "test:later"])?;
+        assert!(
+            coord
+                .register_function("test:bad", "give @a stone")
+                .is_err()
+        );
+        coord.schedule_function("#test:batch", Some(2), true)?;
+        coord.schedule_function("#test:batch", Some(1), true)?;
+        assert_eq!(coord.step_tick(&[]).map_err(show)?.day_time, 50);
+        assert_eq!(coord.step_tick(&[]).map_err(show)?.day_time, 61);
+        assert_eq!(coord.step_tick(&[]).map_err(show)?.day_time, 62);
         Ok(())
     }
 

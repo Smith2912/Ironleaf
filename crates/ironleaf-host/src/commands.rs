@@ -6,6 +6,9 @@ use ironleaf_java::multiplayer_packets::{
     CommandSuggestionEntryWire,
 };
 
+mod multiplayer;
+pub use multiplayer::MultiplayerCommand;
+
 const NODE_TYPE_ROOT: u8 = 0x00;
 const NODE_TYPE_LITERAL: u8 = 0x01;
 const NODE_TYPE_ARGUMENT: u8 = 0x02;
@@ -175,6 +178,7 @@ pub enum XpUnit {
 /// Parsed representation of a Minecraft slash command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParsedCommand {
+    Multiplayer(MultiplayerCommand),
     Help {
         command: Option<String>,
     },
@@ -182,6 +186,11 @@ pub enum ParsedCommand {
         uuids: bool,
     },
     Time(TimeSubcommand),
+    Schedule {
+        name: String,
+        delay: Option<u64>,
+        replace: bool,
+    },
     GameMode {
         mode: u8,
         target: Option<String>,
@@ -774,6 +783,9 @@ pub fn parse_command(input: &str) -> Result<ParsedCommand, CommandParseError> {
     let (cmd_tok, after_cmd) = parse_first_token_and_rest(body)?;
     let cmd = cmd_tok.value.to_ascii_lowercase();
 
+    if multiplayer::roots(4).any(|name| name == cmd) {
+        return multiplayer::parse(&cmd, after_cmd);
+    }
     match cmd.as_str() {
         "say" => {
             if after_cmd.is_empty() {
@@ -828,6 +840,48 @@ pub fn parse_command(input: &str) -> Result<ParsedCommand, CommandParseError> {
                 }
             };
             Ok(ParsedCommand::List { uuids })
+        }
+        "schedule" => {
+            let action = req_arg(args, 0, "action")?;
+            let name = req_arg(args, 1, "function")?.to_owned();
+            let (delay, replace) = match action {
+                "function" => {
+                    ensure_no_extra(args, 4)?;
+                    let ticks = parse_time_ticks(req_arg(args, 2, "time")?, false, false)?;
+                    if ticks == 0 {
+                        return Err(CommandParseError::InvalidNumber {
+                            name: "time",
+                            value: ticks.to_string(),
+                        });
+                    }
+                    let replace = match args.get(3).map(|t| t.value.as_str()) {
+                        None | Some("replace") => true,
+                        Some("append") => false,
+                        Some(other) => {
+                            return Err(CommandParseError::InvalidArgument {
+                                name: "mode",
+                                value: other.to_owned(),
+                            });
+                        }
+                    };
+                    (Some(ticks as u64), replace)
+                }
+                "clear" => {
+                    ensure_no_extra(args, 2)?;
+                    (None, false)
+                }
+                _ => {
+                    return Err(CommandParseError::InvalidArgument {
+                        name: "action",
+                        value: action.to_owned(),
+                    });
+                }
+            };
+            Ok(ParsedCommand::Schedule {
+                name,
+                delay,
+                replace,
+            })
         }
         "time" => parse_time_command(args),
         "gamemode" => {
@@ -1271,6 +1325,19 @@ pub fn build_commands_packet(permission_level: u8) -> ClientboundMultiplayer {
     b.add_literal(root, "seed", true, false);
 
     if permission_level >= 2 {
+        let schedule = b.add_literal(root, "schedule", false, true);
+        for action in ["clear", "function"] {
+            let sub = b.add_literal(schedule, action, false, false);
+            b.add_argument(
+                sub,
+                "arguments",
+                CommandArgumentParserWire::String {
+                    mode: STRING_GREEDY_PHRASE,
+                },
+                true,
+                None,
+            );
+        }
         // /time
         let time = b.add_literal(root, "time", false, true);
         let time_query = b.add_literal(time, "query", false, false);
@@ -1738,6 +1805,7 @@ pub fn build_commands_packet(permission_level: u8) -> ClientboundMultiplayer {
         );
     }
 
+    multiplayer::build(&mut b, permission_level);
     ClientboundMultiplayer::Commands {
         entries: b.entries,
         root_index: 0,
@@ -1761,6 +1829,7 @@ const ALL_COMMANDS: &[&str] = &[
     "locate",
     "msg",
     "say",
+    "schedule",
     "seed",
     "setblock",
     "setworldspawn",
@@ -1872,12 +1941,17 @@ const COMMON_STRUCTURES: &[&str] = &[
     "minecraft:village_plains",
 ];
 
-fn permitted_commands(permission_level: u8) -> &'static [&'static str] {
-    if permission_level >= 2 {
+pub fn permitted_commands(permission_level: u8) -> Vec<&'static str> {
+    let mut names = if permission_level >= 2 {
         ALL_COMMANDS
     } else {
         PUBLIC_COMMANDS
     }
+    .to_vec();
+    names.extend(multiplayer::roots(permission_level));
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 fn collect_prefix_matches(candidates: &[&str], prefix: &str) -> Vec<CommandSuggestionEntryWire> {
@@ -1934,7 +2008,7 @@ pub fn suggest_command(
         let prefix = tokens.first().map_or("", |t| t.value.as_str());
         let start = cmd_start;
         let span_len = len.saturating_sub(start);
-        let suggestions = collect_prefix_matches(permitted_commands(permission_level), prefix);
+        let suggestions = collect_prefix_matches(&permitted_commands(permission_level), prefix);
         return (start as i32, span_len as i32, suggestions);
     }
 
@@ -1967,9 +2041,13 @@ pub fn suggest_command(
         .collect();
 
     let suggestions = match (cmd.as_str(), arg_idx) {
-        ("help", 0) => collect_prefix_matches(permitted, prefix),
+        (name, _) if multiplayer::roots(permission_level).any(|root| root == name) => {
+            multiplayer::suggestions(name, &completed_args, prefix, online_players)
+        }
+        ("help", 0) => collect_prefix_matches(&permitted, prefix),
         ("list", 0) => collect_prefix_matches(&["uuids"], prefix),
         ("tell" | "msg" | "w", 0) => collect_player_matches(online_players, prefix),
+        ("schedule", 0) => collect_prefix_matches(&["clear", "function"], prefix),
         ("time", 0) => collect_prefix_matches(&["query", "set", "add", "freeze", "resume"], prefix),
         ("time", 1)
             if completed_args
@@ -2099,6 +2177,35 @@ mod tests {
             ParsedCommand::List { uuids: true }
         );
         assert_eq!(parse_command("/seed")?, ParsedCommand::Seed);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_schedule_variants() -> Result<(), CommandParseError> {
+        assert_eq!(
+            parse_command("/schedule function #demo:tasks 2s append")?,
+            ParsedCommand::Schedule {
+                name: "#demo:tasks".into(),
+                delay: Some(40),
+                replace: false
+            }
+        );
+        assert_eq!(
+            parse_command("/schedule clear demo:reset")?,
+            ParsedCommand::Schedule {
+                name: "demo:reset".into(),
+                delay: None,
+                replace: false
+            }
+        );
+        for invalid in [
+            "schedule function a 0t",
+            "schedule function a -2",
+            "schedule function a 1t extra",
+            "schedule clear a b",
+        ] {
+            assert!(parse_command(invalid).is_err());
+        }
         Ok(())
     }
 

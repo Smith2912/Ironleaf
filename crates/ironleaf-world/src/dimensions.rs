@@ -563,6 +563,9 @@ impl DimensionState {
             self.light_engine
                 .on_block_changed(&self.store, mpos, vanilla_light_shape_props);
         }
+        for &(p, delay) in &updates.block_ticks {
+            let _ = self.enqueue_block_tick(p, delay, 0);
+        }
         for &fpos in &updates.falling_triggers {
             let _ = self.enqueue_block_tick(fpos, 2, 0);
         }

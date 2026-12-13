@@ -1556,7 +1556,7 @@ fn nbt_sign_text(out: &mut Vec<u8>, name: &str) {
     out.push(0); // TAG_End
 }
 
-fn is_valid_unnamed_compound(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_unnamed_compound(bytes: &[u8]) -> bool {
     if bytes.first().copied() != Some(0x0a) {
         return false;
     }
@@ -1580,6 +1580,11 @@ pub fn build_vanilla_block_entity_nbt(
     if let Some(rec) = record
         && is_valid_unnamed_compound(&rec.nbt_payload)
     {
+        if matches!(be_type.0, 0 | 27 | 28) {
+            if let Ok(updated) = ironleaf_storage::anvil::furnace::network(&rec.nbt_payload, None) {
+                return updated;
+            }
+        }
         return rec.nbt_payload.clone();
     }
     let type_name = block_entity_type_name(be_type).unwrap_or("chest");
@@ -1595,9 +1600,7 @@ pub fn build_vanilla_block_entity_nbt(
     match be_type.0 {
         0 | 27 | 28 => {
             // furnace, smoker, blast_furnace
-            nbt_short(&mut out, "BurnTime", 0);
-            nbt_short(&mut out, "CookTime", 0);
-            nbt_short(&mut out, "CookTimeTotal", 200);
+            ironleaf_storage::region_checkpoint::append_furnace_fields(&mut out, 0, 0);
             nbt_empty_list(&mut out, "Items");
         }
         1 | 2 | 5 | 6 | 24 | 26 => {
@@ -3382,6 +3385,28 @@ mod vanilla_chunk_tests {
         )
         .map_err(show)?;
         assert_eq!(light.masks()[0].count_ones() as usize, light.sky_count());
+        Ok(())
+    }
+
+    #[test]
+    fn furnace_network_payloads_use_current_fields() -> Result<(), String> {
+        for id in [0, 27, 28] {
+            let payload = build_vanilla_block_entity_nbt(
+                BlockPos { x: 0, y: 64, z: 1 },
+                BlockEntityTypeId(id),
+                None,
+            );
+            let f = ironleaf_storage::region_checkpoint::parse_furnace_block_entity_nbt(&payload)
+                .ok_or("missing fields")?;
+            assert_eq!(f.cooking_total_time, 200);
+            assert_eq!(f.speed_multiplier, 1.0);
+            assert!(f.has_recipes_used);
+            assert!(
+                !payload
+                    .windows(8)
+                    .any(|w| w == b"BurnTime" || w == b"CookTime")
+            );
+        }
         Ok(())
     }
 

@@ -129,7 +129,7 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
     let diamond_sword = items::item_from_name("diamond_sword").ok_or("missing diamond_sword")?;
     let lapis = items::item_from_name("lapis_lazuli").ok_or("missing lapis_lazuli")?;
 
-    let client = std::thread::spawn(move || -> Result<(), String> {
+    let run_client = move || -> Result<(), String> {
         let mut stream = TcpStream::connect(addr).map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))
@@ -221,7 +221,7 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
         }
         assert!(saw_merchant && saw_weather && saw_end_respawn);
         Ok(())
-    });
+    };
 
     {
         let mut coord = MultiplayerWorldCoordinator::open_with_radii(
@@ -262,6 +262,8 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
             let _ = rt.click_container(uuid, 0, 36, 0, ContainerClickMode::Pickup, false);
         }
 
+        // Start the socket deadline after world generation and fixture setup.
+        let client = std::thread::spawn(run_client);
         let (mut server_stream, _) = listener.accept().map_err(|e| e.to_string())?;
         server_stream
             .set_read_timeout(Some(Duration::from_secs(60)))

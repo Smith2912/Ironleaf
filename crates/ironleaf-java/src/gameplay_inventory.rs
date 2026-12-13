@@ -1,12 +1,12 @@
-//! Finite parent-relayed CB12/CB14/CB6b layouts with original narrow admission policy.
-//! Raw item IDs are opaque caller-bound inputs. Empty component patches preserve
-//! defaults. The sole supported added component is pinned26.3 damage (ID3,
-//! VarInt); no registry dataset, authentication or send permit is supplied.
-use ironleaf_nbt::{
-    NbtLimits, RootMode, parse_prefix,
-    text::{self, Mutf8Limits, ValidationMode},
-    text_write,
+//! Bounded inventory codecs. Controlled stacks retain their narrow admission
+//! policy. Vanilla stacks use typed protocol 777 component patches.
+mod components;
+use crate::multiplayer_packets::{
+    MultiplayerPacketError, NbtTextComponent, TextComponentNode, TextComponentRef,
+    decode_component_root, encode_component_ref,
 };
+pub use components::*;
+use ironleaf_nbt::{NbtLimits, RootMode, parse_exact, parse_prefix};
 use ironleaf_wire::{
     WireError,
     primitive::{Reader, StringLimits, decode_varint, encode_varint},
@@ -563,6 +563,8 @@ pub enum TextComponentNbt {
         color: Option<String>,
         bold: Option<bool>,
     },
+    Rich(Box<TextComponentNode>),
+    /// Structurally valid text roots with unsupported content or events.
     RawTag(Vec<u8>),
 }
 
@@ -628,55 +630,17 @@ pub struct PotionContentsData {
     pub custom_name: Option<String>,
 }
 
-/// Supported MC 26.3 item data components (`assets/data_component.json` & `DataComponents.java`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ItemDataComponent {
-    /// ID `3`: `minecraft:damage` (`VarInt >= 0`)
-    Damage(u32),
-    /// ID `6`: `minecraft:custom_name` (network NBT `Component`)
-    CustomName(TextComponentNbt),
-    /// ID `11`: `minecraft:lore` (`VarInt len <= 256` + network NBT `Component`s)
-    Lore(Vec<TextComponentNbt>),
-    /// ID `13`: `minecraft:enchantments` (`VarInt len` + `(enchantment_id, level)`)
-    Enchantments(Vec<(i32, i32)>),
-    /// ID `19`: `minecraft:repair_cost` (`VarInt >= 0`)
-    RepairCost(u32),
-    /// ID `45`: `minecraft:stored_enchantments` (`VarInt len` + `(enchantment_id, level)`)
-    StoredEnchantments(Vec<(i32, i32)>),
-    /// ID `47`: `minecraft:dyed_color` (`i32` BE RGB)
-    DyedColor(i32),
-    /// ID `51`: `minecraft:charged_projectiles` (`VarInt len <= 1024` + `ItemStackTemplate`s)
-    ChargedProjectiles(Vec<VanillaItemStack>),
-    /// ID `53`: `minecraft:potion_contents` (`PotionContents.STREAM_CODEC`)
-    PotionContents(PotionContentsData),
-    /// ID `58`: `minecraft:trim` (`ArmorTrim.STREAM_CODEC`)
-    Trim(ArmorTrimData),
-    /// ID `74`: `minecraft:banner_patterns` (`BannerPatternLayers.STREAM_CODEC`)
-    BannerPatterns(Vec<BannerPatternLayerData>),
-    /// ID `77`: `minecraft:container` (`VarInt len <= 256` + `Option<ItemStackTemplate>`s)
-    Container(Vec<Option<VanillaItemStack>>),
-    /// Structured-wire opaque round-trip for any of the remaining `110/122` MC 26.3
-    /// `DataComponents` IDs (`0..=121`) using exact MC 26.3 `STREAM_CODEC` framing.
-    Raw { component_id: i32, data: Vec<u8> },
-}
-
 impl ItemDataComponent {
-    pub const fn component_id(&self) -> i32 {
-        match self {
-            Self::Damage(_) => DATA_COMPONENT_DAMAGE,
-            Self::CustomName(_) => DATA_COMPONENT_CUSTOM_NAME,
-            Self::Lore(_) => DATA_COMPONENT_LORE,
-            Self::Enchantments(_) => DATA_COMPONENT_ENCHANTMENTS,
-            Self::RepairCost(_) => DATA_COMPONENT_REPAIR_COST,
-            Self::StoredEnchantments(_) => DATA_COMPONENT_STORED_ENCHANTMENTS,
-            Self::DyedColor(_) => DATA_COMPONENT_DYED_COLOR,
-            Self::ChargedProjectiles(_) => DATA_COMPONENT_CHARGED_PROJECTILES,
-            Self::PotionContents(_) => DATA_COMPONENT_POTION_CONTENTS,
-            Self::Trim(_) => DATA_COMPONENT_TRIM,
-            Self::BannerPatterns(_) => DATA_COMPONENT_BANNER_PATTERNS,
-            Self::Container(_) => DATA_COMPONENT_CONTAINER,
-            Self::Raw { component_id, .. } => *component_id,
+    /// Decode one length-delimited payload from a creative slot patch.
+    pub fn decode_payload(id: i32, mut bytes: &[u8]) -> Result<Self, InventoryCodecError> {
+        if bytes.len() > MAX_RAW_COMPONENT_BYTES {
+            return Err(InventoryCodecError::PayloadLimit);
         }
+        let component = read_component_payload(id, &mut bytes, 0)?;
+        if !bytes.is_empty() {
+            return Err(InventoryCodecError::TrailingPayload);
+        }
+        Ok(component)
     }
 
     pub const fn is_raw(&self) -> bool {
@@ -696,7 +660,7 @@ impl ItemDataComponent {
         if !(1..=VANILLA_MAXIMUM_STACK_COUNT).contains(&size) {
             return Err(InventoryCodecError::ComponentPatch);
         }
-        Self::raw_varint(DATA_COMPONENT_MAX_STACK_SIZE, i32::from(size))
+        Ok(Self::MaxStackSize(i32::from(size)))
     }
 
     pub fn max_damage(max_damage: u32) -> Result<Self, InventoryCodecError> {
@@ -704,37 +668,24 @@ impl ItemDataComponent {
         if val <= 0 {
             return Err(InventoryCodecError::ComponentPatch);
         }
-        Self::raw_varint(DATA_COMPONENT_MAX_DAMAGE, val)
+        Ok(Self::MaxDamage(val))
     }
 
     pub const fn unbreakable() -> Self {
-        Self::Raw {
-            component_id: DATA_COMPONENT_UNBREAKABLE,
-            data: Vec::new(),
-        }
+        Self::Unbreakable(())
     }
 
     pub const fn glider() -> Self {
-        Self::Raw {
-            component_id: DATA_COMPONENT_GLIDER,
-            data: Vec::new(),
-        }
+        Self::Glider(())
     }
 
     pub fn item_name(name: &TextComponentNbt) -> Result<Self, InventoryCodecError> {
-        let mut data = Vec::new();
-        append_text_nbt(&mut data, name)?;
-        Ok(Self::Raw {
-            component_id: DATA_COMPONENT_ITEM_NAME,
-            data,
-        })
+        append_text_nbt(&mut Vec::new(), name)?;
+        Ok(Self::ItemName(name.clone()))
     }
 
     pub fn enchantment_glint_override(glint: bool) -> Self {
-        Self::Raw {
-            component_id: DATA_COMPONENT_ENCHANTMENT_GLINT_OVERRIDE,
-            data: vec![u8::from(glint)],
-        }
+        Self::EnchantmentGlintOverride(glint)
     }
 
     pub fn food(
@@ -745,19 +696,16 @@ impl ItemDataComponent {
         if nutrition < 0 || !saturation.is_finite() {
             return Err(InventoryCodecError::ComponentPatch);
         }
-        let mut data = Vec::new();
-        append(&mut data, nutrition);
-        data.extend_from_slice(&saturation.to_be_bytes());
-        data.push(u8::from(can_always_eat));
-        Ok(Self::Raw {
-            component_id: DATA_COMPONENT_FOOD,
-            data,
-        })
+        Ok(Self::Food(FoodData {
+            nutrition,
+            saturation: FiniteF32::new(saturation)?,
+            can_always_eat,
+        }))
     }
 }
 
 /// Full MC 26.3 `ItemStack` (`ItemStack.OPTIONAL_STREAM_CODEC` / `ItemStackTemplate.STREAM_CODEC`)
-/// supporting all 12 core survival data components.
+/// supporting all 122 data components.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VanillaItemStack {
     pub count: u8,
@@ -859,55 +807,6 @@ fn append_utf8(
     Ok(())
 }
 
-fn append_mutf8_prefixed(
-    out: &mut Vec<u8>,
-    value: &str,
-    max_bytes: usize,
-) -> Result<(), InventoryCodecError> {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let cap = max_bytes.min(u16::MAX as usize);
-    let limits = Mutf8Limits {
-        maximum_bytes: cap,
-        maximum_utf16_units: cap,
-    };
-    let body_len = text_write::encoded_length(&units, limits)
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let total = body_len
-        .checked_add(2)
-        .ok_or(InventoryCodecError::ComponentPatch)?;
-    let start = out.len();
-    out.resize(start + total, 0);
-    text_write::encode_prefixed_mutf8(&units, limits, &mut out[start..])
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    Ok(())
-}
-
-fn read_mutf8_prefixed(input: &mut &[u8], max_bytes: usize) -> Result<String, InventoryCodecError> {
-    let mut reader = Reader::new(input);
-    let cap = max_bytes.min(u16::MAX as usize);
-    let limits = Mutf8Limits {
-        maximum_bytes: cap,
-        maximum_utf16_units: cap,
-    };
-    let view = text::read_prefixed_mutf8(&mut reader, limits, ValidationMode::DataInputCompatible)
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let consumed = input.len() - reader.remaining().len();
-    *input = &input[consumed..];
-    view.scalars()
-        .collect::<Result<String, _>>()
-        .map_err(|_| InventoryCodecError::ComponentPatch)
-}
-
-fn append_nbt_string_entry(
-    out: &mut Vec<u8>,
-    key: &str,
-    val: &str,
-) -> Result<(), InventoryCodecError> {
-    out.push(0x08);
-    append_mutf8_prefixed(out, key, MAX_TEXT_BYTES)?;
-    append_mutf8_prefixed(out, val, MAX_TEXT_BYTES)
-}
-
 fn nbt_text_limits() -> NbtLimits {
     NbtLimits {
         maximum_bytes: VANILLA_EXTENDED_PAYLOAD_BYTES,
@@ -929,88 +828,66 @@ fn nbt_general_limits() -> NbtLimits {
 }
 
 fn append_text_nbt(out: &mut Vec<u8>, comp: &TextComponentNbt) -> Result<(), InventoryCodecError> {
-    match comp {
-        TextComponentNbt::Plain(text) => {
-            out.push(0x08);
-            append_mutf8_prefixed(out, text, MAX_TEXT_BYTES)?;
-        }
-        TextComponentNbt::Compound { text, color, bold } => {
-            out.push(0x0a);
-            append_nbt_string_entry(out, "text", text)?;
-            if let Some(c) = color {
-                if c.len() > 64 {
-                    return Err(InventoryCodecError::ComponentPatch);
-                }
-                append_nbt_string_entry(out, "color", c)?;
-            }
-            if let Some(b) = bold {
-                out.push(0x01);
-                append_mutf8_prefixed(out, "bold", MAX_TEXT_BYTES)?;
-                out.push(u8::from(*b));
-            }
-            out.push(0x00);
-        }
-        TextComponentNbt::RawTag(bytes) => {
-            let parsed = parse_prefix(bytes, RootMode::UnnamedNetwork, nbt_text_limits())
-                .map_err(|_| InventoryCodecError::ComponentPatch)?;
-            if parsed.consumed != bytes.len() || !matches!(parsed.tag_id, 0x08 | 0x0a) {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            out.extend_from_slice(bytes);
-        }
+    let component = match comp {
+        TextComponentNbt::Plain(text) => TextComponentRef::Plain(text),
+        TextComponentNbt::Compound { text, color, bold } => TextComponentRef::Compound {
+            text,
+            color: color.as_deref(),
+            bold: *bold,
+        },
+        TextComponentNbt::Rich(node) => TextComponentRef::Rich(node),
+        TextComponentNbt::RawTag(bytes) => return append_text_root(out, bytes),
+    };
+    let mut encoded = Vec::new();
+    encode_component_ref(&mut encoded, component, 0)
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    append_text_root(out, &encoded)
+}
+
+fn append_text_root(out: &mut Vec<u8>, raw: &[u8]) -> Result<(), InventoryCodecError> {
+    // Apply the same aggregate depth, tag and byte budgets in both directions.
+    let parsed = parse_exact(raw, RootMode::UnnamedNetwork, nbt_text_limits())
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    if !matches!(parsed.tag_id, 0x08..=0x0a)
+        || out.len().saturating_add(raw.len()) > VANILLA_EXTENDED_PAYLOAD_BYTES
+    {
+        return Err(InventoryCodecError::ComponentPatch);
     }
+    out.extend_from_slice(raw);
     Ok(())
 }
 
 fn read_text_nbt(input: &mut &[u8]) -> Result<TextComponentNbt, InventoryCodecError> {
-    let parsed = parse_prefix(input, RootMode::UnnamedNetwork, nbt_text_limits())
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let raw = take_exact(input, parsed.consumed)?;
-    match parsed.tag_id {
-        0x08 => {
-            let mut pr = parsed.payload;
-            let text = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
-            if !pr.is_empty() {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            Ok(TextComponentNbt::Plain(text))
-        }
-        0x0a => {
-            let mut pr = parsed.payload;
-            let mut text: Option<String> = None;
-            let mut color: Option<String> = None;
-            let mut bold: Option<bool> = None;
-            let mut simple = true;
-            loop {
-                let tag = take_exact(&mut pr, 1)?[0];
-                if tag == 0x00 {
-                    break;
-                }
-                let key = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
-                match (tag, key.as_str()) {
-                    (0x08, "text") if text.is_none() => {
-                        text = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
-                    }
-                    (0x08, "color") if color.is_none() => {
-                        color = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
-                    }
-                    (0x01, "bold") if bold.is_none() => {
-                        bold = Some(take_exact(&mut pr, 1)?[0] != 0);
-                    }
-                    _ => {
-                        simple = false;
-                        break;
-                    }
-                }
-            }
-            if simple && let Some(text) = text {
-                Ok(TextComponentNbt::Compound { text, color, bold })
+    let parsed = parse_prefix(
+        &input[..input.len().min(VANILLA_EXTENDED_PAYLOAD_BYTES)],
+        RootMode::UnnamedNetwork,
+        nbt_text_limits(),
+    )
+    .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    let component = match decode_component_root(parsed) {
+        Ok(NbtTextComponent::Plain(text)) => TextComponentNbt::Plain(text),
+        Ok(NbtTextComponent::Compound { text, color, bold }) => {
+            let value = TextComponentNbt::Compound { text, color, bold };
+            let mut normalized = Vec::new();
+            let raw = &input[..parsed.consumed];
+            // Preserve the original order and boolean bytes of simple compounds.
+            if append_text_nbt(&mut normalized, &value).is_ok() && normalized == raw {
+                value
             } else {
-                Ok(TextComponentNbt::RawTag(raw.to_vec()))
+                TextComponentNbt::RawTag(raw.to_vec())
             }
         }
-        _ => Ok(TextComponentNbt::RawTag(raw.to_vec())),
-    }
+        Ok(NbtTextComponent::Rich(node)) => TextComponentNbt::Rich(node),
+        Err(MultiplayerPacketError::InvalidUtf8) => {
+            return Err(InventoryCodecError::ComponentPatch);
+        }
+        Err(_) if matches!(parsed.tag_id, 0x09 | 0x0a) => {
+            TextComponentNbt::RawTag(input[..parsed.consumed].to_vec())
+        }
+        Err(_) => return Err(InventoryCodecError::ComponentPatch),
+    };
+    *input = &input[parsed.consumed..];
+    Ok(component)
 }
 
 fn append_enchantments(
@@ -1108,6 +985,7 @@ fn append_component(
     depth: usize,
 ) -> Result<(), InventoryCodecError> {
     append(out, component.component_id());
+    let start = out.len();
     match component {
         ItemDataComponent::Damage(d) => {
             if *d > i32::MAX as u32 {
@@ -1123,6 +1001,9 @@ fn append_component(
             append(out, lines.len() as i32);
             for line in lines {
                 append_text_nbt(out, line)?;
+                if out.len() - start > MAX_RAW_COMPONENT_BYTES {
+                    return Err(InventoryCodecError::PayloadLimit);
+                }
             }
         }
         ItemDataComponent::Enchantments(entries)
@@ -1138,13 +1019,16 @@ fn append_component(
         ItemDataComponent::DyedColor(rgb) => {
             out.extend_from_slice(&rgb.to_be_bytes());
         }
-        ItemDataComponent::ChargedProjectiles(items) => {
+        ItemDataComponent::ChargedProjectiles(items) | ItemDataComponent::BundleContents(items) => {
             if depth >= MAX_NESTED_STACK_DEPTH || items.len() > MAX_CHARGED_PROJECTILES {
                 return Err(InventoryCodecError::ComponentPatch);
             }
             append(out, items.len() as i32);
             for item in items {
                 append_vanilla_template_inner(out, item, depth + 1)?;
+                if out.len() - start > MAX_RAW_COMPONENT_BYTES {
+                    return Err(InventoryCodecError::PayloadLimit);
+                }
             }
         }
         ItemDataComponent::PotionContents(potion) => {
@@ -1236,6 +1120,9 @@ fn append_component(
                     return Err(InventoryCodecError::ComponentPatch);
                 }
                 append(out, i32::from(layer.color));
+                if out.len() - start > MAX_RAW_COMPONENT_BYTES {
+                    return Err(InventoryCodecError::PayloadLimit);
+                }
             }
         }
         ItemDataComponent::Container(items) => {
@@ -1249,6 +1136,9 @@ fn append_component(
                     Some(item) => {
                         out.push(1);
                         append_vanilla_template_inner(out, item, depth + 1)?;
+                        if out.len() - start > MAX_RAW_COMPONENT_BYTES {
+                            return Err(InventoryCodecError::PayloadLimit);
+                        }
                     }
                 }
             }
@@ -1260,679 +1150,16 @@ fn append_component(
                 return Err(InventoryCodecError::ComponentPatch);
             }
             let mut cursor = data.as_slice();
-            skip_component_payload(*component_id, &mut cursor, depth)?;
+            read_component_payload(*component_id, &mut cursor, depth)?;
             if !cursor.is_empty() {
                 return Err(InventoryCodecError::ComponentPatch);
             }
             out.extend_from_slice(data);
         }
+        other => components::write_extended(other, out, depth)?,
     }
-    Ok(())
-}
-
-fn skip_f32_be(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let bits = read_u32_be(input)?;
-    if !f32::from_bits(bits).is_finite() {
+    if out.len() - start > MAX_RAW_COMPONENT_BYTES {
         return Err(InventoryCodecError::ComponentPatch);
-    }
-    Ok(())
-}
-
-fn skip_f64_be(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let b = take_exact(input, 8)?;
-    let val = f64::from_bits(u64::from_be_bytes([
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-    ]));
-    if !val.is_finite() {
-        return Err(InventoryCodecError::ComponentPatch);
-    }
-    Ok(())
-}
-
-fn skip_nonneg_varint(input: &mut &[u8]) -> Result<i32, InventoryCodecError> {
-    let val = canonical(input)?;
-    if val < 0 {
-        return Err(InventoryCodecError::ComponentPatch);
-    }
-    Ok(val)
-}
-
-fn skip_list_len(input: &mut &[u8], max_entries: usize) -> Result<usize, InventoryCodecError> {
-    let len =
-        usize::try_from(canonical(input)?).map_err(|_| InventoryCodecError::ComponentPatch)?;
-    if len > max_entries {
-        return Err(InventoryCodecError::ComponentPatch);
-    }
-    Ok(len)
-}
-
-fn skip_utf8(input: &mut &[u8], max_bytes: usize) -> Result<(), InventoryCodecError> {
-    let _ = read_utf8(input, max_bytes)?;
-    Ok(())
-}
-
-fn skip_nbt_tag(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let parsed = parse_prefix(input, RootMode::UnnamedNetwork, nbt_general_limits())
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let _ = take_exact(input, parsed.consumed)?;
-    Ok(())
-}
-
-fn skip_compound_tag(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let parsed = parse_prefix(input, RootMode::UnnamedNetwork, nbt_general_limits())
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    if parsed.tag_id != 0x0a {
-        return Err(InventoryCodecError::ComponentPatch);
-    }
-    let _ = take_exact(input, parsed.consumed)?;
-    Ok(())
-}
-
-fn skip_holder_set(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let raw = skip_nonneg_varint(input)?;
-    if raw == 0 {
-        skip_utf8(input, MAX_TEXT_BYTES)?;
-    } else {
-        let count = usize::try_from(raw - 1).map_err(|_| InventoryCodecError::ComponentPatch)?;
-        if count > 4096 {
-            return Err(InventoryCodecError::ComponentPatch);
-        }
-        for _ in 0..count {
-            let _ = skip_nonneg_varint(input)?;
-        }
-    }
-    Ok(())
-}
-
-fn skip_sound_event_holder(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let raw = skip_nonneg_varint(input)?;
-    if raw == 0 {
-        skip_utf8(input, 256)?;
-        if read_bool(input)? {
-            skip_f32_be(input)?;
-        }
-    }
-    Ok(())
-}
-
-fn skip_consume_effect(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    match canonical(input)? {
-        0 => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-                let _ = read_effect_details(input, 0)?;
-            }
-            skip_f32_be(input)?;
-        }
-        1 => skip_holder_set(input)?,
-        2 => {}
-        3 => {
-            skip_f32_be(input)?;
-            let _ = read_bool(input)?;
-        }
-        4 => skip_sound_event_holder(input)?,
-        _ => return Err(InventoryCodecError::ComponentPatch),
-    }
-    Ok(())
-}
-
-fn skip_block_predicate(input: &mut &[u8], depth: usize) -> Result<(), InventoryCodecError> {
-    if read_bool(input)? {
-        skip_holder_set(input)?;
-    }
-    if read_bool(input)? {
-        let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-        for _ in 0..len {
-            skip_utf8(input, MAX_TEXT_BYTES)?;
-            if read_bool(input)? {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            } else {
-                if read_bool(input)? {
-                    skip_utf8(input, MAX_TEXT_BYTES)?;
-                }
-                if read_bool(input)? {
-                    skip_utf8(input, MAX_TEXT_BYTES)?;
-                }
-            }
-        }
-    }
-    if read_bool(input)? {
-        skip_compound_tag(input)?;
-    }
-    // DataComponentMatchers: exact + partial
-    if depth >= MAX_NESTED_STACK_DEPTH {
-        return Err(InventoryCodecError::ComponentPatch);
-    }
-    let exact_len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-    for _ in 0..exact_len {
-        let _ = read_component(input, depth + 1)?;
-    }
-    let partial_len = skip_list_len(input, 64)?;
-    for _ in 0..partial_len {
-        let _is_predicate_type = read_bool(input)?;
-        let _ = skip_nonneg_varint(input)?;
-        skip_nbt_tag(input)?;
-    }
-    Ok(())
-}
-
-fn skip_firework_explosion(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let _ = skip_nonneg_varint(input)?;
-    for _ in 0..2 {
-        let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-        for _ in 0..len {
-            let _ = read_i32_be(input)?;
-        }
-    }
-    let _ = read_bool(input)?;
-    let _ = read_bool(input)?;
-    Ok(())
-}
-
-fn skip_resolvable_int(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    if read_bool(input)? {
-        let _ = read_i32_be(input)?;
-    } else {
-        skip_utf8(input, 256)?;
-    }
-    Ok(())
-}
-
-fn skip_resolvable_float(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    if read_bool(input)? {
-        skip_f32_be(input)?;
-    } else {
-        skip_utf8(input, 256)?;
-    }
-    Ok(())
-}
-
-fn skip_game_profile_properties(input: &mut &[u8]) -> Result<(), InventoryCodecError> {
-    let count = skip_list_len(input, 16)?;
-    for _ in 0..count {
-        skip_utf8(input, 64)?;
-        skip_utf8(input, MAX_TEXT_BYTES)?;
-        if read_bool(input)? {
-            skip_utf8(input, 1024)?;
-        }
-    }
-    Ok(())
-}
-
-fn skip_component_payload(
-    comp_id: i32,
-    input: &mut &[u8],
-    depth: usize,
-) -> Result<(), InventoryCodecError> {
-    match comp_id {
-        // Fallback `ByteBufCodecs.fromCodecWithRegistries` components (no `.networkSynchronized`).
-        DATA_COMPONENT_CUSTOM_DATA
-        | DATA_COMPONENT_INTANGIBLE_PROJECTILE
-        | DATA_COMPONENT_MAP_DECORATIONS
-        | DATA_COMPONENT_DEBUG_STICK_STATE
-        | DATA_COMPONENT_RECIPES
-        | DATA_COMPONENT_LOCK
-        | DATA_COMPONENT_CONTAINER_LOOT => skip_nbt_tag(input)?,
-
-        // Single non-negative VarInt (scalars, enum ordinals, holderRegistry IDs).
-        DATA_COMPONENT_MAX_STACK_SIZE
-        | DATA_COMPONENT_MAX_DAMAGE
-        | DATA_COMPONENT_DAMAGE
-        | DATA_COMPONENT_DAMAGE_TYPE
-        | DATA_COMPONENT_RARITY
-        | DATA_COMPONENT_REPAIR_COST
-        | DATA_COMPONENT_ENCHANTABLE
-        | DATA_COMPONENT_ADDITIONAL_TRADE_COST
-        | DATA_COMPONENT_BLOCK_TRANSFORMER
-        | DATA_COMPONENT_VILLAGER_FOOD
-        | DATA_COMPONENT_DYE
-        | DATA_COMPONENT_MAP_ID
-        | DATA_COMPONENT_MAP_POST_PROCESSING
-        | DATA_COMPONENT_OMINOUS_BOTTLE_AMPLIFIER
-        | DATA_COMPONENT_BASE_COLOR
-        | DATA_COMPONENT_VILLAGER_VARIANT..=DATA_COMPONENT_HORSE_VARIANT
-        | DATA_COMPONENT_LLAMA_VARIANT..=DATA_COMPONENT_PROVIDES_POTTERY_PATTERN
-        | DATA_COMPONENT_CUSHION_COLOR => {
-            let _ = skip_nonneg_varint(input)?;
-        }
-
-        // Unit components (0 bytes).
-        DATA_COMPONENT_UNBREAKABLE
-        | DATA_COMPONENT_CREATIVE_SLOT_LOCK
-        | DATA_COMPONENT_GLIDER
-        | DATA_COMPONENT_WAXED => {}
-
-        DATA_COMPONENT_USE_EFFECTS => {
-            let _ = read_bool(input)?;
-            let _ = read_bool(input)?;
-            skip_f32_be(input)?;
-        }
-        DATA_COMPONENT_CUSTOM_NAME | DATA_COMPONENT_ITEM_NAME => {
-            let _ = read_text_nbt(input)?;
-        }
-        DATA_COMPONENT_MINIMUM_ATTACK_CHARGE | DATA_COMPONENT_POTION_DURATION_SCALE => {
-            skip_f32_be(input)?;
-        }
-        DATA_COMPONENT_ITEM_MODEL
-        | DATA_COMPONENT_TOOLTIP_STYLE
-        | DATA_COMPONENT_NOTE_BLOCK_SOUND => skip_utf8(input, MAX_TEXT_BYTES)?,
-        DATA_COMPONENT_LORE => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = read_text_nbt(input)?;
-            }
-        }
-        DATA_COMPONENT_ENCHANTMENTS | DATA_COMPONENT_STORED_ENCHANTMENTS => {
-            let _ = read_enchantments(input)?;
-        }
-        DATA_COMPONENT_CAN_PLACE_ON | DATA_COMPONENT_CAN_BREAK => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_block_predicate(input, depth)?;
-            }
-        }
-        DATA_COMPONENT_ATTRIBUTE_MODIFIERS => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-                skip_f64_be(input)?;
-                let _ = skip_nonneg_varint(input)?;
-                let _ = skip_nonneg_varint(input)?;
-                if skip_nonneg_varint(input)? == 2 {
-                    let _ = read_text_nbt(input)?;
-                }
-            }
-        }
-        DATA_COMPONENT_CUSTOM_MODEL_DATA => {
-            let flen = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..flen {
-                skip_f32_be(input)?;
-            }
-            let blen = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..blen {
-                let _ = read_bool(input)?;
-            }
-            let slen = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..slen {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            }
-            let ilen = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..ilen {
-                let _ = read_i32_be(input)?;
-            }
-        }
-        DATA_COMPONENT_TOOLTIP_DISPLAY => {
-            let _ = read_bool(input)?;
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-            }
-        }
-        DATA_COMPONENT_ENCHANTMENT_GLINT_OVERRIDE => {
-            let _ = read_bool(input)?;
-        }
-        DATA_COMPONENT_FOOD => {
-            let _ = skip_nonneg_varint(input)?;
-            skip_f32_be(input)?;
-            let _ = read_bool(input)?;
-        }
-        DATA_COMPONENT_CONSUMABLE => {
-            skip_f32_be(input)?;
-            let _ = skip_nonneg_varint(input)?;
-            skip_sound_event_holder(input)?;
-            let _ = read_bool(input)?;
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_consume_effect(input)?;
-            }
-        }
-        DATA_COMPONENT_USE_REMAINDER | DATA_COMPONENT_SULFUR_CUBE_CONTENT => {
-            if depth >= MAX_NESTED_STACK_DEPTH {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            let _ = read_vanilla_template_inner(input, depth + 1)?;
-        }
-        DATA_COMPONENT_USE_COOLDOWN => {
-            skip_f32_be(input)?;
-            if read_bool(input)? {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            }
-        }
-        DATA_COMPONENT_DAMAGE_RESISTANT
-        | DATA_COMPONENT_REPAIRABLE
-        | DATA_COMPONENT_PROVIDES_BANNER_PATTERNS => skip_holder_set(input)?,
-        DATA_COMPONENT_TOOL => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_holder_set(input)?;
-                if read_bool(input)? {
-                    skip_f32_be(input)?;
-                }
-                if read_bool(input)? {
-                    let _ = read_bool(input)?;
-                }
-            }
-            skip_f32_be(input)?;
-            let _ = skip_nonneg_varint(input)?;
-            let _ = read_bool(input)?;
-        }
-        DATA_COMPONENT_WEAPON => {
-            let _ = skip_nonneg_varint(input)?;
-            skip_f32_be(input)?;
-        }
-        DATA_COMPONENT_ATTACK_RANGE => {
-            for _ in 0..6 {
-                skip_f32_be(input)?;
-            }
-        }
-        DATA_COMPONENT_EQUIPPABLE => {
-            let _ = skip_nonneg_varint(input)?;
-            skip_sound_event_holder(input)?;
-            if read_bool(input)? {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            }
-            if read_bool(input)? {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            }
-            if read_bool(input)? {
-                skip_holder_set(input)?;
-            }
-            for _ in 0..5 {
-                let _ = read_bool(input)?;
-            }
-            skip_sound_event_holder(input)?;
-        }
-        DATA_COMPONENT_DEATH_PROTECTION => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_consume_effect(input)?;
-            }
-        }
-        DATA_COMPONENT_BLOCKS_ATTACKS => {
-            skip_f32_be(input)?;
-            skip_f32_be(input)?;
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_f32_be(input)?;
-                if read_bool(input)? {
-                    skip_holder_set(input)?;
-                }
-                skip_f32_be(input)?;
-                skip_f32_be(input)?;
-            }
-            for _ in 0..3 {
-                skip_f32_be(input)?;
-            }
-            if read_bool(input)? {
-                skip_holder_set(input)?;
-            }
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-        }
-        DATA_COMPONENT_PIERCING_WEAPON => {
-            let _ = read_bool(input)?;
-            let _ = read_bool(input)?;
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-        }
-        DATA_COMPONENT_KINETIC_WEAPON => {
-            let _ = skip_nonneg_varint(input)?;
-            let _ = skip_nonneg_varint(input)?;
-            for _ in 0..3 {
-                if read_bool(input)? {
-                    let _ = skip_nonneg_varint(input)?;
-                    skip_f32_be(input)?;
-                    skip_f32_be(input)?;
-                }
-            }
-            skip_f32_be(input)?;
-            skip_f32_be(input)?;
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-            if read_bool(input)? {
-                skip_sound_event_holder(input)?;
-            }
-        }
-        DATA_COMPONENT_ATTACK_ANIMATION | DATA_COMPONENT_INTERACT_ANIMATION => {
-            let _ = skip_nonneg_varint(input)?;
-            let _ = skip_nonneg_varint(input)?;
-        }
-        DATA_COMPONENT_DYED_COLOR => {
-            let _ = read_i32_be(input)?;
-        }
-        DATA_COMPONENT_CHARGED_PROJECTILES | DATA_COMPONENT_BUNDLE_CONTENTS => {
-            if depth >= MAX_NESTED_STACK_DEPTH {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            let len = skip_list_len(input, MAX_CHARGED_PROJECTILES)?;
-            for _ in 0..len {
-                let _ = read_vanilla_template_inner(input, depth + 1)?;
-            }
-        }
-        DATA_COMPONENT_POTION_CONTENTS => {
-            if read_bool(input)? {
-                let _ = skip_nonneg_varint(input)?;
-            }
-            if read_bool(input)? {
-                let _ = read_i32_be(input)?;
-            }
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-                let _ = read_effect_details(input, 0)?;
-            }
-            if read_bool(input)? {
-                skip_utf8(input, 256)?;
-            }
-        }
-        DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-                let _ = canonical(input)?;
-            }
-        }
-        DATA_COMPONENT_WRITABLE_BOOK_CONTENT => {
-            let len = skip_list_len(input, 100)?;
-            for _ in 0..len {
-                skip_utf8(input, 1024)?;
-                if read_bool(input)? {
-                    skip_utf8(input, 1024)?;
-                }
-            }
-        }
-        DATA_COMPONENT_WRITTEN_BOOK_CONTENT => {
-            skip_utf8(input, 32)?;
-            if read_bool(input)? {
-                skip_utf8(input, 32)?;
-            }
-            skip_utf8(input, MAX_TEXT_BYTES)?;
-            let _ = skip_nonneg_varint(input)?;
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = read_text_nbt(input)?;
-                if read_bool(input)? {
-                    let _ = read_text_nbt(input)?;
-                }
-            }
-            let _ = read_bool(input)?;
-        }
-        DATA_COMPONENT_TRIM => {
-            if skip_nonneg_varint(input)? == 0 {
-                skip_utf8(input, 256)?;
-                let _ = read_text_nbt(input)?;
-            }
-            if skip_nonneg_varint(input)? == 0 {
-                skip_utf8(input, 256)?;
-                let _ = read_text_nbt(input)?;
-                let _ = read_bool(input)?;
-            }
-        }
-        DATA_COMPONENT_ENTITY_DATA | DATA_COMPONENT_BLOCK_ENTITY_DATA => {
-            let _ = skip_nonneg_varint(input)?;
-            skip_compound_tag(input)?;
-        }
-        DATA_COMPONENT_BUCKET_ENTITY_DATA => {
-            skip_compound_tag(input)?;
-        }
-        DATA_COMPONENT_INSTRUMENT => {
-            if skip_nonneg_varint(input)? == 0 {
-                skip_sound_event_holder(input)?;
-                skip_f32_be(input)?;
-                skip_f32_be(input)?;
-                let _ = skip_nonneg_varint(input)?;
-                let _ = read_text_nbt(input)?;
-            }
-        }
-        DATA_COMPONENT_PROVIDES_TRIM_MATERIAL => {
-            if skip_nonneg_varint(input)? == 0 {
-                skip_utf8(input, 256)?;
-                let _ = read_text_nbt(input)?;
-            }
-        }
-        DATA_COMPONENT_JUKEBOX_PLAYABLE => {
-            if skip_nonneg_varint(input)? == 0 {
-                skip_sound_event_holder(input)?;
-                let _ = read_text_nbt(input)?;
-                skip_f32_be(input)?;
-                let _ = skip_nonneg_varint(input)?;
-            }
-        }
-        DATA_COMPONENT_LODESTONE_TRACKER => {
-            if read_bool(input)? {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-                let _ = take_exact(input, 8)?;
-            }
-            let _ = read_bool(input)?;
-        }
-        DATA_COMPONENT_FIREWORK_EXPLOSION => skip_firework_explosion(input)?,
-        DATA_COMPONENT_FIREWORKS => {
-            let _ = skip_nonneg_varint(input)?;
-            let len = skip_list_len(input, 256)?;
-            for _ in 0..len {
-                skip_firework_explosion(input)?;
-            }
-        }
-        DATA_COMPONENT_PROFILE => {
-            if read_bool(input)? {
-                let _ = take_exact(input, 16)?;
-                skip_utf8(input, 16)?;
-                skip_game_profile_properties(input)?;
-            } else {
-                if read_bool(input)? {
-                    skip_utf8(input, 16)?;
-                }
-                if read_bool(input)? {
-                    let _ = take_exact(input, 16)?;
-                }
-                skip_game_profile_properties(input)?;
-            }
-            for _ in 0..3 {
-                if read_bool(input)? {
-                    skip_utf8(input, MAX_TEXT_BYTES)?;
-                }
-            }
-            if read_bool(input)? {
-                let _ = read_bool(input)?;
-            }
-        }
-        DATA_COMPONENT_BANNER_PATTERNS => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                if skip_nonneg_varint(input)? == 0 {
-                    skip_utf8(input, 256)?;
-                    skip_utf8(input, 256)?;
-                }
-                let color = canonical(input)?;
-                if !(0..=15).contains(&color) {
-                    return Err(InventoryCodecError::ComponentPatch);
-                }
-            }
-        }
-        DATA_COMPONENT_POT_DECORATIONS => {
-            if depth >= MAX_NESTED_STACK_DEPTH {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            for _ in 0..4 {
-                if read_bool(input)? {
-                    let _ = read_vanilla_template_inner(input, depth + 1)?;
-                }
-            }
-        }
-        DATA_COMPONENT_CONTAINER => {
-            if depth >= MAX_NESTED_STACK_DEPTH {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                if read_bool(input)? {
-                    let _ = read_vanilla_template_inner(input, depth + 1)?;
-                }
-            }
-        }
-        DATA_COMPONENT_BLOCK_STATE => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-            }
-        }
-        DATA_COMPONENT_BEES => {
-            let len = skip_list_len(input, MAX_COMPONENT_ENTRIES)?;
-            for _ in 0..len {
-                let _ = skip_nonneg_varint(input)?;
-                skip_compound_tag(input)?;
-                let _ = skip_nonneg_varint(input)?;
-                let _ = skip_nonneg_varint(input)?;
-            }
-        }
-        DATA_COMPONENT_BREAK_SOUND => skip_sound_event_holder(input)?,
-        DATA_COMPONENT_COMPOSTABLE => skip_resolvable_int(input)?,
-        DATA_COMPONENT_COOKING_FUEL | DATA_COMPONENT_BREWING_FUEL => {
-            skip_resolvable_int(input)?;
-            skip_resolvable_float(input)?;
-        }
-        DATA_COMPONENT_MOB_VISIBILITY => {
-            skip_holder_set(input)?;
-            skip_f32_be(input)?;
-        }
-        DATA_COMPONENT_PAINTING_VARIANT => {
-            if skip_nonneg_varint(input)? == 0 {
-                let _ = skip_nonneg_varint(input)?;
-                let _ = skip_nonneg_varint(input)?;
-                skip_utf8(input, MAX_TEXT_BYTES)?;
-                if read_bool(input)? {
-                    let _ = read_text_nbt(input)?;
-                }
-                if read_bool(input)? {
-                    let _ = read_text_nbt(input)?;
-                }
-            }
-        }
-        DATA_COMPONENT_SIGN_TEXT_FRONT | DATA_COMPONENT_SIGN_TEXT_BACK => {
-            for _ in 0..4 {
-                let _ = read_text_nbt(input)?;
-            }
-            if read_bool(input)? {
-                for _ in 0..4 {
-                    let _ = read_text_nbt(input)?;
-                }
-            }
-            let _ = skip_nonneg_varint(input)?;
-            let _ = read_bool(input)?;
-        }
-        _ => return Err(InventoryCodecError::ComponentPatch),
     }
     Ok(())
 }
@@ -1942,6 +1169,26 @@ fn read_component(
     depth: usize,
 ) -> Result<ItemDataComponent, InventoryCodecError> {
     let comp_id = canonical(input)?;
+    read_component_payload(comp_id, input, depth)
+}
+
+fn read_component_payload(
+    comp_id: i32,
+    input: &mut &[u8],
+    depth: usize,
+) -> Result<ItemDataComponent, InventoryCodecError> {
+    let limit = input.len().min(MAX_RAW_COMPONENT_BYTES);
+    let mut bounded = &input[..limit];
+    let value = read_bounded_component(comp_id, &mut bounded, depth)?;
+    *input = &input[limit - bounded.len()..];
+    Ok(value)
+}
+
+fn read_bounded_component(
+    comp_id: i32,
+    input: &mut &[u8],
+    depth: usize,
+) -> Result<ItemDataComponent, InventoryCodecError> {
     match comp_id {
         DATA_COMPONENT_DAMAGE => {
             let val = canonical(input)?;
@@ -1977,7 +1224,7 @@ fn read_component(
             read_enchantments(input)?,
         )),
         DATA_COMPONENT_DYED_COLOR => Ok(ItemDataComponent::DyedColor(read_i32_be(input)?)),
-        DATA_COMPONENT_CHARGED_PROJECTILES => {
+        DATA_COMPONENT_CHARGED_PROJECTILES | DATA_COMPONENT_BUNDLE_CONTENTS => {
             if depth >= MAX_NESTED_STACK_DEPTH {
                 return Err(InventoryCodecError::ComponentPatch);
             }
@@ -1990,7 +1237,11 @@ fn read_component(
             for _ in 0..len {
                 items.push(read_vanilla_template_inner(input, depth + 1)?);
             }
-            Ok(ItemDataComponent::ChargedProjectiles(items))
+            Ok(if comp_id == DATA_COMPONENT_BUNDLE_CONTENTS {
+                ItemDataComponent::BundleContents(items)
+            } else {
+                ItemDataComponent::ChargedProjectiles(items)
+            })
         }
         DATA_COMPONENT_POTION_CONTENTS => {
             let potion_id = if read_bool(input)? {
@@ -2115,21 +1366,7 @@ fn read_component(
             }
             Ok(ItemDataComponent::Container(items))
         }
-        _ => {
-            if !(0..VANILLA_DATA_COMPONENT_COUNT).contains(&comp_id) {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            let start = *input;
-            skip_component_payload(comp_id, input, depth)?;
-            let consumed = start.len() - input.len();
-            if consumed > MAX_RAW_COMPONENT_BYTES {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            Ok(ItemDataComponent::Raw {
-                component_id: comp_id,
-                data: start[..consumed].to_vec(),
-            })
-        }
+        _ => components::read_extended(comp_id, input, depth),
     }
 }
 
@@ -2142,16 +1379,23 @@ fn append_patch(
     if added.len() > MAX_COMPONENT_ENTRIES || removed.len() > MAX_COMPONENT_ENTRIES {
         return Err(InventoryCodecError::ComponentPatch);
     }
+    let start = out.len();
     append(out, added.len() as i32);
     append(out, removed.len() as i32);
     for comp in added {
         append_component(out, comp, depth)?;
+        if out.len() - start > VANILLA_EXTENDED_PAYLOAD_BYTES {
+            return Err(InventoryCodecError::PayloadLimit);
+        }
     }
     for &id in removed {
-        if id < 0 {
+        if !(0..VANILLA_DATA_COMPONENT_COUNT).contains(&id) {
             return Err(InventoryCodecError::ComponentPatch);
         }
         append(out, id);
+    }
+    if out.len() - start > VANILLA_EXTENDED_PAYLOAD_BYTES {
+        return Err(InventoryCodecError::PayloadLimit);
     }
     Ok(())
 }
@@ -2160,6 +1404,9 @@ fn read_patch(
     input: &mut &[u8],
     depth: usize,
 ) -> Result<(Vec<ItemDataComponent>, Vec<i32>), InventoryCodecError> {
+    let original = *input;
+    let limit = original.len().min(VANILLA_EXTENDED_PAYLOAD_BYTES);
+    *input = &original[..limit];
     let added_len =
         usize::try_from(canonical(input)?).map_err(|_| InventoryCodecError::ComponentPatch)?;
     let removed_len =
@@ -2174,11 +1421,12 @@ fn read_patch(
     let mut removed = Vec::with_capacity(removed_len);
     for _ in 0..removed_len {
         let id = canonical(input)?;
-        if id < 0 {
+        if !(0..VANILLA_DATA_COMPONENT_COUNT).contains(&id) {
             return Err(InventoryCodecError::ComponentPatch);
         }
         removed.push(id);
     }
+    *input = &original[limit - input.len()..];
     Ok((added, removed))
 }
 
@@ -2352,7 +1600,7 @@ pub fn encode_vanilla_container_content(
     if value.state_id < 0 {
         return Err(InventoryCodecError::State);
     }
-    if value.slots.len() > 256 {
+    if value.slots.len() > limits.maximum_payload_bytes {
         return Err(InventoryCodecError::SlotCount);
     }
     let mut out = Vec::new();
@@ -2361,6 +1609,9 @@ pub fn encode_vanilla_container_content(
     append(&mut out, value.slots.len() as i32);
     for slot in &value.slots {
         append_vanilla_optional_stack_to(&mut out, slot.as_ref())?;
+        if out.len() > limits.maximum_payload_bytes {
+            return Err(InventoryCodecError::PayloadLimit);
+        }
     }
     append_vanilla_optional_stack_to(&mut out, value.carried.as_ref())?;
     if out.len() > limits.maximum_payload_bytes {
@@ -2388,10 +1639,10 @@ pub fn decode_vanilla_container_content(
     }
     let slot_count =
         usize::try_from(canonical(&mut input)?).map_err(|_| InventoryCodecError::SlotCount)?;
-    if slot_count > 256 {
+    if slot_count >= input.len() {
         return Err(InventoryCodecError::SlotCount);
     }
-    let mut slots = Vec::with_capacity(slot_count);
+    let mut slots = Vec::with_capacity(slot_count.min(256));
     for _ in 0..slot_count {
         slots.push(read_vanilla_optional_stack_from(&mut input)?);
     }
@@ -2572,6 +1823,222 @@ pub fn decode_hashed_stack(
 #[cfg(test)]
 mod vanilla_component_tests {
     use super::*;
+
+    #[test]
+    fn rich_names_lore_and_trim_roundtrip() -> Result<(), InventoryCodecError> {
+        use crate::multiplayer_packets::{TextClickEvent, TextHoverEvent, TextTranslationArg};
+
+        let name = TextComponentNbt::Rich(Box::new(TextComponentNode {
+            translate: Some("item.ironleaf.test".into()),
+            fallback: Some("%s × %s".into()),
+            with: vec![
+                TextTranslationArg::String("A\0🌱".into()),
+                TextTranslationArg::Int(3),
+            ],
+            extra: vec![
+                NbtTextComponent::literal(" "),
+                NbtTextComponent::keybind("key.jump"),
+            ],
+            color: Some("#55ffaa".into()),
+            shadow_color: Some(-123),
+            bold: Some(false),
+            italic: Some(true),
+            underlined: Some(true),
+            strikethrough: Some(false),
+            obfuscated: Some(false),
+            insertion: Some("insert".into()),
+            font: Some("minecraft:default".into()),
+            click_event: Some(TextClickEvent::SuggestCommand("/help".into())),
+            hover_event: Some(TextHoverEvent::ShowText(Box::new(
+                NbtTextComponent::translate("tooltip.ironleaf.test"),
+            ))),
+            ..Default::default()
+        }));
+        let line = TextComponentNbt::Rich(Box::new(TextComponentNode {
+            text: Some("Details".into()),
+            click_event: Some(TextClickEvent::Custom {
+                id: "ironleaf:test".into(),
+                payload: Some(vec![3, 0, 0, 0, 7]),
+            }),
+            hover_event: Some(TextHoverEvent::ShowItem {
+                id: "minecraft:stone".into(),
+                count: Some(2),
+                components: Some(vec![10, 0]),
+            }),
+            ..Default::default()
+        }));
+        let stack = VanillaItemStack {
+            count: 1,
+            item_id: 100,
+            added_components: vec![
+                ItemDataComponent::CustomName(name.clone()),
+                ItemDataComponent::Lore(vec![line, TextComponentNbt::Plain("tail".into())]),
+                ItemDataComponent::Trim(ArmorTrimData {
+                    material: RegistryOrDirect::Direct(TrimMaterialDirect {
+                        palette_id: "iron".into(),
+                        description: name,
+                    }),
+                    pattern: RegistryOrDirect::Reference(0),
+                }),
+            ],
+            removed_components: vec![],
+        };
+        let limits = InventoryLimits::vanilla_extended();
+        let bytes = encode_vanilla_optional_stack(Some(&stack), limits)?;
+        assert_eq!(decode_vanilla_optional_stack(&bytes, limits)?, Some(stack));
+        Ok(())
+    }
+
+    #[test]
+    fn externally_ordered_style_and_events_decode() -> Result<(), InventoryCodecError> {
+        use crate::multiplayer_packets::{TextClickEvent, TextHoverEvent};
+        let mut raw = b"\x0a\x01\0\x06italic\x00\
+            \x0a\0\x0bclick_event\x03\0\x04page\0\0\0\x02\
+            \x08\0\x06action\0\x0bchange_page\0\
+            \x0a\0\x0bhover_event\x08\0\x06action\0\x09show_text\
+            \x08\0\x05value\0\x03tip\0\
+            \x08\0\x04text\0\x04book\0"
+            .as_slice();
+        let expected = TextComponentNode {
+            text: Some("book".into()),
+            italic: Some(false),
+            click_event: Some(TextClickEvent::ChangePage(2)),
+            hover_event: Some(TextHoverEvent::ShowText(Box::new(
+                NbtTextComponent::literal("tip"),
+            ))),
+            ..Default::default()
+        };
+        assert_eq!(
+            read_text_nbt(&mut raw)?,
+            TextComponentNbt::Rich(Box::new(expected))
+        );
+        assert!(raw.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn text_root_boundaries_and_unknown_fields() -> Result<(), InventoryCodecError> {
+        let mut list = b"\x09\x08\0\0\0\x02\0\x01a\0\x01b\xff".as_slice();
+        let expected = TextComponentNode {
+            text: Some("a".into()),
+            extra: vec![NbtTextComponent::literal("b")],
+            ..Default::default()
+        };
+        assert_eq!(
+            read_text_nbt(&mut list)?,
+            TextComponentNbt::Rich(Box::new(expected))
+        );
+        assert_eq!(list, &[0xff]);
+
+        for raw in [
+            b"\x0a\x08\0\x04text\0\x01a\x01\0\x03new\x01\0".as_slice(),
+            b"\x0a\x08\0\x04text\0\x01a\x08\0\x04text\0\x01b\0",
+            b"\x0a\x08\0\x04text\0\x01a\x0a\0\x0bclick_event\x08\0\x06action\0\x03new\0\0",
+        ] {
+            let mut input = raw;
+            let component = read_text_nbt(&mut input)?;
+            assert!(input.is_empty());
+            assert_eq!(component, TextComponentNbt::RawTag(raw.to_vec()));
+            let mut out = Vec::new();
+            append_text_nbt(&mut out, &component)?;
+            assert_eq!(out, raw);
+        }
+        for raw in [
+            b"\x0a\x08\0\x04text\0\x01a".as_slice(),
+            b"\x09\x08\0\0\x01\x01",
+            b"\x08\0\x01\xff",
+            b"\x0a\x08\0\x04text\0\x01\xff\0",
+            b"\x03\0\0\0\0",
+        ] {
+            let mut input = raw;
+            assert!(read_text_nbt(&mut input).is_err());
+            assert_eq!(input, raw);
+        }
+        Ok(())
+    }
+
+    // Two components in list form. The first already has its own extra list.
+    fn component_list_with_extras(count: i32) -> Vec<u8> {
+        let mut raw = b"\x09\x0a\0\0\0\x02\x08\0\x04text\0\x01a\x09\0\x05extra\x08".to_vec();
+        raw.extend_from_slice(&count.to_be_bytes());
+        for _ in 0..count {
+            raw.extend_from_slice(b"\0\x01x");
+        }
+        raw.extend_from_slice(b"\0\x08\0\x04text\0\x01b\0");
+        raw
+    }
+
+    #[test]
+    fn component_list_at_flattened_limit_stays_rich() -> Result<(), InventoryCodecError> {
+        let raw = component_list_with_extras(255);
+        let component = read_text_nbt(&mut raw.as_slice())?;
+        let TextComponentNbt::Rich(node) = &component else {
+            return Err(InventoryCodecError::ComponentPatch);
+        };
+        assert_eq!(node.extra.len(), 256);
+        assert_eq!(node.extra[0].text(), "x");
+        assert_eq!(node.extra[255].text(), "b");
+        let mut encoded = Vec::new();
+        append_text_nbt(&mut encoded, &component)?;
+        assert_eq!(read_text_nbt(&mut encoded.as_slice())?, component);
+        Ok(())
+    }
+
+    #[test]
+    fn flattened_extra_overflow_preserves_entire_custom_name() -> Result<(), InventoryCodecError> {
+        let list = component_list_with_extras(256);
+        let mut nested = b"\x0a\x08\0\x04text\0\x04book\x0a\0\x0bhover_event\
+            \x08\0\x06action\0\x09show_text\x09\0\x05value"
+            .to_vec();
+        nested.extend_from_slice(&list[1..]);
+        nested.extend_from_slice(&[0, 0]);
+
+        let limits = InventoryLimits::vanilla_extended();
+        for root in [list, nested] {
+            let stack = VanillaItemStack {
+                count: 1,
+                item_id: 100,
+                added_components: vec![
+                    ItemDataComponent::CustomName(TextComponentNbt::RawTag(root)),
+                    ItemDataComponent::RepairCost(3),
+                ],
+                removed_components: vec![],
+            };
+            let wire = encode_vanilla_optional_stack(Some(&stack), limits)?;
+            let decoded = decode_vanilla_optional_stack(&wire, limits)?;
+            assert_eq!(
+                encode_vanilla_optional_stack(decoded.as_ref(), limits)?,
+                wire
+            );
+            assert_eq!(decoded, Some(stack));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_oversized_or_invalid_rich_text_before_append() {
+        for node in [
+            TextComponentNode {
+                text: Some("a".into()),
+                translate: Some("b".into()),
+                ..Default::default()
+            },
+            TextComponentNode {
+                text: Some("a".into()),
+                extra: vec![NbtTextComponent::literal("b"); 257],
+                ..Default::default()
+            },
+            TextComponentNode {
+                text: Some("a".into()),
+                extra: vec![NbtTextComponent::literal("b".repeat(24_000)); 3],
+                ..Default::default()
+            },
+        ] {
+            let mut out = vec![1];
+            assert!(append_text_nbt(&mut out, &TextComponentNbt::Rich(Box::new(node))).is_err());
+            assert_eq!(out, [1]);
+        }
+    }
 
     #[test]
     fn vanilla_stack_with_all_12_components_roundtrips() -> Result<(), InventoryCodecError> {

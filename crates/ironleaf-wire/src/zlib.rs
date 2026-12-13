@@ -633,7 +633,22 @@ pub fn decompress_zlib(input: &[u8], max_output: usize) -> Result<Vec<u8>, WireE
     }
 
     let body_end = input.len() - 4;
-    let mut reader = BitReader::new(&input[..body_end], 2);
+    let out = decompress_deflate(&input[2..body_end], max_output)?;
+    let expected_adler = u32::from_be_bytes([
+        input[body_end],
+        input[body_end + 1],
+        input[body_end + 2],
+        input[body_end + 3],
+    ]);
+    if adler32(&out) != expected_adler {
+        return Err(WireError::InvalidCompressedData);
+    }
+    Ok(out)
+}
+
+/// Inflate exactly one raw RFC 1951 stream, for use inside checked containers.
+pub fn decompress_deflate(input: &[u8], max_output: usize) -> Result<Vec<u8>, WireError> {
+    let mut reader = BitReader::new(input, 0);
     let mut out = Vec::new();
     let initial_cap = max_output.min(input.len().saturating_mul(4)).min(65_536);
     out.try_reserve(initial_cap)
@@ -676,16 +691,7 @@ pub fn decompress_zlib(input: &[u8], max_output: usize) -> Result<Vec<u8>, WireE
     }
 
     let end_pos = reader.finish_byte_pos();
-    if end_pos != body_end {
-        return Err(WireError::InvalidCompressedData);
-    }
-    let expected_adler = u32::from_be_bytes([
-        input[body_end],
-        input[body_end + 1],
-        input[body_end + 2],
-        input[body_end + 3],
-    ]);
-    if adler32(&out) != expected_adler {
+    if end_pos != input.len() {
         return Err(WireError::InvalidCompressedData);
     }
     Ok(out)

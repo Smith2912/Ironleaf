@@ -1740,12 +1740,6 @@ fn push_nbt_int(out: &mut Vec<u8>, name: &str, value: i32) {
     out.extend_from_slice(&value.to_be_bytes());
 }
 
-fn push_nbt_short(out: &mut Vec<u8>, name: &str, value: i16) {
-    out.push(2);
-    push_nbt_string_bytes(out, name);
-    out.extend_from_slice(&value.to_be_bytes());
-}
-
 fn push_nbt_byte(out: &mut Vec<u8>, name: &str, value: i8) {
     out.push(1);
     push_nbt_string_bytes(out, name);
@@ -1772,9 +1766,11 @@ fn stored_container_to_block_entity(
     push_nbt_int(&mut nbt, "y", container.position.y);
     push_nbt_int(&mut nbt, "z", container.position.z);
     if container.kind == StoredContainerKind::Furnace {
-        push_nbt_short(&mut nbt, "BurnTime", container.burn_time as i16);
-        push_nbt_short(&mut nbt, "CookTime", container.cook_time as i16);
-        push_nbt_short(&mut nbt, "CookTimeTotal", 200);
+        ironleaf_storage::region_checkpoint::append_furnace_fields(
+            &mut nbt,
+            container.burn_time,
+            container.cook_time,
+        );
     }
     push_nbt_int(&mut nbt, "SlotCount", container.slots.len() as i32);
 
@@ -1828,8 +1824,17 @@ fn block_entity_to_stored_container(record: &BlockEntityRecord) -> Option<Stored
     let ValueView::Compound(compound) = root.value else {
         return None;
     };
-    let mut burn_time = 0_u16;
-    let mut cook_time = 0_u16;
+    let (burn_time, cook_time) = if kind == StoredContainerKind::Furnace {
+        let fields = ironleaf_storage::region_checkpoint::parse_furnace_block_entity_nbt(
+            &record.nbt_payload,
+        )?;
+        (
+            u16::try_from(fields.lit_time_remaining).ok()?,
+            u16::try_from(fields.cooking_time_spent).ok()?,
+        )
+    } else {
+        (0, 0)
+    };
     let mut slot_count = match kind {
         StoredContainerKind::Chest => 27_usize,
         StoredContainerKind::Furnace => 3_usize,
@@ -1838,16 +1843,6 @@ fn block_entity_to_stored_container(record: &BlockEntityRecord) -> Option<Stored
     for entry in compound.entries() {
         let entry = entry.ok()?;
         match entry.name {
-            b"BurnTime" => {
-                if let ValueView::Short(v) = entry.value {
-                    burn_time = v as u16;
-                }
-            }
-            b"CookTime" => {
-                if let ValueView::Short(v) = entry.value {
-                    cook_time = v as u16;
-                }
-            }
             b"SlotCount" => {
                 if let ValueView::Int(v) = entry.value
                     && (0..=54).contains(&v)

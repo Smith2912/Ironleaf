@@ -27,6 +27,8 @@ mod data_features;
 mod data_placed;
 mod data_trees;
 mod placers;
+mod sapling;
+pub use sapling::grow_sapling;
 mod tags_and_bsps;
 
 pub use data_features::{
