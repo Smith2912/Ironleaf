@@ -1832,6 +1832,7 @@ impl EndDragonFight {
                 cloud.no_gravity = true;
                 cloud.kind =
                     EntityKindState::AreaEffectCloud(crate::entities::AreaEffectCloudState {
+                        extra_effects: Vec::new(),
                         radius: 5.0,
                         duration: 200,
                         wait_time: 10,

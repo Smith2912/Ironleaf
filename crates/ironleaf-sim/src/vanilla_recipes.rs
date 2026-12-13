@@ -237,6 +237,8 @@ impl CraftingGrid {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftingOutput {
+    /// Input whose components are copied before applying a transmutation or dye.
+    pub copy_from: Option<usize>,
     pub recipe_name: &'static str,
     pub recipe_type: RecipeType,
     pub item: VanillaItemId,
@@ -262,6 +264,7 @@ impl CraftingOutput {
         count: u8,
     ) -> Self {
         Self {
+            copy_from: None,
             recipe_name,
             recipe_type,
             item,
@@ -610,6 +613,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     res_item,
                     res_count,
                 );
+                out.copy_from = Some(occ[inp_i].0);
                 out.damage = inp_slot.damage;
                 out.potion = inp_slot.potion;
                 out.dyed_color = inp_slot.dyed_color;
@@ -658,6 +662,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                         VanillaItemId(u32::from(recipe.result_item)),
                         1,
                     );
+                    out.copy_from = Some(occ[tgt_i].0);
                     out.damage = tgt_slot.damage;
                     out.dyed_color = Some(mix_dye_colors(tgt_slot.dyed_color, &dyes_buf[..d_len]));
                     out.dynamic_data.max_damage = tgt_slot.max_damage;
@@ -685,6 +690,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
             .all(|(i, s)| i == 4 || s.as_ref().is_some_and(|x| x.item == arrow))
     {
         let mut out = CraftingOutput::base("tipped_arrow", RecipeType::CraftingImbue, tipped, 8);
+        out.copy_from = Some(4);
         out.potion = grid.slots[4].as_ref().and_then(|s| s.potion);
         return Some(out);
     }

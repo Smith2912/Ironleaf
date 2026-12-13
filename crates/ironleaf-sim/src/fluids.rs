@@ -482,154 +482,58 @@ pub fn is_waterloggable(state: VanillaBlockState) -> bool {
 /// Returns true if the block state is in MC 26.3 `#minecraft:washed_away_by_fluids` or replaceable
 /// fluid/air (note: waterloggable blocks are handled separately via `is_waterloggable`).
 pub fn is_washed_away_by_fluid(state: VanillaBlockState) -> bool {
-    if is_air(state) {
-        return true;
-    }
+    is_air(state)
+        || matches!(
+            state_to_block(state).and_then(block_meta).map(|m| m.name),
+            Some("water" | "lava")
+        )
+        || ironleaf_model::tags::has_block_tag(state, "washed_away_by_fluids")
+}
+
+/// Empty-tool drops shared by fluid displacement and support loss. An empty
+/// loot result is authoritative. Only missing tables use the item mapping.
+pub fn drop_block_loot(
+    world: &dyn WorldAccess,
+    entities: &mut dyn EntityWorldAccess,
+    pos: BlockPos,
+    state: VanillaBlockState,
+) -> usize {
+    use crate::loot_tables::{LootContext, evaluate_loot_table_by_name};
     let Some(bid) = state_to_block(state) else {
-        return false;
+        return 0;
     };
     let Some(meta) = block_meta(bid) else {
-        return false;
+        return 0;
     };
-    let name = meta.name;
-    if matches!(
-        name,
-        "air"
-            | "cave_air"
-            | "void_air"
-            | "water"
-            | "lava"
-            | "fire"
-            | "soul_fire"
-            | "tall_seagrass"
-            | "seagrass"
-            | "kelp"
-            | "kelp_plant"
-            | "wall_torch"
-            | "redstone_wall_torch"
-            | "soul_wall_torch"
-            | "copper_wall_torch"
-            | "torch"
-            | "redstone_torch"
-            | "soul_torch"
-            | "copper_torch"
-            | "attached_pumpkin_stem"
-            | "attached_melon_stem"
-            | "pumpkin_stem"
-            | "melon_stem"
-            | "weeping_vines"
-            | "weeping_vines_plant"
-            | "twisting_vines"
-            | "twisting_vines_plant"
-            | "cave_vines"
-            | "cave_vines_plant"
-            | "big_dripleaf"
-            | "big_dripleaf_stem"
-            | "small_dripleaf"
-            | "bamboo_sapling"
-            | "cobweb"
-            | "snow"
-            | "end_rod"
-            | "chorus_plant"
-            | "chorus_flower"
-            | "scaffolding"
-            | "powder_snow"
-            | "short_grass"
-            | "tall_grass"
-            | "fern"
-            | "large_fern"
-            | "dead_bush"
-            | "bush"
-            | "short_dry_grass"
-            | "tall_dry_grass"
-            | "dandelion"
-            | "golden_dandelion"
-            | "torchflower"
-            | "poppy"
-            | "blue_orchid"
-            | "allium"
-            | "azure_bluet"
-            | "red_tulip"
-            | "orange_tulip"
-            | "white_tulip"
-            | "pink_tulip"
-            | "oxeye_daisy"
-            | "cornflower"
-            | "wither_rose"
-            | "lily_of_the_valley"
-            | "brown_mushroom"
-            | "red_mushroom"
-            | "redstone_wire"
-            | "wheat"
-            | "lever"
-            | "cactus_flower"
-            | "vine"
-            | "glow_lichen"
-            | "resin_clump"
-            | "nether_wart"
-            | "tripwire_hook"
-            | "tripwire"
-            | "carrots"
-            | "potatoes"
-            | "light"
-            | "sunflower"
-            | "lilac"
-            | "rose_bush"
-            | "peony"
-            | "torchflower_crop"
-            | "pitcher_crop"
-            | "pitcher_plant"
-            | "beetroots"
-            | "sweet_berry_bush"
-            | "warped_fungus"
-            | "warped_roots"
-            | "nether_sprouts"
-            | "crimson_fungus"
-            | "crimson_roots"
-            | "spore_blossom"
-            | "pink_petals"
-            | "wildflowers"
-            | "leaf_litter"
-            | "hanging_roots"
-            | "frogspawn"
-            | "pale_hanging_moss"
-            | "open_eyeblossom"
-            | "closed_eyeblossom"
-            | "firefly_bush"
-            | "repeater"
-            | "lily_pad"
-            | "cocoa"
-            | "comparator"
-            | "sea_pickle"
-            | "moss_carpet"
-            | "heavy_core"
-            | "pale_moss_carpet"
-            | "red_shrub"
-            | "shelf_mushroom"
-            | "straw_bed"
-            | "rail"
-            | "powered_rail"
-            | "detector_rail"
-            | "activator_rail"
-            | "flower_pot"
-            | "azalea"
-            | "flowering_azalea"
-            | "mangrove_propagule"
-    ) {
-        return true;
+    let ctx = LootContext {
+        block_state: Some(state),
+        above_block_state: world.get_block(CardinalDirection::Up.offset(pos)).ok(),
+        below_block_state: world.get_block(CardinalDirection::Down.offset(pos)).ok(),
+        ..Default::default()
+    };
+    let mut rng = crate::world_ticks::TickRng::new(
+        world.world_tick()
+            ^ (pos.x as u64).rotate_left(32)
+            ^ (pos.z as u64).rotate_left(16)
+            ^ pos.y as u64,
+    );
+    let center = [
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    ];
+    if let Some(drops) =
+        evaluate_loot_table_by_name(&format!("blocks/{}", meta.name), &ctx, &mut rng)
+    {
+        return drops
+            .into_iter()
+            .filter(|d| d.count > 0 && entities.spawn_item(center, d.item, d.count).is_ok())
+            .count();
     }
-
-    name.ends_with("_sapling")
-        || name.ends_with("_button")
-        || name.ends_with("_carpet")
-        || name.ends_with("_candle")
-        || name.ends_with("_skull")
-        || name.ends_with("_head")
-        || name.ends_with("copper_golem_statue")
-        || name.ends_with("_coral")
-        || name.ends_with("_coral_fan")
-        || name.ends_with("_coral_wall_fan")
-        || name.starts_with("potted_")
+    usize::from(
+        washed_block_drop_item(bid)
+            .is_some_and(|item| entities.spawn_item(center, item, 1).is_ok()),
+    )
 }
 
 /// Maps a washed-away block to its canonical MC 26.3 dropped item (handling wall/crop variants).
@@ -1020,18 +924,7 @@ impl FlowingFluidSimulator {
         }
         match family {
             FluidFamily::Water => {
-                if let Some(bid) = state_to_block(state)
-                    && let Some(item) = washed_block_drop_item(bid)
-                {
-                    let drop_pos = [
-                        f64::from(pos.x) + 0.5,
-                        f64::from(pos.y) + 0.5,
-                        f64::from(pos.z) + 0.5,
-                    ];
-                    if entities.spawn_item(drop_pos, item, 1).is_ok() {
-                        outcome.washed_drops += 1;
-                    }
-                }
+                outcome.washed_drops += drop_block_loot(world, entities, pos, state);
                 let _ = world.remove_block_entity(pos);
             }
             FluidFamily::Lava => {

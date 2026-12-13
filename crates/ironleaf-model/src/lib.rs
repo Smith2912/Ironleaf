@@ -4,6 +4,9 @@ pub const CONTRACT_VERSION: u32 = 1;
 
 pub mod blocks;
 pub mod items;
+pub mod java_numeric;
+pub mod tags;
+pub mod xoroshiro;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockPos {
@@ -402,6 +405,19 @@ pub trait WorldAccess {
     fn day_time(&self) -> u64 {
         0
     }
+    /// Implementations with a portal index visit candidate blocks and return
+    /// true, including when the queried square contains no portal.
+    fn visit_portal_pois(
+        &self,
+        _center: BlockPos,
+        _radius: i32,
+        _visit: &mut dyn FnMut(BlockPos),
+    ) -> bool {
+        false
+    }
+    fn fire_spread_enabled(&self) -> bool {
+        true
+    }
     fn is_raining(&self) -> bool {
         false
     }
@@ -433,6 +449,16 @@ pub trait LightLookup {
 }
 
 pub trait EntityWorldAccess {
+    fn projectile_landed(&mut self, _pos: [f64; 3], _owner: Option<i32>) {}
+    fn shear_at(&mut self, _pos: BlockPos, _seed: u64) -> bool {
+        false
+    }
+
+    /// Returns false when the host cannot create this entity.
+    fn spawn_dispensed_entity(&mut self, _pos: [f64; 3], _name: &str) -> bool {
+        false
+    }
+
     fn spawn_item(
         &mut self,
         pos: [f64; 3],
