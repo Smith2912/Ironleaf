@@ -2117,6 +2117,33 @@ impl EntityInstance {
             .unwrap_or(&ENTITIES[EntityTypeId::PIG.0 as usize])
     }
 
+    pub(crate) fn walks_on_land(&self) -> bool {
+        let meta = self.meta();
+        meta.mob
+            && !meta.is_aquatic
+            && meta.flying_speed == 0.0
+            && !self.no_gravity
+            && !matches!(
+                self.type_id,
+                EntityTypeId::BAT
+                    | EntityTypeId::ENDER_DRAGON
+                    | EntityTypeId::STRIDER
+                    | EntityTypeId::FROG
+                    | EntityTypeId::AXOLOTL
+            )
+    }
+
+    // An absent chunk is not an air column. Saved mobs can outlive the
+    // loaded terrain, especially during a restart or a long-distance trip.
+    pub(crate) fn has_terrain(&self, world: &dyn WorldAccess) -> bool {
+        let geom = world.geometry();
+        world.is_position_loaded(BlockPos {
+            x: self.pos[0].floor() as i32,
+            y: (self.pos[1].floor() as i32).clamp(geom.min_y, geom.max_y() - 1),
+            z: self.pos[2].floor() as i32,
+        })
+    }
+
     #[inline]
     pub fn dimensions(&self) -> (f64, f64) {
         let (width, height, _) = self.body_geometry();
@@ -2537,12 +2564,14 @@ fn collect_block_colliders(
     }) {
         return false;
     }
-    let min_x = aabb.min[0].floor() as i32 - 1;
-    let max_x = aabb.max[0].floor() as i32 + 1;
-    let min_y = aabb.min[1].floor() as i32 - 1;
-    let max_y = aabb.max[1].floor() as i32 + 1;
-    let min_z = aabb.min[2].floor() as i32 - 1;
-    let max_z = aabb.max[2].floor() as i32 + 1;
+    // Include protruding shapes (e.g. fences and extended pistons) without
+    // scanning a full extra layer in all six directions for every entity.
+    let min_x = (aabb.min[0] - 0.25).floor() as i32;
+    let max_x = (aabb.max[0] + 0.25).floor() as i32;
+    let min_y = (aabb.min[1] - 0.5).floor() as i32;
+    let max_y = (aabb.max[1] + 0.25).floor() as i32;
+    let min_z = (aabb.min[2] - 0.25).floor() as i32;
+    let max_z = (aabb.max[2] + 0.25).floor() as i32;
     if (max_x - min_x + 1) * (max_y - min_y + 1) * (max_z - min_z + 1) > 32768 {
         return false;
     }
@@ -2723,7 +2752,10 @@ fn move_with_collision(
     let [dx, dy, dz] = applied;
     let landed = vel[1] < 0.0 && dy > vel[1] + 1e-7;
     let grounded = vel[1] == 0.0 && clip_axis(&start_aabb, &colliders, 1, -1e-5) > -1e-5;
-    if step_height > 0.0 && (landed || grounded) && (dx != vel[0] || dz != vel[2]) {
+    // A paddling animal has no ground contact. Allow it to climb a
+    // shoreline only when the collision solver finds a clear step.
+    let paddling = obstacles.is_some_and(|(e, _)| e.in_water && e.walks_on_land());
+    if step_height > 0.0 && (landed || grounded || paddling) && (dx != vel[0] || dz != vel[2]) {
         let mut base = start_aabb;
         base.min[1] += dy;
         base.max[1] += dy;
@@ -3064,6 +3096,30 @@ pub(crate) fn step_entity_physics_inner(
                 _ if meta.is_aquatic => {
                     entity.vel[1] *= 0.8;
                 }
+                _ if entity.walks_on_land()
+                    && (meta.can_breathe_underwater
+                        || entity.type_id == EntityTypeId::IRON_GOLEM) =>
+                {
+                    // Water-breathing walkers settle onto the bottom. Keep
+                    // vertical steering for mobs that can navigate underwater.
+                    entity.vel[1] = (entity.vel[1] * 0.8 - 0.02).clamp(-0.2, 0.12);
+                }
+                _ if entity.walks_on_land() => {
+                    // Float with the body partly submerged. A constant upward
+                    // impulse (plus the AI float goal) launches animals out
+                    // of the surface and lets them accelerate in air.
+                    let depth = if eye_block.y > feet_block.y
+                        && eye_fluid.is_some_and(|(f, _, _)| f.is_water())
+                    {
+                        1.0
+                    } else {
+                        let surface = f64::from(feet_block.y)
+                            + feet_fluid.map_or(0.0, |(_, level, _)| f64::from(level) / 9.0);
+                        let draft = (eye[1] - entity.pos[1]) * 0.6;
+                        surface - entity.pos[1] - draft.min(0.75)
+                    };
+                    entity.vel[1] = (entity.vel[1] * 0.65 + depth * 0.1).clamp(-0.2, 0.12);
+                }
                 _ if entity.type_id != EntityTypeId::IRON_GOLEM => {
                     // Standard mobs float/tread water when submerged.
                     entity.vel[1] = (entity.vel[1] + 0.025).min(0.12);
@@ -3097,6 +3153,7 @@ pub(crate) fn step_entity_physics_inner(
     let (w, h) = entity.dimensions();
     let step_height = if matches!(entity.kind, EntityKindState::Mount(_))
         || entity.type_id == EntityTypeId::RAVAGER
+        || (entity.in_water && entity.walks_on_land())
     {
         1.0
     } else if meta.mob || entity.type_id == EntityTypeId::PLAYER {
@@ -3941,6 +3998,11 @@ impl EntityShardManager {
 
         for idx in 0..len {
             if self.entities[idx].removed {
+                continue;
+            }
+            if matches!(self.entities[idx].kind, EntityKindState::Mount(_))
+                && !self.entities[idx].has_terrain(world)
+            {
                 continue;
             }
             let type_id = self.entities[idx].type_id;
@@ -5111,52 +5173,53 @@ impl EntityShardManager {
         let mut vel_deltas: Vec<[f64; 3]> = vec![[0.0; 3]; len];
         let mut cram_damages: Vec<usize> = Vec::new();
 
-        for i in 0..len {
-            let ent_i = &self.entities[i];
-            if ent_i.removed
-                || !ent_i.is_alive()
-                || ent_i.max_health <= 0.0
-                || ent_i.riding_entity_id.is_some()
-            {
+        // Cache each hitbox once. A sweep along X rules out distant pairs
+        // before touching the much larger entity records. Prefix maxima
+        // include wide and asymmetric hitboxes that start far to the left.
+        let mut candidates: Vec<_> = self
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.is_alive()
+                    && e.riding_entity_id.is_none()
+                    && (e.max_health > 0.0
+                        || matches!(
+                            e.kind,
+                            EntityKindState::Boat(_) | EntityKindState::Minecart(_)
+                        ))
+            })
+            .map(|(i, e)| (i, e.dimension, e.aabb(), f64::NEG_INFINITY))
+            .collect();
+        candidates.sort_unstable_by(|a, b| a.2.min[0].total_cmp(&b.2.min[0]));
+        let mut right = f64::NEG_INFINITY;
+        for (_, _, bounds, end) in &mut candidates {
+            right = right.max(bounds.max[0]);
+            *end = right;
+        }
+        let mut pushable_indices = Vec::new();
+        for (i, ent_i) in self.entities.iter().enumerate() {
+            if !ent_i.is_alive() || ent_i.max_health <= 0.0 || ent_i.riding_entity_id.is_some() {
                 continue;
             }
             let aabb_i = ent_i.aabb();
-            let dim_i = ent_i.dimension;
-            let mut pushable_indices: Vec<usize> = Vec::new();
-            let mut non_passenger_count = 0_usize;
-
-            for (j, ent_j) in self.entities.iter().enumerate() {
-                if i == j
-                    || ent_j.removed
-                    || ent_j.dimension != dim_i
-                    || !ent_j.is_alive()
-                    || ent_j.riding_entity_id.is_some()
-                {
-                    continue;
+            let first = candidates.partition_point(|entry| entry.3 <= aabb_i.min[0]);
+            pushable_indices.clear();
+            for &(j, dim, bounds, _) in &candidates[first..] {
+                if bounds.min[0] >= aabb_i.max[0] {
+                    break;
                 }
-                let is_pushable = ent_j.max_health > 0.0
-                    || matches!(
-                        ent_j.kind,
-                        EntityKindState::Boat(_) | EntityKindState::Minecart(_)
-                    );
-                if !is_pushable {
-                    continue;
-                }
-                if ent_j.aabb().intersects(&aabb_i) {
+                if i != j && dim == ent_i.dimension && bounds.intersects(&aabb_i) {
                     pushable_indices.push(j);
-                    if ent_j.riding_entity_id.is_none() {
-                        non_passenger_count += 1;
-                    }
                 }
             }
-
+            // Preserve the original summation order for overlapping pairs.
+            pushable_indices.sort_unstable();
             if max_entity_cramming > 0
-                && pushable_indices.len() > max_entity_cramming.saturating_sub(1)
+                && pushable_indices.len() >= max_entity_cramming
+                && splitmix64_local(world_tick ^ (ent_i.id as u64)) & 3 == 0
             {
-                let roll = splitmix64_local(world_tick ^ (ent_i.id as u64));
-                if (roll & 3) == 0 && non_passenger_count > max_entity_cramming.saturating_sub(1) {
-                    cram_damages.push(i);
-                }
+                cram_damages.push(i);
             }
 
             let is_vehicle_i = !ent_i.passenger_ids.is_empty()
@@ -5164,7 +5227,7 @@ impl EntityShardManager {
                     ent_i.kind,
                     EntityKindState::Boat(_) | EntityKindState::Minecart(_)
                 );
-            for j in pushable_indices {
+            for &j in &pushable_indices {
                 let ent_j = &self.entities[j];
                 let xa = ent_j.pos[0] - ent_i.pos[0];
                 let za = ent_j.pos[2] - ent_i.pos[2];
@@ -5907,6 +5970,16 @@ fn step_minecart_physics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_scan_covers_the_full_shape_registry() {
+        for shape in &blocks::SHAPES {
+            for axis in 0..3 {
+                assert!(shape.min[axis] >= -0.25);
+                assert!(shape.max[axis] <= if axis == 1 { 1.5 } else { 1.25 });
+            }
+        }
+    }
     use ironleaf_model::{BlockEntityRecord, WorldError};
     use std::collections::HashMap;
 

@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use ironleaf_model::{
     BlockEntityRecord, BlockPos, ChunkPos, DimensionGeometry, DimensionId, VanillaBlockState,
@@ -21,7 +21,7 @@ use ironleaf_world::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta}
 use crate::edit_owner::{ChunkEditor, EditError, affected_light_chunks_for_edit};
 use crate::loading_chunk::{
     CandidateChunkError, MAXIMUM_VANILLA_CHUNK_BYTES, render_vanilla_editor_chunk,
-    stage_vanilla_chunk_compressed, stage_vanilla_snapshot_chunk_compressed,
+    stage_loaded_chunk_compressed, stage_vanilla_chunk_compressed,
 };
 use crate::section_projection::VanillaProjectionMap;
 
@@ -93,6 +93,17 @@ pub const fn default_vanilla_frame_limits() -> FrameLimits {
 // Streaming Window Adapter
 // ---------------------------------------------------------------------------
 
+// Bound retained wire data per dimension to 64 MiB. Oversized frames can
+// still be sent, but should not displace the whole view or exhaust memory.
+const MAX_CACHED_FRAMES: usize = 1024;
+const MAX_CACHED_FRAME_BYTES: usize = 64 * 1024;
+
+struct CachedFrame {
+    bytes: Arc<[u8]>,
+    light: Weak<ChunkLightData>,
+    limits: FrameLimits,
+}
+
 pub struct VanillaStreamingAdapter {
     generator: VanillaChunkGenerator,
     editor: ChunkEditor,
@@ -100,7 +111,7 @@ pub struct VanillaStreamingAdapter {
     biome_sections: BTreeMap<ChunkPos, Vec<[i32; 64]>>,
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
     spawners: BTreeMap<BlockPos, PlacedSpawnerMeta>,
-    outer_frame_cache: BTreeMap<(ChunkPos, usize, usize), Arc<[u8]>>,
+    outer_frame_cache: BTreeMap<(ChunkPos, usize, usize), CachedFrame>,
     center: ChunkPos,
     radius: i32,
 }
@@ -228,7 +239,7 @@ impl VanillaStreamingAdapter {
             editor.set_block_entity(rec)?;
         }
 
-        let generator = VanillaChunkGenerator::new(dimension, dim_state.generator().seed())?;
+        let generator = dim_state.generator().without_cache();
         Ok(Self {
             generator,
             editor,
@@ -338,8 +349,8 @@ impl VanillaStreamingAdapter {
     }
 
     /// Stages and compresses a chunk packet ready for MC 26.3 wire transmission,
-    /// using the resident `ChunkEditor` window when in-bounds or `DimensionState`
-    /// snapshots for outer chunks without synchronously shifting the editor window.
+    /// using the same live sections and neighbor-aware light on both sides
+    /// of the editor boundary. The editor has its own standalone API.
     pub fn stage_dimension_chunk_compressed(
         &mut self,
         dim_state: &DimensionState,
@@ -349,42 +360,23 @@ impl VanillaStreamingAdapter {
         threshold: usize,
         frame_limits: FrameLimits,
     ) -> Result<Arc<[u8]>, VanillaAdapterError> {
-        if self.editor.contains_chunk(position) && self.biome_sections.contains_key(&position) {
-            return self.stage_chunk_compressed(
-                position,
-                maximum_output_bytes,
-                threshold,
-                frame_limits,
-            );
-        }
         let cache_key = (position, threshold, maximum_output_bytes);
-        if let Some(cached) = self.outer_frame_cache.get(&cache_key) {
-            return Ok(Arc::clone(cached));
+        let light = dim_state
+            .light_snapshot(position)
+            .ok_or(WorldError::Unavailable)?;
+        // Installing a neighbor may propagate light here without a direct
+        // block edit. Reuse frames only for the same immutable light data.
+        let version = Arc::downgrade(&light);
+        if let Some(cached) = self.outer_frame_cache.get(&cache_key)
+            && cached.light.ptr_eq(&version)
+            && cached.limits.maximum_body_bytes == frame_limits.maximum_body_bytes
+            && cached.limits.maximum_length_prefix_bytes == frame_limits.maximum_length_prefix_bytes
+        {
+            return Ok(Arc::clone(&cached.bytes));
         }
-        let center_snap = dim_state
-            .store()
-            .snapshot_chunk(position)
-            .ok_or(VanillaAdapterError::World(WorldError::Unavailable))?;
         let biomes = dim_state
             .biome_grid(position)
             .ok_or(VanillaAdapterError::MissingChunkBiomes(position))?;
-        let mut neighbor_snaps = Vec::with_capacity(8);
-        for dz in -1_i32..=1 {
-            for dx in -1_i32..=1 {
-                if dx == 0 && dz == 0 {
-                    continue;
-                }
-                let npos = ChunkPos {
-                    x: position.x + dx,
-                    z: position.z + dz,
-                };
-                if let Some(snap) = dim_state.store().snapshot_chunk(npos) {
-                    neighbor_snaps.push(snap);
-                }
-            }
-        }
-        let neighbor_refs: Vec<&ChunkSnapshot> = neighbor_snaps.iter().collect();
-
         let mut merged_be_map: BTreeMap<BlockPos, BlockEntityRecord> = BTreeMap::new();
         for rec in dim_state.chunk_block_entities(position) {
             merged_be_map.insert(rec.pos, rec.clone());
@@ -396,10 +388,11 @@ impl VanillaStreamingAdapter {
         }
         let merged_bes: Vec<BlockEntityRecord> = merged_be_map.into_values().collect();
 
-        let framed = stage_vanilla_snapshot_chunk_compressed(
-            &center_snap,
-            &neighbor_refs,
+        let framed = stage_loaded_chunk_compressed(
+            dim_state.store(),
+            position,
             dim_state.geometry(),
+            &light,
             &biomes.sections,
             &merged_bes,
             maximum_output_bytes,
@@ -407,10 +400,19 @@ impl VanillaStreamingAdapter {
             frame_limits,
         )?;
         let arc: Arc<[u8]> = Arc::from(framed);
-        if self.outer_frame_cache.len() >= 1024 {
-            self.outer_frame_cache.clear();
+        if arc.len() <= MAX_CACHED_FRAME_BYTES {
+            if self.outer_frame_cache.len() >= MAX_CACHED_FRAMES {
+                self.outer_frame_cache.clear();
+            }
+            self.outer_frame_cache.insert(
+                cache_key,
+                CachedFrame {
+                    bytes: Arc::clone(&arc),
+                    light: version,
+                    limits: frame_limits,
+                },
+            );
         }
-        self.outer_frame_cache.insert(cache_key, Arc::clone(&arc));
         Ok(arc)
     }
 

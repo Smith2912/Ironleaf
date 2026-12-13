@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use ironleaf_model::{
     BiomeId, BiomeLookup, BlockEntityRecord, BlockPos, BlockState, ChunkPos, DimensionGeometry,
@@ -22,6 +23,9 @@ use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
 use crate::{BlockWorld, ChunkStore, SnapshotError};
 
+mod terrain_worker;
+use terrain_worker::TerrainWorker;
+
 pub const MAX_PENDING_TICKS: usize = 65_536;
 
 // ---------------------------------------------------------------------------
@@ -30,6 +34,7 @@ pub const MAX_PENDING_TICKS: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DimensionError {
+    TerrainWorker,
     Generator(GeneratorError),
     World(WorldError),
     Snapshot(SnapshotError),
@@ -112,10 +117,11 @@ pub struct DimensionState {
     max_chunks: usize,
     store: ChunkStore,
     generator: VanillaChunkGenerator,
+    terrain_worker: Option<TerrainWorker>,
     chunk_lru: VecDeque<ChunkPos>,
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
-    biome_grids: BTreeMap<ChunkPos, VanillaBiomeGrid>,
-    light_chunks: BTreeMap<ChunkPos, ChunkLightData>,
+    biome_grids: BTreeMap<ChunkPos, Arc<VanillaBiomeGrid>>,
+    light_chunks: BTreeMap<ChunkPos, Arc<ChunkLightData>>,
     light_engine: ChunkLightEngine,
     block_entities: BTreeMap<BlockPos, BlockEntityRecord>,
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
@@ -156,6 +162,7 @@ impl DimensionState {
             max_chunks: capped_chunks,
             store,
             generator,
+            terrain_worker: None,
             chunk_lru: VecDeque::new(),
             chunk_status: BTreeMap::new(),
             biome_grids: BTreeMap::new(),
@@ -221,12 +228,22 @@ impl DimensionState {
 
     #[inline]
     pub fn biome_grid(&self, chunk: ChunkPos) -> Option<&VanillaBiomeGrid> {
-        self.biome_grids.get(&chunk)
+        self.biome_grids.get(&chunk).map(Arc::as_ref)
     }
 
     #[inline]
     pub fn light_data(&self, chunk: ChunkPos) -> Option<&ChunkLightData> {
-        self.light_chunks.get(&chunk)
+        self.light_chunks.get(&chunk).map(Arc::as_ref)
+    }
+
+    /// Share the tick's immutable input instead of cloning the same light
+    /// layers and biome sections for each overlapping simulation window.
+    pub fn light_snapshot(&self, chunk: ChunkPos) -> Option<Arc<ChunkLightData>> {
+        self.light_chunks.get(&chunk).cloned()
+    }
+
+    pub fn biome_snapshot(&self, chunk: ChunkPos) -> Option<Arc<VanillaBiomeGrid>> {
+        self.biome_grids.get(&chunk).cloned()
     }
 
     #[inline]
@@ -340,6 +357,55 @@ impl DimensionState {
         self.chunk_lru.retain(|cp| store.is_loaded(*cp));
     }
 
+    /// Queue one missing chunk without borrowing the live world on the
+    /// terrain thread. Additional requests while busy are not buffered.
+    pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
+        if self.store.is_loaded(pos) {
+            return Ok(());
+        }
+        if self.terrain_worker.is_none() {
+            self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
+        }
+        if let Some(worker) = &mut self.terrain_worker {
+            worker.request(&mut self.generator, pos)?;
+        }
+        Ok(())
+    }
+
+    /// Commit at most one completed job. Never wait for generation here.
+    pub fn poll_chunk(&mut self) -> Result<Option<ChunkPos>, DimensionError> {
+        let Some(worker) = &mut self.terrain_worker else {
+            return Ok(None);
+        };
+        let Some(mut chunk) = worker.receive(&mut self.generator, false)? else {
+            return Ok(None);
+        };
+        let pos = chunk.position;
+        if self.store.is_loaded(pos) {
+            return Ok(None);
+        }
+        chunk.status = ChunkStatus::Full;
+        self.install_generated_chunk(chunk)?;
+        Ok(Some(pos))
+    }
+
+    // Synchronous consumers (bootstrap, teleports or explicit world edits)
+    // must never generate against an unrelated cache while a job is running.
+    fn generate_now(
+        &mut self,
+        pos: ChunkPos,
+        target: ChunkStatus,
+    ) -> Result<GeneratedChunk, DimensionError> {
+        if let Some(worker) = &mut self.terrain_worker
+            && let Some(ready) = worker.receive(&mut self.generator, true)?
+            && ready.position == pos
+            && target == ChunkStatus::Features
+        {
+            return Ok(ready);
+        }
+        Ok(self.generator.generate_chunk_to_status(pos, target)?)
+    }
+
     pub fn ensure_chunk_to_status(
         &mut self,
         chunk: ChunkPos,
@@ -356,7 +422,7 @@ impl DimensionState {
         } else {
             target
         };
-        let mut generated = self.generator.generate_chunk_to_status(chunk, gen_target)?;
+        let mut generated = self.generate_now(chunk, gen_target)?;
         generated.status = target;
         self.install_generated_chunk(generated)
     }
@@ -375,7 +441,7 @@ impl DimensionState {
         } else {
             target
         };
-        let mut generated = self.generator.generate_chunk_to_status(chunk, gen_target)?;
+        let mut generated = self.generate_now(chunk, gen_target)?;
         generated.status = target;
         let status = self.install_generated_chunk_inner(generated, false)?;
         Ok((status, true))
@@ -421,7 +487,10 @@ impl DimensionState {
         self.chunk_status.insert(pos, status);
         self.biome_grids.insert(
             pos,
-            VanillaBiomeGrid::from_sections(generated.geometry, generated.biome_sections),
+            Arc::new(VanillaBiomeGrid::from_sections(
+                generated.geometry,
+                generated.biome_sections,
+            )),
         );
 
         // Replace block entities and structure metadata within this chunk before inserting new ones.
@@ -459,13 +528,13 @@ impl DimensionState {
             for cp in affected {
                 if self.store.is_loaded(cp) {
                     if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                        self.light_chunks.insert(cp, light);
+                        self.light_chunks.insert(cp, Arc::new(light));
                     }
                 }
             }
             if !self.light_chunks.contains_key(&pos) {
                 if let Some(light) = self.light_engine.export_chunk_light(pos) {
-                    self.light_chunks.insert(pos, light);
+                    self.light_chunks.insert(pos, Arc::new(light));
                 }
             }
         }
@@ -488,16 +557,16 @@ impl DimensionState {
         for cp in affected {
             if self.store.is_loaded(cp) {
                 if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                    self.light_chunks.insert(cp, light);
+                    self.light_chunks.insert(cp, Arc::new(light));
                 }
             }
         }
         if !self.light_chunks.contains_key(&chunk) {
             if let Some(light) = self.light_engine.export_chunk_light(chunk) {
-                self.light_chunks.insert(chunk, light);
+                self.light_chunks.insert(chunk, Arc::new(light));
             }
         }
-        self.light_chunks.get(&chunk)
+        self.light_chunks.get(&chunk).map(Arc::as_ref)
     }
 
     pub fn unload_chunk(&mut self, chunk: ChunkPos) -> bool {
@@ -618,7 +687,7 @@ impl DimensionState {
 
         for &cp in &relit_chunks {
             if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                self.light_chunks.insert(cp, light);
+                self.light_chunks.insert(cp, Arc::new(light));
             }
         }
 
@@ -834,7 +903,7 @@ impl DimensionManager {
         for cp in affected.into_iter().chain(newly_generated) {
             if state.store.is_loaded(cp) {
                 if let Some(light) = state.light_engine.export_chunk_light(cp) {
-                    state.light_chunks.insert(cp, light);
+                    state.light_chunks.insert(cp, Arc::new(light));
                 }
             }
         }
