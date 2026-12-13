@@ -16,7 +16,7 @@ The workspace is structured across 12 Rust crates (Edition `2024`, MSRV `1.85`, 
 | `ironleaf-world` | Vanilla-compatible Overworld/Nether/End worldgen, structures, carvers, biomes, surface rules, block updates, and chunk light engine. |
 | `ironleaf-sim` | Authoritative gameplay simulation: physics/swimming/drowning, mining/hardness/tools, crafting/smelting, inventory custody, combat, effects, redstone, fluids, mob AI, villagers, and End Dragon fight. |
 | `ironleaf-integration` | Resident chunk editing, `3x3` shape-aware neighbor lighting, Play-phase synchronization, and vanilla chunk streaming adapter. |
-| `ironleaf-storage` | Binary `ILRG v3` + `IL3X` world/player/entity/tick/dragon checkpoints, crash-safe atomic writer, and future vanilla Anvil adapter target. |
+| `ironleaf-storage` | Binary `ILRG v3` + `IL3X` world/player/entity/tick/dragon checkpoints, crash-safe atomic writer, and an opt-in [26.3 Anvil store](docs/ANVIL.md). |
 | `ironleaf-host` | Handshake, Login/Auth, Configuration, command dispatch, chat, bossbars, scoreboards, and Play session runtime. |
 | `ironleaf-status-host` | Server List Ping (SLP) status and legacy query responder. |
 | `ironleaf-playtest-host` | Runnable server binary (`ironleaf-railway-playtest`) and end-to-end multiplayer/deployment integration harness. |
@@ -53,7 +53,7 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`43 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`45 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
@@ -67,9 +67,9 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 6. Survival Simulation: Combat, Crafting, Smelting & Loot | 🚧 `5/6` | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-java`, `ironleaf-playtest-host` | Dynamic recipes, workstation rules, loot and click validation tested. Java combat comparison pending. |
 | 7. Entities, Physics, Mob AI, Villagers & Dragon | ✅ `5/5` *(Rust implementation)* | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | Movement, vehicles, projectiles, AI, spawning, village life and the dragon fight have Rust tests. Live comparison remains open. |
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Live Play, 46 command roots including aliases, chat verification, scoreboards and gameplay events. [Coverage and limitations](docs/MULTIPLAYER_PLAY.md) |
-| 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
+| 9. Persistence & Save Format | ✅ `3/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints and opt-in [Anvil storage](docs/ANVIL.md) with V3 actor NBT |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
-| **Total** | **`41/55`** | **All 12 Crates** | **`41` Done / `14` Todo** |
+| **Total** | **`45/55`** | **All 12 Crates** | **`45` Done / `10` Todo** |
 
 ---
 
@@ -145,10 +145,12 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 
 See [Multiplayer Play coverage](docs/MULTIPLAYER_PLAY.md) for command permissions, signed chat configuration, resource limits and test commands.
 
-### 9. Persistence & Vanilla Anvil Save Format (`1/3` Done)
+### 9. Persistence & Vanilla Anvil Save Format (`3/3` Done)
 - ✅ **Done** — Crash-safe binary checkpoint persistence (`ILRG v3` + `IL3X`, scheduled/fluid/redstone ticks, item components, entities, End Dragon fight, `AsyncRegionWriter`).
-- ⏳ **Todo** — Implement full MC `26.3` vanilla Anvil disk storage alongside or replacing legacy-root refusal: `session.lock`, per-dimension `dimensions/<ns>/<path>/{region,entities,poi}/r.<rx>.<rz>.mca` (+ `.mcc`), `SerializableChunkData` (`id`/`properties` block states + `SimpleBitStorage` + light/heightmaps/structures), GZip `level.dat` / `level.dat_old`, `players/data/<uuid>.dat`, `players/{advancements,stats}/<uuid>.json`, and `data/<ns>/<path>.dat` `SavedData`.
-- ⏳ **Todo** — Upgrade `BlockEntity` NBT keys (`cooking_time_spent`/`cooking_total_time`/`lit_time_remaining`/`lit_total_time` Ints + `speed_multiplier` + `RecipesUsed`) and full `StoredPlayerV3` / entity NBT serialization.
+- ✅ **Done** — [MC `26.3` Anvil disk storage](docs/ANVIL.md) alongside the checkpoint host. `AnvilStore` handles `session.lock`, per-dimension `dimensions/<ns>/<path>/{region,entities,poi}/r.<rx>.<rz>.mca` and external `.mcc` files, GZip `level.dat` and `level.dat_old`, `players/data/<uuid>.dat`, `players/{advancements,stats}/<uuid>.json`, and `data/<ns>/<path>.dat` SavedData. `SerializableChunkData` supports `id`/`properties` block states, biome palettes, SimpleBitStorage, light, heightmaps, structures and tick lists.
+- ✅ **Done** — Furnace, smoker and blast furnace NBT uses Int `cooking_time_spent`, `cooking_total_time`, `lit_time_remaining` and `lit_total_time`, plus `speed_multiplier` and `RecipesUsed`. `StoredPlayerV3` and all stored entity variants round-trip through NBT with namespaced fields for Ironleaf-specific state.
+
+The live host continues to use ILRG. Local tests cover synthetic files and generated terrain. Live vanilla interoperability remains under section 10.
 
 ### 10. Operations, CI, Live Vanilla Oracle & Client Acceptance (`1/4` Done)
 - ✅ **Done** — Local Windows verification green after latest Track A edits (`cargo fmt --all -- --check` exit `0`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` exit `0` / `0` warnings, `ironleaf-host` `450` passed / `0` failed / `1` pre-existing ignored, `ironleaf-sim` `234` passed / `0` failed, `ironleaf-integration --lib world_runtime` `19` passed / `0` failed [`109` filtered], `ironleaf-playtest-host` `259` passed / `0` failed; prior `ironleaf-world` `45` suites / `520/520` & Wave B3 12-crate workspace baseline `273` suites / `2,706` passed / `1` pre-existing ignored).
