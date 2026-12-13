@@ -7,7 +7,6 @@ use ironleaf_wire::{
     WireError,
     frame::{FrameLimits, decode_uncompressed, encode_uncompressed},
     primitive::{Reader, StringLimits, encode_varint},
-    profile::Target,
 };
 
 // Deliberately synthetic values; no Minecraft release/profile evidence.
@@ -61,11 +60,7 @@ fn handshake(protocol: i32, next: i32, address: &str) -> Result<Vec<u8>, WireErr
 }
 
 #[test]
-fn experimental_schema_is_validated_and_target_fails_closed() {
-    assert!(matches!(
-        Session::new_for_target(Target::Java26_3),
-        Err(SchemaError::EvidenceRequired(Target::Java26_3))
-    ));
+fn experimental_schema_is_validated() {
     let mut invalid = schema();
     invalid.status_ping_id = invalid.status_request_id;
     assert!(matches!(

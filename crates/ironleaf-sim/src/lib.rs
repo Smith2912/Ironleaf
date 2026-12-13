@@ -19,6 +19,7 @@ pub mod portals;
 mod queue;
 pub mod redstone;
 pub mod survival_mechanics;
+pub mod timer_queue;
 pub mod vanilla_recipes;
 pub mod world_ticks;
 

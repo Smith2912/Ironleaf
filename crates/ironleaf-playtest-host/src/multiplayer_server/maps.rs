@@ -1,7 +1,7 @@
 //! Scale-zero maps. Sample resident chunks only. Each refresh scans at most
 //! one 16 x 16 tile per holder and sends only the explored map to that client.
 use super::*;
-use gameplay_inventory::{DATA_COMPONENT_MAP_ID, ItemDataComponent};
+use gameplay_inventory::ItemDataComponent;
 use multiplayer_packets::{MapDecorationWire, MapPatchWire};
 
 pub(super) struct Survey {
@@ -20,10 +20,7 @@ fn map_id(stack: &RuntimeItemStack) -> Option<i32> {
         .added_components
         .iter()
         .find_map(|c| match c {
-            ItemDataComponent::Raw {
-                component_id: DATA_COMPONENT_MAP_ID,
-                data,
-            } => Reader::new(data).varint().ok(),
+            ItemDataComponent::MapId(id) => Some(*id),
             _ => None,
         })
 }
@@ -44,8 +41,7 @@ impl MultiplayerWorld {
         let mut java =
             RuntimeItemStack::new(vanilla_items::item_from_name("filled_map")?, 1).to_java_stack();
         let id = self.maps.len() as i32;
-        java.added_components
-            .push(ItemDataComponent::raw_varint(DATA_COMPONENT_MAP_ID, id).ok()?);
+        java.added_components.push(ItemDataComponent::MapId(id));
         let stack = RuntimeItemStack::from_java_stack(&java)?;
         if map_id(&stack) != Some(id)
             || !self

@@ -1,8 +1,8 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::{
-        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, OPERATOR_UUIDS_ENV, RailwayConfig, RailwayWorldMode,
-        SESSION_POLICY_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed,
+        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, OPERATOR_UUIDS_ENV, RailwayConfig,
+        RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed,
         session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
@@ -142,6 +142,11 @@ fn main() -> ExitCode {
     };
     let Ok(region_save_dir) = parse_region_save_dir(std::env::var_os(REGION_SAVE_DIR_ENV)) else {
         eprintln!("Explicit region save directory configuration refused");
+        return ExitCode::from(78);
+    };
+    let Ok(config) = config.with_bug_report_url(std::env::var_os(BUG_REPORT_URL_ENV).as_deref())
+    else {
+        eprintln!("Invalid public bug report URL");
         return ExitCode::from(78);
     };
     let Ok(world_seed) = parse_world_seed(std::env::var_os(WORLD_SEED_ENV).as_deref()) else {

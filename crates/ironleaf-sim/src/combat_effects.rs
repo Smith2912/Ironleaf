@@ -2295,7 +2295,14 @@ pub fn enchantments_compatible(a: EnchantmentId, b: EnchantmentId) -> bool {
     let (Some(ma), Some(mb)) = (a.meta(), b.meta()) else {
         return false;
     };
-    ma.exclusive_group == ExclusiveGroup::None || ma.exclusive_group != mb.exclusive_group
+    use EnchantmentId as E;
+    !matches!(
+        (a, b),
+        (E::RIPTIDE, E::CHANNELING | E::LOYALTY)
+            | (E::CHANNELING | E::LOYALTY, E::RIPTIDE)
+            | (E::INFINITY, E::MENDING)
+            | (E::MENDING, E::INFINITY)
+    ) && (ma.exclusive_group == ExclusiveGroup::None || ma.exclusive_group != mb.exclusive_group)
 }
 
 // ---------------------------------------------------------------------------
@@ -2754,13 +2761,7 @@ impl EffectSet {
         if kind == DamageKind::Fall && self.negates_fall_damage() {
             return 0.0;
         }
-        let mut dmg = raw_damage;
-        if !matches!(
-            kind,
-            DamageKind::Starve | DamageKind::Void | DamageKind::SonicBoom
-        ) {
-            dmg *= self.damage_resistance_factor();
-        }
+        let mut dmg = mitigate_damage(raw_damage, kind, 0.0, 0.0, 0, self, 0);
         if dmg <= 0.0 {
             return 0.0;
         }
@@ -3042,40 +3043,41 @@ pub fn apply_potion(
     scale: f32,
     is_undead: bool,
 ) -> (f32, f32) {
+    apply_potion_with_duration_scale(effects, potion, scale, 1.0, is_undead)
+}
+
+/// Application intensity affects every effect. A stack's duration multiplier
+/// affects only timed effects and may extend them beyond their base duration.
+pub fn apply_potion_with_duration_scale(
+    effects: &mut EffectSet,
+    potion: PotionId,
+    intensity: f32,
+    duration_scale: f32,
+    is_undead: bool,
+) -> (f32, f32) {
     let Some(meta) = potion.meta() else {
         return (0.0, 0.0);
     };
     let mut heal = 0.0_f32;
     let mut damage = 0.0_f32;
-    let clamped_scale = scale.clamp(0.0, 1.0);
+    let intensity = intensity.clamp(0.0, 1.0);
     for spec in meta.effects {
-        let is_heal = spec.effect == EffectId::INSTANT_HEALTH;
-        let is_harm = spec.effect == EffectId::INSTANT_DAMAGE;
-        if is_heal || is_harm {
-            let base = if is_heal {
-                f32::from(4_u16 << spec.amplifier.min(4))
-            } else {
-                f32::from(6_u16 << spec.amplifier.min(4))
-            };
-            let amount = base * clamped_scale;
-            let heals_target = (is_heal && !is_undead) || (is_harm && is_undead);
-            if heals_target {
-                heal += amount;
-            } else {
-                damage += amount;
-            }
-        } else {
-            let dur = ((spec.duration as f32) * clamped_scale).round() as i32;
-            if dur > 0 {
-                effects.apply(ActiveEffect {
-                    id: spec.effect,
-                    duration: dur,
-                    amplifier: spec.amplifier,
-                    ambient: spec.ambient,
-                    show_particles: spec.show_particles,
-                    show_icon: spec.show_icon,
-                });
-            }
+        if spec.effect.meta().is_some_and(|m| m.is_instant) {
+            let (h, d) = apply_instant_effect(spec.effect, spec.amplifier, intensity, is_undead);
+            heal += h;
+            damage += d;
+            continue;
+        }
+        let duration = (spec.duration as f32 * intensity * duration_scale).round() as i32;
+        if duration > 0 {
+            effects.apply(ActiveEffect {
+                id: spec.effect,
+                duration,
+                amplifier: spec.amplifier,
+                ambient: spec.ambient,
+                show_particles: spec.show_particles,
+                show_icon: spec.show_icon,
+            });
         }
     }
     (heal, damage)
@@ -3196,6 +3198,22 @@ pub fn block_destroy_speed(
         }
     }
 
+    modified_mining_speed(
+        speed,
+        efficiency_level,
+        effects,
+        in_water_without_aqua_affinity,
+        on_ground,
+    )
+}
+
+pub fn modified_mining_speed(
+    mut speed: f32,
+    efficiency_level: u8,
+    effects: &EffectSet,
+    in_water_without_aqua_affinity: bool,
+    on_ground: bool,
+) -> f32 {
     if speed > 1.0 && efficiency_level > 0 {
         let lvl = f32::from(efficiency_level);
         speed += lvl * lvl + 1.0;
@@ -3236,6 +3254,16 @@ pub fn block_break_ticks(
         on_ground,
     );
     let can_harvest = can_harvest_state(state, tool);
+    mining_ticks(hardness, speed, can_harvest)
+}
+
+pub fn mining_ticks(hardness: f32, speed: f32, can_harvest: bool) -> Option<u32> {
+    if hardness < 0. {
+        return None;
+    }
+    if hardness == 0. {
+        return Some(1);
+    }
     let divisor = if can_harvest { 30.0 } else { 100.0 };
     let progress_per_tick = speed / hardness / divisor;
     if progress_per_tick >= 1.0 {
@@ -3366,7 +3394,7 @@ pub fn damage_after_armor(damage: f32, armor: f32, toughness: f32, breach_level:
         return 0.0;
     }
     let f = 2.0 + toughness / 4.0;
-    let effective_armor = (armor - damage / f).clamp(armor * 0.2, 20.0);
+    let effective_armor = (armor - damage / f).max(armor * 0.2).min(20.0);
     let mut reduction = effective_armor / 25.0;
     if breach_level > 0 {
         reduction = (reduction - 0.15 * f32::from(breach_level)).max(0.0);
@@ -3381,6 +3409,44 @@ pub fn damage_after_magic_absorb(damage: f32, epf: u32) -> f32 {
     }
     let k = epf.min(20) as f32;
     damage * (1.0 - k / 25.0)
+}
+
+/// Resistance is applied after armor (which depends on the incoming amount)
+/// and before protection. Absorption is spent by the health owner last.
+pub fn mitigate_damage(
+    raw: f32,
+    kind: DamageKind,
+    armor: f32,
+    toughness: f32,
+    breach: u8,
+    effects: &EffectSet,
+    epf: u32,
+) -> f32 {
+    if !raw.is_finite()
+        || raw <= 0.0
+        || (kind == DamageKind::Fire && effects.is_fire_immune())
+        || (kind == DamageKind::Fall && effects.negates_fall_damage())
+    {
+        return 0.0;
+    }
+    let armored = if kind.bypasses_armor() {
+        raw
+    } else {
+        damage_after_armor(raw, armor, toughness, breach)
+    };
+    if matches!(kind, DamageKind::Starve | DamageKind::Void) {
+        return armored;
+    }
+    let resisted = if let Some(amp) = effects.amplifier(EffectId::RESISTANCE) {
+        armored * (25 - (i32::from(amp) + 1) * 5).max(0) as f32 / 25.0
+    } else {
+        armored
+    };
+    if kind.bypasses_enchantments() {
+        resisted
+    } else {
+        damage_after_magic_absorb(resisted, epf)
+    }
 }
 
 pub fn calculate_epf(armor_enchants: &[&[(EnchantmentId, u8)]], kind: DamageKind) -> u32 {
@@ -3684,7 +3750,7 @@ pub fn lunge_attack(
 
 /// Evaluates MC 26.3 `WindBurst` mace smash upward launch knockback multiplier (`[1.2, 1.75, 2.2]`).
 pub fn wind_burst_knockback_multiplier(wind_burst_level: u8, fall_distance: f32) -> Option<f32> {
-    if wind_burst_level == 0 || fall_distance < 1.5 {
+    if wind_burst_level == 0 || fall_distance <= 1.5 {
         return None;
     }
     let mult = match wind_burst_level {
@@ -3748,6 +3814,9 @@ pub struct DefenderState {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeleeOutcome {
+    /// A successful smash resets fall damage, even without Wind Burst.
+    pub smash: bool,
+    pub wind_burst: Option<f32>,
     pub raw_damage: f32,
     pub final_damage: f32,
     pub critical: bool,
@@ -3861,12 +3930,76 @@ pub fn melee_attack_with_shield_delay(
     ticks_since_attack: u32,
     defender_shield_use_ticks: u32,
 ) -> MeleeOutcome {
-    let scale = attack_strength_scale(ticks_since_attack, weapon, &attacker.effects);
-    let meta = weapon.and_then(items::item_meta);
-    let weapon_dmg = meta.map_or(0.0, |m| m.attack_damage);
-    let tool_kind = meta.and_then(|m| m.tool_kind);
+    melee_attack_with_stats(
+        attacker,
+        defender,
+        defender_armor_enchants,
+        MeleeItemStats::for_item(weapon),
+        weapon_enchants,
+        ticks_since_attack,
+        MeleeGuard::vanilla(defender_shield_use_ticks),
+    )
+}
 
-    let mut base = 1.0 + weapon_dmg + attacker.effects.attack_damage_bonus();
+#[derive(Default, Debug, Clone, Copy)]
+pub struct BlockResult {
+    pub blocked: f32,
+    pub durability: u32,
+    pub disabled_ticks: u32,
+}
+
+pub struct MeleeGuard<F> {
+    pub ticks: u32,
+    pub custom: F,
+}
+
+impl MeleeGuard<fn(f32, f32) -> Option<BlockResult>> {
+    pub fn vanilla(ticks: u32) -> Self {
+        Self {
+            ticks,
+            custom: |_, _| None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MeleeItemStats {
+    pub damage: f32,
+    pub speed: f32,
+    pub disable_ticks: u32,
+    pub tool_kind: Option<ToolKind>,
+}
+
+impl MeleeItemStats {
+    pub fn for_item(item: Option<VanillaItemId>) -> Self {
+        let meta = item.and_then(items::item_meta);
+        let tool_kind = meta.and_then(|m| m.tool_kind);
+        Self {
+            damage: 1. + meta.map_or(0., |m| m.attack_damage),
+            speed: 4. + meta.map_or(0., |m| m.attack_speed),
+            disable_ticks: if tool_kind == Some(ToolKind::Axe) {
+                SHIELD_AXE_DISABLE_TICKS
+            } else {
+                0
+            },
+            tool_kind,
+        }
+    }
+}
+
+pub fn melee_attack_with_stats(
+    attacker: &AttackerState,
+    defender: &DefenderState,
+    defender_armor_enchants: &[&[(EnchantmentId, u8)]],
+    stats: MeleeItemStats,
+    weapon_enchants: &[(EnchantmentId, u8)],
+    ticks_since_attack: u32,
+    guard: MeleeGuard<impl FnOnce(f32, f32) -> Option<BlockResult>>,
+) -> MeleeOutcome {
+    let speed = (stats.speed * attacker.effects.attack_speed_multiplier()).max(0.1);
+    let scale = ((ticks_since_attack as f32 + 0.5) / (20. / speed)).clamp(0., 1.);
+    let tool_kind = stats.tool_kind;
+    let mut base = stats.damage + attacker.effects.attack_damage_bonus();
     let sharp = enchant_level(weapon_enchants, EnchantmentId::SHARPNESS);
     let smite = enchant_level(weapon_enchants, EnchantmentId::SMITE);
     let boa = enchant_level(weapon_enchants, EnchantmentId::BANE_OF_ARTHROPODS);
@@ -3894,7 +4027,8 @@ pub fn melee_attack_with_shield_delay(
     base *= 0.2 + scale * scale * 0.8;
     ench_bonus *= scale;
 
-    if tool_kind == Some(ToolKind::Mace) && attacker.fall_distance > 1.5 {
+    let smash = tool_kind == Some(ToolKind::Mace) && attacker.fall_distance > 1.5;
+    if smash {
         let f = attacker.fall_distance;
         let smash_base = if f <= 3.0 {
             4.0 * f
@@ -3917,20 +4051,31 @@ pub fn melee_attack_with_shield_delay(
     }
     let raw_damage = (base + ench_bonus).max(0.0);
 
-    let is_axe = tool_kind == Some(ToolKind::Axe);
-    let frontal = is_shield_blocking_frontal(defender.look_dir, defender.pos, attacker.pos);
-    if defender.shield_blocking
-        && defender.shield_disable_ticks == 0
-        && is_shield_warmed_up(defender_shield_use_ticks)
-        && frontal
-    {
-        let shield_dur = if raw_damage >= 3.0 {
-            (1.0 + raw_damage).floor() as u32
-        } else {
-            0
-        };
-        let disabled = if is_axe { SHIELD_AXE_DISABLE_TICKS } else { 0 };
+    let mut block = BlockResult::default();
+    if defender.shield_blocking && defender.shield_disable_ticks == 0 {
+        let dx = attacker.pos[0] - defender.pos[0];
+        let dz = attacker.pos[2] - defender.pos[2];
+        let x = f64::from(defender.look_dir[0]);
+        let z = f64::from(defender.look_dir[2]);
+        let angle = (x * dz - z * dx).atan2(x * dx + z * dz).abs().to_degrees();
+        if let Some(result) = (guard.custom)(raw_damage, angle as f32) {
+            block = result;
+        } else if is_shield_warmed_up(guard.ticks)
+            && is_shield_blocking_frontal(defender.look_dir, defender.pos, attacker.pos)
+        {
+            block.blocked = raw_damage;
+            block.durability = if raw_damage >= 3.0 {
+                (1.0 + raw_damage).floor() as u32
+            } else {
+                0
+            };
+            block.disabled_ticks = stats.disable_ticks;
+        }
+    }
+    if block.blocked > 0. && block.blocked >= raw_damage {
         return MeleeOutcome {
+            smash: false,
+            wind_burst: None,
             raw_damage,
             final_damage: 0.0,
             critical,
@@ -3939,17 +4084,22 @@ pub fn melee_attack_with_shield_delay(
             knockback_strength: 0.0,
             fire_ticks: 0,
             blocked_by_shield: true,
-            shield_durability_damage: shield_dur,
-            shield_disabled_ticks: disabled,
+            shield_durability_damage: block.durability,
+            shield_disabled_ticks: block.disabled_ticks,
             attack_scale: scale,
         };
     }
 
-    let after_armor =
-        damage_after_armor(raw_damage, defender.armor, defender.armor_toughness, breach);
-    let after_res = after_armor * defender.effects.damage_resistance_factor();
     let epf = calculate_epf(defender_armor_enchants, DamageKind::Melee);
-    let final_damage = damage_after_magic_absorb(after_res, epf);
+    let final_damage = mitigate_damage(
+        raw_damage - block.blocked,
+        DamageKind::Melee,
+        defender.armor,
+        defender.armor_toughness,
+        breach,
+        &defender.effects,
+        epf,
+    );
 
     let kb_raw =
         0.4 + if attacker.is_sprinting && scale > 0.9 {
@@ -3976,6 +4126,15 @@ pub fn melee_attack_with_shield_delay(
     };
 
     MeleeOutcome {
+        smash,
+        wind_burst: if smash {
+            wind_burst_knockback_multiplier(
+                enchant_level(weapon_enchants, EnchantmentId::WIND_BURST),
+                attacker.fall_distance,
+            )
+        } else {
+            None
+        },
         raw_damage,
         final_damage,
         critical,
@@ -3983,9 +4142,9 @@ pub fn melee_attack_with_shield_delay(
         sweep_damage,
         knockback_strength,
         fire_ticks: u32::from(fire_aspect) * 80,
-        blocked_by_shield: false,
-        shield_durability_damage: 0,
-        shield_disabled_ticks: 0,
+        blocked_by_shield: block.blocked > 0.,
+        shield_durability_damage: block.durability,
+        shield_disabled_ticks: block.disabled_ticks,
         attack_scale: scale,
     }
 }
@@ -4203,12 +4362,31 @@ pub fn select_enchantments(
     cost: u32,
     allow_treasure: bool,
 ) -> Vec<(EnchantmentId, u8)> {
-    let is_book = items::item_name(item) == Some("book");
-    let enchantability = if is_book {
-        1_i32
+    select_with_enchantability(
+        seed,
+        item,
+        cost,
+        allow_treasure,
+        default_enchantability(item),
+    )
+}
+
+fn default_enchantability(item: VanillaItemId) -> i32 {
+    if items::item_name(item) == Some("book") {
+        1
     } else {
         items::item_meta(item).map_or(0, |m| i32::from(m.enchantability))
-    };
+    }
+}
+
+fn select_with_enchantability(
+    seed: i64,
+    item: VanillaItemId,
+    cost: u32,
+    allow_treasure: bool,
+    enchantability: i32,
+) -> Vec<(EnchantmentId, u8)> {
+    let is_book = items::item_name(item) == Some("book");
     if enchantability <= 0 {
         return Vec::new();
     }
@@ -4285,12 +4463,20 @@ pub fn enchant_table_options(
     bookshelves: u8,
     item: VanillaItemId,
 ) -> [EnchantOption; 3] {
-    let is_book = items::item_name(item) == Some("book");
-    let enchantability = if is_book {
-        1
-    } else {
-        items::item_meta(item).map_or(0, |m| m.enchantability)
-    };
+    enchant_table_options_with_value(
+        enchant_seed,
+        bookshelves,
+        item,
+        default_enchantability(item),
+    )
+}
+
+pub fn enchant_table_options_with_value(
+    enchant_seed: i32,
+    bookshelves: u8,
+    item: VanillaItemId,
+    enchantability: i32,
+) -> [EnchantOption; 3] {
     if enchantability == 0 {
         return [
             EnchantOption {
@@ -4328,7 +4514,7 @@ pub fn enchant_table_options(
 
     let build_slot = |slot_idx: u8, cost: u32| {
         let slot_seed = i64::from(enchant_seed).wrapping_add(i64::from(slot_idx));
-        let enchs = select_enchantments(slot_seed, item, cost, false);
+        let enchs = select_with_enchantability(slot_seed, item, cost, false, enchantability);
         let clue = if enchs.is_empty() {
             None
         } else {
@@ -4389,6 +4575,9 @@ fn is_repair_material_for(target: VanillaItemId, material: VanillaItemId) -> boo
     let Some(mname) = items::item_name(material) else {
         return false;
     };
+    if tmeta.name == "mace" {
+        return mname == "breeze_rod";
+    }
     if let Some(tier) = tmeta.tool_tier {
         return match tier {
             ToolTier::Wood => items::has_tag(material, items::ItemTagFlags::PLANKS),
@@ -4400,53 +4589,29 @@ fn is_repair_material_for(target: VanillaItemId, material: VanillaItemId) -> boo
             ToolTier::Netherite => mname == "netherite_ingot",
         };
     }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_LEATHER_ARMOR)
-    {
-        return mname == "leather";
-    }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_CHAIN_ARMOR)
-        || tmeta.tags.contains(items::ItemTagFlags::REPAIRS_IRON_ARMOR)
-    {
-        return mname == "iron_ingot";
-    }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_COPPER_ARMOR)
-    {
-        return mname == "copper_ingot";
-    }
-    if tmeta.tags.contains(items::ItemTagFlags::REPAIRS_GOLD_ARMOR) {
-        return mname == "gold_ingot";
-    }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_DIAMOND_ARMOR)
-    {
-        return mname == "diamond";
-    }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_NETHERITE_ARMOR)
-    {
-        return mname == "netherite_ingot";
-    }
-    if tmeta
-        .tags
-        .contains(items::ItemTagFlags::REPAIRS_TURTLE_HELMET)
-    {
-        return mname == "turtle_scute";
-    }
-    if tmeta.tags.contains(items::ItemTagFlags::REPAIRS_WOLF_ARMOR) {
-        return mname == "armadillo_scute";
+    // REPAIRS_* tags are on the ingredient, not the damaged equipment.
+    if tmeta.max_damage > 0 && tmeta.equip_slot.is_some() {
+        use items::ItemTagFlags as Tag;
+        let repair_tag = match tmeta.name.split('_').next() {
+            Some("leather") => Some(Tag::REPAIRS_LEATHER_ARMOR),
+            Some("chainmail") => Some(Tag::REPAIRS_CHAIN_ARMOR),
+            Some("copper") => Some(Tag::REPAIRS_COPPER_ARMOR),
+            Some("iron") => Some(Tag::REPAIRS_IRON_ARMOR),
+            Some("golden") => Some(Tag::REPAIRS_GOLD_ARMOR),
+            Some("diamond") => Some(Tag::REPAIRS_DIAMOND_ARMOR),
+            Some("netherite") => Some(Tag::REPAIRS_NETHERITE_ARMOR),
+            Some("turtle") => Some(Tag::REPAIRS_TURTLE_HELMET),
+            Some("wolf") => Some(Tag::REPAIRS_WOLF_ARMOR),
+            _ => None,
+        };
+        if let Some(tag) = repair_tag {
+            return items::has_tag(material, tag);
+        }
     }
     match tmeta.name {
         "elytra" => mname == "phantom_membrane",
         "shield" => items::has_tag(material, items::ItemTagFlags::PLANKS),
-        "mace" => mname == "breeze_rod",
+        "shears" | "flint_and_steel" => mname == "iron_ingot",
         _ => false,
     }
 }
@@ -4457,10 +4622,27 @@ pub fn anvil_combine(
     rename: Option<&str>,
     creative_mode: bool,
 ) -> Result<AnvilOutcome, AnvilError> {
+    anvil_combine_with_rules(
+        left,
+        right,
+        rename,
+        creative_mode,
+        items::max_damage(left.item),
+        None,
+    )
+}
+
+pub fn anvil_combine_with_rules(
+    left: &AnvilItem,
+    right: Option<&AnvilItem>,
+    rename: Option<&str>,
+    creative_mode: bool,
+    max_dmg: u16,
+    repairable: Option<bool>,
+) -> Result<AnvilOutcome, AnvilError> {
     if left.item == VanillaItemId::AIR || left.count == 0 {
         return Err(AnvilError::InvalidInput);
     }
-    let max_dmg = items::max_damage(left.item);
     let mut out = left.clone();
     let mut work_cost = 0_u32;
     let mut consumed_units = 0_u8;
@@ -4475,7 +4657,10 @@ pub fn anvil_combine(
             items::item_name(r.item) == Some("enchanted_book") && !r.enchantments.is_empty();
         let l_is_book = items::item_name(left.item) == Some("enchanted_book");
 
-        if max_dmg > 0 && left.damage > 0 && is_repair_material_for(left.item, r.item) {
+        if max_dmg > 0
+            && left.damage > 0
+            && repairable.unwrap_or_else(|| is_repair_material_for(left.item, r.item))
+        {
             let step = (max_dmg / 4).max(1);
             let mut cur_dmg = left.damage;
             while cur_dmg > 0 && consumed_units < r.count {
@@ -4484,13 +4669,13 @@ pub fn anvil_combine(
                 work_cost += 1;
             }
             out.damage = cur_dmg;
-        } else if r_is_book || left.item == r.item {
+        } else if r_is_book || (max_dmg > 0 && left.item == r.item) {
             if !r_is_book && max_dmg > 0 && (left.damage > 0 || r.damage > 0) {
                 let rem_l = max_dmg.saturating_sub(left.damage);
                 let rem_r = max_dmg.saturating_sub(r.damage);
                 let combined = rem_l
                     .saturating_add(rem_r)
-                    .saturating_add(max_dmg * 12 / 100)
+                    .saturating_add((u32::from(max_dmg) * 12 / 100) as u16)
                     .min(max_dmg);
                 let new_dmg = max_dmg.saturating_sub(combined);
                 if new_dmg < left.damage {
@@ -4502,15 +4687,16 @@ pub fn anvil_combine(
 
             let mut applied_any = false;
             for &(ench, r_lvl) in &r.enchantments {
-                if !l_is_book && !item_supports_enchantment(left.item, ench) {
-                    continue;
-                }
-                let conflict = out
+                let conflicts = out
                     .enchantments
                     .iter()
-                    .any(|&(e, _)| e != ench && !enchantments_compatible(e, ench));
-                if conflict {
-                    work_cost += 1;
+                    .filter(|&&(e, _)| e != ench && !enchantments_compatible(e, ench))
+                    .count();
+                work_cost = work_cost.saturating_add(conflicts as u32);
+                if conflicts != 0
+                    || r_lvl == 0
+                    || (!creative_mode && !l_is_book && !item_supports_enchantment(left.item, ench))
+                {
                     continue;
                 }
                 let Some(meta) = ench.meta() else {
@@ -4524,8 +4710,9 @@ pub fn anvil_combine(
                 let new_lvl = match existing {
                     Some(l) if l == r_lvl && l < meta.max_level => l + 1,
                     Some(l) => l.max(r_lvl),
-                    None => r_lvl.min(meta.max_level),
-                };
+                    None => r_lvl,
+                }
+                .min(meta.max_level);
                 if let Some(slot) = out.enchantments.iter_mut().find(|(e, _)| *e == ench) {
                     slot.1 = new_lvl;
                 } else {
@@ -4537,9 +4724,9 @@ pub fn anvil_combine(
                 } else {
                     meta.anvil_cost
                 };
-                work_cost += u32::from(new_lvl) * u32::from(mult);
+                work_cost = work_cost.saturating_add(u32::from(new_lvl) * u32::from(mult));
             }
-            if work_cost == 0 && !applied_any {
+            if !applied_any && !r.enchantments.is_empty() {
                 return Err(AnvilError::IncompatibleItems);
             }
         } else {
@@ -4547,7 +4734,10 @@ pub fn anvil_combine(
         }
     }
 
-    let rename_cost = match rename {
+    if left.count > 1 && work_cost > 0 {
+        work_cost = MAX_ANVIL_LEVEL_COST;
+    }
+    let rename_cost = match rename.map(|name| if name.trim().is_empty() { "" } else { name }) {
         Some(new_name) if !new_name.is_empty() && left.custom_name.as_deref() != Some(new_name) => {
             out.custom_name = Some(new_name.to_owned());
             1_u32
@@ -4661,6 +4851,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn survival_armor_repair_material_tags() -> Result<(), String> {
+        for (armor, material) in [
+            ("diamond_helmet", "diamond"),
+            ("chainmail_boots", "iron_ingot"),
+            ("golden_leggings", "gold_ingot"),
+            ("turtle_helmet", "turtle_scute"),
+            ("leather_chestplate", "leather"),
+        ] {
+            let target = items::item_from_name(armor).ok_or(armor)?;
+            assert!(
+                is_repair_material_for(target, items::item_from_name(material).ok_or(material)?),
+                "{armor}"
+            );
+            assert!(!is_repair_material_for(
+                target,
+                items::item_from_name("stone").ok_or("stone")?
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn survival_reduction_order_smash_thresholds_and_conflicts() -> Result<(), String> {
+        let mut effects = EffectSet::new();
+        effects.apply(ActiveEffect::new(EffectId::RESISTANCE, 100, 1));
+        // 20 raw, armor 20/toughness 8 => 15 effective points => 8.
+        // Resistance II => 4.8, 10 EPF => 2.88.
+        let damage = mitigate_damage(20.0, DamageKind::Melee, 20.0, 8.0, 0, &effects, 10);
+        assert!((damage - 2.88).abs() < 1e-5);
+        assert!(
+            (mitigate_damage(20.0, DamageKind::Melee, 20.0, 8.0, 4, &effects, 10) - 7.2).abs()
+                < 1e-5
+        );
+        assert_eq!(
+            mitigate_damage(20.0, DamageKind::Void, 20.0, 8.0, 4, &effects, 10),
+            20.0
+        );
+        let mace = items::item_from_name("mace").ok_or("mace")?;
+        for (distance, extra) in [(1.5, 0.0), (3.0, 15.0), (8.0, 30.0), (10.0, 34.0)] {
+            let att = AttackerState {
+                fall_distance: distance,
+                is_sprinting: true,
+                ..Default::default()
+            };
+            let hit = melee_attack(
+                &att,
+                &DefenderState::default(),
+                &[],
+                Some(mace),
+                &[(EnchantmentId::DENSITY, 2), (EnchantmentId::WIND_BURST, 2)],
+                100,
+            );
+            assert_eq!(hit.raw_damage, 6.0 + extra);
+            assert_eq!(hit.wind_burst, (distance > 1.5).then_some(1.75));
+        }
+        use EnchantmentId as E;
+        let left = AnvilItem {
+            item: items::item_from_name("trident").ok_or("trident")?,
+            count: 1,
+            damage: 0,
+            repair_cost: 63,
+            custom_name: Some("Old".into()),
+            enchantments: vec![(E::RIPTIDE, 1)],
+        };
+        let mut right = AnvilItem {
+            item: items::item_from_name("enchanted_book").ok_or("book")?,
+            enchantments: vec![(E::CHANNELING, 1)],
+            repair_cost: 0,
+            ..left.clone()
+        };
+        assert_eq!(
+            anvil_combine(&left, Some(&right), None, false),
+            Err(AnvilError::IncompatibleItems)
+        );
+        right.enchantments.push((E::RIPTIDE, 1));
+        assert!(matches!(
+            anvil_combine(&left, Some(&right), None, false),
+            Err(AnvilError::TooExpensive { .. })
+        ));
+        let merged =
+            anvil_combine(&left, Some(&right), None, true).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(merged.result.enchantments, vec![(E::RIPTIDE, 2)]);
+        let cleared = anvil_combine(&left, None, Some(" "), false).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            (
+                cleared.level_cost,
+                cleared.result.repair_cost,
+                cleared.result.custom_name
+            ),
+            (39, 63, None)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn effects_and_potions_match_mc_26_3_counts_and_ticks() -> Result<(), String> {
         assert_eq!(EFFECTS.len(), 40);
         assert_eq!(POTIONS.len(), 46);
@@ -4694,6 +4979,34 @@ mod tests {
         let (h_undead, d_undead) = apply_potion(&mut set, PotionId::STRONG_HEALING, 1.0, true);
         assert_eq!((h_undead, d_undead), (0.0, 8.0));
         Ok(())
+    }
+
+    #[test]
+    fn potion_duration_scale_is_independent_of_application_intensity() {
+        for (intensity, scale, ticks) in [(1., 2., 7200), (1., 0.5, 1800), (0.25, 2., 1800)] {
+            let mut set = EffectSet::new();
+            apply_potion_with_duration_scale(
+                &mut set,
+                PotionId::SWIFTNESS,
+                intensity,
+                scale,
+                false,
+            );
+            assert_eq!(set.get(EffectId::SPEED).map(|e| e.duration), Some(ticks));
+        }
+        let mut set = EffectSet::new();
+        apply_potion_with_duration_scale(&mut set, PotionId::SWIFTNESS, 1., 0., false);
+        for scale in [0., 0.5, 2.] {
+            assert_eq!(
+                apply_potion_with_duration_scale(&mut set, PotionId::HEALING, 1., scale, false),
+                (4., 0.)
+            );
+            assert_eq!(
+                apply_potion_with_duration_scale(&mut set, PotionId::HARMING, 0.5, scale, false),
+                (0., 3.)
+            );
+        }
+        assert!(set.is_empty());
     }
 
     #[test]

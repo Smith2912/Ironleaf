@@ -645,6 +645,24 @@ pub struct DimensionTransfer {
     pub play_travel_sound: bool,
 }
 
+/// Clockwise square spiral starting at the center, then east and south.
+fn spiral(radius: i32) -> impl Iterator<Item = (i32, i32)> {
+    let mut x = 0_i32;
+    let mut z = 0_i32;
+    let mut dx = 1;
+    let mut dz = 0;
+    let side = (2 * radius + 1) as usize;
+    (0..side * side).map(move |_| {
+        let point = (x, z);
+        if (x > 0 && x == 1 - z) || (x < 0 && x == -z) || (x != 0 && x == z) {
+            (dx, dz) = (-dz, dx);
+        }
+        x += dx;
+        z += dz;
+        point
+    })
+}
+
 pub struct PortalForcer;
 
 impl PortalForcer {
@@ -713,62 +731,47 @@ impl PortalForcer {
         let geom = world.geometry();
         let lo_y = min_y.max(geom.min_y);
         let hi_y = max_y.min(geom.max_y() - 1);
-        if lo_y > hi_y || radius < 0 {
+        if lo_y > hi_y || !(0..=OVERWORLD_PORTAL_SEARCH_RADIUS).contains(&radius) {
             return None;
         }
-
         let mut best: Option<(i64, BlockPos)> = None;
-        for r in 0..=radius {
-            let r_sq = i64::from(r) * i64::from(r);
-            if let Some((best_d2, _)) = best
-                && r_sq > best_d2
+        let mut consider = |p: BlockPos| {
+            if p.x.unsigned_abs() > WORLD_BORDER_CLAMP as u32
+                || p.z.unsigned_abs() > WORLD_BORDER_CLAMP as u32
+                || !(lo_y..=hi_y).contains(&p.y)
+                || p.x.abs_diff(target_pos.x) > radius as u32
+                || p.z.abs_diff(target_pos.z) > radius as u32
             {
-                break;
+                return;
             }
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    if dx.abs().max(dz.abs()) != r {
-                        continue;
-                    }
-                    let x = target_pos.x + dx;
-                    let z = target_pos.z + dz;
-                    let horiz_d2 = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-                    if let Some((best_d2, _)) = best
-                        && horiz_d2 > best_d2
-                    {
-                        continue;
-                    }
-                    for y in lo_y..=hi_y {
-                        let p = BlockPos { x, y, z };
-                        let Ok(st) = world.get_block(p) else {
-                            continue;
-                        };
-                        if !reg.is_nether_portal(st) {
-                            continue;
-                        }
-                        let dy = i64::from(y - target_pos.y);
-                        let d2 = horiz_d2 + dy * dy;
-                        match best {
-                            None => best = Some((d2, p)),
-                            Some((best_d2, best_pos))
-                                if d2 < best_d2 || (d2 == best_d2 && p.y < best_pos.y) =>
-                            {
-                                best = Some((d2, p));
-                            }
-                            _ => {}
-                        }
-                    }
+            let dx = i64::from(p.x) - i64::from(target_pos.x);
+            let dy = i64::from(p.y) - i64::from(target_pos.y);
+            let dz = i64::from(p.z) - i64::from(target_pos.z);
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if best.is_none_or(|(d, prev)| (d2, p.y) < (d, prev.y))
+                && world.get_block(p).is_ok_and(|s| reg.is_nether_portal(s))
+            {
+                best = Some((d2, p));
+            }
+        };
+        if !world.visit_portal_pois(target_pos, radius, &mut consider) {
+            for (dx, dz) in spiral(radius) {
+                let Some(x) = target_pos.x.checked_add(dx) else {
+                    continue;
+                };
+                let Some(z) = target_pos.z.checked_add(dz) else {
+                    continue;
+                };
+                for y in lo_y..=hi_y {
+                    consider(BlockPos { x, y, z });
                 }
             }
         }
-
-        best.map(|(_, pos)| pos)
+        best.map(|(_, p)| p)
     }
 
-    /// Creates a standard `4x5` obsidian Nether portal (`2x3` interior) near `target_pos`.
-    /// Searches within 16 blocks for a solid-supported `3x4x5` air-clear spot first, falling
-    /// back to carving `3x4x5` air clearance and placing a `5x3` obsidian safety platform if
-    /// floating over lava or void.
+    /// Prefer a supported frame with both exits clear, then a narrow frame.
+    /// In the void, build a landing one block beyond each side of the opening.
     pub fn create_portal(
         world: &mut dyn WorldAccess,
         target_pos: BlockPos,
@@ -777,49 +780,49 @@ impl PortalForcer {
         let reg = PortalRegistry::resolve()?;
         let dim = world.dimension();
         let geom = world.geometry();
-        let build_min_y = (geom.min_y + 2).max(match dim {
-            DimensionId::Nether => 4,
-            DimensionId::Overworld => -56,
-            DimensionId::End => 4,
+        let build_min_y = geom.min_y + 1;
+        let build_max_y = (geom.max_y() - 4).min(if dim == DimensionId::Nether {
+            NETHER_PORTAL_MAX_Y - 3
+        } else {
+            OVERWORLD_PORTAL_MAX_Y - 3
         });
-        let build_max_y = match dim {
-            DimensionId::Nether => NETHER_PORTAL_MAX_Y - 10,
-            DimensionId::Overworld => OVERWORLD_PORTAL_MAX_Y - 10,
-            DimensionId::End => 240,
-        }
-        .min(geom.max_y() - 6);
-
+        let target_pos = BlockPos {
+            x: target_pos
+                .x
+                .clamp(-WORLD_BORDER_CLAMP + 2, WORLD_BORDER_CLAMP - 2),
+            z: target_pos
+                .z
+                .clamp(-WORLD_BORDER_CLAMP + 2, WORLD_BORDER_CLAMP - 2),
+            ..target_pos
+        };
         let mut best_full: Option<(i64, BlockPos)> = None;
         let mut best_narrow: Option<(i64, BlockPos)> = None;
-
-        // Spiral scan within 16 blocks horizontally for a valid floor spot.
-        'search: for r in 0..=16_i32 {
-            for dx in -r..=r {
-                for dz in -r..=r {
-                    if dx.abs().max(dz.abs()) != r {
-                        continue;
+        'search: for (dx, dz) in spiral(16) {
+            let x = target_pos.x + dx;
+            let z = target_pos.z + dz;
+            if x.abs() > WORLD_BORDER_CLAMP - 2 || z.abs() > WORLD_BORDER_CLAMP - 2 {
+                continue;
+            }
+            let horizontal = i64::from(dx * dx + dz * dz);
+            if best_full.is_some_and(|(d, _)| horizontal >= d) {
+                continue;
+            }
+            for y in (build_min_y..=build_max_y).rev() {
+                let base = BlockPos { x, y, z };
+                let dy = i64::from(y) - i64::from(target_pos.y);
+                let d2 = horizontal + dy * dy;
+                if best_full.is_some_and(|(d, _)| d2 >= d)
+                    || !Self::can_host_frame(world, base, axis, 1)
+                {
+                    continue;
+                }
+                if Self::can_host_frame(world, base, axis, 3) {
+                    best_full = Some((d2, base));
+                    if d2 == 0 {
+                        break 'search;
                     }
-                    let cx = target_pos.x + dx;
-                    let cz = target_pos.z + dz;
-                    let mut y = build_max_y;
-                    while y >= build_min_y {
-                        let base = BlockPos { x: cx, y, z: cz };
-                        if Self::can_host_frame(world, base, axis, 3) {
-                            let d2 = i64::from(dx * dx + dz * dz);
-                            if best_full.is_none_or(|(bd, _)| d2 < bd) {
-                                best_full = Some((d2, base));
-                                if d2 == 0 {
-                                    break 'search;
-                                }
-                            }
-                            break;
-                        }
-                        if best_narrow.is_none() && Self::can_host_frame(world, base, axis, 1) {
-                            let d2 = i64::from(dx * dx + dz * dz);
-                            best_narrow = Some((d2, base));
-                        }
-                        y -= 1;
-                    }
+                } else if best_narrow.is_none_or(|(d, _)| d2 < d) {
+                    best_narrow = Some((d2, base));
                 }
             }
         }
@@ -829,7 +832,7 @@ impl PortalForcer {
         } else if let Some((_, pos)) = best_narrow {
             (pos, false)
         } else {
-            let fallback_y = target_pos.y.clamp(70.min(build_max_y), build_max_y);
+            let fallback_y = target_pos.y.clamp(70.max(build_min_y), build_max_y - 6);
             (
                 BlockPos {
                     x: target_pos.x,
@@ -840,51 +843,23 @@ impl PortalForcer {
             )
         };
 
-        // Carve 3x4x5 air clearance centered on the portal plane (perp in -1..=1, along in -1..=2, dy in 0..=3).
-        for perp in -1..=1_i32 {
-            for along in -1..=2_i32 {
-                for dy in 0..=3_i32 {
-                    let p = axis.step_perp(
-                        axis.step_right(
-                            BlockPos {
-                                x: origin.x,
-                                y: origin.y + dy,
-                                z: origin.z,
-                            },
-                            along,
-                        ),
-                        perp,
-                    );
-                    world.set_block(p, VanillaBlockState::AIR)?;
-                }
-            }
-        }
-
-        // If floating over lava/void (or non-solid floor), build the 5x3 obsidian safety platform at y - 1
-        // and ensure 3x4x5 air clearance around the portal (along in -1..=2, perp in -1..=1 -> 4x3 base,
-        // expanded to 5x3 across along in -1..=3 or -2..=2 so players never step off into void/lava).
         if needs_platform {
-            for perp in -1..=1_i32 {
-                for along in -2..=2_i32 {
-                    let floor_p = axis.step_perp(
-                        axis.step_right(
-                            BlockPos {
-                                x: origin.x,
-                                y: origin.y - 1,
-                                z: origin.z,
-                            },
-                            along,
-                        ),
-                        perp,
-                    );
-                    world.set_block(floor_p, reg.obsidian_state)?;
-                    for dy in 0..=3_i32 {
-                        let air_p = BlockPos {
-                            x: floor_p.x,
-                            y: origin.y + dy,
-                            z: floor_p.z,
+            for perp in -1..=1 {
+                for along in 0..=1 {
+                    let column = axis.step_perp(axis.step_right(origin, along), perp);
+                    for dy in -1..=2 {
+                        let block = if dy < 0 {
+                            reg.obsidian_state
+                        } else {
+                            VanillaBlockState::AIR
                         };
-                        world.set_block(air_p, VanillaBlockState::AIR)?;
+                        world.set_block(
+                            BlockPos {
+                                y: column.y + dy,
+                                ..column
+                            },
+                            block,
+                        )?;
                     }
                 }
             }
@@ -980,7 +955,9 @@ impl PortalForcer {
                     let Ok(air_st) = world.get_block(air_p) else {
                         return false;
                     };
-                    if !is_air(air_st) {
+                    if !(is_air(air_st)
+                        || (blocks::is_replaceable(air_st) && blocks::fluid_at(air_st).is_none()))
+                    {
                         return false;
                     }
                 }
@@ -1778,8 +1755,17 @@ mod tests {
             }
         );
 
-        // Nether fallback portal creation over void/lava creates 5x3 platform + 2x3 portal.
+        // A forced landing must preserve blocks beside the frame.
         let mut nether = TestWorld::new(DimensionId::Nether);
+        let marker = BlockPos {
+            x: 99,
+            y: 70,
+            z: -19,
+        };
+        let stone = blocks::default_state_by_name("stone").ok_or("stone")?;
+        nether
+            .set_block(marker, stone)
+            .map_err(|e| format!("{e:?}"))?;
         let xfer = travel_nether_portal(
             DimensionId::Overworld,
             ow_pos,
@@ -1789,6 +1775,7 @@ mod tests {
             0.0,
         )
         .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(nether.get_block(marker).ok(), Some(stone));
         assert_eq!(xfer.to_dimension, DimensionId::Nether);
         assert_eq!(xfer.data_to_keep, DATA_KEPT_ALL);
         let found =
@@ -1927,6 +1914,44 @@ mod tests {
         assert!(r_sq >= f64::from(END_OUTER_ISLAND_MIN_RADIUS * END_OUTER_ISLAND_MIN_RADIUS));
         let blocked = enter_end_gateway(&mut end_world, &mut gw).map_err(|e| format!("{e:?}"))?;
         assert!(!blocked.teleported);
+        Ok(())
+    }
+    #[test]
+    fn portal_prefers_clear_exit_over_nearer_narrow_site() -> Result<(), String> {
+        let mut world = TestWorld::new(DimensionId::Nether);
+        let target = BlockPos { x: 0, y: 75, z: 0 };
+        let stone = blocks::default_state_by_name("stone").ok_or("stone")?;
+        for x in -1..=2 {
+            for z in [0, 4, 5, 6] {
+                world
+                    .set_block(BlockPos { x, y: 74, z }, stone)
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        let shape = PortalForcer::create_portal(&mut world, target, PortalAxis::X)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(shape.bottom_left, BlockPos { z: 5, ..target });
+        Ok(())
+    }
+
+    #[test]
+    fn spiral_is_unique_and_portals_use_three_dimensional_distance() -> Result<(), String> {
+        let points: Vec<_> = spiral(16).collect();
+        assert_eq!(points.len(), 1089);
+        assert_eq!(points.iter().collect::<HashSet<_>>().len(), 1089);
+        assert!(points.iter().all(|(x, z)| x.abs() <= 16 && z.abs() <= 16));
+        let mut world = TestWorld::new(DimensionId::Overworld);
+        let origin = BlockPos { x: 0, y: 65, z: 0 };
+        let portal = blocks::default_state_by_name("nether_portal").ok_or("portal")?;
+        for y in [64, 66, 120] {
+            world
+                .set_block(BlockPos { y, ..origin }, portal)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(
+            PortalForcer::find_closest_portal_in_range(&world, origin, 2, 0, 130),
+            Some(BlockPos { y: 64, ..origin })
+        );
         Ok(())
     }
 }

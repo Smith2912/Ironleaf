@@ -15,7 +15,7 @@ pub mod density_program;
 pub mod dimensions;
 pub mod flat;
 pub mod generation;
-pub mod java_numeric;
+pub use ironleaf_model::java_numeric;
 pub mod named_octave_seed;
 pub mod noise_octaves;
 pub mod normal_block_interpolation;
@@ -63,7 +63,7 @@ pub mod vanilla_router;
 pub mod vanilla_structures;
 pub mod vanilla_surface_rules;
 pub mod world_random_state;
-pub mod xoroshiro;
+pub use ironleaf_model::xoroshiro;
 
 use std::{collections::BTreeMap, sync::Arc};
 

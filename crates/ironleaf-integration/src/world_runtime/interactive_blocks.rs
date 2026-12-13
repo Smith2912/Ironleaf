@@ -2,7 +2,8 @@
 //! for an action. Components travel with the item through the regular codec.
 use super::*;
 use ironleaf_java::{
-    core_profile::CandidateCoreProfile, gameplay_inventory::DATA_COMPONENT_LODESTONE_TRACKER,
+    core_profile::CandidateCoreProfile,
+    gameplay_inventory::{DATA_COMPONENT_LODESTONE_TRACKER, LodestoneTarget, LodestoneTrackerData},
     packed_position,
 };
 
@@ -84,20 +85,20 @@ impl WorldRuntime {
                 let Ok(packed) = packed_position::pack(pos.x, pos.y, pos.z) else {
                     return Ok(false);
                 };
-                let mut data = vec![1];
-                push_utf8_field(&mut data, dim.as_str());
-                data.extend(packed.to_be_bytes());
-                data.push(1);
                 bound.count = 1;
                 let mut java = bound.to_java_stack();
                 java.added_components
                     .retain(|c| c.component_id() != DATA_COMPONENT_LODESTONE_TRACKER);
                 java.removed_components
                     .retain(|&id| id != DATA_COMPONENT_LODESTONE_TRACKER);
-                java.added_components.push(ItemDataComponent::Raw {
-                    component_id: DATA_COMPONENT_LODESTONE_TRACKER,
-                    data,
-                });
+                java.added_components
+                    .push(ItemDataComponent::LodestoneTracker(LodestoneTrackerData {
+                        target: Some(LodestoneTarget {
+                            dimension: dim.as_str().to_owned(),
+                            packed_position: packed.to_be_bytes(),
+                        }),
+                        tracked: true,
+                    }));
                 bound.apply_java_components(&java);
                 if bound.components_nbt.is_empty() {
                     return Ok(false);

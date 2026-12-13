@@ -8,7 +8,6 @@ use multiplayer_packets::{
 
 #[derive(Default)]
 pub(super) struct Editors {
-    carts: BTreeMap<[u8; 16], (String, bool)>,
     templates: BTreeMap<String, Vec<(BlockPos, VanillaBlockState)>>,
 }
 
@@ -157,32 +156,6 @@ impl MultiplayerWorld {
                     p.brand = Some(brand.into());
                 }
             }
-            S::SetCommandMinecart {
-                entity_id,
-                command,
-                track_output,
-            } => {
-                if p.op_level >= 2
-                    && p.instabuild
-                    && !p.dead
-                    && command.len() <= 4096
-                    && let Some(cart) = self.coordinator.runtime().entity_snapshot(dim, entity_id)
-                    && cart.type_id.name() == Some("command_block_minecart")
-                    && cart
-                        .position
-                        .iter()
-                        .zip(p.position)
-                        .map(|(a, b)| (a - b).powi(2))
-                        .sum::<f64>()
-                        <= 64.
-                    && (self.editors.carts.len() < 256
-                        || self.editors.carts.contains_key(&cart.uuid))
-                {
-                    self.editors
-                        .carts
-                        .insert(cart.uuid, (command, track_output));
-                }
-            }
             S::SetCommandBlock { pos: xyz, .. }
             | S::SetJigsawBlock { pos: xyz, .. }
             | S::JigsawGenerate { pos: xyz, .. }
@@ -227,9 +200,15 @@ impl MultiplayerWorld {
         } else {
             let snap = self.coordinator.runtime().entity_snapshot(dim, id)?;
             tag.string("id", &format!("minecraft:{}", snap.type_id.name()?))?;
-            if let Some((command, track)) = self.editors.carts.get(&snap.uuid) {
+            if let Some((command, track)) = self
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .cart_command(id)
+            {
                 tag.string("Command", command)?;
-                tag.flag("TrackOutput", *track);
+                tag.flag("TrackOutput", track);
             }
             (snap.uuid, snap.position)
         };

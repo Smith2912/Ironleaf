@@ -4,7 +4,7 @@ This describes the `overworld-multiplayer` path in `ironleaf-playtest-host`. The
 
 ## Commands and permissions
 
-The level-4 command tree has 45 root names including aliases. The new paths in [the command definitions](../crates/ironleaf-host/src/commands/multiplayer.rs) drive parsing, the advertised graph and suggestions. The server checks the caller's level on execution.
+The level-4 command tree has 46 root names including aliases and the upstream `schedule` command. The new paths in [the command definitions](../crates/ironleaf-host/src/commands/multiplayer.rs) drive parsing, the advertised graph and suggestions. The server checks the caller's level on execution.
 
 | Minimum level | Added root names |
 | --- | --- |
@@ -47,7 +47,7 @@ Without a configured authority the server accepts unsigned chat. It ignores sess
 - Scale-zero maps sample resident chunks one tile at a time. The server holds up to 256 maps. Map pixels, ID allocation, scoreboards, progress, templates and encounter bookkeeping are process-local. A restart can invalidate an old map or reuse its ID, and vault claims reset.
 - Beacon menus accept one payment item and recheck range, pyramid and effects. Submerged conduits check their surrounding water and frame every 40 ticks. Jukebox discs use the existing small-container storage. Respawn anchors spend a charge only after locating a clear Nether spawn. Lodestone compasses use the item tracker component.
 - Encounters use loaded areas. Raid activation uses a bell, a nearby villager and an omen. Patrols use a periodic spawn check. Trial spawners track a local group and cooldown. Vaults roll the existing loot tables with a per-player claim limit. Wave composition, despawn handling, patrol AI, rewards and timings still need comparison with external clients.
-- Editor writes require a living creative operator near the matching block or minecart. The host stores command text without executing it. Structure saves support 32 named in-memory templates of up to 512 blocks each. Loads are unrotated, unmirrored and full integrity. Jigsaws can attach one named template. Entity queries return a limited projection. Unsolicited configuration acknowledgements disconnect the sender because the host does not initiate reconfiguration. Cookie, pack, debug, test and custom-action workflows remain limited or unsupported.
+- Editor writes require a living creative operator near the matching block or minecart. Stationary command blocks store text without executing it. Command minecarts use the limited command dispatcher and the `command_blocks_work` rule. Structure saves support 32 named in-memory templates of up to 512 blocks each. Loads are unrotated, unmirrored and full integrity. Jigsaws can attach one named template. Entity queries return a limited projection. Unsolicited configuration acknowledgements disconnect the sender because the host does not initiate reconfiguration. Cookie, pack, debug, test and custom-action workflows remain limited or unsupported.
 
 ## Reproducible checks
 

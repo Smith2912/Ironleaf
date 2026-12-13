@@ -19,6 +19,25 @@ pub enum LootTableKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryNode {
+    /// Expand all children into independent weighted choices.
+    EntryGroup {
+        children: &'static [EntryNode],
+        cond: u16,
+    },
+    /// Stop at the first failed child, retaining choices already expanded.
+    SequentialEntry {
+        children: &'static [EntryNode],
+        cond: u16,
+    },
+    /// Copy occupied slots from the context as one weighted selection.
+    SlotLoot {
+        start: u16,
+        len: u16,
+        weight: u16,
+        cond: u16,
+        mod_start: u16,
+        mod_len: u8,
+    },
     Item {
         item: u16,
         weight: u16,

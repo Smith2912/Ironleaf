@@ -1,4 +1,4 @@
-//! Experimental and reference-backed candidate status parsing; no release support or sockets.
+//! Java protocol schemas, codecs and session state machines.
 pub mod action_position;
 pub mod auth_contract;
 pub mod auth_destination;

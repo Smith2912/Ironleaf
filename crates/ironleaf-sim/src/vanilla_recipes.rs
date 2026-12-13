@@ -237,6 +237,8 @@ impl CraftingGrid {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftingOutput {
+    /// Source slot for component inheritance when crafting a derived stack.
+    pub copy_from: Option<usize>,
     pub recipe_name: &'static str,
     pub recipe_type: RecipeType,
     pub item: VanillaItemId,
@@ -262,6 +264,7 @@ impl CraftingOutput {
         count: u8,
     ) -> Self {
         Self {
+            copy_from: None,
             recipe_name,
             recipe_type,
             item,
@@ -610,6 +613,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     res_item,
                     res_count,
                 );
+                out.copy_from = Some(occ[inp_i].0);
                 out.damage = inp_slot.damage;
                 out.potion = inp_slot.potion;
                 out.dyed_color = inp_slot.dyed_color;
@@ -658,6 +662,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                         VanillaItemId(u32::from(recipe.result_item)),
                         1,
                     );
+                    out.copy_from = Some(occ[tgt_i].0);
                     out.damage = tgt_slot.damage;
                     out.dyed_color = Some(mix_dye_colors(tgt_slot.dyed_color, &dyes_buf[..d_len]));
                     out.dynamic_data.max_damage = tgt_slot.max_damage;
@@ -685,6 +690,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
             .all(|(i, s)| i == 4 || s.as_ref().is_some_and(|x| x.item == arrow))
     {
         let mut out = CraftingOutput::base("tipped_arrow", RecipeType::CraftingImbue, tipped, 8);
+        out.copy_from = Some(4);
         out.potion = grid.slots[4].as_ref().and_then(|s| s.potion);
         return Some(out);
     }
@@ -732,7 +738,8 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
         if max_dmg > 0 {
             let rem0 = max0.saturating_sub(occ[0].1.damage);
             let rem1 = max1.saturating_sub(occ[1].1.damage);
-            let bonus = max_dmg * 5 / 100;
+            // Five percent without overflowing custom u16 durability values.
+            let bonus = max_dmg / 20;
             let new_rem = rem0.saturating_add(rem1).saturating_add(bonus).min(max_dmg);
             let mut out = CraftingOutput::base(
                 "repair_item",
@@ -791,6 +798,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 shield,
                 1,
             );
+            out.copy_from = Some(occ[s_idx].0);
             out.damage = occ[s_idx].1.damage;
             out.shield_banner_color = Some(base_color);
             out.dynamic_data.base_color = Some(base_color);
@@ -826,6 +834,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 occ[0].1.item,
                 1,
             );
+            out.copy_from = Some(pat_grid_idx);
             out.remainders[pat_grid_idx] = Some(pat_slot.item);
             out.dynamic_data.banner_patterns = pat_slot.banner_patterns.clone();
             out.dynamic_data.base_color = pat_slot
@@ -866,6 +875,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 writable_count,
             );
             let next_gen = book_gen + 1;
+            out.copy_from = Some(s_slot);
             out.book_generation = next_gen;
             out.dynamic_data.book_generation = Some(next_gen);
             out.remainders[s_slot] = Some(written);
@@ -892,6 +902,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
     {
         let mut out =
             CraftingOutput::base("map_extending", RecipeType::SpecialMapExtending, fmap, 1);
+        out.copy_from = Some(4);
         out.map_scale = center.map_scale + 1;
         out.dynamic_data.map_id = center.map_id;
         out.dynamic_data.map_post_processing = Some(MapPostProcessing::Scale);
@@ -980,6 +991,10 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     star,
                     1,
                 );
+                out.copy_from = occ
+                    .iter()
+                    .find(|(_, s)| s.item == star)
+                    .map(|(idx, _)| *idx);
                 out.dynamic_data.firework_explosion = Some(FireworkExplosionData {
                     shape: base_exp.shape,
                     colors: base_exp.colors,
@@ -1203,6 +1218,18 @@ pub fn stonecutter_craft(input: VanillaItemId, recipe_index: usize) -> Option<(V
 // Smithing (Upgrade Transform & Armor Trim)
 // ---------------------------------------------------------------------------
 
+pub fn smithing_slot_accepts(slot: usize, item: VanillaItemId) -> bool {
+    SMITHING_TRANSFORM_RECIPES.iter().any(|r| {
+        [r.template, r.base, r.addition]
+            .get(slot)
+            .is_some_and(|i| i.matches(item))
+    }) || SMITHING_TRIM_RECIPES.iter().any(|r| {
+        [r.template, r.base, r.addition]
+            .get(slot)
+            .is_some_and(|i| i.matches(item))
+    })
+}
+
 pub fn find_smithing_transform(
     template: VanillaItemId,
     base: VanillaItemId,
@@ -1243,7 +1270,12 @@ pub fn smithing_craft(
         });
     }
     if let Some(trim) = find_smithing_trim(template, base, addition) {
-        let mat_name = items::item_name(addition)?;
+        let mat_name = match items::item_name(addition)? {
+            "amethyst_shard" => "amethyst",
+            "lapis_lazuli" => "lapis",
+            "resin_brick" => "resin",
+            n => n.strip_suffix("_ingot").unwrap_or(n),
+        };
         return Some(SmithingOutput {
             result_item: base,
             trim_pattern: Some(trim.pattern),

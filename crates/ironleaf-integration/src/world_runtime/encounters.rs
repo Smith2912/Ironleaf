@@ -459,7 +459,17 @@ mod tests {
         assert!(rt.overworld.entities.entities().iter().any(|e|matches!(&e.kind,EntityKindState::Item(s) if items::item_name(s.item)==Some("trial_key"))));
         rt.set_block(dim, pos, VanillaBlockState::AIR)?;
         assert!(rt.encounters.trials.is_empty());
+        // The default bell is floor-mounted. Neighbor updates remove unsupported bells.
+        rt.set_block_by_name(
+            dim,
+            BlockPos {
+                y: pos.y - 1,
+                ..pos
+            },
+            "stone",
+        )?;
         rt.set_block_by_name(dim, pos, "bell")?;
+        assert!(rt.sites(dim, "bell").contains(&pos));
         rt.spawn_mob(dim, EntityTypeId::VILLAGER, [5., 201., 5.])?;
         rt.apply_status_effect_by_name(uuid, "bad_omen", 100, 0, false, false)?;
         rt.tick_encounters();

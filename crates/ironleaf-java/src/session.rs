@@ -89,7 +89,7 @@ impl Session {
     }
 
     pub fn new_for_target(target: Target) -> Result<Self, SchemaError> {
-        Self::new_experimental(schema_for_target(target)?)
+        Self::new_with_transfer(schema_for_target(target)?, 3, true)
     }
 
     pub fn phase(&self) -> Phase {

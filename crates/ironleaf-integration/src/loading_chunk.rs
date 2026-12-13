@@ -1556,7 +1556,7 @@ fn nbt_sign_text(out: &mut Vec<u8>, name: &str) {
     out.push(0); // TAG_End
 }
 
-fn is_valid_unnamed_compound(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_unnamed_compound(bytes: &[u8]) -> bool {
     if bytes.first().copied() != Some(0x0a) {
         return false;
     }

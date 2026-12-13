@@ -21,6 +21,7 @@ pub use data_1::{
 
 pub const LOOT_TABLE_COUNT: usize = 1447;
 const MAX_LOOT_DEPTH: usize = 16;
+const MAX_LOOT_STACKS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LootTableId(pub u16);
@@ -127,6 +128,7 @@ pub struct LootContext {
     pub damage_is_lightning: bool,
     pub damage_frog_variant: Option<&'static str>,
     pub dynamic_contents: Vec<LootDrop>,
+    pub slots: Vec<Option<LootDrop>>,
     pub block_entity_custom_name: Option<&'static str>,
     pub block_entity_components: Vec<(String, String)>,
     pub suppress_exploration_maps: bool,
@@ -196,9 +198,9 @@ impl LootDrop {
 
 fn sample_num_int<R: LootRng + ?Sized>(prov: NumProvider, rng: &mut R) -> i32 {
     match prov {
-        NumProvider::Constant(v) => v.round() as i32,
+        NumProvider::Constant(v) => v.floor() as i32,
         NumProvider::Uniform { min, max } => {
-            rng.next_int_range(min.round() as i32, max.round() as i32)
+            rng.next_int_range(min.floor() as i32, max.floor() as i32)
         }
         NumProvider::Binomial { n, p } => {
             let mut hits = 0_i32;
@@ -233,6 +235,10 @@ fn match_block_state(
         return false;
     };
     pairs.iter().all(|&(k, v)| get_property(bs, k) == Some(v))
+}
+
+fn local_name(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
 fn eval_cond<R: LootRng + ?Sized>(cond_idx: u16, ctx: &LootContext, rng: &mut R) -> bool {
@@ -348,24 +354,53 @@ fn eval_cond<R: LootRng + ?Sized>(cond_idx: u16, ctx: &LootContext, rng: &mut R)
         CondNode::EntityOnFire => ctx.entity_on_fire,
         CondNode::EntitySmeltsLoot => ctx.attacker_smelts_loot,
         CondNode::AttackerSkeleton => ctx.attacker_is_skeleton,
-        CondNode::EntitySheepColor(col) => !ctx.sheep_sheared && ctx.sheep_color == Some(col),
-        CondNode::EntityVariant(var) => ctx.entity_variant == Some(var),
+        CondNode::EntitySheepColor(col) => {
+            !ctx.sheep_sheared && ctx.sheep_color.map(local_name) == Some(col)
+        }
+        CondNode::EntityVariant(var) => ctx.entity_variant.map(local_name) == Some(var),
         CondNode::EntityType(et) => {
             ctx.entity_type
                 .map(|t| t.strip_prefix("minecraft:").unwrap_or(t))
                 == Some(et)
         }
-        CondNode::EntityVehicle(vt) => ctx.entity_is_baby && ctx.entity_vehicle == Some(vt),
+        CondNode::EntityVehicle(vt) => {
+            ctx.entity_is_baby && ctx.entity_vehicle.map(local_name) == Some(vt)
+        }
         CondNode::CubeMobSizeEq1 => ctx.cube_mob_size == 1,
         CondNode::CubeMobSizeGe2 => ctx.cube_mob_size >= 2,
         CondNode::FishingOpenWater => ctx.in_open_water,
         CondNode::RaiderCaptain => ctx.raider_is_captain,
         CondNode::DamageFireballProjectile => ctx.damage_is_fireball_projectile,
         CondNode::DamageByFrog(fv) => match ctx.damage_frog_variant {
-            Some(actual) => fv == "any" || actual == fv,
+            Some(actual) => fv == "any" || local_name(actual) == fv,
             None => false,
         },
         CondNode::DamageLightning => ctx.damage_is_lightning,
+    }
+}
+
+fn bonus_count<R: LootRng + ?Sized>(
+    formula: BonusFormula,
+    count: u32,
+    level: u8,
+    extra: u8,
+    param: f32,
+    rng: &mut R,
+) -> u32 {
+    let level = u32::from(level);
+    match formula {
+        BonusFormula::OreDrops if level > 0 => count.saturating_mul(rng.next_int(level + 2).max(1)),
+        BonusFormula::OreDrops => count,
+        BonusFormula::BinomialWithBonusCount => {
+            let successes = (0..level + u32::from(extra))
+                .filter(|_| rng.next_f32() < param)
+                .count();
+            count.saturating_add(successes as u32)
+        }
+        BonusFormula::UniformBonusCount => {
+            let bound = level.saturating_mul(param as u32).saturating_add(1);
+            count.saturating_add(rng.next_int(bound))
+        }
     }
 }
 
@@ -381,40 +416,52 @@ fn apply_modifiers<R: LootRng + ?Sized>(
     let Some(mods) = MODIFIERS.get(s..e) else {
         return;
     };
-    for &m in mods {
-        let cond = match m {
-            ModNode::SetCount { cond, .. }
-            | ModNode::ApplyBonus { cond, .. }
-            | ModNode::EnchantedCountIncrease { cond, .. }
-            | ModNode::ExplosionDecay { cond }
-            | ModNode::FurnaceSmelt { cond }
-            | ModNode::SetPotion { cond, .. }
-            | ModNode::SetDamage { cond, .. }
-            | ModNode::LimitCount { cond, .. }
-            | ModNode::EnchantRandomly { cond, .. }
-            | ModNode::EnchantWithLevels { cond, .. }
-            | ModNode::SetEnchantments { cond, .. }
-            | ModNode::SetStewEffect { cond, .. }
-            | ModNode::SetOminousBottleAmplifier { cond, .. }
-            | ModNode::SetInstrument { cond, .. }
-            | ModNode::SetName { cond, .. }
-            | ModNode::CopyState { cond, .. }
-            | ModNode::CopyComponents { cond }
-            | ModNode::SetComponents { cond, .. }
-            | ModNode::ExplorationMap { cond, .. }
-            | ModNode::Filtered { cond } => cond,
-        };
-        if !eval_cond(cond, ctx, rng) {
-            continue;
+    // Conditions and random rolls are evaluated for each emitted stack,
+    // including stacks from a referenced table or a slot range.
+    if mods.is_empty() {
+        return;
+    }
+    let mut processed = Vec::with_capacity(drops.len().min(MAX_LOOT_STACKS));
+    for mut drop in drops.drain(..) {
+        if processed.len() >= MAX_LOOT_STACKS {
+            break;
         }
-        for drop in drops.iter_mut() {
+        // Keep counts wide through all functions (including limit_count and
+        // explosion_decay). Fortune 255 can yield 256 items from a single ore.
+        let mut amount = i32::from(drop.count);
+        for &m in mods {
+            let cond = match m {
+                ModNode::SetCount { cond, .. }
+                | ModNode::ApplyBonus { cond, .. }
+                | ModNode::EnchantedCountIncrease { cond, .. }
+                | ModNode::ExplosionDecay { cond }
+                | ModNode::FurnaceSmelt { cond }
+                | ModNode::SetPotion { cond, .. }
+                | ModNode::SetDamage { cond, .. }
+                | ModNode::LimitCount { cond, .. }
+                | ModNode::EnchantRandomly { cond, .. }
+                | ModNode::EnchantWithLevels { cond, .. }
+                | ModNode::SetEnchantments { cond, .. }
+                | ModNode::SetStewEffect { cond, .. }
+                | ModNode::SetOminousBottleAmplifier { cond, .. }
+                | ModNode::SetInstrument { cond, .. }
+                | ModNode::SetName { cond, .. }
+                | ModNode::CopyState { cond, .. }
+                | ModNode::CopyComponents { cond }
+                | ModNode::SetComponents { cond, .. }
+                | ModNode::ExplorationMap { cond, .. }
+                | ModNode::Filtered { cond } => cond,
+            };
+            if !eval_cond(cond, ctx, rng) {
+                continue;
+            }
             match m {
                 ModNode::SetCount { count, add, .. } => {
                     let v = sample_num_int(count, rng);
                     if add {
-                        drop.count = (i32::from(drop.count) + v).clamp(0, 64) as u8;
+                        amount = amount.saturating_add(v).clamp(0, 65535);
                     } else {
-                        drop.count = v.clamp(0, 64) as u8;
+                        amount = v.clamp(0, 65535);
                     }
                 }
                 ModNode::ApplyBonus {
@@ -424,33 +471,12 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                     param,
                     ..
                 } => {
-                    let lvl = ctx.enchantment_level(EnchantmentId(enchantment));
-                    match formula {
-                        BonusFormula::OreDrops => {
-                            if lvl > 0 {
-                                let roll = rng.next_int(u32::from(lvl) + 2) as i32 - 1;
-                                let mult = if roll < 0 { 1 } else { roll + 1 };
-                                drop.count = (i32::from(drop.count) * mult).clamp(0, 64) as u8;
-                            }
-                        }
-                        BonusFormula::BinomialWithBonusCount => {
-                            let trials = u32::from(lvl) + u32::from(extra);
-                            let mut add = 0_u8;
-                            for _ in 0..trials {
-                                if rng.next_f32() < param {
-                                    add = add.saturating_add(1);
-                                }
-                            }
-                            drop.count = drop.count.saturating_add(add).min(64);
-                        }
-                        BonusFormula::UniformBonusCount => {
-                            if lvl > 0 {
-                                let bound = (u32::from(lvl) * (param.round() as u32)) + 1;
-                                let add = rng.next_int(bound) as u8;
-                                drop.count = drop.count.saturating_add(add).min(64);
-                            }
-                        }
+                    if ctx.tool.is_none() {
+                        continue;
                     }
+                    let level = ctx.tool_enchantment_level(EnchantmentId(enchantment));
+                    let count = bonus_count(formula, amount as u32, level, extra, param, rng);
+                    amount = count.min(65535) as i32;
                 }
                 ModNode::EnchantedCountIncrease {
                     enchantment,
@@ -462,11 +488,11 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                     let lvl = ctx.enchantment_level(EnchantmentId(enchantment));
                     if lvl > 0 {
                         let extra = (min + rng.next_f32() * (max - min)) * f32::from(lvl);
-                        let mut next = i32::from(drop.count) + (extra.round() as i32);
+                        let mut next = amount.saturating_add(extra.round() as i32);
                         if limit > 0 {
                             next = next.min(i32::from(limit));
                         }
-                        drop.count = next.clamp(0, 64) as u8;
+                        amount = next.clamp(0, 65535);
                     }
                 }
                 ModNode::ExplosionDecay { .. } => {
@@ -474,13 +500,13 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                         && radius > 0.0
                     {
                         let p = 1.0 / radius;
-                        let mut kept = 0_u8;
-                        for _ in 0..drop.count {
+                        let mut kept = 0;
+                        for _ in 0..amount {
                             if rng.next_f32() <= p {
                                 kept += 1;
                             }
                         }
-                        drop.count = kept;
+                        amount = kept;
                     }
                 }
                 ModNode::FurnaceSmelt { .. } => {
@@ -499,19 +525,19 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                         } else {
                             min + rng.next_f32() * (max - min)
                         };
-                        let rem = ((f32::from(max_dmg)) * frac.clamp(0.0, 1.0)).round() as u16;
-                        drop.damage = max_dmg.saturating_sub(rem);
+                        drop.damage =
+                            (f32::from(max_dmg) * (1.0 - frac.clamp(0.0, 1.0))).floor() as u16;
                     }
                 }
                 ModNode::LimitCount { min, max, .. } => {
-                    let mut c = i32::from(drop.count);
+                    let mut c = amount;
                     if let Some(mn) = min {
                         c = c.max(mn);
                     }
                     if let Some(mx) = max {
                         c = c.min(mx);
                     }
-                    drop.count = c.clamp(0, 64) as u8;
+                    amount = c.clamp(0, 65535);
                 }
                 ModNode::EnchantRandomly {
                     opt_start,
@@ -583,7 +609,15 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                         && !slice.is_empty()
                     {
                         let (eid, mn, mx) = slice[rng.next_int(slice.len() as u32) as usize];
-                        let dur = rng.next_int_range(i32::from(mn), i32::from(mx)) as u16 * 20;
+                        let duration = rng.next_int_range(i32::from(mn), i32::from(mx)) as u16;
+                        let dur = if matches!(
+                            EffectId(eid),
+                            EffectId::INSTANT_HEALTH | EffectId::INSTANT_DAMAGE
+                        ) {
+                            duration
+                        } else {
+                            duration * 20
+                        };
                         drop.stew_effect = Some((EffectId(eid), dur));
                     }
                 }
@@ -676,13 +710,24 @@ fn apply_modifiers<R: LootRng + ?Sized>(
                             || items::item_name(drop.item) == Some("filled_map")
                     });
                     if !passes {
-                        drop.count = 0;
+                        amount = 0;
                     }
                 }
             }
         }
-        drops.retain(|d| d.count > 0);
+        if amount > 0 {
+            let max = i32::from(items::max_stack_size(drop.item).max(1));
+            while amount > i32::from(u8::MAX) && processed.len() + 1 < MAX_LOOT_STACKS {
+                let chunk = (255 / max) * max;
+                drop.count = chunk as u8;
+                processed.push(drop.clone());
+                amount -= chunk;
+            }
+            drop.count = amount.min(255) as u8;
+            processed.push(drop);
+        }
     }
+    *drops = processed;
 }
 
 enum ResolvedChoice {
@@ -707,9 +752,33 @@ enum ResolvedChoice {
         mod_start: u16,
         mod_len: u8,
     },
+    Slots {
+        start: u16,
+        len: u16,
+        weight: i32,
+        mod_start: u16,
+        mod_len: u8,
+    },
+    Tag {
+        items: &'static [u16],
+    },
     Dynamic {
         weight: i32,
     },
+}
+
+impl ResolvedChoice {
+    fn weight(&self) -> u32 {
+        match *self {
+            Self::Tag { .. } => 1,
+            Self::Item { weight, .. }
+            | Self::Empty { weight }
+            | Self::LootTable { weight, .. }
+            | Self::InlineLootTable { weight, .. }
+            | Self::Slots { weight, .. }
+            | Self::Dynamic { weight } => weight.max(0) as u32,
+        }
+    }
 }
 
 fn expand_entry<R: LootRng + ?Sized>(
@@ -717,8 +786,51 @@ fn expand_entry<R: LootRng + ?Sized>(
     ctx: &LootContext,
     rng: &mut R,
     out: &mut Vec<ResolvedChoice>,
+    depth: usize,
+    budget: &mut usize,
 ) -> bool {
+    if depth >= MAX_LOOT_DEPTH || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
     match *entry {
+        EntryNode::EntryGroup { children, cond }
+        | EntryNode::SequentialEntry { children, cond } => {
+            if !eval_cond(cond, ctx, rng) {
+                return false;
+            }
+            for child in children {
+                if *budget == 0 {
+                    return false;
+                }
+                if !expand_entry(child, ctx, rng, out, depth + 1, budget)
+                    && matches!(entry, EntryNode::SequentialEntry { .. })
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        EntryNode::SlotLoot {
+            start,
+            len,
+            weight,
+            cond,
+            mod_start,
+            mod_len,
+        } => {
+            if !eval_cond(cond, ctx, rng) {
+                return false;
+            }
+            out.push(ResolvedChoice::Slots {
+                start,
+                len,
+                weight: weight.into(),
+                mod_start,
+                mod_len,
+            });
+            true
+        }
         EntryNode::Item {
             item,
             weight,
@@ -750,7 +862,7 @@ fn expand_entry<R: LootRng + ?Sized>(
             let e = s + usize::from(child_len);
             if let Some(children) = ENTRIES.get(s..e) {
                 for ch in children {
-                    if expand_entry(ch, ctx, rng, out) {
+                    if expand_entry(ch, ctx, rng, out, depth + 1, budget) {
                         return true;
                     }
                 }
@@ -776,7 +888,8 @@ fn expand_entry<R: LootRng + ?Sized>(
             mod_len,
         } => {
             if eval_cond(cond, ctx, rng) {
-                let adj = i32::from(weight) + (f32::from(quality) * ctx.luck).floor() as i32;
+                let adj = i32::from(weight)
+                    .saturating_add((f32::from(quality) * ctx.luck).floor() as i32);
                 if adj > 0 {
                     out.push(ResolvedChoice::LootTable {
                         table_id,
@@ -799,7 +912,8 @@ fn expand_entry<R: LootRng + ?Sized>(
             mod_len,
         } => {
             if eval_cond(cond, ctx, rng) {
-                let adj = i32::from(weight) + (f32::from(quality) * ctx.luck).floor() as i32;
+                let adj = i32::from(weight)
+                    .saturating_add((f32::from(quality) * ctx.luck).floor() as i32);
                 if adj > 0 {
                     out.push(ResolvedChoice::InlineLootTable {
                         inline_id,
@@ -833,13 +947,8 @@ fn expand_entry<R: LootRng + ?Sized>(
                         mod_len: 0,
                     });
                 }
-            } else if let Some(&first) = items_slice.first() {
-                out.push(ResolvedChoice::Item {
-                    item: VanillaItemId(u32::from(first)),
-                    weight: 1,
-                    mod_start: 0,
-                    mod_len: 0,
-                });
+            } else {
+                out.push(ResolvedChoice::Tag { items: items_slice });
             }
             !items_slice.is_empty()
         }
@@ -852,6 +961,155 @@ fn expand_entry<R: LootRng + ?Sized>(
             }
         }
     }
+}
+
+/// Roll one pool from an authored entry tree, using the same evaluator as the registry.
+pub fn evaluate_loot_entries<R: LootRng + ?Sized>(
+    entries: &[EntryNode],
+    ctx: &LootContext,
+    rng: &mut R,
+) -> Vec<LootDrop> {
+    split_stacks(roll_entries(entries, ctx, rng, 0))
+}
+
+fn roll_entries<R: LootRng + ?Sized>(
+    entries: &[EntryNode],
+    ctx: &LootContext,
+    rng: &mut R,
+    depth: usize,
+) -> Vec<LootDrop> {
+    let mut choices = Vec::new();
+    let mut budget = 4096;
+    for entry in entries {
+        if budget == 0 {
+            break;
+        }
+        expand_entry(entry, ctx, rng, &mut choices, 0, &mut budget);
+    }
+    choices.retain(|c| c.weight() > 0);
+    let total = choices
+        .iter()
+        .map(ResolvedChoice::weight)
+        .fold(0u32, u32::saturating_add);
+    let mut pick = if choices.len() > 1 {
+        rng.next_int(total)
+    } else {
+        0
+    };
+    let Some(choice) = choices.into_iter().find(|c| {
+        if pick < c.weight() {
+            true
+        } else {
+            pick -= c.weight();
+            false
+        }
+    }) else {
+        return Vec::new();
+    };
+    let mut pool_drops = Vec::new();
+    match choice {
+        ResolvedChoice::Item {
+            item,
+            mod_start,
+            mod_len,
+            ..
+        } => {
+            pool_drops.push(LootDrop::new(item, 1));
+            apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
+        }
+        ResolvedChoice::Empty { .. } => {}
+        ResolvedChoice::LootTable {
+            table_id,
+            mod_start,
+            mod_len,
+            ..
+        } => {
+            if let Some(sub) = LOOT_TABLES.get(usize::from(table_id)) {
+                eval_pools(
+                    sub.pool_start,
+                    sub.pool_len,
+                    ctx,
+                    rng,
+                    depth + 1,
+                    &mut pool_drops,
+                );
+                apply_modifiers(sub.mod_start, sub.mod_len, &mut pool_drops, ctx, rng);
+            }
+            apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
+        }
+        ResolvedChoice::InlineLootTable {
+            inline_id,
+            mod_start,
+            mod_len,
+            ..
+        } => {
+            if let Some(sub) = INLINE_LOOT_TABLES.get(usize::from(inline_id)) {
+                eval_pools(
+                    sub.pool_start,
+                    sub.pool_len,
+                    ctx,
+                    rng,
+                    depth + 1,
+                    &mut pool_drops,
+                );
+            }
+            apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
+        }
+        ResolvedChoice::Tag { items } => {
+            pool_drops.extend(
+                items
+                    .iter()
+                    .map(|&id| LootDrop::new(VanillaItemId(id.into()), 1)),
+            );
+        }
+        ResolvedChoice::Slots {
+            start,
+            len,
+            mod_start,
+            mod_len,
+            ..
+        } => {
+            pool_drops.extend(
+                ctx.slots
+                    .iter()
+                    .skip(usize::from(start))
+                    .take(usize::from(len).min(256))
+                    .flatten()
+                    .cloned(),
+            );
+            apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
+        }
+        ResolvedChoice::Dynamic { .. } => {
+            pool_drops.extend(ctx.dynamic_contents.iter().take(256).cloned());
+        }
+    }
+
+    pool_drops
+}
+
+fn split_stacks(drops: Vec<LootDrop>) -> Vec<LootDrop> {
+    let mut result = Vec::new();
+    for mut drop in drops {
+        if drop.item == VanillaItemId::AIR || !drop.item.is_valid() || drop.count == 0 {
+            continue;
+        }
+        let max = items::max_stack_size(drop.item).max(1);
+        while drop.count > max {
+            if result.len() >= MAX_LOOT_STACKS {
+                return result;
+            }
+            drop.count -= max;
+            result.push(LootDrop {
+                count: max,
+                ..drop.clone()
+            });
+        }
+        if result.len() >= MAX_LOOT_STACKS {
+            return result;
+        }
+        result.push(drop);
+    }
+    result
 }
 
 fn eval_pools<R: LootRng + ?Sized>(
@@ -886,97 +1144,16 @@ fn eval_pools<R: LootRng + ?Sized>(
         };
 
         for _ in 0..rolls {
-            let mut choices = Vec::new();
-            for entry in entry_slice {
-                expand_entry(entry, ctx, rng, &mut choices);
-            }
-            let total_w: i32 = choices
-                .iter()
-                .map(|c| match *c {
-                    ResolvedChoice::Item { weight, .. }
-                    | ResolvedChoice::Empty { weight }
-                    | ResolvedChoice::LootTable { weight, .. }
-                    | ResolvedChoice::InlineLootTable { weight, .. }
-                    | ResolvedChoice::Dynamic { weight } => weight.max(0),
-                })
-                .sum();
-            if total_w <= 0 {
-                continue;
-            }
-            let mut pick = rng.next_int(total_w as u32) as i32;
-            let mut selected = None;
-            for choice in choices {
-                let w = match choice {
-                    ResolvedChoice::Item { weight, .. }
-                    | ResolvedChoice::Empty { weight }
-                    | ResolvedChoice::LootTable { weight, .. }
-                    | ResolvedChoice::InlineLootTable { weight, .. }
-                    | ResolvedChoice::Dynamic { weight } => weight.max(0),
-                };
-                pick -= w;
-                if pick < 0 {
-                    selected = Some(choice);
-                    break;
-                }
-            }
-            let Some(choice) = selected else {
-                continue;
-            };
-            let mut pool_drops = Vec::new();
-            match choice {
-                ResolvedChoice::Item {
-                    item,
-                    mod_start,
-                    mod_len,
-                    ..
-                } => {
-                    pool_drops.push(LootDrop::new(item, 1));
-                    apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
-                }
-                ResolvedChoice::Empty { .. } => {}
-                ResolvedChoice::LootTable {
-                    table_id,
-                    mod_start,
-                    mod_len,
-                    ..
-                } => {
-                    if let Some(sub) = LOOT_TABLES.get(usize::from(table_id)) {
-                        eval_pools(
-                            sub.pool_start,
-                            sub.pool_len,
-                            ctx,
-                            rng,
-                            depth + 1,
-                            &mut pool_drops,
-                        );
-                        apply_modifiers(sub.mod_start, sub.mod_len, &mut pool_drops, ctx, rng);
-                    }
-                    apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
-                }
-                ResolvedChoice::InlineLootTable {
-                    inline_id,
-                    mod_start,
-                    mod_len,
-                    ..
-                } => {
-                    if let Some(sub) = INLINE_LOOT_TABLES.get(usize::from(inline_id)) {
-                        eval_pools(
-                            sub.pool_start,
-                            sub.pool_len,
-                            ctx,
-                            rng,
-                            depth + 1,
-                            &mut pool_drops,
-                        );
-                    }
-                    apply_modifiers(mod_start, mod_len, &mut pool_drops, ctx, rng);
-                }
-                ResolvedChoice::Dynamic { .. } => {
-                    pool_drops.extend(ctx.dynamic_contents.iter().cloned());
-                }
-            }
+            let mut pool_drops = roll_entries(entry_slice, ctx, rng, depth);
             apply_modifiers(pool.mod_start, pool.mod_len, &mut pool_drops, ctx, rng);
-            out.extend(pool_drops);
+            out.extend(
+                pool_drops
+                    .into_iter()
+                    .take(MAX_LOOT_STACKS.saturating_sub(out.len())),
+            );
+            if out.len() >= MAX_LOOT_STACKS {
+                return;
+            }
         }
     }
 }
@@ -992,8 +1169,7 @@ pub fn evaluate_loot_table<R: LootRng + ?Sized>(
     let mut drops = Vec::new();
     eval_pools(data.pool_start, data.pool_len, ctx, rng, 0, &mut drops);
     apply_modifiers(data.mod_start, data.mod_len, &mut drops, ctx, rng);
-    drops.retain(|d| d.count > 0 && d.item != VanillaItemId::AIR);
-    drops
+    split_stacks(drops)
 }
 
 pub fn evaluate_loot_table_by_name<R: LootRng + ?Sized>(
@@ -1008,6 +1184,92 @@ pub fn evaluate_loot_table_by_name<R: LootRng + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survival_composites_slots_and_bonus_boundaries() -> Result<(), String> {
+        const FAIL: EntryNode = EntryNode::Empty {
+            weight: 1,
+            cond: u16::MAX - 1,
+        };
+        const SLOTS: EntryNode = EntryNode::SlotLoot {
+            start: 1,
+            len: 3,
+            weight: 1,
+            cond: u16::MAX,
+            mod_start: 0,
+            mod_len: 0,
+        };
+        let stone = items::item_from_name("stone").ok_or("stone")?;
+        let mut named = LootDrop::new(stone, 3);
+        named.custom_name = Some("kept");
+        let ctx = LootContext {
+            slots: vec![Some(LootDrop::new(stone, 2)), None, Some(named.clone())],
+            ..Default::default()
+        };
+        let mut rng = SplitMixLootRng::new(3);
+        for (entry, expected) in [
+            (
+                EntryNode::EntryGroup {
+                    children: &[FAIL, SLOTS],
+                    cond: u16::MAX,
+                },
+                vec![named.clone()],
+            ),
+            (
+                EntryNode::SequentialEntry {
+                    children: &[FAIL, SLOTS],
+                    cond: u16::MAX,
+                },
+                vec![],
+            ),
+            (
+                EntryNode::SequentialEntry {
+                    children: &[SLOTS, FAIL, SLOTS],
+                    cond: u16::MAX,
+                },
+                vec![named],
+            ),
+        ] {
+            assert_eq!(evaluate_loot_entries(&[entry], &ctx, &mut rng), expected);
+        }
+        struct Max;
+        impl LootRng for Max {
+            fn next_u64(&mut self) -> u64 {
+                u64::MAX
+            }
+            fn next_int(&mut self, bound: u32) -> u32 {
+                bound - 1
+            }
+        }
+        let extreme = LootContext {
+            tool: items::item_from_name("iron_pickaxe"),
+            tool_enchantments: vec![(EnchantmentId::FORTUNE, 255)],
+            ..Default::default()
+        };
+        let rolled = evaluate_loot_table_by_name("blocks/diamond_ore", &extreme, &mut Max)
+            .ok_or("diamond ore")?;
+        assert_eq!(
+            rolled.iter().map(|d| d.count).collect::<Vec<_>>(),
+            vec![64; 4]
+        );
+        assert_eq!(
+            bonus_count(BonusFormula::OreDrops, 2, 0, 0, 0.0, &mut Max),
+            2
+        );
+        assert_eq!(
+            bonus_count(BonusFormula::OreDrops, 2, 3, 0, 0.0, &mut Max),
+            8
+        );
+        assert_eq!(
+            bonus_count(BonusFormula::UniformBonusCount, 2, 255, 0, 2.0, &mut Max),
+            512
+        );
+        assert_eq!(
+            bonus_count(BonusFormula::BinomialWithBonusCount, 1, 0, 3, 1.0, &mut Max),
+            4
+        );
+        Ok(())
+    }
 
     #[test]
     fn loot_table_count_and_diamond_ore_silk_touch_fortune() -> Result<(), String> {
