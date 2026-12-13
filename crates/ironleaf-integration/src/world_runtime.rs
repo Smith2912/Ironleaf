@@ -7,6 +7,9 @@
 //! `EntityShardManager` + `mob_behaviors`, `portals`, `EndDragonFight`, and `ILRG v3`
 //! checkpoint round-tripping with lossless legacy `v1`/`v2` upgrades.
 
+mod crafting;
+mod trident;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
@@ -34,9 +37,9 @@ use ironleaf_sim::{
         self, ActiveEffect, AnvilError, AnvilItem, AnvilOutcome, AttackerState, BedUseOutcome,
         DamageKind, DefenderState, EFFECTS, ENCHANTMENT_COUNT, EffectId, EffectSet, EnchantOption,
         EnchantmentId, JavaLcg, PotionId, SHIELD_AXE_DISABLE_TICKS, TargetKind, ThornsPieceOutcome,
-        damage_after_armor, damage_after_magic_absorb, effect_from_name, is_shield_warmed_up,
-        melee_attack_with_shield_delay, should_consume_durability, thorns_retaliation_per_piece,
-        total_xp_for_level, try_totem_rescue,
+        effect_from_name, is_shield_warmed_up, melee_attack_with_shield_delay,
+        should_consume_durability, thorns_retaliation_per_piece, total_xp_for_level,
+        try_totem_rescue,
     },
     ender_dragon::{
         CRYSTAL_BEAM_BREAK_DAMAGE, DragonPhase, DragonRespawnStage, DragonRespawnState,
@@ -586,7 +589,11 @@ impl RuntimeItemStack {
         {
             decoded.count = self.count;
             decoded.item_id = self.item.0 as i32;
-            if self.damage > 0 {
+            if self.damage == 0 {
+                decoded
+                    .added_components
+                    .retain(|c| !matches!(c, ItemDataComponent::Damage(_)));
+            } else {
                 if let Some(ItemDataComponent::Damage(d)) = decoded
                     .added_components
                     .iter_mut()
@@ -723,7 +730,18 @@ impl RuntimeItemStack {
     pub fn can_stack_with(&self, other: &Self) -> bool {
         self.item == other.item
             && self.damage == other.damage
-            && self.components_nbt == other.components_nbt
+            && (self.components_nbt == other.components_nbt || {
+                let mut a = self.to_java_stack();
+                let mut b = other.to_java_stack();
+                for stack in [&mut a, &mut b] {
+                    stack.count = 1;
+                    stack
+                        .added_components
+                        .sort_unstable_by_key(ItemDataComponent::component_id);
+                    stack.removed_components.sort_unstable();
+                }
+                a == b
+            })
     }
 
     pub fn with_enchantments(&mut self, enchants: &[(EnchantmentId, u8)], stored: bool) {
@@ -857,19 +875,34 @@ impl RuntimeItemStack {
         stack
             .added_components
             .retain(|c| !matches!(c, ItemDataComponent::Trim(_)));
-        stack
-            .added_components
-            .push(ItemDataComponent::Trim(ArmorTrimData {
-                material: RegistryOrDirect::Direct(TrimMaterialDirect {
-                    palette_id: material.to_owned(),
-                    description: TextComponentNbt::Plain(material.to_owned()),
-                }),
-                pattern: RegistryOrDirect::Direct(TrimPatternDirect {
-                    asset_id: pattern.to_owned(),
-                    description: TextComponentNbt::Plain(pattern.to_owned()),
-                    decal: false,
-                }),
-            }));
+        let key = |name: &str| format!("minecraft:{}", name.trim_start_matches("minecraft:"));
+        let pat_id =
+            ironleaf_java::configuration_exchange::vanilla_trim_pattern_wire_id(&key(pattern));
+        let mat_id = ironleaf_java::core_profile::CandidateCoreProfile::new()
+            .ok()
+            .and_then(|profile| profile.id("minecraft:trim_material", &key(material)).ok());
+        if let (Some(pat), Some(mat)) = (pat_id, mat_id) {
+            stack
+                .added_components
+                .push(ItemDataComponent::Trim(ArmorTrimData {
+                    material: RegistryOrDirect::Reference(mat.wire_id()),
+                    pattern: RegistryOrDirect::Reference(pat),
+                }));
+        } else {
+            stack
+                .added_components
+                .push(ItemDataComponent::Trim(ArmorTrimData {
+                    material: RegistryOrDirect::Direct(TrimMaterialDirect {
+                        palette_id: material.to_owned(),
+                        description: TextComponentNbt::Plain(material.to_owned()),
+                    }),
+                    pattern: RegistryOrDirect::Direct(TrimPatternDirect {
+                        asset_id: pattern.to_owned(),
+                        description: TextComponentNbt::Plain(pattern.to_owned()),
+                        decal: false,
+                    }),
+                }));
+        }
         self.apply_java_components(&stack);
     }
 
@@ -1008,26 +1041,6 @@ impl RuntimeItemStack {
             });
         }
         self.apply_java_components(&stack);
-    }
-
-    pub fn to_crafting_slot_item(&self) -> CraftingSlotItem {
-        let mut slot = CraftingSlotItem::simple(self.item);
-        slot.count = self.count;
-        slot.damage = self.damage;
-        slot.potion = self.potion_id();
-        slot.dyed_color = self.dyed_color();
-        slot
-    }
-
-    pub fn from_crafting_output(out: &CraftingOutput) -> Self {
-        let mut stack = Self::with_damage(out.item, out.count, out.damage);
-        if out.potion.is_some() {
-            stack.with_potion_id(out.potion);
-        }
-        if out.dyed_color.is_some() {
-            stack.with_dyed_color(out.dyed_color);
-        }
-        stack
     }
 
     pub fn to_stored_v3(&self) -> StoredStackV3 {
@@ -1215,6 +1228,8 @@ pub struct RuntimePlayer {
     pub last_attack_tick: Option<u64>,
     pub fall_distance: f32,
     pub shield_blocking: bool,
+    pub riptide_ticks: u32,
+    riptide_stack: Option<RuntimeItemStack>,
     pub shield_disable_ticks: u32,
     pub shield_use_ticks: u32,
     pub main_hand_right: bool,
@@ -1291,6 +1306,8 @@ impl RuntimePlayer {
             last_attack_tick: None,
             fall_distance: 0.0,
             shield_blocking: false,
+            riptide_ticks: 0,
+            riptide_stack: None,
             shield_disable_ticks: 0,
             shield_use_ticks: 0,
             main_hand_right: true,
@@ -1525,6 +1542,8 @@ impl RuntimePlayer {
             last_attack_tick: None,
             fall_distance: 0.0,
             shield_blocking: false,
+            riptide_ticks: 0,
+            riptide_stack: None,
             shield_disable_ticks: 0,
             shield_use_ticks: 0,
             main_hand_right: true,
@@ -1661,6 +1680,10 @@ pub enum RuntimeEvent {
         entity_id: i32,
         encoded_metadata: Vec<u8>,
     },
+    PlayerImpulse {
+        player_uuid: [u8; 16],
+        velocity: [f64; 3],
+    },
     PlayerInventoryChanged {
         player_uuid: [u8; 16],
     },
@@ -1748,7 +1771,7 @@ struct PlayerMenuSession {
     temp_slots: [Option<RuntimeItemStack>; 4],
     selected_recipe: Option<usize>,
     selected_trade: Option<usize>,
-    rename_text: String,
+    rename_text: Option<String>,
     bookshelf_count: u8,
     enchant_seed: i32,
     quick_craft_mode: Option<u8>,
@@ -1759,6 +1782,26 @@ struct PlayerMenuSession {
 }
 
 impl PlayerMenuSession {
+    fn anvil_result(&self, creative: bool) -> Result<AnvilOutcome, AnvilError> {
+        let input = |s: &RuntimeItemStack| AnvilItem {
+            item: s.item,
+            count: s.count,
+            damage: s.damage,
+            repair_cost: s.repair_cost(),
+            custom_name: s.custom_name_text(),
+            enchantments: s.enchantments(),
+        };
+        let left = self.temp_slots[0]
+            .as_ref()
+            .ok_or(AnvilError::InvalidInput)?;
+        combat_effects::anvil_combine(
+            &input(left),
+            self.temp_slots[1].as_ref().map(input).as_ref(),
+            self.rename_text.as_deref(),
+            creative,
+        )
+    }
+
     fn new(container_id: u8, enchant_seed: i32) -> Self {
         Self {
             container_id,
@@ -1766,7 +1809,7 @@ impl PlayerMenuSession {
             temp_slots: std::array::from_fn(|_| None),
             selected_recipe: None,
             selected_trade: None,
-            rename_text: String::new(),
+            rename_text: None,
             bookshelf_count: 0,
             enchant_seed,
             quick_craft_mode: None,
@@ -3092,19 +3135,43 @@ impl WorldRuntime {
                 mob_behaviors::splitmix64(self.rng_seed ^ (pos.x as u64) ^ (pos.z as u64));
             let mut rng = SplitMixLootRng::new(self.rng_seed);
             let ctx = LootContext {
+                block_state: Some(state),
+                above_block_state: self
+                    .get_block(
+                        dim,
+                        BlockPos {
+                            y: pos.y + 1,
+                            ..pos
+                        },
+                    )
+                    .ok(),
+                below_block_state: self
+                    .get_block(
+                        dim,
+                        BlockPos {
+                            y: pos.y - 1,
+                            ..pos
+                        },
+                    )
+                    .ok(),
+                biome_name: self
+                    .dimensions
+                    .dimension(dim)
+                    .biome_at(pos)
+                    .and_then(ironleaf_world::vanilla_biomes::biome_name),
                 tool: held_item,
                 tool_enchantments,
                 ..LootContext::default()
             };
-            let loot = evaluate_loot_table_by_name(&table_name, &ctx, &mut rng).unwrap_or_default();
-            if loot.is_empty() {
+            let loot = evaluate_loot_table_by_name(&table_name, &ctx, &mut rng);
+            if loot.is_none() {
                 if let Some(bid) = state_to_block(state)
                     && let Some(item) = blocks::block_to_item(bid)
                     && item.is_valid()
                 {
                     let _ = self.spawn_item_entity(dim, drop_pos, item, 1);
                 }
-            } else {
+            } else if let Some(loot) = loot {
                 for drop in loot {
                     if drop.count > 0 && drop.item.is_valid() {
                         let stack = runtime_stack_from_loot_drop(&drop);
@@ -4148,6 +4215,20 @@ impl WorldRuntime {
         step_mount_control(vehicle, input)
     }
 
+    pub fn finish_smash(&mut self, uuid: [u8; 16], hit: &combat_effects::MeleeOutcome) {
+        if !hit.smash || hit.final_damage <= 0.0 {
+            return;
+        }
+        if let Some(p) = self.players.get_mut(&uuid) {
+            p.fall_distance = 0.0;
+            p.velocity[1] = hit.wind_burst.map_or(0.01, f64::from);
+            self.pending_events.push(RuntimeEvent::PlayerImpulse {
+                player_uuid: uuid,
+                velocity: p.velocity,
+            });
+        }
+    }
+
     /// Attacks an entity (including `EnderDragon` parts, `EndCrystal`s, or players)
     /// with live attacker/defender combat modifiers, 5-tick shield warm-up, Thorns, and Totem rescue.
     pub fn attack_entity(
@@ -4155,6 +4236,16 @@ impl WorldRuntime {
         player_uuid: [u8; 16],
         target_id: i32,
         damage_override: Option<f32>,
+    ) -> Result<bool, WorldRuntimeError> {
+        self.attack_entity_inner(player_uuid, target_id, damage_override, false)
+    }
+
+    fn attack_entity_inner(
+        &mut self,
+        player_uuid: [u8; 16],
+        target_id: i32,
+        damage_override: Option<f32>,
+        spin: bool,
     ) -> Result<bool, WorldRuntimeError> {
         let (
             dim,
@@ -4178,7 +4269,11 @@ impl WorldRuntime {
                 u32::try_from(self.world_tick.saturating_sub(t)).unwrap_or(u32::MAX)
             });
             p.last_attack_tick = Some(self.world_tick);
-            let held_stack = p.held_item();
+            let held_stack = if spin {
+                p.riptide_stack.as_ref()
+            } else {
+                p.held_item()
+            };
             let held_id = held_stack.map(|s| s.item);
             let enchants = held_stack
                 .map(RuntimeItemStack::enchantments)
@@ -4189,10 +4284,14 @@ impl WorldRuntime {
                 p.position,
                 held_id,
                 enchants,
-                ticks_since,
+                if spin { 100 } else { ticks_since },
                 p.effects.clone(),
                 p.on_ground,
-                p.fall_distance,
+                if spin || p.fall_flying {
+                    0.0
+                } else {
+                    p.fall_distance
+                },
                 p.sprinting,
                 p.yaw,
                 p.pitch,
@@ -4361,6 +4460,11 @@ impl WorldRuntime {
             .or_else(|| outcome.map(|o| o.final_damage))
             .unwrap_or(1.0);
 
+        if damage_override.is_none()
+            && let Some(out) = outcome
+        {
+            self.finish_smash(player_uuid, &out);
+        }
         if dim == DimensionId::End {
             let is_crystal = self
                 .end
@@ -4489,9 +4593,17 @@ impl WorldRuntime {
             return Ok(true);
         }
 
+        let mut mob_loot = LootContext::default();
         let mut hit_info: Option<(bool, EntityTypeId, [f64; 3], bool)> = None;
         {
             let rt = self.dim_runtime_mut(dim);
+            mob_loot.entity_vehicle = rt
+                .entities
+                .get(target_id)
+                .and_then(|e| e.riding_entity_id)
+                .and_then(|id| rt.entities.get(id))
+                .and_then(|e| entity_meta(e.type_id))
+                .map(|m| m.name);
             let mut sweep_hits = Vec::new();
             if let Some(ent) = rt.entities.get_mut(target_id) {
                 let ent_type = ent.type_id;
@@ -4524,6 +4636,43 @@ impl WorldRuntime {
                 }
                 let died = ent.health <= 0.0;
                 if died {
+                    mob_loot.entity_on_fire = ent.fire_ticks > 0;
+                    if let EntityKindState::Mob(brain) = &ent.kind {
+                        mob_loot.sheep_color = [
+                            "white",
+                            "orange",
+                            "magenta",
+                            "light_blue",
+                            "yellow",
+                            "lime",
+                            "pink",
+                            "gray",
+                            "light_gray",
+                            "cyan",
+                            "purple",
+                            "blue",
+                            "brown",
+                            "green",
+                            "red",
+                            "black",
+                        ]
+                        .get(usize::from(brain.wool_color))
+                        .copied();
+                        mob_loot.sheep_sheared = brain.sheared;
+                        mob_loot.entity_is_baby = brain.is_baby;
+                        mob_loot.entity_variant = match ent_type {
+                            EntityTypeId::CHICKEN => match ent.data.get(data_idx::CHICKEN_VARIANT) {
+                                Some(EntityDataValue::Variant {id:1,..}) => Some("chicken:cold"),
+                                Some(EntityDataValue::Variant {id:2,..}) => Some("chicken:warm"),
+                                _ => Some("chicken:temperate"),
+                            },
+                            EntityTypeId::MOOSHROOM => Some(if ent.data.entries().iter().any(|entry|
+                                matches!(&entry.value,EntityDataValue::String(v) if v=="brown")
+                            ) {"mooshroom:brown"} else {"mooshroom:red"}),
+                            _ => None,
+                        };
+                        mob_loot.cube_mob_size = brain.slime_size;
+                    }
                     ent.removed = true;
                 }
                 if let Some(out) = outcome
@@ -4607,7 +4756,12 @@ impl WorldRuntime {
                         entity_type: Some(meta.name),
                         in_open_water: ent_in_water,
                         tool: held_item,
-                        ..LootContext::default()
+                        attacker_smelts_loot: weapon_enchants
+                            .iter()
+                            .any(|&(e, l)| e == EnchantmentId::FIRE_ASPECT && l > 0),
+                        tool_enchantments: weapon_enchants.clone(),
+                        luck: attacker_state.effects.luck_bonus(),
+                        ..mob_loot
                     };
                     if let Some(drops) = evaluate_loot_table_by_name(&table_name, &ctx, &mut rng) {
                         for drop in drops {
@@ -5007,7 +5161,12 @@ impl WorldRuntime {
         let next_fall_flying = fall_flying && !on_ground;
         let in_water = self.is_in_water_at(dim, [target_x, target_y, target_z], eid);
         let swimming = in_water && next_sprint;
-        let next_pose = resolve_player_pose(sleeping, next_fall_flying, next_crouch, swimming);
+        let spinning = self.players.get(&uuid).is_some_and(|p| p.riptide_ticks > 0);
+        let next_pose = if spinning {
+            EntityPose::SpinAttack
+        } else {
+            resolve_player_pose(sleeping, next_fall_flying, next_crouch, swimming)
+        };
         let next_height = collision_height_for_pose(next_pose);
         if !spectator
             && self.player_move_collides_with_new_solid(
@@ -5109,6 +5268,9 @@ impl WorldRuntime {
             ent.data.set_pose(pose);
         }
 
+        if spinning {
+            self.check_spin_impact(uuid, old_pos);
+        }
         if fall_dmg_to_apply > 0.0 {
             let _ = self.apply_player_damage(uuid, fall_dmg_to_apply, DamageKind::Fall, None);
         }
@@ -5762,15 +5924,6 @@ impl WorldRuntime {
                 return Ok(0.0);
             }
             let (armor, toughness, _, enchants) = player_armor_defense(p);
-            let after_armor = if force_bypass_armor || kind.bypasses_armor() {
-                raw_damage
-            } else {
-                damage_after_armor(raw_damage, armor, toughness, 0)
-            };
-            let resistance_lvl = p
-                .effects
-                .amplifier(EffectId::RESISTANCE)
-                .map_or(0, |a| a.saturating_add(1));
             let ench_slices: Vec<&[(EnchantmentId, u8)]> =
                 enchants.iter().map(|(_, list)| list.as_slice()).collect();
             let epf = if force_bypass_armor || kind.bypasses_enchantments() {
@@ -5778,12 +5931,15 @@ impl WorldRuntime {
             } else {
                 combat_effects::calculate_epf(&ench_slices, kind)
             };
-            let mut reduced = damage_after_magic_absorb(after_armor, epf);
-            if resistance_lvl > 0 && kind != DamageKind::Void && kind != DamageKind::Starve {
-                let mult = (1.0 - f32::from(resistance_lvl) * 0.2).max(0.0);
-                reduced *= mult;
-            }
-            let mut rem = reduced.max(0.0);
+            let mut rem = combat_effects::mitigate_damage(
+                raw_damage,
+                kind,
+                if force_bypass_armor { 0.0 } else { armor },
+                toughness,
+                0,
+                &p.effects,
+                epf,
+            );
             let mut abs_changed = false;
             if p.absorption > 0.0 && rem > 0.0 {
                 let absorbed = rem.min(p.absorption);
@@ -6207,6 +6363,21 @@ impl WorldRuntime {
                 player.floating_checked_this_tick = false;
                 player.invulnerable_ticks = player.invulnerable_ticks.saturating_sub(1);
 
+                if player.riptide_ticks > 0 {
+                    player.riptide_ticks -= 1;
+                    player.pose = if player.riptide_ticks == 0 {
+                        player.riptide_stack = None;
+                        resolve_player_pose(
+                            player.sleeping,
+                            player.fall_flying,
+                            player.crouching,
+                            false,
+                        )
+                    } else {
+                        EntityPose::SpinAttack
+                    };
+                    player.eye_height = eye_height_for_pose(player.pose);
+                }
                 player.shield_disable_ticks = player.shield_disable_ticks.saturating_sub(1);
                 if player.shield_blocking && player.shield_disable_ticks == 0 {
                     player.shield_use_ticks = player.shield_use_ticks.saturating_add(1);
@@ -6830,10 +7001,10 @@ impl WorldRuntime {
                     .collect();
 
                 let mut entity_ev = BufferedEntityEvents::new(dim);
-                rt.entities
-                    .tick_non_mob_entities(&mut bridge, &mut entity_ev);
+                // tick_shard_entities also advances projectiles and other non-mobs.
                 let reports = tick_shard_entities(&mut rt.entities, &mut bridge, &mut entity_ev);
                 report.mobs_ticked += reports.len();
+                trident::recover_landed(&mut rt.entities, &mut rt.dropped_stacks);
                 entity_ev.flush_into(
                     &mut rt.entities,
                     &mut self.pending_events,
@@ -6988,44 +7159,57 @@ impl WorldRuntime {
             }
             return;
         };
+        let result = RuntimeItemStack::new(VanillaItemId(u32::from(rec.result_item)), 1);
+        if f.output
+            .as_ref()
+            .is_some_and(|out| out.count >= out.max_stack_size() || !out.can_stack_with(&result))
+        {
+            f.cook_progress = 0;
+            f.burn_time = f.burn_time.saturating_sub(1);
+            return;
+        }
         if f.burn_time == 0
             && let Some(fuel) = f.fuel.as_mut()
         {
-            let ticks = vanilla_fuel_burn_ticks(fuel.item);
-            if ticks > 0 {
+            let ticks = vanilla_fuel_burn_ticks(fuel.item) >> u32::from(f.blast_or_smoker != 0);
+            if ticks > 0 && fuel.count > 0 {
                 f.burn_time = ticks;
                 f.burn_duration = ticks;
                 fuel.count -= 1;
                 if fuel.count == 0 {
-                    f.fuel = None;
+                    f.fuel = (items::item_name(fuel.item) == Some("lava_bucket"))
+                        .then(|| items::item_from_name("bucket"))
+                        .flatten()
+                        .map(|id| RuntimeItemStack::new(id, 1));
                 }
             }
         }
-        if f.burn_time > 0 {
-            f.burn_time -= 1;
-            f.cook_total = rec.effective_cooking_time().max(1);
-            f.cook_progress = f.cook_progress.saturating_add(1);
-            if f.cook_progress >= f.cook_total {
-                f.cook_progress = 0;
-                if let Some(inp) = f.input.as_mut() {
-                    inp.count -= 1;
-                    if inp.count == 0 {
-                        f.input = None;
-                    }
+        if f.burn_time == 0 {
+            f.cook_progress = f.cook_progress.saturating_sub(2);
+            return;
+        }
+        f.burn_time -= 1;
+        f.cook_total = rec.effective_cooking_time().max(1);
+        f.cook_progress = f.cook_progress.saturating_add(1);
+        if f.cook_progress >= f.cook_total {
+            f.cook_progress = 0;
+            if let Some(inp) = f.input.as_mut() {
+                if items::item_name(inp.item) == Some("wet_sponge")
+                    && f.fuel.as_ref().and_then(|s| items::item_name(s.item)) == Some("bucket")
+                    && let Some(id) = items::item_from_name("water_bucket")
+                {
+                    f.fuel = Some(RuntimeItemStack::new(id, 1));
                 }
-                let result_vid = VanillaItemId(u32::from(rec.result_item));
-                match f.output.as_mut() {
-                    Some(out) if out.item == result_vid => {
-                        out.count = out.count.saturating_add(1).min(64);
-                    }
-                    None => {
-                        f.output = Some(RuntimeItemStack::new(result_vid, 1));
-                    }
-                    _ => {}
+                inp.count = inp.count.saturating_sub(1);
+                if inp.count == 0 {
+                    f.input = None;
                 }
             }
-        } else {
-            f.cook_progress = f.cook_progress.saturating_sub(2);
+            if let Some(out) = f.output.as_mut() {
+                out.count += 1;
+            } else {
+                f.output = Some(result);
+            }
         }
     }
 
@@ -7333,6 +7517,8 @@ impl WorldRuntime {
             player.health = 0.0;
             player.effects = EffectSet::new();
             player.shield_blocking = false;
+            player.riptide_ticks = 0;
+            player.riptide_stack = None;
             player.shield_disable_ticks = 0;
             player.waiting_for_respawn = true;
             player.has_client_loaded = false;
@@ -7756,10 +7942,30 @@ impl WorldRuntime {
                 if distance_sq_to_block(p.position, bp) > CONTAINER_STILL_VALID_RANGE_SQ {
                     return false;
                 }
-                self.get_block(p.dimension, bp)
-                    .ok()
-                    .and_then(block_name)
-                    .is_some_and(|bn| block_matches_container_kind(bn, kind))
+                let Ok(state) = self.get_block(p.dimension, bp) else {
+                    return false;
+                };
+                let Some(name) = block_name(state) else {
+                    return false;
+                };
+                if let RuntimeContainerKind::DoubleChest { partner_pos } = kind {
+                    return block_matches_container_kind(name, kind)
+                        && distance_sq_to_block(p.position, *partner_pos)
+                            <= CONTAINER_STILL_VALID_RANGE_SQ
+                        && self.find_double_chest_partner(p.dimension, bp, state, name)
+                            == Some(*partner_pos)
+                        && self
+                            .get_block(p.dimension, *partner_pos)
+                            .is_ok_and(|partner| {
+                                self.find_double_chest_partner(
+                                    p.dimension,
+                                    *partner_pos,
+                                    partner,
+                                    name,
+                                ) == Some(bp)
+                            });
+                }
+                block_matches_container_kind(name, kind)
             }
         }
     }
@@ -7774,7 +7980,10 @@ impl WorldRuntime {
         if matches!(kind, RuntimeContainerKind::Inventory) {
             return false;
         }
-        if matches!(kind, RuntimeContainerKind::Merchant { .. }) {
+        if matches!(
+            kind,
+            RuntimeContainerKind::Merchant { .. } | RuntimeContainerKind::DoubleChest { .. }
+        ) {
             return !self.is_open_container_still_valid(player_uuid);
         }
         let Some(bp) = pos_opt else {
@@ -8784,9 +8993,17 @@ impl WorldRuntime {
         }
         let before_slots = self.build_menu_slot_snapshot(player_uuid, &kind, pos);
         let before_xp = self.players.get(&player_uuid).map_or(0, |p| p.xp_level);
-        let cleaned: String = name.chars().filter(|c| !c.is_control()).take(50).collect();
+        let cleaned: String = name
+            .chars()
+            .filter(|c| !c.is_control() && *c != '§')
+            .collect();
+        if cleaned.encode_utf16().count() > 50 {
+            return Err(WorldRuntimeError::InvalidContainer(
+                "anvil name too long".into(),
+            ));
+        }
         if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
-            sess.rename_text = cleaned;
+            sess.rename_text = Some(cleaned);
         }
         self.refresh_derived_container_output(player_uuid, dim, &kind, pos);
         Ok(self.finish_container_click(
@@ -9085,6 +9302,20 @@ impl WorldRuntime {
         count
     }
 
+    /// Authoritative menu order including transient inputs and derived outputs.
+    pub fn menu_slots(&self, uuid: [u8; 16], id: i32) -> Option<Vec<Option<RuntimeItemStack>>> {
+        let player = self.players.get(&uuid)?;
+        if id == 0 {
+            return Some(self.build_menu_slot_snapshot(
+                uuid,
+                &RuntimeContainerKind::Inventory,
+                None,
+            ));
+        }
+        let (active, kind, pos) = player.open_container.as_ref()?;
+        (i32::from(*active) == id).then(|| self.build_menu_slot_snapshot(uuid, kind, *pos))
+    }
+
     fn build_menu_slot_snapshot(
         &self,
         player_uuid: [u8; 16],
@@ -9119,10 +9350,12 @@ impl WorldRuntime {
                         .map(RuntimeItemStack::to_crafting_slot_item)
                 }),
             ]);
-            out.push(
-                self.evaluate_crafting(&grid)
-                    .map(|o| RuntimeItemStack::from_crafting_output(&o)),
-            );
+            out.push(self.evaluate_crafting(&grid).map(|o| {
+                RuntimeItemStack::craft_result(
+                    &o,
+                    sess.map_or(&[], |s| &s.craft_slots[..grid.width * grid.height]),
+                )
+            }));
             for i in 0..4 {
                 out.push(sess.and_then(|s| s.craft_slots[i].clone()));
             }
@@ -9173,10 +9406,12 @@ impl WorldRuntime {
                             .map(RuntimeItemStack::to_crafting_slot_item)
                     })
                 }));
-                out.push(
-                    self.evaluate_crafting(&grid)
-                        .map(|o| RuntimeItemStack::from_crafting_output(&o)),
-                );
+                out.push(self.evaluate_crafting(&grid).map(|o| {
+                    RuntimeItemStack::craft_result(
+                        &o,
+                        sess.map_or(&[], |s| &s.craft_slots[..grid.width * grid.height]),
+                    )
+                }));
                 for i in 0..9 {
                     out.push(sess.and_then(|s| s.craft_slots[i].clone()));
                 }
@@ -9417,6 +9652,9 @@ impl WorldRuntime {
             | RuntimeContainerKind::Grindstone
             | RuntimeContainerKind::Merchant { .. } => {
                 if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
+                    if sess.temp_slots.first() != working.first() {
+                        sess.rename_text = None;
+                    }
                     sess.temp_slots[0] = working.first().cloned().flatten();
                     sess.temp_slots[1] = working.get(1).cloned().flatten();
                     sess.temp_slots[2] = working.get(2).cloned().flatten();
@@ -9502,39 +9740,20 @@ impl WorldRuntime {
     ) {
         match kind {
             RuntimeContainerKind::Anvil => {
+                let creative = self.players.get(&player_uuid).is_some_and(|p| p.creative);
                 let out = self.player_menus.get(&player_uuid).and_then(|sess| {
-                    sess.temp_slots[0].as_ref().and_then(|left| {
-                        let anvil_l = AnvilItem {
-                            item: left.item,
-                            count: left.count,
-                            damage: left.damage,
-                            repair_cost: left.repair_cost(),
-                            custom_name: left.custom_name_text(),
-                            enchantments: left.enchantments(),
-                        };
-                        let anvil_r = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                            item: right.item,
-                            count: right.count,
-                            damage: right.damage,
-                            repair_cost: right.repair_cost(),
-                            custom_name: right.custom_name_text(),
-                            enchantments: right.enchantments(),
-                        });
-                        let rename =
-                            (!sess.rename_text.is_empty()).then_some(sess.rename_text.as_str());
-                        self.combine_anvil(&anvil_l, anvil_r.as_ref(), rename, false)
-                            .ok()
-                            .map(|res| {
-                                let mut stack = left.clone();
-                                stack.damage = res.result.damage;
-                                let is_book =
-                                    items::item_name(stack.item) == Some("enchanted_book");
-                                stack.with_enchantments(&res.result.enchantments, is_book);
-                                stack.with_custom_name(res.result.custom_name.as_deref());
-                                stack.with_repair_cost(res.result.repair_cost);
-                                stack
-                            })
-                    })
+                    let res = sess.anvil_result(creative).ok()?.result;
+                    let mut stack = sess.temp_slots[0].clone()?;
+                    stack.damage = res.damage;
+                    stack.with_enchantments(
+                        &res.enchantments,
+                        items::item_name(stack.item) == Some("enchanted_book"),
+                    );
+                    if sess.rename_text.is_some() {
+                        stack.with_custom_name(res.custom_name.as_deref());
+                    }
+                    stack.with_repair_cost(res.repair_cost);
+                    Some(stack)
                 });
                 if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
                     sess.temp_slots[2] = out;
@@ -9547,18 +9766,21 @@ impl WorldRuntime {
                         &sess.temp_slots[1],
                         &sess.temp_slots[2],
                     ) {
-                        (Some(t), Some(b), Some(a)) => {
-                            smithing_craft(t.item, b.item, a.item).map(|res| {
+                        (Some(t), Some(b), Some(a)) => smithing_craft(t.item, b.item, a.item)
+                            .and_then(|res| {
                                 let mut stack = b.clone();
                                 stack.item = res.result_item;
+                                stack.count = 1;
                                 if let (Some(pat), Some(mat)) =
                                     (res.trim_pattern, res.trim_material)
                                 {
                                     stack.with_armor_trim(pat, mat);
+                                    if stack.can_stack_with(b) {
+                                        return None;
+                                    }
                                 }
-                                stack
-                            })
-                        }
+                                Some(stack)
+                            }),
                         _ => None,
                     };
                     sess.temp_slots[3] = out;
@@ -9702,6 +9924,10 @@ impl WorldRuntime {
                 if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
                     for i in 0..grid_len {
                         if let Some(ref mut st) = sess.craft_slots[i] {
+                            if out.remainders[i] == Some(st.item) {
+                                // A template book or patterned banner remains intact.
+                                continue;
+                            }
                             if st.count > 1 {
                                 st.count -= 1;
                             } else if let Some(rem_id) = out.remainders[i] {
@@ -9715,39 +9941,22 @@ impl WorldRuntime {
                 true
             }
             RuntimeContainerKind::Anvil => {
-                let Some((l_item, r_item, rename_str, xp_lvl)) = (|| {
-                    let sess = self.player_menus.get(&player_uuid)?;
-                    let p = self.players.get(&player_uuid)?;
-                    let left = sess.temp_slots[0].as_ref()?;
-                    let l_anvil = AnvilItem {
-                        item: left.item,
-                        count: left.count,
-                        damage: left.damage,
-                        repair_cost: left.repair_cost(),
-                        custom_name: left.custom_name_text(),
-                        enchantments: left.enchantments(),
-                    };
-                    let r_anvil = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                        item: right.item,
-                        count: right.count,
-                        damage: right.damage,
-                        repair_cost: right.repair_cost(),
-                        custom_name: right.custom_name_text(),
-                        enchantments: right.enchantments(),
-                    });
-                    Some((l_anvil, r_anvil, sess.rename_text.clone(), p.xp_level))
-                })() else {
+                let Some(sess) = self.player_menus.get(&player_uuid) else {
                     return false;
                 };
-                let rename = (!rename_str.is_empty()).then_some(rename_str.as_str());
-                let Ok(res) = self.combine_anvil(&l_item, r_item.as_ref(), rename, creative) else {
+                let Ok(res) = sess.anvil_result(creative) else {
                     return false;
                 };
+                let xp_lvl = self.players.get(&player_uuid).map_or(0, |p| p.xp_level);
                 if !creative && xp_lvl < res.level_cost {
                     return false;
                 }
                 if !creative && let Some(p) = self.players.get_mut(&player_uuid) {
                     p.xp_level = p.xp_level.saturating_sub(res.level_cost);
+                    let points = (p.xp_progress
+                        * combat_effects::xp_for_next_level(p.xp_level) as f32)
+                        as u32;
+                    p.xp_total = total_xp_for_level(p.xp_level).saturating_add(points);
                 }
                 if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
                     sess.temp_slots[0] = None;
@@ -9761,7 +9970,7 @@ impl WorldRuntime {
                         }
                     }
                     sess.temp_slots[2] = None;
-                    sess.rename_text.clear();
+                    sess.rename_text = None;
                 }
                 true
             }
@@ -9813,7 +10022,10 @@ impl WorldRuntime {
                     if xp > 0
                         && let Some(p) = self.players.get_mut(&player_uuid)
                     {
-                        p.add_xp(xp);
+                        self.rng_seed = mob_behaviors::splitmix64(self.rng_seed);
+                        let half = xp.div_ceil(2);
+                        let bonus = JavaLcg::new(self.rng_seed as i64).next_int(half as i32) as u32;
+                        p.add_xp(half + bonus);
                     }
                     return true;
                 }
@@ -9954,34 +10166,16 @@ impl WorldRuntime {
                 vec![(0, sel)]
             }
             RuntimeContainerKind::Anvil => {
+                let creative = self.players.get(&player_uuid).is_some_and(|p| p.creative);
                 let cost = self
                     .player_menus
                     .get(&player_uuid)
-                    .and_then(|sess| {
-                        let left = sess.temp_slots[0].as_ref()?;
-                        let anvil_l = AnvilItem {
-                            item: left.item,
-                            count: left.count,
-                            damage: left.damage,
-                            repair_cost: left.repair_cost(),
-                            custom_name: left.custom_name_text(),
-                            enchantments: left.enchantments(),
-                        };
-                        let anvil_r = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                            item: right.item,
-                            count: right.count,
-                            damage: right.damage,
-                            repair_cost: right.repair_cost(),
-                            custom_name: right.custom_name_text(),
-                            enchantments: right.enchantments(),
-                        });
-                        let rename =
-                            (!sess.rename_text.is_empty()).then_some(sess.rename_text.as_str());
-                        self.combine_anvil(&anvil_l, anvil_r.as_ref(), rename, false)
-                            .ok()
-                            .map(|res| res.level_cost as i16)
+                    .map_or(0, |sess| match sess.anvil_result(creative) {
+                        Ok(res) => res.level_cost,
+                        Err(AnvilError::TooExpensive { cost }) => cost,
+                        _ => 0,
                     })
-                    .unwrap_or(0);
+                    .min(i16::MAX as u32) as i16;
                 vec![(0, cost)]
             }
             _ => Vec::new(),
@@ -10018,10 +10212,8 @@ impl WorldRuntime {
             self.pending_events
                 .push(RuntimeEvent::PlayerExperienceChanged { player_uuid });
         }
-        if !changed_menu_slots.is_empty() {
-            self.pending_events
-                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
-        }
+        // The click result already carries every slot delta and the cursor.
+        // An inventory event here would also resend window 0 on every click.
         let mut viewer_uuids = Vec::new();
         if let Some(target_pos) = pos
             && matches!(
@@ -10058,7 +10250,7 @@ impl WorldRuntime {
         let container_data = self.build_container_data(player_uuid, kind, pos);
         let state_id = if let Some(p) = self.players.get_mut(&player_uuid) {
             if !changed_menu_slots.is_empty() || accepted {
-                p.container_state_id = p.container_state_id.wrapping_add(1).max(1);
+                p.container_state_id = p.container_state_id.wrapping_add(1) & 0x7fff;
             }
             p.container_state_id
         } else {
@@ -10594,6 +10786,21 @@ impl WorldRuntime {
                     inst.health = ent.health;
                     inst.data.set_health(ent.health);
                     restore_entity_from_stored_v3(inst, ent);
+                    if let EntityKindState::Projectile(proj) = &mut inst.kind
+                        && proj.kind == ProjectileKind::Trident
+                        && let Some((damage, components_nbt)) =
+                            decode_item_stack_trailer(&ent.payload)
+                        && let Some(item) = items::item_from_name("trident")
+                    {
+                        let stack = RuntimeItemStack {
+                            item,
+                            count: 1,
+                            damage,
+                            components_nbt,
+                        };
+                        trident::set_enchantments(proj, &stack);
+                        dropped_restore = Some(stack);
+                    }
                     if let EntityKindState::Item(ref it) = inst.kind {
                         let bpos = BlockPos {
                             x: inst.pos[0].floor() as i32,
@@ -11596,6 +11803,11 @@ impl WorldRuntime {
             });
 
         if let Some((bid, bpos, biting, hooked_entity)) = existing_bobber {
+            let in_open_water = self
+                .dim_runtime(dim)
+                .entities
+                .fishing_hook_data(bid)
+                .is_some_and(|data| data.open_water);
             if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(bid) {
                 ent.removed = true;
             }
@@ -11621,8 +11833,22 @@ impl WorldRuntime {
                 let mut rng = SplitMixLootRng::new(self.rng_seed);
                 let ctx = LootContext {
                     tool_enchantments: rod_enchants.clone(),
-                    luck: f32::from(luck_lvl),
-                    in_open_water: true,
+                    tool: items::item_from_name("fishing_rod"),
+                    luck: f32::from(luck_lvl)
+                        + self
+                            .players
+                            .get(&player_uuid)
+                            .map_or(0.0, |p| p.effects.luck_bonus()),
+                    in_open_water,
+                    biome_name: self
+                        .dimensions
+                        .dimension(dim)
+                        .biome_at(BlockPos {
+                            x: bpos[0].floor() as i32,
+                            y: bpos[1].floor() as i32,
+                            z: bpos[2].floor() as i32,
+                        })
+                        .and_then(ironleaf_world::vanilla_biomes::biome_name),
                     ..LootContext::default()
                 };
                 if let Some(drops) = evaluate_loot_table_by_name("gameplay/fishing", &ctx, &mut rng)
@@ -11739,6 +11965,25 @@ impl WorldRuntime {
                 sidx,
             )
         };
+        let payload = self
+            .players
+            .get(&player_uuid)
+            .and_then(|p| p.slots[slot_idx].as_ref())
+            .map(RuntimeItemStack::to_crafting_slot_item);
+        let seed = (self.world_tick ^ self.rng_seed) as i64;
+        let mut firework = ironleaf_sim::entities::FireworkRocketData::new(
+            payload.as_ref().map_or(1, |s| s.firework_flight),
+            payload.as_ref().map_or(0, |s| s.firework_explosions),
+            seed,
+        );
+        firework.owner_id = Some(peid);
+        firework.attached_entity_id = fall_flying.then_some(peid);
+        let eid = self.dim_runtime_mut(dim).entities.spawn_firework_rocket(
+            dim,
+            [ppos[0], ppos[1] + 1.0, ppos[2]],
+            firework,
+            seed,
+        )?;
         if !creative
             && let Some(p) = self.players.get_mut(&player_uuid)
             && let Some(st) = p.slots[slot_idx].as_mut()
@@ -11774,29 +12019,11 @@ impl WorldRuntime {
                 ent.vel = vel;
             }
         }
-        let eid = self.dim_runtime_mut(dim).entities.spawn_entity(
-            EntityTypeId::FIREWORK_ROCKET,
-            dim,
-            [ppos[0], ppos[1] + 1.0, ppos[2]],
-        )?;
-        if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
-            ent.vel = [look[0] * 0.5, 0.5, look[2] * 0.5];
-            ent.kind = EntityKindState::Projectile(ProjectileState {
-                kind: ProjectileKind::FireworkRocket,
-                owner_id: Some(peid),
-                target_id: if fall_flying { Some(peid) } else { None },
-                base_damage: 0.0,
-                pierce_level: 0,
-                loyalty: 0,
-                in_ground: false,
-                pickup_allowed: false,
-                crit: false,
-                potion_effect_id: None,
-                effect_duration_ticks: 0,
-                effect_amplifier: 0,
-                explosion_power: 0.0,
-                shake_ticks: 0,
-            });
+        if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid)
+            && let EntityKindState::Projectile(p) = &mut ent.kind
+        {
+            p.owner_id = Some(peid);
+            p.target_id = fall_flying.then_some(peid);
         }
         self.pending_events.push(RuntimeEvent::EntitySpawned {
             dimension: dim,
@@ -12274,10 +12501,7 @@ fn entity_target_kind(type_id: EntityTypeId) -> TargetKind {
         Some("spider" | "cave_spider" | "silverfish" | "endermite" | "bee") => {
             TargetKind::Arthropod
         }
-        Some(
-            "guardian" | "elder_guardian" | "squid" | "glow_squid" | "turtle" | "dolphin" | "cod"
-            | "salmon" | "pufferfish" | "tropical_fish" | "axolotl" | "tadpole",
-        ) => TargetKind::Aquatic,
+        _ if type_id.sensitive_to_impaling() => TargetKind::Aquatic,
         _ => TargetKind::Normal,
     }
 }
@@ -12405,7 +12629,7 @@ fn damage_player_armor_pieces(p: &mut RuntimePlayer, outcomes: &[ThornsPieceOutc
     changed
 }
 
-fn runtime_stack_from_loot_drop(drop: &LootDrop) -> RuntimeItemStack {
+pub fn runtime_stack_from_loot_drop(drop: &LootDrop) -> RuntimeItemStack {
     let mut stack = RuntimeItemStack::new(drop.item, drop.count.max(1));
     stack.damage = drop.damage;
     if drop.damage > 0 {
@@ -12426,6 +12650,35 @@ fn runtime_stack_from_loot_drop(drop: &LootDrop) -> RuntimeItemStack {
     if let Some((pat, mat)) = drop.trim {
         stack.with_armor_trim(pat, mat);
     }
+    use ironleaf_java::gameplay_inventory as inv;
+    let mut java = stack.to_java_stack();
+    if let Some(effect) = drop.stew_effect {
+        java.added_components.push(ItemDataComponent::Raw {
+            component_id: inv::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS,
+            data: crafting::write_stew(&[effect]),
+        });
+    }
+    if let Some(amp) = drop.ominous_amplifier
+        && let Ok(c) = ItemDataComponent::raw_varint(
+            inv::DATA_COMPONENT_OMINOUS_BOTTLE_AMPLIFIER,
+            i32::from(amp),
+        )
+    {
+        java.added_components.push(c);
+    }
+    if !drop.block_state_properties.is_empty() {
+        let mut data = Vec::new();
+        push_varint_bytes(&mut data, drop.block_state_properties.len() as i32);
+        for (key, value) in &drop.block_state_properties {
+            push_utf8_field(&mut data, key);
+            push_utf8_field(&mut data, value);
+        }
+        java.added_components.push(ItemDataComponent::Raw {
+            component_id: inv::DATA_COMPONENT_BLOCK_STATE,
+            data,
+        });
+    }
+    stack.apply_java_components(&java);
     if let Some(name) = drop.custom_name {
         stack.with_custom_name(Some(name));
     }
@@ -13092,71 +13345,55 @@ fn evaluate_grindstone(
     top: Option<&RuntimeItemStack>,
     bottom: Option<&RuntimeItemStack>,
 ) -> Option<(RuntimeItemStack, u32)> {
-    let strip_curses_only = |stack: &RuntimeItemStack| -> (Vec<(EnchantmentId, u8)>, u32) {
-        let mut curses = Vec::new();
-        let mut stripped_xp = 0_u32;
-        for (id, lvl) in stack.enchantments() {
-            let is_curse = combat_effects::ENCHANTMENTS
-                .get(usize::from(id.0))
-                .is_some_and(|m| m.is_curse);
-            if is_curse {
-                curses.push((id, lvl));
-            } else if let Some(meta) = combat_effects::ENCHANTMENTS.get(usize::from(id.0)) {
-                stripped_xp += (meta.min_cost_base.max(1) as u32)
-                    + u32::from(lvl) * (meta.min_cost_per_level.max(1) as u32);
-            }
+    let first = top.or(bottom)?;
+    if [top, bottom].into_iter().flatten().any(|s| s.count != 1) {
+        return None;
+    }
+    let mut result = first.clone();
+    if let (Some(a), Some(b)) = (top, bottom) {
+        if a.item != b.item {
+            return None;
         }
-        (curses, stripped_xp)
-    };
-
-    match (top, bottom) {
-        (None, None) => None,
-        (Some(a), Some(b)) => {
-            if a.item != b.item {
+        let max = items::max_damage(a.item);
+        if max == 0 {
+            if !a.can_stack_with(b) || a.enchantments().is_empty() {
                 return None;
             }
-            let max_d = items::max_damage(a.item);
-            if max_d == 0 {
-                return None;
-            }
-            let rem_a = max_d.saturating_sub(a.damage);
-            let rem_b = max_d.saturating_sub(b.damage);
-            let bonus = (u32::from(max_d) * 5 / 100) as u16;
-            let new_rem = rem_a.saturating_add(rem_b).saturating_add(bonus).min(max_d);
-            let new_dmg = max_d.saturating_sub(new_rem);
-            let (mut curses_a, xp_a) = strip_curses_only(a);
-            let (curses_b, xp_b) = strip_curses_only(b);
-            for (eid, lvl) in curses_b {
-                if !curses_a.iter().any(|&(id, _)| id == eid) {
-                    curses_a.push((eid, lvl));
-                }
-            }
-            let mut out = RuntimeItemStack::with_damage(a.item, 1, new_dmg);
-            out.with_custom_name(a.custom_name_text().as_deref());
-            out.with_enchantments(&curses_a, false);
-            out.with_repair_cost(0);
-            Some((out, xp_a.saturating_add(xp_b)))
+            result.count = 2;
+        } else {
+            let remaining = max
+                .saturating_sub(a.damage)
+                .saturating_add(max.saturating_sub(b.damage))
+                .saturating_add(max / 20);
+            result.damage = max.saturating_sub(remaining);
         }
-        (Some(single), None) | (None, Some(single)) => {
-            if single.count != 1 && items::item_name(single.item) != Some("enchanted_book") {
-                return None;
-            }
-            let (curses, stripped_xp) = strip_curses_only(single);
-            let is_ench_book = items::item_name(single.item) == Some("enchanted_book");
-            if stripped_xp == 0 && single.damage == 0 && single.repair_cost() == 0 {
-                return None;
-            }
-            let mut out = if is_ench_book && curses.is_empty() {
-                RuntimeItemStack::new(items::item_from_name("book").unwrap_or(single.item), 1)
-            } else {
-                let mut res = single.clone();
-                res.with_enchantments(&curses, is_ench_book);
-                res
-            };
-            out.with_repair_cost(0);
-            Some((out, stripped_xp))
+    } else if first.enchantments().is_empty() {
+        return None;
+    }
+    let mut curses = BTreeMap::<EnchantmentId, u8>::new();
+    let mut xp = 0u32;
+    for (id, level) in [top, bottom]
+        .into_iter()
+        .flatten()
+        .flat_map(RuntimeItemStack::enchantments)
+    {
+        let meta = id.meta()?;
+        if meta.is_curse {
+            let cur = curses.entry(id).or_default();
+            *cur = (*cur).max(level);
+        } else {
+            let cost =
+                meta.min_cost_base + i32::from(level.saturating_sub(1)) * meta.min_cost_per_level;
+            xp = xp.saturating_add(cost.max(0) as u32);
         }
     }
+    let book = items::item_name(first.item) == Some("enchanted_book");
+    if book && curses.is_empty() {
+        result.item = items::item_from_name("book")?;
+    }
+    result.with_repair_cost(combat_effects::prior_work_cost(curses.len() as u32));
+    result.with_enchantments(&curses.into_iter().collect::<Vec<_>>(), book);
+    Some((result, xp))
 }
 
 fn pull_matching_from_player_inv(
@@ -13284,6 +13521,12 @@ fn can_place_in_menu_slot(
             4 => items::item_name(stack.item) == Some("blaze_powder"),
             _ => true,
         },
+        RuntimeContainerKind::SmithingTable if slot_idx < 3 => {
+            ironleaf_sim::vanilla_recipes::smithing_slot_accepts(slot_idx, stack.item)
+        }
+        RuntimeContainerKind::Grindstone if slot_idx < 2 => {
+            items::max_damage(stack.item) > 0 || !stack.enchantments().is_empty()
+        }
         RuntimeContainerKind::EnchantingTable if slot_idx == 1 => {
             items::item_name(stack.item) == Some("lapis_lazuli")
         }
@@ -13685,7 +13928,7 @@ fn decode_region_checkpoint_v3_boxed(
 }
 
 fn decode_item_stack_trailer(payload: &[u8]) -> Option<(u16, Vec<u8>)> {
-    if payload.len() < 16 || payload[0] != 4 || &payload[6..10] != b"ILST" {
+    if payload.len() < 16 || !matches!(payload[0], 4 | 5) || &payload[6..10] != b"ILST" {
         return None;
     }
     let damage = u16::from_le_bytes([payload[10], payload[11]]);
@@ -13702,7 +13945,14 @@ fn serialize_entity_kind_payload_with_stack(
     dropped_stack: Option<&RuntimeItemStack>,
 ) -> Vec<u8> {
     let mut out = serialize_entity_kind_payload(ent);
-    if matches!(ent.kind, EntityKindState::Item(_))
+    if ent.type_id == EntityTypeId::TRIDENT
+        && let Some(stack) = dropped_stack
+    {
+        out = vec![5];
+        out.extend_from_slice(&stack.item.0.to_le_bytes());
+        out.push(1);
+    }
+    if matches!(ent.type_id, EntityTypeId::ITEM | EntityTypeId::TRIDENT)
         && let Some(st) = dropped_stack
         && (st.damage > 0 || !st.components_nbt.is_empty())
     {
@@ -14206,6 +14456,8 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
                 base_damage: sp.base_damage,
                 pierce_level: sp.pierce_level,
                 loyalty: sp.loyalty,
+                impaling: 0,
+                channeling: false,
                 in_ground: sp.in_ground,
                 pickup_allowed: sp.pickup_allowed,
                 crit: sp.crit,
@@ -14555,6 +14807,327 @@ mod tests {
         REGION_CHECKPOINT_V2_MAGIC, RegionCheckpointV2, encode_region_checkpoint_v2,
         encode_region_checkpoint_v3,
     };
+
+    #[test]
+    fn survival_dynamic_component_round_trips() -> Result<(), String> {
+        use ironleaf_java::gameplay_inventory as inv;
+        let stack = |name: &str| {
+            items::item_from_name(name)
+                .map(|item| RuntimeItemStack::new(item, 1))
+                .ok_or_else(|| name.to_string())
+        };
+        let craft = |inputs: [Option<RuntimeItemStack>; 4]| -> Result<RuntimeItemStack, String> {
+            let grid = CraftingGrid::new_2x2(std::array::from_fn(|i| {
+                inputs[i]
+                    .as_ref()
+                    .map(RuntimeItemStack::to_crafting_slot_item)
+            }));
+            let out = find_crafting_recipe(&grid).ok_or("no recipe")?;
+            let result = RuntimeItemStack::craft_result(&out, &inputs);
+            let wire = result.to_java_stack();
+            let decoded = RuntimeItemStack::from_java_stack(&wire).ok_or("decode")?;
+            assert_eq!(decoded.to_java_stack(), wire);
+            Ok(decoded)
+        };
+        let star = craft([
+            Some(stack("gunpowder")?),
+            Some(stack("red_dye")?),
+            Some(stack("diamond")?),
+            None,
+        ])?;
+        let faded = craft([Some(star), Some(stack("blue_dye")?), None, None])?;
+        let explosion = faded
+            .to_crafting_slot_item()
+            .firework_explosion
+            .ok_or("star")?;
+        assert!(explosion.has_trail);
+        assert_eq!(
+            (explosion.colors.len(), explosion.fade_colors.len()),
+            (1, 1)
+        );
+        let rocket = craft([
+            Some(faded),
+            Some(stack("gunpowder")?),
+            Some(stack("paper")?),
+            None,
+        ])?;
+        assert_eq!(rocket.count, 3);
+        assert!(
+            matches!(rocket.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_FIREWORKS,data}) if data.starts_with(&[1,1]))
+        );
+        let mut inner = stack("diamond")?;
+        inner.with_custom_name(Some("Nested"));
+        let mut box_item = stack("shulker_box")?;
+        box_item.with_container_items(&[None, Some(inner.clone())]);
+        let colored = craft([Some(stack("cyan_dye")?), Some(box_item), None, None])?;
+        assert_eq!(colored.container_items(), Some(vec![None, Some(inner)]));
+        let mut book = stack("written_book")?.to_java_stack();
+        book.added_components.push(ItemDataComponent::Raw {
+            component_id: DATA_COMPONENT_WRITTEN_BOOK_CONTENT,
+            data: encode_written_book_component("Title", "Author", &["First page".into()]),
+        });
+        let source = RuntimeItemStack::from_java_stack(&book).ok_or("written")?;
+        let copy = craft([
+            Some(stack("writable_book")?),
+            Some(source.clone()),
+            None,
+            None,
+        ])?;
+        assert_eq!(source.to_crafting_slot_item().book_generation, 0);
+        assert_eq!(copy.to_crafting_slot_item().book_generation, 1);
+        assert!(
+            matches!(copy.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{data,..}) if data.ends_with(b"First page\x00\x01"))
+        );
+        let stew = craft([
+            Some(stack("bowl")?),
+            Some(stack("poppy")?),
+            Some(stack("red_mushroom")?),
+            Some(stack("brown_mushroom")?),
+        ])?;
+        assert!(
+            matches!(stew.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS,data}) if data==&[1,EffectId::NIGHT_VISION.0,100])
+        );
+        let craft_table =
+            |inputs: [Option<RuntimeItemStack>; 9]| -> Result<RuntimeItemStack, String> {
+                let grid = CraftingGrid::new_3x3(std::array::from_fn(|i| {
+                    inputs[i]
+                        .as_ref()
+                        .map(RuntimeItemStack::to_crafting_slot_item)
+                }));
+                let out = find_crafting_recipe(&grid).ok_or("no 3x3 recipe")?;
+                let result = RuntimeItemStack::craft_result(&out, &inputs);
+                let java = result.to_java_stack();
+                let decoded = RuntimeItemStack::from_java_stack(&java).ok_or("decode")?;
+                assert_eq!(decoded.to_java_stack(), java);
+                Ok(decoded)
+            };
+        let mut map = stack("filled_map")?.to_java_stack();
+        map.added_components.push(ItemDataComponent::Raw {
+            component_id: inv::DATA_COMPONENT_MAP_ID,
+            data: vec![42],
+        });
+        let map = RuntimeItemStack::from_java_stack(&map).ok_or("map")?;
+        let cloned = craft([Some(stack("map")?), None, Some(map.clone()), None])?;
+        assert_eq!(
+            (cloned.to_crafting_slot_item().map_id, cloned.count),
+            (Some(42), 2)
+        );
+        let paper = stack("paper")?;
+        let mut grid = std::array::from_fn(|_| Some(paper.clone()));
+        grid[4] = Some(map);
+        let extended = craft_table(grid)?;
+        assert_eq!(extended.to_crafting_slot_item().map_id, Some(42));
+        assert!(extended.to_java_stack().added_components.iter().any(|c|matches!(c,
+            ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_MAP_POST_PROCESSING,data} if data==&[1])));
+        let arrow = stack("arrow")?;
+        let mut grid = std::array::from_fn(|_| Some(arrow.clone()));
+        let mut potion = stack("lingering_potion")?;
+        potion.with_potion_id(Some(combat_effects::PotionId::HEALING));
+        grid[4] = Some(potion);
+        let tipped = craft_table(grid)?;
+        assert_eq!(
+            (tipped.count, tipped.potion_id()),
+            (8, Some(combat_effects::PotionId::HEALING))
+        );
+        let mut grid = std::array::from_fn(|_| None);
+        for i in [1, 3, 5, 7] {
+            grid[i] = Some(stack(if i == 3 {
+                "blade_pottery_sherd"
+            } else {
+                "brick"
+            })?);
+        }
+        let pot = craft_table(grid)?;
+        assert!(matches!(pot.to_java_stack().added_components.first(),
+            Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_POT_DECORATIONS,data}) if data.starts_with(&[0,1]) && data.ends_with(&[1,0,0,0,0])));
+        let mut banner = stack("blue_banner")?.to_java_stack();
+        let pattern = ItemDataComponent::BannerPatterns(vec![inv::BannerPatternLayerData {
+            pattern: RegistryOrDirect::Reference(5),
+            color: 14,
+        }]);
+        banner.added_components.push(pattern.clone());
+        let shield = craft([
+            RuntimeItemStack::from_java_stack(&banner),
+            None,
+            Some(stack("shield")?),
+            None,
+        ])?;
+        assert!(shield.to_java_stack().added_components.contains(&pattern));
+        assert_eq!(shield.to_crafting_slot_item().banner_base_color, Some(11));
+        Ok(())
+    }
+
+    #[test]
+    fn survival_smelting_output_capacity_and_bucket_remainders() -> Result<(), String> {
+        let item = |name: &str, count| {
+            items::item_from_name(name)
+                .map(|id| RuntimeItemStack::new(id, count))
+                .ok_or_else(|| name.to_string())
+        };
+        let mut f = RuntimeFurnaceState {
+            input: Some(item("raw_iron", 1)?),
+            fuel: Some(item("coal", 1)?),
+            blast_or_smoker: 1,
+            ..Default::default()
+        };
+        let mut named = item("iron_ingot", 1)?;
+        named.with_custom_name(Some("Reserved"));
+        for blocked in [item("stone", 1)?, item("iron_ingot", 64)?, named] {
+            f.output = Some(blocked);
+            let before = f.clone();
+            WorldRuntime::tick_furnace(&mut f);
+            assert_eq!(before, f);
+        }
+        f.output = Some(item("iron_ingot", 63)?);
+        WorldRuntime::tick_furnace(&mut f);
+        assert_eq!(f.burn_duration, 800);
+        for _ in 1..f.cook_total {
+            WorldRuntime::tick_furnace(&mut f);
+        }
+        assert_eq!(f.output, Some(item("iron_ingot", 64)?));
+        assert_eq!(f.input, None);
+        let mut f = RuntimeFurnaceState {
+            input: Some(item("wet_sponge", 1)?),
+            fuel: Some(item("lava_bucket", 1)?),
+            ..Default::default()
+        };
+        WorldRuntime::tick_furnace(&mut f);
+        assert_eq!(f.fuel, Some(item("bucket", 1)?));
+        for _ in 1..f.cook_total {
+            WorldRuntime::tick_furnace(&mut f);
+        }
+        assert_eq!(f.fuel, Some(item("water_bucket", 1)?));
+        assert_eq!(f.output, Some(item("sponge", 1)?));
+        Ok(())
+    }
+
+    #[test]
+    fn survival_station_costs_curses_and_trident_release() -> Result<(), String> {
+        use EnchantmentId as E;
+        let item = |name: &str| {
+            items::item_from_name(name)
+                .map(|id| RuntimeItemStack::new(id, 1))
+                .ok_or_else(|| name.to_string())
+        };
+        let mut helm = item("diamond_helmet")?;
+        helm.damage = 50;
+        assert!(evaluate_grindstone(Some(&helm), None).is_none());
+        helm.with_enchantments(&[(E::PROTECTION, 1), (E::VANISHING_CURSE, 1)], false);
+        helm.with_repair_cost(31);
+        helm.with_custom_name(Some("Keep"));
+        let (result, xp) =
+            evaluate_grindstone(Some(&helm), Some(&item("diamond_helmet")?)).ok_or("repair")?;
+        assert_eq!(result.enchantments(), vec![(E::VANISHING_CURSE, 1)]);
+        assert_eq!(result.custom_name_text().as_deref(), Some("Keep"));
+        assert_eq!((result.repair_cost(), result.damage, xp), (1, 0, 1));
+        assert!(
+            result
+                .to_java_stack()
+                .added_components
+                .iter()
+                .all(|c| !matches!(c, ItemDataComponent::Damage(_)))
+        );
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 0,
+            secondary_radius: 0,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let id = [0x47; 16];
+        rt.admit_or_get_player(id, "Survival".into());
+        let dim = DimensionId::Overworld;
+        let mut menu = PlayerMenuSession::new(1, 0);
+        menu.temp_slots = [
+            Some(item("sentry_armor_trim_smithing_template")?),
+            Some(helm),
+            Some(item("gold_ingot")?),
+            None,
+        ];
+        rt.player_menus.insert(id, menu);
+        rt.refresh_derived_container_output(id, dim, &RuntimeContainerKind::SmithingTable, None);
+        let session = rt.player_menus.get_mut(&id).ok_or("menu")?;
+        let trimmed = session.temp_slots[3].clone().ok_or("trim")?;
+        assert!(
+            trimmed
+                .to_java_stack()
+                .added_components
+                .iter()
+                .any(|c| matches!(
+                    c,
+                    ItemDataComponent::Trim(ArmorTrimData {
+                        material: RegistryOrDirect::Reference(4),
+                        ..
+                    })
+                ))
+        );
+        session.temp_slots[1] = Some(trimmed);
+        rt.refresh_derived_container_output(id, dim, &RuntimeContainerKind::SmithingTable, None);
+        assert!(rt.player_menus[&id].temp_slots[3].is_none());
+
+        let mut stack = item("trident")?;
+        stack.with_enchantments(&[(E::RIPTIDE, 3)], false);
+        let p = rt.players.get_mut(&id).ok_or("player")?;
+        p.position = [0.5, 210.0, 0.5];
+        p.slots[0] = Some(stack);
+        p.creative = false;
+        let owner = p.entity_id;
+        assert!(!rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        rt.dim_runtime_mut(dim)
+            .entities
+            .get_mut(owner)
+            .ok_or("owner")?
+            .in_water = true;
+        assert!(!rt.release_trident(id, 0, 9).map_err(|e| e.to_string())?);
+        assert!(rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        let p = rt.players.get_mut(&id).ok_or("player")?;
+        assert_eq!(p.riptide_ticks, 20);
+        assert_eq!(p.velocity, [0.0, 0.0, 3.0]);
+        let start = p.position;
+        p.position[2] += 3.0;
+        let mut cows = Vec::new();
+        for z in [2.5, 1.5] {
+            cows.push(
+                rt.dim_runtime_mut(dim)
+                    .entities
+                    .spawn_entity(EntityTypeId::COW, dim, [0.5, 210.0, z])
+                    .map_err(|e| format!("{e:?}"))?,
+            );
+        }
+        rt.check_spin_impact(id, start);
+        let entities = &rt.dim_runtime(dim).entities;
+        let far = entities.get(cows[0]).ok_or("far")?;
+        let near = entities.get(cows[1]).ok_or("near")?;
+        assert_eq!(far.health, far.max_health);
+        assert!(near.health < near.max_health);
+        let p = rt.players.get_mut(&id).ok_or("player")?;
+        assert_eq!(p.riptide_ticks, 0);
+        assert!(p.velocity[2] < 0.0);
+        let held = p.slots[0].as_mut().ok_or("held")?;
+        assert_eq!(held.damage, 1);
+        held.with_enchantments(&[(E::CHANNELING, 1), (E::IMPALING, 4)], false);
+        assert!(rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        assert!(rt.players[&id].slots[0].is_none());
+        let state = rt.dim_runtime_mut(dim);
+        let thrown = state
+            .entities
+            .entities_mut()
+            .iter_mut()
+            .find(|e| e.type_id == EntityTypeId::TRIDENT)
+            .ok_or("missing trident")?;
+        let EntityKindState::Projectile(proj) = &mut thrown.kind else {
+            return Err("projectile".into());
+        };
+        assert!(proj.channeling && proj.impaling == 4);
+        proj.in_ground = true;
+        trident::recover_landed(&mut state.entities, &mut state.dropped_stacks);
+        assert!(
+            state
+                .dropped_stacks
+                .values()
+                .any(|s| s.damage == 2 && s.enchantments().contains(&(E::IMPALING, 4)))
+        );
+        Ok(())
+    }
 
     #[test]
     fn world_runtime_boots_stages_chunks_lights_across_borders_and_ticks() -> Result<(), String> {
