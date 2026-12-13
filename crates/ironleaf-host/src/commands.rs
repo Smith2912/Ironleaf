@@ -6,6 +6,9 @@ use ironleaf_java::multiplayer_packets::{
     CommandSuggestionEntryWire,
 };
 
+mod multiplayer;
+pub use multiplayer::MultiplayerCommand;
+
 const NODE_TYPE_ROOT: u8 = 0x00;
 const NODE_TYPE_LITERAL: u8 = 0x01;
 const NODE_TYPE_ARGUMENT: u8 = 0x02;
@@ -175,6 +178,7 @@ pub enum XpUnit {
 /// Parsed representation of a Minecraft slash command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParsedCommand {
+    Multiplayer(MultiplayerCommand),
     Help {
         command: Option<String>,
     },
@@ -774,6 +778,9 @@ pub fn parse_command(input: &str) -> Result<ParsedCommand, CommandParseError> {
     let (cmd_tok, after_cmd) = parse_first_token_and_rest(body)?;
     let cmd = cmd_tok.value.to_ascii_lowercase();
 
+    if multiplayer::roots(4).any(|name| name == cmd) {
+        return multiplayer::parse(&cmd, after_cmd);
+    }
     match cmd.as_str() {
         "say" => {
             if after_cmd.is_empty() {
@@ -1738,6 +1745,7 @@ pub fn build_commands_packet(permission_level: u8) -> ClientboundMultiplayer {
         );
     }
 
+    multiplayer::build(&mut b, permission_level);
     ClientboundMultiplayer::Commands {
         entries: b.entries,
         root_index: 0,
@@ -1872,12 +1880,17 @@ const COMMON_STRUCTURES: &[&str] = &[
     "minecraft:village_plains",
 ];
 
-fn permitted_commands(permission_level: u8) -> &'static [&'static str] {
-    if permission_level >= 2 {
+pub fn permitted_commands(permission_level: u8) -> Vec<&'static str> {
+    let mut names = if permission_level >= 2 {
         ALL_COMMANDS
     } else {
         PUBLIC_COMMANDS
     }
+    .to_vec();
+    names.extend(multiplayer::roots(permission_level));
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 fn collect_prefix_matches(candidates: &[&str], prefix: &str) -> Vec<CommandSuggestionEntryWire> {
@@ -1934,7 +1947,7 @@ pub fn suggest_command(
         let prefix = tokens.first().map_or("", |t| t.value.as_str());
         let start = cmd_start;
         let span_len = len.saturating_sub(start);
-        let suggestions = collect_prefix_matches(permitted_commands(permission_level), prefix);
+        let suggestions = collect_prefix_matches(&permitted_commands(permission_level), prefix);
         return (start as i32, span_len as i32, suggestions);
     }
 
@@ -1967,7 +1980,10 @@ pub fn suggest_command(
         .collect();
 
     let suggestions = match (cmd.as_str(), arg_idx) {
-        ("help", 0) => collect_prefix_matches(permitted, prefix),
+        (name, _) if multiplayer::roots(permission_level).any(|root| root == name) => {
+            multiplayer::suggestions(name, &completed_args, prefix, online_players)
+        }
+        ("help", 0) => collect_prefix_matches(&permitted, prefix),
         ("list", 0) => collect_prefix_matches(&["uuids"], prefix),
         ("tell" | "msg" | "w", 0) => collect_player_matches(online_players, prefix),
         ("time", 0) => collect_prefix_matches(&["query", "set", "add", "freeze", "resume"], prefix),
