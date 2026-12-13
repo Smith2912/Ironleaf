@@ -804,16 +804,11 @@ impl ChunkLightData {
         props_fn: impl Fn(BlockState) -> BlockLightProps,
     ) -> Option<Self> {
         let geometry = store.geometry();
-        Self::compute_from_chunk_for_sky(
-            store,
-            position,
-            default_has_sky_light(geometry.min_y, geometry.section_count),
-            props_fn,
-        )
+        Self::compute_from_chunk_for_sky(store, position, geometry.has_skylight, props_fn)
     }
 
     /// Compute full sky and block lighting for one isolated chunk with an explicit
-    /// `has_sky_light` flag (`false` for Nether and End so `sky_light` stays `0` everywhere).
+    /// `has_sky_light` flag (`false` for Nether so `sky_light` stays `0` everywhere).
     pub fn compute_from_chunk_for_sky(
         store: &ChunkStore,
         position: ChunkPos,
@@ -835,7 +830,7 @@ impl ChunkLightData {
         Self::compute_from_chunk_for_sky_with_shapes(
             store,
             position,
-            default_has_sky_light(geometry.min_y, geometry.section_count),
+            geometry.has_skylight,
             props_fn,
         )
     }
@@ -864,12 +859,7 @@ impl ChunkLightData {
         props_fn: impl Fn(BlockState) -> BlockLightProps,
     ) -> Option<Self> {
         let geometry = store.geometry();
-        Self::compute_with_neighbors_for_sky(
-            store,
-            center,
-            default_has_sky_light(geometry.min_y, geometry.section_count),
-            props_fn,
-        )
+        Self::compute_with_neighbors_for_sky(store, center, geometry.has_skylight, props_fn)
     }
 
     /// Compute full sky and block lighting across a 3x3 chunk neighborhood with an explicit
@@ -895,7 +885,7 @@ impl ChunkLightData {
         Self::compute_with_neighbors_for_sky_with_shapes(
             store,
             center,
-            default_has_sky_light(geometry.min_y, geometry.section_count),
+            geometry.has_skylight,
             props_fn,
         )
     }
@@ -1071,11 +1061,7 @@ impl ChunkLightData {
         geometry: DimensionGeometry,
         sampler: impl Fn(u8, i32, u8) -> BlockLightProps,
     ) -> Self {
-        Self::compute_from_sampler_for_sky(
-            geometry,
-            default_has_sky_light(geometry.min_y, geometry.section_count),
-            sampler,
-        )
+        Self::compute_from_sampler_for_sky(geometry, geometry.has_skylight, sampler)
     }
 
     /// Compute full sky and block lighting from a custom `(x, y, z)` sampler with explicit `has_sky_light`.
@@ -4060,11 +4046,16 @@ mod tests {
         assert_eq!(light.sky_light(8, 128, 8), 0);
         assert_eq!(light.sky_light(8, 255, 8), 0);
 
-        let end_light =
-            ChunkLightData::compute_with_neighbors_for_sky(&store, pos, false, test_props)
-                .ok_or(ironleaf_model::WorldError::Unavailable)?;
-        assert_eq!(end_light.sky_y_mask(), 0);
-        assert_eq!(end_light.sky_light(0, 200, 0), 0);
+        let end_light = ChunkLightData::compute_with_neighbors_for_sky(
+            &store,
+            pos,
+            DimensionGeometry::END.has_skylight,
+            test_props,
+        )
+        .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        assert_ne!(end_light.sky_y_mask(), 0);
+        assert_eq!(end_light.sky_light(0, 200, 0), 15);
+        assert_eq!(end_light.sky_light(0, 64, 0), 0);
         Ok(())
     }
 

@@ -1195,14 +1195,14 @@ mod tests {
     }
 
     #[test]
-    fn dimension_world_mut_set_block_dispatches_updates_clears_stale_bes_and_enforces_zero_sky()
+    fn dimension_world_mut_set_block_dispatches_updates_clears_stale_bes_and_checks_dimension_sky()
     -> Result<(), DimensionError> {
         let mut mgr = DimensionManager::new(777, 16)?;
         mgr.ensure_chunk(DimensionId::Overworld, ChunkPos { x: 0, z: 0 })?;
         mgr.ensure_chunk(DimensionId::Nether, ChunkPos { x: 0, z: 0 })?;
         mgr.ensure_chunk(DimensionId::End, ChunkPos { x: 0, z: 0 })?;
 
-        // Nether & End must never receive sky_light = 15.
+        // The End has direct skylight above the island. The Nether has none.
         assert_eq!(
             mgr.read_view(DimensionId::Nether)
                 .sky_light(BlockPos { x: 8, y: 200, z: 8 }),
@@ -1211,7 +1211,7 @@ mod tests {
         assert_eq!(
             mgr.read_view(DimensionId::End)
                 .sky_light(BlockPos { x: 8, y: 200, z: 8 }),
-            0
+            15
         );
 
         let chest = blocks::default_state_by_name("chest").unwrap_or(VanillaBlockState(1));

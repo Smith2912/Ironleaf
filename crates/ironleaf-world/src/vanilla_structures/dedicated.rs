@@ -602,6 +602,7 @@ fn can_support_center_down(state: VanillaBlockState) -> bool {
 
 struct PieceCtx<'a> {
     sink: &'a mut dyn StructureBlockSink,
+    protect_supports: bool,
     bb: BoundingBox,
     clip: BoundingBox,
     dir: Option<Dir2D>,
@@ -622,6 +623,7 @@ impl<'a> PieceCtx<'a> {
         };
         Self {
             sink,
+            protect_supports: false,
             bb,
             clip,
             dir,
@@ -649,6 +651,20 @@ impl<'a> PieceCtx<'a> {
     fn place_block(&mut self, state: VanillaBlockState, x: i32, y: i32, z: i32) {
         let (wx, wy, wz) = self.world_pos(x, y, z);
         if self.clip.contains(wx, wy, wz) {
+            if self.protect_supports
+                && matches!(
+                    block_name_of(self.sink.get_block(wx, wy, wz)),
+                    "oak_planks"
+                        | "oak_log"
+                        | "oak_fence"
+                        | "dark_oak_planks"
+                        | "dark_oak_log"
+                        | "dark_oak_fence"
+                        | "iron_chain"
+                )
+            {
+                return;
+            }
             let st = transform_piece_state(state, self.rot, self.mirror);
             self.sink.set_block(wx, wy, wz, st);
         }
@@ -705,6 +721,11 @@ impl<'a> PieceCtx<'a> {
 
     fn generate_air_box(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
         let air = VanillaBlockState::AIR;
+        self.generate_box(x0, y0, z0, x1, y1, z1, air, air, false);
+    }
+
+    fn generate_cave_air_box(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
+        let air = bstate("cave_air");
         self.generate_box(x0, y0, z0, x1, y1, z1, air, air, false);
     }
 
@@ -4366,7 +4387,8 @@ pub fn build_ruined_portal(
             }
         }
         RuinedPortalPlacement::Underground => {
-            let max_y = surface_at_center - y_span;
+            // World surface includes the water column over the ocean floor.
+            let max_y = surface_at_center.max(sea_level - 1) - y_span;
             if rp_min_y < max_y {
                 rng.next_int_between_inclusive(rp_min_y, max_y)
             } else {
@@ -8019,53 +8041,42 @@ fn mineshaft_fill_pillar_down_or_chain_up(
     y: i32,
     z: i32,
 ) {
-    let planks = bstate(if mesa {
-        "dark_oak_planks"
-    } else {
-        "oak_planks"
-    });
+    let log = bstate(if mesa { "dark_oak_log" } else { "oak_log" });
     let fence = bstate(if mesa { "dark_oak_fence" } else { "oak_fence" });
     let chain = bstate("iron_chain");
-
-    let mut dy = 1_i32;
-    let mut air_count = 0_i32;
-    let mut hit_down_solid = false;
-    while dy <= 20 {
-        let st = ctx.get_block(x, y - dy, z);
-        if is_face_sturdy_up(st) {
-            hit_down_solid = true;
+    // Search in both directions so a nearby ceiling wins over a deep floor.
+    let mut downward = true;
+    let mut upward = true;
+    for distance in 1..=50 {
+        if downward {
+            let below = ctx.get_block(x, y - distance, z);
+            if !blocks::is_air(below) && block_name_of(below) != "cobweb" {
+                if is_face_sturdy_up(below) {
+                    for offset in 1..distance {
+                        ctx.place_block(log, x, y - offset, z);
+                    }
+                    return;
+                }
+                downward = false;
+            }
+            downward &= distance < 20;
+        }
+        if upward {
+            let above = ctx.get_block(x, y + distance, z);
+            if !blocks::is_air(above) && block_name_of(above) != "cobweb" {
+                if can_support_center_down(above) {
+                    ctx.place_block(fence, x, y + 1, z);
+                    for offset in 2..distance {
+                        ctx.place_block(chain, x, y + offset, z);
+                    }
+                    return;
+                }
+                upward = false;
+            }
+        }
+        if !downward && !upward {
             break;
         }
-        if blocks::is_air(st) || block_name_of(st) == "cobweb" {
-            air_count += 1;
-        }
-        dy += 1;
-    }
-    if hit_down_solid && air_count > 0 {
-        for ky in 1..dy {
-            ctx.place_block(fence, x, y - ky, z);
-        }
-        return;
-    }
-
-    // Try upward chain support up to 50 blocks (`y + 3` above walkway floor `y`)
-    let top_y = y + 3;
-    let mut uy = 1_i32;
-    let mut hit_up_solid = false;
-    while uy <= 50 {
-        let st = ctx.get_block(x, top_y + uy, z);
-        if can_support_center_down(st) {
-            hit_up_solid = true;
-            break;
-        }
-        uy += 1;
-    }
-    if hit_up_solid && uy > 1 {
-        for ky in 1..uy {
-            ctx.place_block(chain, x, top_y + ky, z);
-        }
-    } else if !blocks::is_air(ctx.get_block(x, y - 1, z)) {
-        ctx.place_block(planks, x, y - 1, z);
     }
 }
 
@@ -8086,10 +8097,8 @@ fn mineshaft_place_support(
         "oak_planks"
     });
     let fence = bstate(if mesa { "dark_oak_fence" } else { "oak_fence" });
-    // Only build support if ceiling above both beams has solid anchor
-    if !is_face_sturdy_any(ctx.get_block(x0, y1 + 1, z))
-        || !is_face_sturdy_any(ctx.get_block(x1, y1 + 1, z))
-    {
+    // The whole lintel must have a ceiling, including the middle block.
+    if (x0..=x1).any(|x| blocks::is_air(ctx.get_block(x, y1 + 1, z))) {
         return;
     }
     ctx.generate_box(
@@ -8099,7 +8108,7 @@ fn mineshaft_place_support(
         x0,
         y1 - 1,
         z,
-        fence,
+        blocks::with_property(fence, "west", "true").unwrap_or(fence),
         VanillaBlockState::AIR,
         false,
     );
@@ -8110,7 +8119,7 @@ fn mineshaft_place_support(
         x1,
         y1 - 1,
         z,
-        fence,
+        blocks::with_property(fence, "east", "true").unwrap_or(fence),
         VanillaBlockState::AIR,
         false,
     );
@@ -8125,7 +8134,7 @@ fn mineshaft_place_support(
             x0 + 1,
             y1,
             z - 1,
-            bstate_prop("wall_torch", "facing", "north"),
+            bstate_prop("wall_torch", "facing", "south"),
         );
         ctx.maybe_generate_block(
             rng,
@@ -8133,7 +8142,7 @@ fn mineshaft_place_support(
             x0 + 1,
             y1,
             z + 1,
-            bstate_prop("wall_torch", "facing", "south"),
+            bstate_prop("wall_torch", "facing", "north"),
         );
     }
 }
@@ -8155,6 +8164,7 @@ fn place_mineshaft_full(
         _ => Some(Dir2D::from_rot(rot)),
     };
     let mut ctx = PieceCtx::new(sink, bb, clip, dir);
+    ctx.protect_supports = true;
     let planks = bstate(if mesa {
         "dark_oak_planks"
     } else {
@@ -8162,7 +8172,7 @@ fn place_mineshaft_full(
     });
     let fence = bstate(if mesa { "dark_oak_fence" } else { "oak_fence" });
     let cobweb = bstate("cobweb");
-    let air = VanillaBlockState::AIR;
+    let air = bstate("cave_air");
 
     match sub {
         MineshaftSubKind::Room { .. } => {
@@ -8189,7 +8199,7 @@ fn place_mineshaft_full(
         }
         MineshaftSubKind::Crossing { two_floored } => {
             if two_floored {
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x + 1,
                     bb.min_y,
                     bb.min_z,
@@ -8197,7 +8207,7 @@ fn place_mineshaft_full(
                     bb.min_y + 2,
                     bb.max_z,
                 );
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x,
                     bb.min_y,
                     bb.min_z + 1,
@@ -8205,7 +8215,7 @@ fn place_mineshaft_full(
                     bb.min_y + 2,
                     bb.max_z - 1,
                 );
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x + 1,
                     bb.max_y - 2,
                     bb.min_z,
@@ -8213,7 +8223,7 @@ fn place_mineshaft_full(
                     bb.max_y,
                     bb.max_z,
                 );
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x,
                     bb.max_y - 2,
                     bb.min_z + 1,
@@ -8221,7 +8231,7 @@ fn place_mineshaft_full(
                     bb.max_y,
                     bb.max_z - 1,
                 );
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x + 1,
                     bb.min_y + 3,
                     bb.min_z + 1,
@@ -8230,7 +8240,7 @@ fn place_mineshaft_full(
                     bb.max_z - 1,
                 );
             } else {
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x + 1,
                     bb.min_y,
                     bb.min_z,
@@ -8238,7 +8248,7 @@ fn place_mineshaft_full(
                     bb.max_y,
                     bb.max_z,
                 );
-                ctx.generate_air_box(
+                ctx.generate_cave_air_box(
                     bb.min_x,
                     bb.min_y,
                     bb.min_z + 1,
@@ -8253,22 +8263,32 @@ fn place_mineshaft_full(
                 (bb.max_x - 1, bb.min_z + 1),
                 (bb.max_x - 1, bb.max_z - 1),
             ] {
-                ctx.generate_box(px, bb.min_y, pz, px, bb.max_y, pz, planks, air, false);
-                ctx.fill_column_down(planks, px, bb.min_y - 1, pz);
+                if !blocks::is_air(ctx.get_block(px, bb.max_y + 1, pz)) {
+                    ctx.generate_box(px, bb.min_y, pz, px, bb.max_y, pz, planks, air, false);
+                }
             }
             for x in bb.min_x..=bb.max_x {
                 for z in bb.min_z..=bb.max_z {
-                    if blocks::is_air(ctx.get_block(x, bb.min_y - 1, z)) {
+                    if !is_face_sturdy_up(ctx.get_block(x, bb.min_y - 1, z))
+                        && ctx.is_interior(x, bb.min_y - 1, z)
+                    {
                         ctx.place_block(planks, x, bb.min_y - 1, z);
                     }
                 }
             }
         }
         MineshaftSubKind::Stairs => {
-            ctx.generate_air_box(0, 5, 0, 2, 7, 1);
-            ctx.generate_air_box(0, 0, 7, 2, 2, 8);
+            ctx.generate_cave_air_box(0, 5, 0, 2, 7, 1);
+            ctx.generate_cave_air_box(0, 0, 7, 2, 2, 8);
             for i in 0..5 {
-                ctx.generate_air_box(0, 5 - i - if i < 4 { 1 } else { 0 }, 2 + i, 2, 7 - i, 2 + i);
+                ctx.generate_cave_air_box(
+                    0,
+                    5 - i - if i < 4 { 1 } else { 0 },
+                    2 + i,
+                    2,
+                    7 - i,
+                    2 + i,
+                );
             }
         }
         MineshaftSubKind::Corridor {
@@ -8278,23 +8298,58 @@ fn place_mineshaft_full(
             mesa: _,
         } => {
             let max_z = num_sections * 5 - 1;
-            ctx.generate_air_box(0, 0, 0, 2, 1, max_z);
+            ctx.generate_cave_air_box(0, 0, 0, 2, 1, max_z);
             ctx.generate_maybe_box(rng, 0.8, 0, 2, 0, 2, 2, max_z, air, air, false, false);
             if spider_corridor {
                 ctx.generate_maybe_box(rng, 0.6, 0, 0, 0, 2, 1, max_z, cobweb, air, false, true);
             }
+            let mut has_spawner = false;
             for sec in 0..num_sections {
                 let sz = 2 + sec * 5;
                 mineshaft_place_support(&mut ctx, mesa, 0, 0, sz, 2, 2, rng);
-                ctx.maybe_generate_block(rng, 0.05, 0, 2, sz - 1, cobweb);
-                ctx.maybe_generate_block(rng, 0.05, 2, 2, sz - 1, cobweb);
-                ctx.maybe_generate_block(rng, 0.05, 0, 2, sz + 1, cobweb);
-                ctx.maybe_generate_block(rng, 0.05, 2, 2, sz + 1, cobweb);
-                ctx.maybe_generate_block(rng, 0.05, 0, 2, sz - 2, cobweb);
-                ctx.maybe_generate_block(rng, 0.05, 2, 2, sz - 2, cobweb);
-                if rng.next_int_bound(100) == 0 {
-                    let (wx, wy, wz) = ctx.world_pos(2, 0, sz - 1);
-                    if ctx.clip.contains(wx, wy, wz) {
+                for offset in [-1_i32, 1, -2, 2] {
+                    let chance = if offset.abs() == 1 { 0.1 } else { 0.05 };
+                    let z = sz + offset;
+                    for x in [0, 2] {
+                        if !ctx.is_interior(x, 2, z) || rng.next_float() >= chance {
+                            continue;
+                        }
+                        let supports = [
+                            (1, 0, 0),
+                            (-1, 0, 0),
+                            (0, 1, 0),
+                            (0, -1, 0),
+                            (0, 0, 1),
+                            (0, 0, -1),
+                        ]
+                        .into_iter()
+                        .filter(|&(dx, dy, dz)| {
+                            is_full_collision_block(ctx.get_block(x + dx, 2 + dy, z + dz))
+                        })
+                        .take(2)
+                        .count();
+                        if supports == 2 {
+                            ctx.place_block(cobweb, x, 2, z);
+                        }
+                    }
+                }
+                for (x, z) in [(2, sz - 1), (0, sz + 1)] {
+                    if rng.next_int_bound(100) != 0 {
+                        continue;
+                    }
+                    let (wx, wy, wz) = ctx.world_pos(x, 0, z);
+                    if ctx.clip.contains(wx, wy, wz)
+                        && blocks::is_air(ctx.get_block(x, 0, z))
+                        && !blocks::is_air(ctx.get_block(x, -1, z))
+                    {
+                        let shape = if rng.next_bool() {
+                            "north_south"
+                        } else {
+                            "east_west"
+                        };
+                        ctx.place_block(bstate_prop("rail", "shape", shape), x, 0, z);
+                        // The entity metadata currently retains the loot table only.
+                        let _loot_seed = rng.next_long();
                         ctx.sink.add_entity(PlacedEntityMeta {
                             pos: [
                                 f64::from(wx) + 0.5,
@@ -8309,27 +8364,11 @@ fn place_mineshaft_full(
                         });
                     }
                 }
-                if rng.next_int_bound(100) == 0 {
-                    let (wx, wy, wz) = ctx.world_pos(0, 0, sz + 1);
-                    if ctx.clip.contains(wx, wy, wz) {
-                        ctx.sink.add_entity(PlacedEntityMeta {
-                            pos: [
-                                f64::from(wx) + 0.5,
-                                f64::from(wy) + 0.5,
-                                f64::from(wz) + 0.5,
-                            ],
-                            entity_id: "minecraft:chest_minecart",
-                            yaw: 0.0,
-                            pitch: 0.0,
-                            item: Some("minecraft:chests/abandoned_mineshaft"),
-                            persistent: true,
-                        });
-                    }
-                }
-                if spider_corridor {
-                    let cz = sz + 1;
+                if spider_corridor && !has_spawner {
+                    let cz = sz - 1 + rng.next_int_bound(3);
                     let (spx, spy, spz) = ctx.world_pos(1, 0, cz);
-                    if ctx.clip.contains(spx, spy, spz) {
+                    if ctx.clip.contains(spx, spy, spz) && ctx.is_interior(1, 0, cz) {
+                        has_spawner = true;
                         ctx.place_block(bstate("spawner"), 1, 0, cz);
                         ctx.sink.add_spawner(PlacedSpawnerMeta {
                             pos: [spx, spy, spz],
@@ -8338,10 +8377,23 @@ fn place_mineshaft_full(
                     }
                 }
             }
-            // Bridge flooring & chains
+            // The deck can cap a fence from an intersecting corridor.
+            ctx.protect_supports = false;
+            // Fill gaps in the deck. A supported floor needs neither a
+            // replacement plank nor a chain through the ceiling above it.
             for z in 0..=max_z {
                 for x in 0..=2 {
-                    mineshaft_fill_pillar_down_or_chain_up(&mut ctx, mesa, x, 0, z);
+                    if !is_face_sturdy_up(ctx.get_block(x, -1, z)) && ctx.is_interior(x, -1, z) {
+                        ctx.place_block(planks, x, -1, z);
+                    }
+                }
+            }
+            ctx.protect_supports = true;
+            for z in [2, max_z - 2] {
+                for x in [0, 2] {
+                    if ctx.get_block(x, -1, z) == planks {
+                        mineshaft_fill_pillar_down_or_chain_up(&mut ctx, mesa, x, -1, z);
+                    }
                 }
             }
             if has_rails {
@@ -9159,6 +9211,22 @@ fn place_ruined_portal_piece(
     rng: &mut WorldgenRandom,
     sink: &mut dyn StructureBlockSink,
 ) {
+    // A portal is placed once, by the chunk containing its center. Both
+    // template and surrounding rock may extend into the writable neighbors.
+    let raw_bb = template_bounding_box(template_id, pos, rot, mirror, pivot);
+    let cx = raw_bb.min_x + raw_bb.x_span() / 2;
+    let cz = raw_bb.min_z + raw_bb.z_span() / 2;
+    if !clip.contains(cx, raw_bb.min_y, cz) {
+        return;
+    }
+    let clip = BoundingBox::new(
+        clip.min_x.min(raw_bb.min_x),
+        clip.min_y,
+        clip.min_z.min(raw_bb.min_z),
+        clip.max_x.max(raw_bb.max_x),
+        clip.max_y,
+        clip.max_z.max(raw_bb.max_z),
+    );
     let ignore_mode = if air_pocket {
         DedicatedIgnoreMode::StructureBlock
     } else {
@@ -9170,139 +9238,44 @@ fn place_ruined_portal_piece(
         return;
     };
 
-    let mut proc_rng = WorldgenRandom::new_legacy(coordinate_seed(pos[0], pos[1], pos[2]));
-    let _ = (cold, BlockTagId::FeaturesCannotReplace);
-
-    let id_gold = blocks::block_from_name("gold_block");
     let id_obsidian = blocks::block_from_name("obsidian");
     let id_netherrack = blocks::block_from_name("netherrack");
     let id_lava = blocks::block_from_name("lava");
-    let id_water = blocks::block_from_name("water");
-    let id_sb = blocks::block_from_name("stone_bricks");
-    let id_sb_stairs = blocks::block_from_name("stone_brick_stairs");
-    let id_sb_slab = blocks::block_from_name("stone_brick_slab");
-    let id_sb_wall = blocks::block_from_name("stone_brick_wall");
-    let id_csb = blocks::block_from_name("chiseled_stone_bricks");
-    let id_mossy = blocks::block_from_name("mossy_stone_bricks");
-    let id_mossy_stairs = blocks::block_from_name("mossy_stone_brick_stairs");
-    let id_mossy_slab = blocks::block_from_name("mossy_stone_brick_slab");
-    let id_mossy_wall = blocks::block_from_name("mossy_stone_brick_wall");
-    let id_cracked = blocks::block_from_name("cracked_stone_bricks");
-
     let magma = bstate("magma_block");
-    let crying_obs = bstate("crying_obsidian");
     let netherrack = bstate("netherrack");
-    let obs = bstate("obsidian");
-    let cracked_obs = obsidian_or_crying(obs, crying_obs);
-    let _ = cracked_obs;
 
-    // 1. LavaSubmerged + Rule + BlockAge + BlackstoneReplace + ProtectedBlock
-    cells.retain_mut(|cell| {
-        let world_st = sink.get_block(cell.pos[0], cell.pos[1], cell.pos[2]);
-        if block_in_tag(world_st, BlockTagId::FeaturesCannotReplace) {
-            return false;
-        }
-        let bid = blocks::state_to_block(cell.state);
-        // LavaSubmergedBlockProcessor
-        if !blocks::is_air(cell.state) && blocks::state_to_block(world_st) == id_lava {
-            cell.state = obs;
-        }
-        // AlwaysActive RuleProcessors
-        if bid == id_gold {
-            if proc_rng.next_float() < 0.3 {
-                cell.state = VanillaBlockState::AIR;
-                return true;
-            }
-        } else if bid == id_lava {
-            if matches!(placement, RuinedPortalPlacement::InNether) {
-                // Keep lava or convert 50/50 magma? In Nether, lava remains or netherrack; in Overworld lava->magma
-            } else if proc_rng.next_float() < 0.5 {
-                cell.state = magma;
-            } else {
-                cell.state = netherrack;
-            }
-        } else if bid == id_netherrack && proc_rng.next_float() < 0.07 {
-            cell.state = magma;
-        } else if bid == id_obsidian && proc_rng.next_float() < 0.15 {
-            cell.state = crying_obs;
-        }
-
-        // BlockAgeProcessor(mossiness)
-        if !cold && proc_rng.next_float() < mossiness {
-            if bid == id_sb {
-                if proc_rng.next_float() < 0.5 {
-                    cell.state = bstate("mossy_stone_bricks");
-                }
-            } else if bid == id_sb_stairs {
-                if proc_rng.next_float() < 0.5 {
-                    let mut st = bstate("mossy_stone_brick_stairs");
-                    if let Some(f) = blocks::get_property(cell.state, "facing")
-                        && let Some(next) = blocks::with_property(st, "facing", f)
-                    {
-                        st = next;
-                    }
-                    if let Some(h) = blocks::get_property(cell.state, "half")
-                        && let Some(next) = blocks::with_property(st, "half", h)
-                    {
-                        st = next;
-                    }
-                    cell.state = st;
-                }
-            } else if bid == id_sb_slab {
-                if proc_rng.next_float() < 0.5 {
-                    let mut st = bstate("mossy_stone_brick_slab");
-                    if let Some(t) = blocks::get_property(cell.state, "type")
-                        && let Some(next) = blocks::with_property(st, "type", t)
-                    {
-                        st = next;
-                    }
-                    cell.state = st;
-                }
-            } else if bid == id_sb_wall && proc_rng.next_float() < 0.5 {
-                cell.state = bstate("mossy_stone_brick_wall");
-            }
-        } else if bid == id_sb && proc_rng.next_float() < 0.5 {
-            cell.state = bstate("cracked_stone_bricks");
-        } else if bid == id_obsidian && proc_rng.next_float() < 0.15 {
-            cell.state = crying_obs;
-        }
-
-        // BlackstoneReplaceProcessor
-        if replace_with_blackstone {
-            let cur_bid = blocks::state_to_block(cell.state);
-            if cur_bid == id_sb || cur_bid == id_mossy || cur_bid == id_cracked {
-                cell.state = bstate(if cur_bid == id_cracked {
-                    "cracked_polished_blackstone_bricks"
-                } else {
-                    "polished_blackstone_bricks"
-                });
-            } else if cur_bid == id_sb_stairs || cur_bid == id_mossy_stairs {
-                let mut st = bstate("polished_blackstone_brick_stairs");
-                if let Some(f) = blocks::get_property(cell.state, "facing")
-                    && let Some(next) = blocks::with_property(st, "facing", f)
-                {
-                    st = next;
-                }
-                cell.state = st;
-            } else if cur_bid == id_sb_slab || cur_bid == id_mossy_slab {
-                let mut st = bstate("polished_blackstone_brick_slab");
-                if let Some(t) = blocks::get_property(cell.state, "type")
-                    && let Some(next) = blocks::with_property(st, "type", t)
-                {
-                    st = next;
-                }
-                cell.state = st;
-            } else if cur_bid == id_sb_wall || cur_bid == id_mossy_wall {
-                cell.state = bstate("polished_blackstone_brick_wall");
-            } else if cur_bid == id_csb {
-                cell.state = bstate("chiseled_polished_blackstone");
-            } else if cur_bid == id_gold && proc_rng.next_float() < 0.3 {
-                cell.state = bstate("gilded_blackstone");
-            }
-        }
-
-        true
+    // Aging and rule draws are local to each world coordinate. Use the
+    // common template processors so iteration order cannot shift them.
+    let processors = super::build_ruined_portal_processors(RuinedPortalProps {
+        mossiness,
+        air_pocket,
+        overgrown,
+        vines,
+        is_cold: cold,
+        replace_with_blackstone,
     });
+    let mut processed = cells
+        .drain(..)
+        .map(|cell| {
+            let mut block =
+                super::ProcessedBlockInfo::new(cell.pos, cell.pos[1] - pos[1], cell.state);
+            block.loot_table = cell.loot_table;
+            block
+        })
+        .collect();
+    super::apply_structure_processors(
+        &processors,
+        coordinate_seed(pos[0], pos[1], pos[2]),
+        pos,
+        &mut processed,
+        |x, y, z| sink.get_block(x, y, z),
+        |hm, x, z| sink.get_height(hm, x, z),
+    );
+    cells.extend(processed.into_iter().map(|block| DedicatedProcessedCell {
+        pos: block.pos,
+        state: block.state,
+        loot_table: block.loot_table,
+    }));
 
     emit_template_cells_and_markers(
         sink,
@@ -9319,72 +9292,72 @@ fn place_ruined_portal_piece(
         false,
     );
 
-    // postProcess extras: center chest, spreadNetherrack, drip columns, vines, jungle leaves
-    let raw_bb = template_bounding_box(template_id, pos, rot, mirror, pivot);
-    let cx = (raw_bb.min_x + raw_bb.max_x) / 2;
-    let cz = (raw_bb.min_z + raw_bb.max_z) / 2;
-
-    if !matches!(placement, RuinedPortalPlacement::InNether) {
-        // spreadNetherrack around bounding box radius
-        let radius = 4.max(raw_bb.x_span().max(raw_bb.z_span()) / 2 + 2);
-        for x in (cx - radius)..=(cx + radius) {
-            for z in (cz - radius)..=(cz + radius) {
-                if !clip.contains(x, raw_bb.min_y, z) {
-                    continue;
-                }
-                let dist = ((x - cx).abs().max((z - cz).abs())) as f32;
-                let prob = (1.0 - dist / (radius as f32 + 1.0)).max(0.0);
-                if rng.next_float() < prob * 0.7 {
-                    let sy = terrain_height_at(
-                        sink,
-                        clip,
-                        HeightmapType::OceanFloorWg,
-                        x,
-                        z,
-                        raw_bb.min_y + 1,
-                    ) - 1;
-                    if clip.contains(x, sy, z) {
-                        let cur = sink.get_block(x, sy, z);
-                        if !blocks::is_air(cur)
-                            && blocks::state_to_block(cur) != id_water
-                            && !block_in_tag(cur, BlockTagId::FeaturesCannotReplace)
-                        {
-                            let place = if rng.next_float() < 0.07 {
-                                magma
-                            } else {
-                                netherrack
-                            };
-                            sink.set_block(x, sy, z, place);
-                        }
-                    }
-                }
+    // The halo thins with Manhattan distance. Its footprint and the
+    // downward streaks share a stream with the template loot draws.
+    const COVER: [f64; 14] = [
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2,
+    ];
+    let inset = rng.next_int_bound((8 - (raw_bb.x_span() + raw_bb.z_span()) / 4).max(1));
+    let on_surface = matches!(
+        placement,
+        RuinedPortalPlacement::OnLandSurface | RuinedPortalPlacement::OnOceanFloor
+    );
+    let hm = if placement == RuinedPortalPlacement::OnOceanFloor {
+        HeightmapType::OceanFloorWg
+    } else {
+        HeightmapType::WorldSurfaceWg
+    };
+    let rock = |rng: &mut WorldgenRandom| {
+        if !cold && rng.next_float() < 0.07 {
+            magma
+        } else {
+            netherrack
+        }
+    };
+    let drip = |sink: &mut dyn StructureBlockSink, rng: &mut WorldgenRandom, x, y, z| {
+        for depth in 1..=9 {
+            if y - depth < clip.min_y || (depth > 1 && rng.next_float() >= 0.5) {
+                break;
             }
+            sink.set_block(x, y - depth, z, rock(rng));
+        }
+    };
+    for dx in -13_i32..=13 {
+        for dz in -13_i32..=13 {
+            let distance = (dx.abs() + dz.abs() + inset) as usize;
+            if distance >= COVER.len() || rng.next_double() >= COVER[distance] {
+                continue;
+            }
+            let (x, z) = (cx + dx, cz + dz);
+            let surface = terrain_height_at(sink, clip, hm, x, z, raw_bb.min_y + 1) - 1;
+            let y = if on_surface {
+                surface
+            } else {
+                surface.min(raw_bb.min_y)
+            };
+            if (y - raw_bb.min_y).abs() > 3 || y < clip.min_y {
+                continue;
+            }
+            let cur = sink.get_block(x, y, z);
+            if blocks::is_air(cur)
+                || blocks::state_to_block(cur) == id_obsidian
+                || block_in_tag(cur, BlockTagId::FeaturesCannotReplace)
+                || (placement != RuinedPortalPlacement::InNether
+                    && blocks::state_to_block(cur) == id_lava)
+            {
+                continue;
+            }
+            sink.set_block(x, y, z, rock(rng));
+            drip(sink, rng, x, y, z);
         }
     }
 
-    // Drip columns down from bottom layer blocks
-    let x0 = raw_bb.min_x.max(clip.min_x);
-    let x1 = raw_bb.max_x.min(clip.max_x);
-    let z0 = raw_bb.min_z.max(clip.min_z);
-    let z1 = raw_bb.max_z.min(clip.max_z);
-    for x in x0..=x1 {
-        for z in z0..=z1 {
-            let st = sink.get_block(x, raw_bb.min_y, z);
-            let bid = blocks::state_to_block(st);
-            if bid == id_obsidian || bid == id_netherrack || bid == id_sb {
-                let mut dy = 1_i32;
-                while dy <= 16 && rng.next_float() < 0.5 {
-                    let wy = raw_bb.min_y - dy;
-                    if wy < clip.min_y {
-                        break;
-                    }
-                    if is_replaceable_by_structures(sink.get_block(x, wy, z)) {
-                        sink.set_block(x, wy, z, netherrack);
-                    } else {
-                        break;
-                    }
-                    dy += 1;
-                }
+    let (x0, x1) = (raw_bb.min_x, raw_bb.max_x);
+    let (z0, z1) = (raw_bb.min_z, raw_bb.max_z);
+    for x in x0 + 1..x1 {
+        for z in z0 + 1..z1 {
+            if blocks::state_to_block(sink.get_block(x, raw_bb.min_y, z)) == id_netherrack {
+                drip(sink, rng, x, raw_bb.min_y, z);
             }
         }
     }
@@ -9427,14 +9400,6 @@ fn place_ruined_portal_piece(
             }
         }
     }
-}
-
-#[inline]
-const fn obsidian_or_crying(
-    obs: VanillaBlockState,
-    _crying: VanillaBlockState,
-) -> VanillaBlockState {
-    obs
 }
 
 /// C13 NetherFossil placement: uses pre-resolved `findGenerationPoint` Y when available,
@@ -9821,6 +9786,7 @@ mod tests {
 
     #[derive(Default)]
     struct MockSink {
+        default_block: VanillaBlockState,
         blocks_map: HashMap<(i32, i32, i32), VanillaBlockState>,
         chests: Vec<PlacedLootChestMeta>,
         spawners: Vec<PlacedSpawnerMeta>,
@@ -9833,7 +9799,7 @@ mod tests {
             self.blocks_map
                 .get(&(x, y, z))
                 .copied()
-                .unwrap_or(VanillaBlockState::AIR)
+                .unwrap_or(self.default_block)
         }
 
         fn set_block(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState) {
@@ -10060,11 +10026,16 @@ mod tests {
         let mut rng_m = WorldgenRandom::new_legacy(708);
         let ms_mesa = build_mineshaft(ChunkPos { x: 0, z: 0 }, &mut rng_m, true, 63, -64, 70);
         assert!(ms_mesa.len() > 5);
-        let mut sink = MockSink::default();
+        // Fence supports require a solid ceiling above the carved tunnel.
+        let mut sink = MockSink {
+            default_block: bstate("stone"),
+            ..MockSink::default()
+        };
         let bb = ms_mesa.iter().fold(ms_mesa[0].bounding_box(), |a, p| {
             a.encapsulating(p.bounding_box())
         });
         run_pieces(&ms_mesa, &mut sink, bb, 708);
+        assert!(sink.blocks_map.values().any(|&s| s == bstate("cave_air")));
         assert!(
             sink.blocks_map
                 .values()
