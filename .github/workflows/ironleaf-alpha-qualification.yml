@@ -1,22 +1,32 @@
 name: Ironleaf alpha Linux qualification
 on:
   push:
-    branches: [codex/alpha-test-candidate-20261203]
+    branches: [main, codex/alpha-test-candidate-20261203]
   workflow_dispatch:
+    inputs:
+      source:
+        description: Source to qualify with this workflow
+        type: choice
+        options:
+          - current
+          - main
+          - codex/alpha-test-candidate-20261203
+        default: current
+run-name: Qualify ${{ inputs.source || 'current' }} from ${{ github.ref_name }}
 permissions:
   contents: read
 concurrency:
-  group: ironleaf-alpha-qualification-${{ github.ref_name }}
+  group: ironleaf-alpha-qualification-${{ github.ref_name }}-${{ inputs.source || 'current' }}
   cancel-in-progress: false
 jobs:
   qualify:
-    if: ${{ github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.run_attempt == 1 }}
+    if: ${{ github.repository == 'Smith2912/Ironleaf' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source && inputs.source != 'current' && inputs.source || github.sha }}
           path: source
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -28,6 +38,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          printf 'Qualified source candidate: %s\n' "$(git -C source rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$(uname -m)" = x86_64
           test "$(git -C native-controls rev-parse HEAD)" = ace4854e0521d2fcb4497851bd274a294733784a
           native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
@@ -56,13 +67,14 @@ jobs:
           export LD_LIBRARY_PATH="$IRONLEAF_OPENSSL_359_PREFIX/lib"
           export OPENSSL_CONF=/dev/null
           export OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
+          "$OPENSSL_DIR/bin/openssl" version | grep -E '^OpenSSL 3\.5\.9 '
           cargo="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo"
           rustc="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/rustc"
           cd "$SOURCE_DIR"
           RUSTC="$rustc" "$cargo" fmt --all -- --check
-          RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked -j1 -- -D warnings
-          RUSTC="$rustc" "$cargo" test --workspace --offline --locked -j1
-          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
+          RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked --jobs 2 -- -D warnings
+          RUSTC="$rustc" "$cargo" test --workspace --offline --locked --jobs 2
+          RUSTC="$rustc" "$cargo" test --locked --offline --jobs 2 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
           playtest_lib=$(python3 -I -S -B - "$STORAGE_OWNED/playtest_lib.json" "$CARGO_TARGET_DIR" "$SOURCE_DIR" <<'PY'
           import json, sys
           from pathlib import Path
@@ -89,15 +101,16 @@ jobs:
             session_loop::admission_preparation_tests::incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
             session_loop::admission_preparation_tests::cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
           do
-            "$playtest_lib" --exact "$native_test"
+            "$playtest_lib" --exact "$native_test" | tee "$STORAGE_OWNED/native-result"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$STORAGE_OWNED/native-result"
           done
-          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest -- \
+          RUSTC="$rustc" "$cargo" test --locked --offline --jobs 2 -p ironleaf-playtest-host --features railway-playtest -- \
             --skip real_hello_take_restore_refusal_cancel_and_first_error_frames \
             --skip missing_adapter_refuses_before_input_split_and_latches_first_error \
             --skip controlled_missing_place_excludes_consumption_and_hello_place_survives_cancel \
             --skip incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
             --skip cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
-          RUSTC="$rustc" "$cargo" build --locked --release --offline -j1 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
+          RUSTC="$rustc" "$cargo" build --locked --release --offline --jobs 2 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
           test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 10737418240
           "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o /tmp/ironleaf-expiry-control-test
           chmod 0755 /tmp/ironleaf-expiry-control-test
