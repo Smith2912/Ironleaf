@@ -22,6 +22,11 @@ block transformers have list roots. Both paths send the same 15 tag groups,
 including all three point-of-interest tags. The smaller, fixed diagnostic
 profile still requires its exact echo.
 
+Inline dimension types advertise skylight only for the Overworld and
+Overworld Caves, matching Ironleaf’s lighting engine. The historical core
+data enables skylight in the End. Clients that accept the core pack still
+use their local dimension definitions.
+
 The exchange prepares the replacement before publishing bytes. A malformed
 reply or failed conversion leaves it waiting for Known Packs. Call
 `output_plan()` after selection for the selected stream size. Finish remains

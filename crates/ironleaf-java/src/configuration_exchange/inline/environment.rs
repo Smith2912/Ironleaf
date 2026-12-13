@@ -64,7 +64,8 @@ pub(super) fn dimension(name: &str) -> Tag {
         ("height", Int(height)),
         ("logical_height", Int(if nether { 128 } else { height })),
         ("coordinate_scale", Double(if nether { 8.0 } else { 1.0 })),
-        ("has_skylight", Byte(!nether)),
+        // Match the light engine initialized from DimensionId::has_skylight.
+        ("has_skylight", Byte(overworld)),
         ("has_ceiling", Byte(nether || name == "overworld_caves")),
         ("has_fixed_time", Byte(!overworld)),
         ("has_ender_dragon_fight", Byte(end)),

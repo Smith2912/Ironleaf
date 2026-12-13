@@ -170,9 +170,21 @@ fn rejected_core_inlines_every_registry_without_changing_ids_or_tags() -> Result
                             .map_err(|_| ExchangeError::InvalidPlan)
                     };
                     match (registry, value.name) {
-                        ("minecraft:dimension_type", "minecraft:overworld") => {
-                            assert_eq!(field(b"min_y")?, Some(ValueView::Int(-64)));
-                            assert_eq!(field(b"height")?, Some(ValueView::Int(384)));
+                        ("minecraft:dimension_type", dimension) => {
+                            let skylight = match dimension {
+                                "minecraft:overworld" | "minecraft:overworld_caves" => 1,
+                                "minecraft:the_nether" | "minecraft:the_end" => 0,
+                                _ => return Err(ExchangeError::InvalidPlan),
+                            };
+                            assert_eq!(
+                                field(b"has_skylight")?,
+                                Some(ValueView::Byte(skylight)),
+                                "{dimension}"
+                            );
+                            if dimension == "minecraft:overworld" {
+                                assert_eq!(field(b"min_y")?, Some(ValueView::Int(-64)));
+                                assert_eq!(field(b"height")?, Some(ValueView::Int(384)));
+                            }
                         }
                         ("minecraft:worldgen/biome", "minecraft:plains") => assert_eq!(
                             field(b"temperature")?,
