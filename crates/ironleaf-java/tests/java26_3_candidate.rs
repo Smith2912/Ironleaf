@@ -250,7 +250,28 @@ fn early_ping_requires_exact_payload_and_ignores_unused_status_rendering()
 }
 
 #[test]
-fn candidate_caps_and_generic_target_stay_distinct() {
+fn resolved_target_matches_status_candidate() -> Result<(), SessionError> {
+    let mut target =
+        Session::new_for_target(Target::Java26_3).map_err(|_| SessionError::UnexpectedPacket)?;
+    let mut expected = candidate()?;
+    for frame in [
+        handshake(777, b"a", 25565, 3)?,
+        handshake(777, b"a", 25565, 2)?,
+        handshake(-1, b"a", 25565, 1)?,
+        REQUEST.to_vec(),
+        vec![9, 1, 1, 2, 3, 4, 5, 6, 7, 8],
+    ] {
+        assert_eq!(
+            target.receive(&frame, info()),
+            expected.receive(&frame, info())
+        );
+    }
+    assert_eq!(target.phase(), Phase::Closed);
+    Ok(())
+}
+
+#[test]
+fn candidate_caps_are_validated() {
     let maximum = CandidateLimits::reference_maximum();
     assert_eq!(maximum.maximum_frame_body_bytes, 2_097_151);
     assert_eq!(maximum.maximum_status_json_bytes, 98_301);
@@ -284,10 +305,6 @@ fn candidate_caps_and_generic_target_stay_distinct() {
         })
         .is_ok()
     );
-    assert!(matches!(
-        Session::new_for_target(Target::Java26_3),
-        Err(SchemaError::EvidenceRequired(Target::Java26_3))
-    ));
 }
 
 #[test]

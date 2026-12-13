@@ -1,12 +1,9 @@
-//! Finite parent-relayed CB12/CB14/CB6b layouts with original narrow admission policy.
-//! Raw item IDs are opaque caller-bound inputs. Empty component patches preserve
-//! defaults. The sole supported added component is pinned26.3 damage (ID3,
-//! VarInt); no registry dataset, authentication or send permit is supplied.
-use ironleaf_nbt::{
-    NbtLimits, RootMode, parse_prefix,
-    text::{self, Mutf8Limits, ValidationMode},
-    text_write,
+//! Inventory and bounded data-component codecs for Java 26.3.
+use crate::multiplayer_packets::{
+    MultiplayerPacketError, NbtTextComponent, TextComponentNode, TextComponentRef,
+    decode_component_root, encode_component_ref,
 };
+use ironleaf_nbt::{NbtLimits, RootMode, parse_exact, parse_prefix};
 use ironleaf_wire::{
     WireError,
     primitive::{Reader, StringLimits, decode_varint, encode_varint},
@@ -563,6 +560,8 @@ pub enum TextComponentNbt {
         color: Option<String>,
         bold: Option<bool>,
     },
+    Rich(Box<TextComponentNode>),
+    /// Structurally valid text roots with unsupported content or events.
     RawTag(Vec<u8>),
 }
 
@@ -859,55 +858,6 @@ fn append_utf8(
     Ok(())
 }
 
-fn append_mutf8_prefixed(
-    out: &mut Vec<u8>,
-    value: &str,
-    max_bytes: usize,
-) -> Result<(), InventoryCodecError> {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let cap = max_bytes.min(u16::MAX as usize);
-    let limits = Mutf8Limits {
-        maximum_bytes: cap,
-        maximum_utf16_units: cap,
-    };
-    let body_len = text_write::encoded_length(&units, limits)
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let total = body_len
-        .checked_add(2)
-        .ok_or(InventoryCodecError::ComponentPatch)?;
-    let start = out.len();
-    out.resize(start + total, 0);
-    text_write::encode_prefixed_mutf8(&units, limits, &mut out[start..])
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    Ok(())
-}
-
-fn read_mutf8_prefixed(input: &mut &[u8], max_bytes: usize) -> Result<String, InventoryCodecError> {
-    let mut reader = Reader::new(input);
-    let cap = max_bytes.min(u16::MAX as usize);
-    let limits = Mutf8Limits {
-        maximum_bytes: cap,
-        maximum_utf16_units: cap,
-    };
-    let view = text::read_prefixed_mutf8(&mut reader, limits, ValidationMode::DataInputCompatible)
-        .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let consumed = input.len() - reader.remaining().len();
-    *input = &input[consumed..];
-    view.scalars()
-        .collect::<Result<String, _>>()
-        .map_err(|_| InventoryCodecError::ComponentPatch)
-}
-
-fn append_nbt_string_entry(
-    out: &mut Vec<u8>,
-    key: &str,
-    val: &str,
-) -> Result<(), InventoryCodecError> {
-    out.push(0x08);
-    append_mutf8_prefixed(out, key, MAX_TEXT_BYTES)?;
-    append_mutf8_prefixed(out, val, MAX_TEXT_BYTES)
-}
-
 fn nbt_text_limits() -> NbtLimits {
     NbtLimits {
         maximum_bytes: VANILLA_EXTENDED_PAYLOAD_BYTES,
@@ -929,88 +879,54 @@ fn nbt_general_limits() -> NbtLimits {
 }
 
 fn append_text_nbt(out: &mut Vec<u8>, comp: &TextComponentNbt) -> Result<(), InventoryCodecError> {
-    match comp {
-        TextComponentNbt::Plain(text) => {
-            out.push(0x08);
-            append_mutf8_prefixed(out, text, MAX_TEXT_BYTES)?;
-        }
-        TextComponentNbt::Compound { text, color, bold } => {
-            out.push(0x0a);
-            append_nbt_string_entry(out, "text", text)?;
-            if let Some(c) = color {
-                if c.len() > 64 {
-                    return Err(InventoryCodecError::ComponentPatch);
-                }
-                append_nbt_string_entry(out, "color", c)?;
-            }
-            if let Some(b) = bold {
-                out.push(0x01);
-                append_mutf8_prefixed(out, "bold", MAX_TEXT_BYTES)?;
-                out.push(u8::from(*b));
-            }
-            out.push(0x00);
-        }
-        TextComponentNbt::RawTag(bytes) => {
-            let parsed = parse_prefix(bytes, RootMode::UnnamedNetwork, nbt_text_limits())
-                .map_err(|_| InventoryCodecError::ComponentPatch)?;
-            if parsed.consumed != bytes.len() || !matches!(parsed.tag_id, 0x08 | 0x0a) {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            out.extend_from_slice(bytes);
-        }
+    let component = match comp {
+        TextComponentNbt::Plain(text) => TextComponentRef::Plain(text),
+        TextComponentNbt::Compound { text, color, bold } => TextComponentRef::Compound {
+            text,
+            color: color.as_deref(),
+            bold: *bold,
+        },
+        TextComponentNbt::Rich(node) => TextComponentRef::Rich(node),
+        TextComponentNbt::RawTag(bytes) => return append_text_root(out, bytes),
+    };
+    let mut encoded = Vec::new();
+    encode_component_ref(&mut encoded, component, 0)
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    append_text_root(out, &encoded)
+}
+
+fn append_text_root(out: &mut Vec<u8>, raw: &[u8]) -> Result<(), InventoryCodecError> {
+    // Apply the same aggregate depth, tag and byte budgets in both directions.
+    let parsed = parse_exact(raw, RootMode::UnnamedNetwork, nbt_text_limits())
+        .map_err(|_| InventoryCodecError::ComponentPatch)?;
+    if !matches!(parsed.tag_id, 0x08..=0x0a)
+        || out.len().saturating_add(raw.len()) > VANILLA_EXTENDED_PAYLOAD_BYTES
+    {
+        return Err(InventoryCodecError::ComponentPatch);
     }
+    out.extend_from_slice(raw);
     Ok(())
 }
 
 fn read_text_nbt(input: &mut &[u8]) -> Result<TextComponentNbt, InventoryCodecError> {
     let parsed = parse_prefix(input, RootMode::UnnamedNetwork, nbt_text_limits())
         .map_err(|_| InventoryCodecError::ComponentPatch)?;
-    let raw = take_exact(input, parsed.consumed)?;
-    match parsed.tag_id {
-        0x08 => {
-            let mut pr = parsed.payload;
-            let text = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
-            if !pr.is_empty() {
-                return Err(InventoryCodecError::ComponentPatch);
-            }
-            Ok(TextComponentNbt::Plain(text))
+    let component = match decode_component_root(parsed) {
+        Ok(NbtTextComponent::Plain(text)) => TextComponentNbt::Plain(text),
+        Ok(NbtTextComponent::Compound { text, color, bold }) => {
+            TextComponentNbt::Compound { text, color, bold }
         }
-        0x0a => {
-            let mut pr = parsed.payload;
-            let mut text: Option<String> = None;
-            let mut color: Option<String> = None;
-            let mut bold: Option<bool> = None;
-            let mut simple = true;
-            loop {
-                let tag = take_exact(&mut pr, 1)?[0];
-                if tag == 0x00 {
-                    break;
-                }
-                let key = read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?;
-                match (tag, key.as_str()) {
-                    (0x08, "text") if text.is_none() => {
-                        text = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
-                    }
-                    (0x08, "color") if color.is_none() => {
-                        color = Some(read_mutf8_prefixed(&mut pr, MAX_TEXT_BYTES)?);
-                    }
-                    (0x01, "bold") if bold.is_none() => {
-                        bold = Some(take_exact(&mut pr, 1)?[0] != 0);
-                    }
-                    _ => {
-                        simple = false;
-                        break;
-                    }
-                }
-            }
-            if simple && let Some(text) = text {
-                Ok(TextComponentNbt::Compound { text, color, bold })
-            } else {
-                Ok(TextComponentNbt::RawTag(raw.to_vec()))
-            }
+        Ok(NbtTextComponent::Rich(node)) => TextComponentNbt::Rich(node),
+        Err(MultiplayerPacketError::InvalidUtf8) => {
+            return Err(InventoryCodecError::ComponentPatch);
         }
-        _ => Ok(TextComponentNbt::RawTag(raw.to_vec())),
-    }
+        Err(_) if matches!(parsed.tag_id, 0x09 | 0x0a) => {
+            TextComponentNbt::RawTag(input[..parsed.consumed].to_vec())
+        }
+        Err(_) => return Err(InventoryCodecError::ComponentPatch),
+    };
+    *input = &input[parsed.consumed..];
+    Ok(component)
 }
 
 fn append_enchantments(
@@ -2572,6 +2488,164 @@ pub fn decode_hashed_stack(
 #[cfg(test)]
 mod vanilla_component_tests {
     use super::*;
+
+    #[test]
+    fn rich_names_lore_and_trim_roundtrip() -> Result<(), InventoryCodecError> {
+        use crate::multiplayer_packets::{TextClickEvent, TextHoverEvent, TextTranslationArg};
+
+        let name = TextComponentNbt::Rich(Box::new(TextComponentNode {
+            translate: Some("item.ironleaf.test".into()),
+            fallback: Some("%s × %s".into()),
+            with: vec![
+                TextTranslationArg::String("A\0🌱".into()),
+                TextTranslationArg::Int(3),
+            ],
+            extra: vec![
+                NbtTextComponent::literal(" "),
+                NbtTextComponent::keybind("key.jump"),
+            ],
+            color: Some("#55ffaa".into()),
+            shadow_color: Some(-123),
+            bold: Some(false),
+            italic: Some(true),
+            underlined: Some(true),
+            strikethrough: Some(false),
+            obfuscated: Some(false),
+            insertion: Some("insert".into()),
+            font: Some("minecraft:default".into()),
+            click_event: Some(TextClickEvent::SuggestCommand("/help".into())),
+            hover_event: Some(TextHoverEvent::ShowText(Box::new(
+                NbtTextComponent::translate("tooltip.ironleaf.test"),
+            ))),
+            ..Default::default()
+        }));
+        let line = TextComponentNbt::Rich(Box::new(TextComponentNode {
+            text: Some("Details".into()),
+            click_event: Some(TextClickEvent::Custom {
+                id: "ironleaf:test".into(),
+                payload: Some(vec![3, 0, 0, 0, 7]),
+            }),
+            hover_event: Some(TextHoverEvent::ShowItem {
+                id: "minecraft:stone".into(),
+                count: Some(2),
+                components: Some(vec![10, 0]),
+            }),
+            ..Default::default()
+        }));
+        let stack = VanillaItemStack {
+            count: 1,
+            item_id: 100,
+            added_components: vec![
+                ItemDataComponent::CustomName(name.clone()),
+                ItemDataComponent::Lore(vec![line, TextComponentNbt::Plain("tail".into())]),
+                ItemDataComponent::Trim(ArmorTrimData {
+                    material: RegistryOrDirect::Direct(TrimMaterialDirect {
+                        palette_id: "iron".into(),
+                        description: name,
+                    }),
+                    pattern: RegistryOrDirect::Reference(0),
+                }),
+            ],
+            removed_components: vec![],
+        };
+        let limits = InventoryLimits::vanilla_extended();
+        let bytes = encode_vanilla_optional_stack(Some(&stack), limits)?;
+        assert_eq!(decode_vanilla_optional_stack(&bytes, limits)?, Some(stack));
+        Ok(())
+    }
+
+    #[test]
+    fn externally_ordered_style_and_events_decode() -> Result<(), InventoryCodecError> {
+        use crate::multiplayer_packets::{TextClickEvent, TextHoverEvent};
+        let mut raw = b"\x0a\x01\0\x06italic\x00\
+            \x0a\0\x0bclick_event\x03\0\x04page\0\0\0\x02\
+            \x08\0\x06action\0\x0bchange_page\0\
+            \x0a\0\x0bhover_event\x08\0\x06action\0\x09show_text\
+            \x08\0\x05value\0\x03tip\0\
+            \x08\0\x04text\0\x04book\0"
+            .as_slice();
+        let expected = TextComponentNode {
+            text: Some("book".into()),
+            italic: Some(false),
+            click_event: Some(TextClickEvent::ChangePage(2)),
+            hover_event: Some(TextHoverEvent::ShowText(Box::new(
+                NbtTextComponent::literal("tip"),
+            ))),
+            ..Default::default()
+        };
+        assert_eq!(
+            read_text_nbt(&mut raw)?,
+            TextComponentNbt::Rich(Box::new(expected))
+        );
+        assert!(raw.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn text_root_boundaries_and_unknown_fields() -> Result<(), InventoryCodecError> {
+        let mut list = b"\x09\x08\0\0\0\x02\0\x01a\0\x01b\xff".as_slice();
+        let expected = TextComponentNode {
+            text: Some("a".into()),
+            extra: vec![NbtTextComponent::literal("b")],
+            ..Default::default()
+        };
+        assert_eq!(
+            read_text_nbt(&mut list)?,
+            TextComponentNbt::Rich(Box::new(expected))
+        );
+        assert_eq!(list, &[0xff]);
+
+        for raw in [
+            b"\x0a\x08\0\x04text\0\x01a\x01\0\x03new\x01\0".as_slice(),
+            b"\x0a\x08\0\x04text\0\x01a\x08\0\x04text\0\x01b\0",
+            b"\x0a\x08\0\x04text\0\x01a\x0a\0\x0bclick_event\x08\0\x06action\0\x03new\0\0",
+        ] {
+            let mut input = raw;
+            let component = read_text_nbt(&mut input)?;
+            assert!(input.is_empty());
+            assert_eq!(component, TextComponentNbt::RawTag(raw.to_vec()));
+            let mut out = Vec::new();
+            append_text_nbt(&mut out, &component)?;
+            assert_eq!(out, raw);
+        }
+        for raw in [
+            b"\x0a\x08\0\x04text\0\x01a".as_slice(),
+            b"\x09\x08\0\0\x01\x01",
+            b"\x08\0\x01\xff",
+            b"\x0a\x08\0\x04text\0\x01\xff\0",
+            b"\x03\0\0\0\0",
+        ] {
+            let mut input = raw;
+            assert!(read_text_nbt(&mut input).is_err());
+            assert_eq!(input, raw);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_oversized_or_invalid_rich_text_before_append() {
+        for node in [
+            TextComponentNode {
+                text: Some("a".into()),
+                translate: Some("b".into()),
+                ..Default::default()
+            },
+            TextComponentNode {
+                text: Some("a".into()),
+                extra: vec![NbtTextComponent::literal("b"); 257],
+                ..Default::default()
+            },
+            TextComponentNode {
+                text: Some("a".into()),
+                extra: vec![NbtTextComponent::literal("b".repeat(24_000)); 3],
+                ..Default::default()
+            },
+        ] {
+            let mut out = vec![1];
+            assert!(append_text_nbt(&mut out, &TextComponentNbt::Rich(Box::new(node))).is_err());
+            assert_eq!(out, [1]);
+        }
+    }
 
     #[test]
     fn vanilla_stack_with_all_12_components_roundtrips() -> Result<(), InventoryCodecError> {
