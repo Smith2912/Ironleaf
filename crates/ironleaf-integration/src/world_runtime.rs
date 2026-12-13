@@ -7321,6 +7321,7 @@ impl WorldRuntime {
                 let _ = stand.tick();
             }
             let changed_containers = sync_containers_to_redstone(rt);
+            let mut collected_items = Vec::new();
             for player in self
                 .players
                 .values()
@@ -7415,10 +7416,20 @@ impl WorldRuntime {
 
                 for (id, n) in rt.redstone.take_pickups() {
                     if let Some(ent) = ev.entities.get_mut(id)
+                        && !ent.removed
                         && let EntityKindState::Item(it) = &mut ent.kind
                     {
                         it.count = it.count.saturating_sub(n);
-                        ent.removed = it.count == 0;
+                        if it.count == 0 {
+                            // The entity tick snapshots only live IDs, so it won't report this removal.
+                            ent.removed = true;
+                            ev.events.push(RuntimeEvent::EntityRemoved {
+                                dimension: dim,
+                                entity_id: id,
+                            });
+                            collected_items.push(id);
+                            continue;
+                        }
                         if let Some(stack) = rt.dropped_stacks.get_mut(&id) {
                             stack.count = it.count;
                         }
@@ -7960,6 +7971,10 @@ impl WorldRuntime {
             let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
             sync_containers_from_redstone(rt, &mut self.players, &mut self.pending_events);
+            // Ground origins need their original components until all transfers are resolved.
+            for id in collected_items {
+                rt.dropped_stacks.remove(&id);
+            }
             sync_redstone_shadows_after_call(rt, &watch_states);
             flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
 
@@ -19404,6 +19419,192 @@ mod tests {
         let stored = entity_instance_to_stored_v3_with_stack(&ent, None);
         restore_entity_from_stored_v3(&mut restored, &stored);
         assert_eq!(restored.kind, ent.kind);
+        Ok(())
+    }
+
+    #[test]
+    fn hopper_pickups_reconcile_removed_and_partial_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let empty = BlockPos { x: 3, y: 180, z: 5 };
+        let almost_full = BlockPos { x: 8, ..empty };
+        let hopper = blocks::default_state_by_name("hopper").ok_or("hopper")?;
+        for pos in [empty, almost_full] {
+            rt.set_block(dim, pos, hopper).map_err(|e| e.to_string())?;
+        }
+        let item = items::item_from_name("stone").ok_or("stone")?;
+        let slots = rt
+            .overworld
+            .small_containers
+            .get_mut(&almost_full)
+            .ok_or("hopper slots")?;
+        slots.fill(Some(RuntimeItemStack::new(item, 64)));
+        slots[0] = Some(RuntimeItemStack::new(item, 62));
+        let mut named = RuntimeItemStack::new(item, 3);
+        named.with_custom_name(Some("Sample"));
+        let full_id = rt
+            .spawn_item_stack_entity(dim, [3.5, 181.0, 5.5], named.clone())
+            .map_err(|e| e.to_string())?;
+        let partial_id = rt
+            .spawn_item_stack_entity(dim, [8.5, 181.0, 5.5], RuntimeItemStack::new(item, 5))
+            .map_err(|e| e.to_string())?;
+        rt.drain_events();
+        rt.step_tick().map_err(|e| e.to_string())?;
+        let events = rt.drain_events();
+        let removals = |id| {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e, RuntimeEvent::EntityRemoved { dimension, entity_id }
+                        if *dimension == dim && *entity_id == id
+                    )
+                })
+                .count()
+        };
+        assert_eq!(rt.overworld.small_containers[&empty][0], Some(named));
+        assert_eq!(removals(full_id), 1);
+        assert!(rt.entity_snapshot(dim, full_id).is_none());
+        assert!(!rt.overworld.dropped_stacks.contains_key(&full_id));
+        assert_eq!(
+            rt.overworld.small_containers[&almost_full][0],
+            Some(RuntimeItemStack::new(item, 64))
+        );
+        assert_eq!(removals(partial_id), 0);
+        let remaining = rt
+            .overworld
+            .entities
+            .get(partial_id)
+            .ok_or("remaining drop")?;
+        assert!(matches!(&remaining.kind, EntityKindState::Item(it) if it.count == 3));
+        assert!(events.iter().any(|e| matches!(
+            e, RuntimeEvent::EntityMetadataUpdated { entity_id, .. } if *entity_id == partial_id
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn crafter_preserves_special_components_in_chests_and_ejected_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let state = |name: &str| blocks::default_state_by_name(name).ok_or_else(|| name.to_owned());
+        let item = |name: &str| items::item_from_name(name).ok_or_else(|| name.to_owned());
+        let crafter =
+            with_property(state("crafter")?, "orientation", "east_up").ok_or("orientation")?;
+        let mut pulse = |z, ingredients: &[(usize, &str)], chest| -> Result<BlockPos, String> {
+            let pos = BlockPos { x: 5, y: 180, z };
+            let output = BlockPos { x: 6, ..pos };
+            if chest {
+                rt.set_block(dim, output, state("chest")?)
+                    .map_err(|e| e.to_string())?;
+            }
+            rt.set_block(dim, pos, crafter).map_err(|e| e.to_string())?;
+            let slots = rt
+                .overworld
+                .small_containers
+                .get_mut(&pos)
+                .ok_or("crafter")?;
+            for &(slot, name) in ingredients {
+                slots[slot] = Some(RuntimeItemStack::new(item(name)?, 1));
+            }
+            rt.set_block(dim, BlockPos { x: 4, ..pos }, state("redstone_block")?)
+                .map_err(|e| e.to_string())?;
+            Ok(output)
+        };
+        pulse(
+            3,
+            &[(0, "paper"), (1, "gunpowder"), (2, "gunpowder")],
+            false,
+        )?;
+        let stew = pulse(
+            7,
+            &[
+                (0, "bowl"),
+                (1, "red_mushroom"),
+                (2, "brown_mushroom"),
+                (3, "poppy"),
+            ],
+            true,
+        )?;
+        let pot = pulse(
+            11,
+            &[
+                (1, "angler_pottery_sherd"),
+                (3, "brick"),
+                (5, "blade_pottery_sherd"),
+                (7, "brick"),
+            ],
+            true,
+        )?;
+        for _ in 0..5 {
+            rt.step_tick().map_err(|e| e.to_string())?;
+        }
+        let stew = rt.overworld.chest_slots[&stew][0]
+            .as_ref()
+            .ok_or("stew")?
+            .to_java_stack();
+        assert_eq!(
+            stew.component(c::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS),
+            Some(&ItemDataComponent::SuspiciousStewEffects(vec![
+                c::StewEffect {
+                    effect_id: i32::from(EffectId::NIGHT_VISION.0),
+                    duration: 100,
+                }
+            ]))
+        );
+        let pot = rt.overworld.chest_slots[&pot][0]
+            .as_ref()
+            .ok_or("pot")?
+            .to_java_stack();
+        let Some(ItemDataComponent::PotDecorations(sides)) =
+            pot.component(c::DATA_COMPONENT_POT_DECORATIONS)
+        else {
+            return Err("missing pot decorations".into());
+        };
+        assert_eq!(
+            sides.each_ref().map(|s| s.as_ref().map(|v| v.item_id)),
+            [
+                Some(item("angler_pottery_sherd")?.0 as i32),
+                None,
+                Some(item("blade_pottery_sherd")?.0 as i32),
+                None
+            ]
+        );
+        let rocket = item("firework_rocket")?;
+        let (&id, stack) = rt
+            .overworld
+            .dropped_stacks
+            .iter()
+            .find(|(_, s)| s.item == rocket)
+            .ok_or("ejected rockets")?;
+        assert_eq!(stack.count, 3);
+        let java = stack.to_java_stack();
+        assert!(matches!(
+            java.component(c::DATA_COMPONENT_FIREWORKS),
+            Some(ItemDataComponent::Fireworks(data)) if data.flight_duration == 2
+        ));
+        let encoded =
+            encode_vanilla_optional_stack(Some(&java), InventoryLimits::vanilla_extended())
+                .map_err(|e| format!("{e:?}"))?;
+        let snapshot = rt.entity_snapshot(dim, id).ok_or("rocket entity")?;
+        assert!(
+            snapshot
+                .encoded_metadata
+                .windows(encoded.len())
+                .any(|v| v == encoded)
+        );
         Ok(())
     }
 
