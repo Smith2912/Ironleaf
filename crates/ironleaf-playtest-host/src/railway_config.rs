@@ -16,6 +16,7 @@ pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
 pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
 pub const BUG_REPORT_URL_ENV: &str = "IRONLEAF_BUG_REPORT_URL";
 pub const WORLD_SEED_ENV: &str = "IRONLEAF_WORLD_SEED";
+pub const RECOVER_FALLEN_ENV: &str = "IRONLEAF_RECOVER_FALLEN_FROM";
 pub const OPERATOR_UUIDS_ENV: &str = "IRONLEAF_OPERATOR_UUIDS";
 pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
 pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
@@ -224,6 +225,7 @@ pub struct RailwayConfig {
     world_seed: i64,
     bug_report_url: Option<String>,
     region_save_dir: Option<std::path::PathBuf>,
+    pub(crate) recover_fallen_from: Option<u64>,
 }
 impl std::fmt::Debug for RailwayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -274,6 +276,7 @@ impl RailwayConfig {
             world_seed: 0,
             bug_report_url: None,
             region_save_dir: None,
+            recover_fallen_from: None,
         })
     }
     pub fn with_allowed_uuids_csv(mut self, csv: &str) -> Result<Self, MembershipError> {
@@ -427,6 +430,25 @@ impl RailwayConfig {
     pub fn region_save_dir(&self) -> Option<&std::path::Path> {
         self.region_save_dir.as_deref()
     }
+    /// Operator opt-in for one specific existing safety copy. A regular
+    /// server boot never searches a backup for missing animals.
+    pub fn with_fall_recovery(mut self, raw: Option<&OsStr>) -> Result<Self, RailwayConfigError> {
+        self.recover_fallen_from = None;
+        let Some(raw) = raw else {
+            return Ok(self);
+        };
+        let value = raw.to_str().ok_or(RailwayConfigError)?;
+        if self.world_mode() != RailwayWorldMode::OverworldMultiplayer
+            || self.region_save_dir.is_none()
+            || value.len() > 20
+            || value.starts_with('0')
+            || !value.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(RailwayConfigError);
+        }
+        self.recover_fallen_from = Some(value.parse().map_err(|_| RailwayConfigError)?);
+        Ok(self)
+    }
     pub fn bind(&self) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 25565))
     }
@@ -465,6 +487,29 @@ pub fn accept_deadline_for_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn animal_recovery_requires_explicit_persistent_multiplayer_generation()
+    -> Result<(), RailwayConfigError> {
+        let cfg = || {
+            RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+                .map_err(|_| RailwayConfigError)
+        };
+        let world = || cfg().map(|c| c.with_world_mode(RailwayWorldMode::OverworldMultiplayer));
+        let with_save = |c: RailwayConfig| c.with_region_save_dir(Some("world".into()));
+        let from = Some(OsStr::new("7"));
+        assert!(world()?.with_fall_recovery(from).is_err());
+        assert!(with_save(cfg()?).with_fall_recovery(from).is_err());
+        let saved = || world().map(with_save);
+        assert_eq!(saved()?.with_fall_recovery(None)?.recover_fallen_from, None);
+        assert_eq!(
+            saved()?.with_fall_recovery(from)?.recover_fallen_from,
+            Some(7)
+        );
+        for bad in ["", "0", "01", "+1", "-1", "1 ", "*", "18446744073709551616"] {
+            assert!(saved()?.with_fall_recovery(Some(OsStr::new(bad))).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn fixed_existing_tcp_port_and_real_uuid_policy_without_world_path()
     -> Result<(), MembershipError> {

@@ -6,8 +6,8 @@ pub use super::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWr
 use crate::region_checkpoint::{
     MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointError, RegionCheckpointV1, RegionCheckpointV2,
     RegionCheckpointV3, decode_region_checkpoint, decode_region_checkpoint_v2_or_upgrade,
-    decode_region_checkpoint_v3_or_upgrade, encode_region_checkpoint, encode_region_checkpoint_v2,
-    encode_region_checkpoint_v3,
+    decode_region_checkpoint_v3, decode_region_checkpoint_v3_or_upgrade, encode_region_checkpoint,
+    encode_region_checkpoint_v2, encode_region_checkpoint_v3,
 };
 use ironleaf_model::BlockState;
 use std::{
@@ -20,6 +20,7 @@ const LOCK_FILENAME: &str = ".ironleaf-region-writer.lock";
 const TARGET_FILENAME: &str = "region.ilrg";
 const TEMP_FILENAME: &str = "region.ilrg.tmp";
 const SAFETY_FILENAME: &str = "region.ilrg.safety";
+const RECOVERY_RECEIPT: &str = ".ironleaf-animal-recovery";
 const HEADER_BYTES: usize = 21;
 const MAX_REGION_FILE_BYTES: usize = MAX_REGION_CHECKPOINT_BYTES + HEADER_BYTES;
 
@@ -46,6 +47,8 @@ pub enum RegionIoStage {
     TargetRename,
     SafetyPublish,
     SafetySync,
+    RecoveryPublish,
+    RecoverySync,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,6 +534,93 @@ impl RegionStore {
         Ok(SafetyCopy::Created(generation))
     }
 
+    /// A recovery request names one existing, strictly older V3 copy.
+    /// Never follow links or use a stale request on a replacement world.
+    pub fn animal_recovery_source(
+        &self,
+        generation: u64,
+    ) -> Result<Option<RegionCheckpointV3>, RegionStoreError> {
+        if generation == 0 || generation >= self.current_generation {
+            return Ok(None);
+        }
+        match fs::symlink_metadata(self.root.join(RECOVERY_RECEIPT)) {
+            Ok(meta) => {
+                verify_regular_non_symlink(&meta, false)?;
+                return Ok(None);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(RegionIoStage::TargetMetadata, e)),
+        }
+        let Some(bytes) = read_bounded_region_file(&self.root.join(SAFETY_FILENAME))? else {
+            return Ok(None);
+        };
+        let source = decode_region_checkpoint_v3(&bytes).map_err(RegionStoreError::Corrupt)?;
+        Ok((source.generation == generation).then_some(source))
+    }
+
+    /// Verify the active snapshot, then fence this one-shot operation before
+    /// the atomic replacement. A crash in between leaves the active save
+    /// intact and requires inspection, never a second automatic recovery.
+    pub fn commit_animal_recovery(
+        &mut self,
+        source_generation: u64,
+        original: &RegionCheckpointV3,
+        updated: &RegionCheckpointV3,
+    ) -> Result<(), RegionStoreError> {
+        if original.generation != self.current_generation
+            || updated.generation != self.next_generation()?
+            || self
+                .animal_recovery_source(source_generation)?
+                .is_none_or(|s| s.seed != original.seed)
+            || read_bounded_region_file(&self.root.join(TARGET_FILENAME))?
+                != Some(encode_region_checkpoint_v3(original)?)
+        {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        // No existing record may vanish. For an animal still stalled on
+        // disk only the landing position and motion fields may change.
+        let mut check = updated.clone();
+        check.generation = original.generation;
+        for (before, after) in original.dimensions.iter().zip(&mut check.dimensions) {
+            if before.dimension_key == ironleaf_model::DimensionId::Overworld.as_str() {
+                after.entities.truncate(before.entities.len());
+                for (old, new) in before.entities.iter().zip(&mut after.entities) {
+                    if old != new {
+                        new.position = old.position;
+                        new.velocity = old.velocity;
+                        if let (Some(a), Some(b)) = (&old.instance, &mut new.instance) {
+                            b.on_ground = a.on_ground;
+                            b.horizontal_collision = a.horizontal_collision;
+                            b.vertical_collision = a.vertical_collision;
+                            b.fall_distance = a.fall_distance;
+                        }
+                    }
+                }
+            }
+        }
+        if check != *original {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        let encoded = encode_region_checkpoint_v3(updated)?;
+        if decode_region_checkpoint_v3(&encoded)? != *updated {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        let receipt = format!("source={source_generation} target={}\n", updated.generation);
+        let temp = self.write_synced_temp(receipt.as_bytes())?;
+        fs::hard_link(&temp, self.root.join(RECOVERY_RECEIPT))
+            .map_err(|error| io_err(RegionIoStage::RecoveryPublish, error))?;
+        fs::remove_file(&temp).map_err(|error| io_err(RegionIoStage::TempRemove, error))?;
+        #[cfg(unix)]
+        File::open(&self.root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| io_err(RegionIoStage::RecoverySync, error))?;
+        self.commit_encoded_bytes(updated.generation, &encoded)?;
+        if read_bounded_region_file(&self.root.join(TARGET_FILENAME))? != Some(encoded) {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        Ok(())
+    }
+
     fn write_synced_temp(&self, encoded: &[u8]) -> Result<PathBuf, RegionStoreError> {
         let temp_path = self.root.join(TEMP_FILENAME);
         match fs::symlink_metadata(&temp_path) {
@@ -915,6 +1005,53 @@ mod tests {
             RegionStore::load_v2_or_upgrade(&dir.0).map_err(|e| format!("{e:?}"))?;
         assert_eq!(reopened.current_generation(), 2);
         assert_eq!(loaded_after, Some(cp2));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_fence_keeps_safety_and_rejects_stale_or_unrelated_updates() -> Result<(), String> {
+        let dir = TempDir::new("animal-recovery")?;
+        let open = || RegionStore::load_v3_or_upgrade(&dir.0, |b| b.0, |i| i);
+        let show = |e| format!("{e:?}");
+        let (mut store, _) = open().map_err(show)?;
+        let source = RegionCheckpointV3::from_v1(&sample_checkpoint(1), |b| b.0, |i| i);
+        store.commit_v3(&source).map_err(show)?;
+        store.preserve_checkpoint_once().map_err(show)?;
+        assert!(store.animal_recovery_source(1).map_err(show)?.is_none());
+        let mut current = source.clone();
+        current.generation = 2;
+        current.players[0].xp_level = 20;
+        store.commit_v3(&current).map_err(show)?;
+        assert!(store.animal_recovery_source(0).map_err(show)?.is_none());
+        assert_eq!(
+            store.animal_recovery_source(1).map_err(show)?,
+            Some(source.clone())
+        );
+        let mut next = current.clone();
+        next.generation = 3;
+        next.players[0].xp_level = 0;
+        assert!(store.commit_animal_recovery(1, &current, &next).is_err());
+        next.players.clone_from(&current.players);
+        let mut stale = current.clone();
+        stale.world_time += 1;
+        assert!(store.commit_animal_recovery(1, &stale, &next).is_err());
+        assert!(store.commit_animal_recovery(2, &current, &next).is_err());
+        assert!(!dir.0.join(RECOVERY_RECEIPT).exists());
+        store
+            .commit_animal_recovery(1, &current, &next)
+            .map_err(show)?;
+        drop(store);
+        let (mut store, live) = open().map_err(show)?;
+        assert_eq!(live, Some(next.clone()));
+        assert!(store.animal_recovery_source(1).map_err(show)?.is_none());
+        let mut repeat = next.clone();
+        repeat.generation = 4;
+        assert!(store.commit_animal_recovery(1, &next, &repeat).is_err());
+        assert_eq!(store.current_generation(), 3);
+        assert_eq!(
+            fs::read(dir.0.join(SAFETY_FILENAME)).map_err(|e| e.to_string())?,
+            encode_region_checkpoint_v3(&source).map_err(|e| format!("{e:?}"))?
+        );
         Ok(())
     }
 

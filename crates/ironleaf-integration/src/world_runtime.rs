@@ -335,9 +335,20 @@ impl GameRuleMap {
     }
 }
 
+/// A rejected block contact lets the network host correct stale client terrain
+/// before it retries the player's position. No coordinates are logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveContact {
+    Clear,
+    DepartingEdge,
+    Block(BlockPos, VanillaBlockState),
+    EntityOrBorder,
+}
+
 /// Authoritative validation result returned by [`WorldRuntime::validate_and_apply_player_move`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveOutcome {
+    pub contact: MoveContact,
     pub accepted: bool,
     pub rubber_band: Option<([f64; 3], f32, f32)>,
     pub kick_flying: bool,
@@ -3373,6 +3384,50 @@ impl WorldRuntime {
         Ok(eid)
     }
 
+    /// Restore a single absent creature before admitting players, using the
+    /// same state and metadata projection as a full checkpoint load.
+    pub fn restore_missing_creature(
+        &mut self,
+        dim: DimensionId,
+        record: &StoredEntityRecord,
+    ) -> Result<i32, WorldRuntimeError> {
+        let ty = EntityTypeId(record.type_id);
+        if !ty
+            .meta()
+            .is_some_and(|m| m.category == EntityCategory::Creature)
+            || !matches!(
+                record.kind,
+                Some(StoredEntityKindV3::Mob(_) | StoredEntityKindV3::Mount(_))
+            )
+            || !record.position.iter().all(|v| v.is_finite())
+            || self.players.contains_key(&record.uuid)
+            || [
+                DimensionId::Overworld,
+                DimensionId::Nether,
+                DimensionId::End,
+            ]
+            .iter()
+            .any(|&d| {
+                self.dim_runtime(d)
+                    .entities
+                    .entities()
+                    .iter()
+                    .any(|e| e.uuid == record.uuid)
+            })
+        {
+            return Err(WorldRuntimeError::Storage(
+                "invalid or duplicate saved creature".into(),
+            ));
+        }
+        let shard = &mut self.dim_runtime_mut(dim).entities;
+        let id = shard.spawn_entity(ty, dim, record.position)?;
+        let entity = shard
+            .get_mut(id)
+            .ok_or_else(|| WorldRuntimeError::Storage("missing restored creature".into()))?;
+        hydrate_saved_entity(entity, record);
+        Ok(id)
+    }
+
     /// Resolve the entity family from the server-held egg. Component patches
     /// can specialize that family, but cannot select an unrelated entity ID.
     pub fn use_spawn_egg(
@@ -5832,6 +5887,7 @@ impl WorldRuntime {
             )
         }) else {
             return MoveOutcome {
+                contact: MoveContact::Clear,
                 accepted: false,
                 rubber_band: None,
                 kick_flying: false,
@@ -5865,6 +5921,7 @@ impl WorldRuntime {
             || !pitch.is_finite()
         {
             return MoveOutcome {
+                contact: MoveContact::Clear,
                 accepted: false,
                 rubber_band: Some((old_pos, old_yaw, old_pitch)),
                 kick_flying: false,
@@ -5873,6 +5930,7 @@ impl WorldRuntime {
 
         if !has_client_loaded {
             return MoveOutcome {
+                contact: MoveContact::Clear,
                 accepted: false,
                 rubber_band: None,
                 kick_flying: false,
@@ -5896,6 +5954,7 @@ impl WorldRuntime {
             let dz = target_z - old_pos[2];
             if dx * dx + dy * dy + dz * dz > 1.0 {
                 return MoveOutcome {
+                    contact: MoveContact::Clear,
                     accepted: false,
                     rubber_band: Some((old_pos, target_yaw, target_pitch)),
                     kick_flying: false,
@@ -5906,6 +5965,7 @@ impl WorldRuntime {
                 p.pitch = target_pitch;
             }
             return MoveOutcome {
+                contact: MoveContact::Clear,
                 accepted: true,
                 rubber_band: None,
                 kick_flying: false,
@@ -5924,6 +5984,7 @@ impl WorldRuntime {
             let max_sq = if fall_flying { 300.0 } else { 100.0 };
             if moved_sq - expected_sq > max_sq {
                 return MoveOutcome {
+                    contact: MoveContact::Clear,
                     accepted: false,
                     rubber_band: Some((old_pos, old_yaw, old_pitch)),
                     kick_flying: false,
@@ -5943,15 +6004,17 @@ impl WorldRuntime {
             resolve_player_pose(sleeping, next_fall_flying, next_crouch, swimming)
         };
         let next_height = collision_height_for_pose(next_pose);
-        if !spectator
-            && self.player_move_collides_with_new_solid(
-                dim,
-                old_pos,
-                [target_x, target_y, target_z],
-                next_height,
-            )
-        {
+        let contact = if spectator {
+            MoveContact::Clear
+        } else {
+            self.player_move_contact(dim, old_pos, [target_x, target_y, target_z], next_height)
+        };
+        if matches!(
+            contact,
+            MoveContact::Block(..) | MoveContact::EntityOrBorder
+        ) {
             return MoveOutcome {
+                contact,
                 accepted: false,
                 rubber_band: Some((old_pos, target_yaw, target_pitch)),
                 kick_flying: false,
@@ -6083,19 +6146,20 @@ impl WorldRuntime {
         }
 
         MoveOutcome {
+            contact,
             accepted: true,
             rubber_band: None,
             kick_flying,
         }
     }
 
-    fn player_move_collides_with_new_solid(
+    fn player_move_contact(
         &self,
         dim: DimensionId,
         old_pos: [f64; 3],
         new_pos: [f64; 3],
         height: f64,
-    ) -> bool {
+    ) -> MoveContact {
         let eps = 1.0e-5_f64;
         let half = 0.3_f64;
         let old_box = [
@@ -6127,8 +6191,9 @@ impl WorldRuntime {
                     && !e.aabb().intersects(&bounds(old_box))
             })
         {
-            return true;
+            return MoveContact::EntityOrBorder;
         }
+        let mut contact = MoveContact::Clear;
         let min_bx = new_box[0].floor() as i32;
         let max_bx = new_box[3].floor() as i32;
         let min_by = new_box[1].floor() as i32;
@@ -6179,14 +6244,45 @@ impl WorldRuntime {
                             && old_box[4] > bmin[1]
                             && old_box[2] < bmax[2]
                             && old_box[5] > bmin[2];
-                        if !hits_old {
-                            return true;
+                        // A descending player may clip the lip of a full cube
+                        // while moving away. On consecutive steps the player
+                        // can still be airborne over the next edge. Require a
+                        // crossing from above and decreasing horizontal overlap.
+                        const LIP: f64 = 1.0 / 16.0;
+                        let overlap = |p: [f64; 3]| {
+                            (p[0] + half - bmin[0])
+                                .min(bmax[0] - p[0] + half)
+                                .min(p[2] + half - bmin[2])
+                                .min(bmax[2] - p[2] + half)
+                        };
+                        let old_depth = overlap(old_pos);
+                        let new_depth = overlap(new_pos);
+                        if hits_old {
+                            // Do not allow a tolerated overlap to become a
+                            // route deeper into the same wall on the next move.
+                            if old_depth <= LIP + eps && new_depth > old_depth + eps {
+                                return MoveContact::Block(bpos, st);
+                            }
+                            continue;
                         }
+                        let drop = old_pos[1] - new_pos[1];
+                        if sb.min == [0.0; 3]
+                            && sb.max == [1.0; 3]
+                            && old_pos[1] >= bmax[1] - eps
+                            && drop > 0.0
+                            && drop <= 1.0 + eps
+                            && new_depth <= LIP
+                            && old_depth > new_depth + eps
+                        {
+                            contact = MoveContact::DepartingEdge;
+                            continue;
+                        }
+                        return MoveContact::Block(bpos, st);
                     }
                 }
             }
         }
-        false
+        contact
     }
 
     fn no_solid_blocks_around_player(&self, dim: DimensionId, pos: [f64; 3], height: f64) -> bool {
@@ -7308,10 +7404,8 @@ impl WorldRuntime {
                         starve_timer: player.starve_timer,
                         drown_timer: player.drown_timer,
                     };
-                    let v_out = vitals.tick(eyes_in_water && !can_breathe);
-                    if !natural_regen && v_out.healed > 0.0 {
-                        vitals.health = (vitals.health - v_out.healed).max(0.0);
-                    }
+                    let v_out =
+                        vitals.tick_with_regeneration(eyes_in_water && !can_breathe, natural_regen);
                     if !drowning_damage && v_out.drowned {
                         vitals.health = player.health;
                     }
@@ -8803,6 +8897,8 @@ impl WorldRuntime {
         } else if let Some(ent) = self.dim_runtime_mut(target_dim).entities.get_mut(old_eid) {
             ent.pos = dest_pos;
             ent.vel = [0.0; 3];
+            ent.invulnerable_ticks = 0;
+            ent.pending_player_hit = None;
         }
         let p = self
             .players
@@ -8813,6 +8909,7 @@ impl WorldRuntime {
         p.velocity = [0.0; 3];
         p.max_health = 20.0;
         p.health = p.max_health;
+        p.invulnerable_ticks = 0;
         p.food = 20;
         p.saturation = 5.0;
         p.exhaustion = 0.0;
@@ -12098,14 +12195,7 @@ impl WorldRuntime {
             {
                 let mut dropped_restore: Option<RuntimeItemStack> = None;
                 if let Some(inst) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
-                    inst.uuid = ent.uuid;
-                    inst.vel = ent.velocity;
-                    inst.yaw = ent.rotation[0];
-                    inst.pitch = ent.rotation[1];
-                    inst.health = ent.health;
-                    inst.data.set_health(ent.health);
-                    restore_entity_from_stored_v3(inst, ent);
-                    inst.sync_spawn_metadata();
+                    hydrate_saved_entity(inst, ent);
                     if let EntityKindState::Projectile(proj) = &mut inst.kind
                         && proj.kind == ProjectileKind::Trident
                         && let Some((damage, components_nbt)) =
@@ -15959,6 +16049,17 @@ fn entity_instance_to_stored_v3_with_stack(
         instance,
         kind: Some(kind),
     }
+}
+
+fn hydrate_saved_entity(inst: &mut EntityInstance, ent: &StoredEntityRecord) {
+    inst.uuid = ent.uuid;
+    inst.vel = ent.velocity;
+    inst.yaw = ent.rotation[0];
+    inst.pitch = ent.rotation[1];
+    inst.health = ent.health;
+    inst.data.set_health(ent.health);
+    restore_entity_from_stored_v3(inst, ent);
+    inst.sync_spawn_metadata();
 }
 
 #[inline(never)]

@@ -1,9 +1,9 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::{
-        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, OPERATOR_UUIDS_ENV, RailwayConfig,
-        RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed,
-        session_policy_from_option,
+        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, OPERATOR_UUIDS_ENV,
+        RECOVER_FALLEN_ENV, RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV,
+        WORLD_SEED_ENV, parse_world_seed, session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{
@@ -181,6 +181,11 @@ fn main() -> ExitCode {
         .map(|config| config.with_region_save_dir(region_save_dir))
     else {
         eprintln!("Explicit session policy configuration refused");
+        return ExitCode::from(78);
+    };
+    let Ok(config) = config.with_fall_recovery(std::env::var_os(RECOVER_FALLEN_ENV).as_deref())
+    else {
+        eprintln!("Invalid multiplayer animal recovery configuration");
         return ExitCode::from(78);
     };
     let has_region_save = config.region_save_dir().is_some();

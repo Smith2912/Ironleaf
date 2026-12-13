@@ -1403,6 +1403,30 @@ fn nearby_bank(world: &dyn WorldAccess, pos: [f64; 3]) -> Option<[f64; 2]> {
     None
 }
 
+// Inspect only the next loaded column, including up to two safe blocks
+// down. A cave entrance is not a path. This changes voluntary steering
+// only, leaving pushes, rider control, gravity and actual fall damage alone.
+fn dry_footing(world: &dyn WorldAccess, next: BlockPos) -> bool {
+    if !world.is_position_loaded(next) {
+        return false;
+    }
+    for depth in 0..=3 {
+        let Ok(state) = world.get_block(BlockPos {
+            y: next.y - depth,
+            ..next
+        }) else {
+            return false;
+        };
+        if fluid_at(state).is_some() {
+            return false;
+        }
+        if blocks_motion(state) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Steering for idle mobs and free mounts. Physics still runs exactly once
 /// per entity. In particular a mount is stepped by tick_non_mob_entities.
 fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, looking: bool) {
@@ -1420,18 +1444,29 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
         }
         _ => return,
     };
-    if *timer == 0 || (seeks_air && *dir == [0.0; 2]) {
+    let strolling = walker && !ent.in_water && !panic;
+    // Let a walker resume after one rest. Repeated random rests can leave
+    // a perfectly healthy animal standing still for minutes.
+    let rested = strolling && *timer == 1 && *dir == [0.0; 2];
+    if *timer == 0 || rested || ((seeks_air || panic) && *dir == [0.0; 2]) {
         let s = splitmix64(world.world_tick() ^ (ent.id as u64).wrapping_mul(0x517C_C1B7));
         if seeks_air && let Some(bank) = nearby_bank(world, ent.pos) {
             *dir = bank;
             *timer = 45;
-        } else if s % 4 == 0 && !ent.in_water {
+        } else if !rested && strolling && s % 4 != 0 {
+            *dir = [0.0, 0.0];
+            *timer = 36 + ((s >> 4) % 50) as u16;
+        } else if !walker && s % 4 == 0 && !ent.in_water {
             *dir = [0.0, 0.0];
             *timer = 20 + ((s >> 4) % 40) as u16;
         } else {
             let angle = ((s >> 8) % 16) as f64 * (core::f64::consts::TAU / 16.0);
             *dir = [angle.cos(), angle.sin()];
-            *timer = 30 + ((s >> 16) % 50) as u16;
+            *timer = if strolling {
+                20 + ((s >> 16) % 36) as u16
+            } else {
+                30 + ((s >> 16) % 50) as u16
+            };
         }
     } else {
         *timer -= 1;
@@ -1439,10 +1474,10 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
     if *dir == [0.0, 0.0] {
         return;
     }
+    if walker && !ent.in_water && !ent.on_ground {
+        return;
+    }
     if animal && !ent.in_water {
-        if !ent.on_ground {
-            return;
-        }
         // Avoid walking straight into a lake, over an unloaded edge or
         // into a wall. A blocked animal can pick another heading shortly.
         let next = BlockPos {
@@ -1450,18 +1485,7 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
             y: ent.pos[1].floor() as i32,
             z: (ent.pos[2] + dir[1]).floor() as i32,
         };
-        if ent.horizontal_collision
-            || !world.is_position_loaded(next)
-            || [
-                next,
-                BlockPos {
-                    y: next.y - 1,
-                    ..next
-                },
-            ]
-            .into_iter()
-            .any(|pos| world.get_block(pos).is_ok_and(|st| fluid_at(st).is_some()))
-        {
+        if ent.horizontal_collision || !dry_footing(world, next) {
             *dir = [0.0, 0.0];
             *timer = 4;
             return;
@@ -1475,10 +1499,12 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
         // Limit only idle swimming. A pursuing aquatic mob retains its
         // species-specific navigation and attack speeds.
         (speed * 0.06).clamp(0.012, 0.04)
+    } else if walker {
+        // Ground drag retains 0.546 of the last tick on grass. Apply a
+        // walking impulse, not a full movement attribute every tick.
+        speed.min(0.30) * if panic { 0.38 } else { 0.14 }
     } else if panic {
         speed * 0.85
-    } else if animal {
-        speed * 0.18
     } else {
         speed * 0.3
     };
@@ -1488,6 +1514,39 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
     if !looking {
         ent.head_yaw = ent.yaw;
     }
+}
+
+// Mob explosions already send their own knockback packet. Sample three
+// heights before the world processes block changes so solid cover still
+// counts. A missing chunk cannot provide an unobstructed path.
+fn mob_blast_damage(world: &dyn WorldAccess, origin: [f64; 3], power: f32, feet: [f64; 3]) -> f32 {
+    let radius = f64::from(power) * 2.0;
+    let distance = dist_sq_3d(origin, feet).sqrt();
+    if !radius.is_finite() || radius <= 0.0 || !distance.is_finite() || distance >= radius {
+        return 0.0;
+    }
+    let steps = (((distance + 2.0) * 3.0).ceil() as u32).clamp(2, 64);
+    let visible = [0.15, 0.9, 1.65]
+        .into_iter()
+        .filter(|height| {
+            (1..steps).all(|step| {
+                let fraction = f64::from(step) / f64::from(steps);
+                let pos = BlockPos {
+                    x: (origin[0] + (feet[0] - origin[0]) * fraction).floor() as i32,
+                    y: (origin[1] + 0.1 + (feet[1] + height - origin[1] - 0.1) * fraction).floor()
+                        as i32,
+                    z: (origin[2] + (feet[2] - origin[2]) * fraction).floor() as i32,
+                };
+                world.is_position_loaded(pos)
+                    && world.get_block(pos).is_ok_and(|s| !blocks_motion(s))
+            })
+        })
+        .count();
+    if visible == 0 {
+        return 0.0;
+    }
+    let impact = (1.0 - distance / radius) * visible as f64 / 3.0;
+    (3.5 * radius * impact * (1.0 + impact) + 1.0).floor() as f32
 }
 
 /// Step all mobs, mounts, boats, and non-mob entities in the shard for 1 tick.
@@ -1500,6 +1559,14 @@ pub fn tick_shard_entities(
     let day_time = world.day_time() % 24_000;
     let is_daylight = day_time < 12_500;
     let mut reports = Vec::new();
+    // Players do not run non-player physics, which normally counts down
+    // hit immunity. Tick them once before both melee and projectile hits.
+    for e in shard.entities_mut() {
+        if !e.removed && e.type_id == EntityTypeId::PLAYER {
+            e.invulnerable_ticks = e.invulnerable_ticks.saturating_sub(1);
+            e.pending_player_hit = None;
+        }
+    }
     village::tick_cures(shard, world);
     PoiManager::reconcile(shard, world);
     let mut mob_extra = core::mem::take(&mut shard.mob_extra);
@@ -1929,6 +1996,7 @@ pub fn tick_shard_entities(
                     fire_ticks: 0,
                     frozen_ticks: 0,
                     invulnerable_ticks: 0,
+                    pending_player_hit: None,
                     fall_distance: 0.0,
                     age_ticks: 0,
                     no_gravity: false,
@@ -2397,10 +2465,18 @@ pub fn tick_shard_entities(
             NodeEvaluatorKind::Walk
         };
 
-        let speed = if ent.in_water && ent.walks_on_land() {
+        let base_speed = meta.movement_speed.max(0.15);
+        // Limit the AI's acceleration only. External impulses, mount
+        // controls, and the vertical component of jumps remain independent.
+        let speed = if !ent.walks_on_land() {
+            base_speed
+        } else if ent.in_water {
             0.03
+        } else if ent.on_ground {
+            base_speed.min(0.35) * 0.5
         } else {
-            meta.movement_speed.max(0.15)
+            // Air has much less drag than grass.
+            base_speed.min(0.35) * 0.1
         };
         if mind.goals.active(Goal::Visit)
             && let Some(site) = visit
@@ -3001,7 +3077,7 @@ pub fn tick_shard_entities(
                 ent.data
                     .set(data_idx::SHULKER_PEEK, EntityDataValue::Byte(0));
             }
-            idle_wander(ent, world, speed, mind.goals.active(Goal::Look));
+            idle_wander(ent, world, base_speed, mind.goals.active(Goal::Look));
         }
 
         if attacked_target_id.is_some() {
@@ -3020,7 +3096,12 @@ pub fn tick_shard_entities(
         if item.damage > 0.0
             && let Some(target) = shard.get_mut(item.target_id)
         {
-            let applied = target.apply_damage(item.damage, Some(item.src_pos), world_tick);
+            let applied = target.apply_damage_kind(
+                item.damage,
+                Some(item.src_pos),
+                world_tick,
+                crate::combat_effects::DamageKind::Melee,
+            );
             if applied > 0.0
                 && let Some(ev) = item.extra_vel
             {
@@ -3138,7 +3219,28 @@ pub fn tick_shard_entities(
     }
 
     for (pos, power, fire, break_blocks) in pending_explosions {
-        let _ = events.trigger_explosion(pos, power, fire, break_blocks);
+        if events
+            .trigger_explosion(pos, power, fire, break_blocks)
+            .is_err()
+        {
+            continue;
+        }
+        for p in shard.entities_mut().iter_mut().filter(|e| {
+            e.type_id == EntityTypeId::PLAYER
+                && e.dimension == world.dimension()
+                && e.is_alive()
+                && e.invulnerable_ticks == 0
+        }) {
+            let damage = mob_blast_damage(world, pos, power, p.pos);
+            if damage > 0.0 {
+                p.apply_damage_kind(
+                    damage,
+                    None,
+                    world_tick,
+                    crate::combat_effects::DamageKind::Explosion,
+                );
+            }
+        }
     }
 
     for vid in pending_golem_checks {
@@ -4422,6 +4524,25 @@ mod tests {
     }
 
     #[test]
+    fn mob_blast_respects_distance_and_solid_cover() {
+        let mut world = TestWorld::flat();
+        let center = [0.5, 64.0, 0.5];
+        let target = [2.9, 64.0, 0.5];
+        let exposed = mob_blast_damage(&world, center, 3.0, target);
+        assert!(exposed > 0.0);
+        assert_eq!(mob_blast_damage(&world, center, 3.0, [6.5, 64.0, 0.5]), 0.0);
+        for y in 64..=66 {
+            world
+                .blocks
+                .insert(BlockPos { x: 2, y, z: 0 }, VanillaBlockState(1));
+        }
+        assert_eq!(mob_blast_damage(&world, center, 3.0, target), 0.0);
+        world.blocks.remove(&BlockPos { x: 2, y: 65, z: 0 });
+        let partial = mob_blast_damage(&world, center, 3.0, target);
+        assert!(partial > 0.0 && partial < exposed, "{partial} vs {exposed}");
+    }
+
+    #[test]
     fn creeper_swells_cancels_out_of_range_and_explodes() -> Result<(), String> {
         let mut world = TestWorld::flat();
         let mut ops = MockEntityOps::default();
@@ -4475,6 +4596,81 @@ mod tests {
         }
         if ops.explosions.is_empty() {
             return Err("expected creeper explosion".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn idle_walkers_avoid_a_deep_drop_but_can_descend_a_slope() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let mut shard = EntityShardManager::new();
+        let pos = [0.5, 64.0, 0.5];
+        let id = shard
+            .spawn_entity(EntityTypeId::HORSE, DimensionId::Overworld, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        let horse = shard.get_mut(id).ok_or("horse")?;
+        horse.on_ground = true;
+        for depth in [1, 2, 3, 20] {
+            world.blocks.clear();
+            for y in (64 - depth)..64 {
+                world
+                    .blocks
+                    .insert(BlockPos { x: 1, y, z: 0 }, VanillaBlockState::AIR);
+            }
+            let EntityKindState::Mount(m) = &mut horse.kind else {
+                return Err("not a horse".into());
+            };
+            m.wander_dir = [1.0, 0.0];
+            m.wander_timer = 20;
+            horse.vel = [0.0; 3];
+            idle_wander(horse, &world, 0.2, false);
+            assert_eq!(horse.vel[0] > 0.0, depth <= 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dry_walkers_rest_and_chase_at_sustained_ground_speeds() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let dim = DimensionId::Overworld;
+        for (ty, chase, min_bps, max_bps) in [
+            (EntityTypeId::COW, false, 1.1, 1.4),
+            (EntityTypeId::HORSE, false, 1.2, 1.6),
+            (EntityTypeId::VILLAGER, false, 1.6, 2.0),
+            (EntityTypeId::ZOMBIE, true, 2.1, 2.5),
+            (EntityTypeId::SPIDER, true, 2.7, 3.2),
+            (EntityTypeId::CREEPER, true, 2.3, 2.7),
+        ] {
+            let mut shard = EntityShardManager::new();
+            let mut last = [0.5, 64.0, 0.5];
+            let id = shard
+                .spawn_entity(ty, dim, last)
+                .map_err(|e| format!("{e:?}"))?;
+            let target = chase.then(|| shard.spawn_player([1; 16], dim, [9.5, 64.0, 0.5]));
+            let mut resting = 0;
+            let mut top = 0.0_f64;
+            for tick in 1..=300 {
+                world.world_tick = tick;
+                if let Some(target) = target {
+                    shard.get_mut(target).ok_or("target")?.pos[0] = last[0] + 9.0;
+                }
+                tick_shard_entities(&mut shard, &mut world, &mut ops);
+                let next = shard.get(id).ok_or("walker")?.pos;
+                let speed = 20.0 * (next[0] - last[0]).hypot(next[2] - last[2]);
+                top = top.max(speed);
+                resting += usize::from(speed < 0.2);
+                last = next;
+            }
+            assert!((min_bps..=max_bps).contains(&top), "{ty:?} speed {top}");
+            if chase {
+                assert!(resting < 10, "{ty:?} stalled for {resting} ticks");
+            } else {
+                assert!(
+                    (40..260).contains(&resting),
+                    "{ty:?} rested {resting} ticks"
+                );
+            }
         }
         Ok(())
     }

@@ -334,6 +334,16 @@ impl SurvivalVitals {
 
     /// Advances food exhaustion, natural regeneration, starvation (Normal), and drowning by 1 tick.
     pub fn tick(&mut self, in_water: bool) -> VitalsTickOutcome {
+        self.tick_with_regeneration(in_water, true)
+    }
+
+    /// Decide whether to heal before charging food exhaustion. Hunger,
+    /// starvation and air still advance when natural regeneration is off.
+    pub fn tick_with_regeneration(
+        &mut self,
+        in_water: bool,
+        natural_regeneration: bool,
+    ) -> VitalsTickOutcome {
         let mut outcome = VitalsTickOutcome::default();
         if self.health <= 0.0 {
             return outcome;
@@ -353,7 +363,8 @@ impl SurvivalVitals {
             }
         }
 
-        if self.food >= 20 && self.saturation > 0.0 && self.health < MAX_HEALTH {
+        let can_heal = natural_regeneration && self.health < MAX_HEALTH;
+        if can_heal && self.food >= 20 && self.saturation > 0.0 {
             self.starve_timer = 0;
             self.regen_timer = self.regen_timer.saturating_add(1);
             if self.regen_timer >= 10 {
@@ -364,7 +375,7 @@ impl SurvivalVitals {
                 self.add_exhaustion(saturation_spent);
                 self.regen_timer = 0;
             }
-        } else if self.food >= 18 && self.health < MAX_HEALTH {
+        } else if can_heal && self.food >= 18 {
             self.starve_timer = 0;
             self.regen_timer = self.regen_timer.saturating_add(1);
             if self.regen_timer >= 80 {
@@ -570,6 +581,35 @@ mod tests {
         assert!(!short_fuel.is_lit());
         assert_eq!(short_fuel.cook_time, 98);
         Ok(())
+    }
+
+    #[test]
+    fn disabled_regeneration_does_not_charge_food_or_emit_a_spurious_heal() {
+        for (food, saturation, ticks) in [(20, 5.0, 10), (18, 0.0, 80)] {
+            let mut v = SurvivalVitals::new();
+            v.food = food;
+            v.saturation = saturation;
+            v.regen_timer = ticks - 1;
+            v.health = 14.0;
+            for _ in 0..160 {
+                let out = v.tick_with_regeneration(false, false);
+                assert!(!out.vitals_changed);
+                assert_eq!(out.healed, 0.0);
+            }
+            assert_eq!((v.health, v.food, v.saturation), (14.0, food, saturation));
+            assert_eq!((v.exhaustion, v.regen_timer), (0.0, 0));
+            for _ in 1..ticks {
+                assert_eq!(v.tick(true).healed, 0.0);
+            }
+            assert!(v.tick(true).healed > 0.0);
+        }
+        let mut v = SurvivalVitals::new();
+        v.add_exhaustion(5.0);
+        v.tick_with_regeneration(true, false);
+        assert_eq!((v.saturation, v.air_ticks), (4.0, MAX_AIR_TICKS - 1));
+        v.food = 0;
+        v.starve_timer = 79;
+        assert!(v.tick_with_regeneration(false, false).starved);
     }
 
     #[test]

@@ -136,7 +136,7 @@ sys.exit(codes[index] if index < len(codes) else 78)
 
     def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
                   world_mode=None, session_policy=None, region_save_dir=None,
-                  allowed_uuids=None, include_single_uuid=True):
+                  allowed_uuids=None, include_single_uuid=True, recovery=None):
         self.plan.write_text(json.dumps({'codes': codes}))
         if self.limits.exists():
             self.limits.unlink()
@@ -162,6 +162,8 @@ sys.exit(codes[index] if index < len(codes) else 78)
             environment['IRONLEAF_SESSION_POLICY'] = session_policy
         if region_save_dir is not None:
             environment['IRONLEAF_REGION_SAVE_DIR'] = region_save_dir
+        if recovery is not None:
+            environment['IRONLEAF_RECOVER_FALLEN_FROM'] = recovery
         result = subprocess.run(['/bin/sh', str(self.entry)], env=environment,
                                 capture_output=True, text=True, timeout=10)
         events = ([json.loads(line) for line in self.events.read_text().splitlines()]
@@ -460,6 +462,26 @@ sys.exit(codes[index] if index < len(codes) else 78)
                         self.assertNotIn('IRONLEAF_REGION_SAVE_DIR', event['environment'])
                     else:
                         self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], save_dir)
+
+    def test_fall_recovery_is_scoped_to_one_multiplayer_save_generation(self):
+        mode = 'overworld-multiplayer'
+        root = str(self.stage / 'region')
+        for world, save, value in [
+            (mode, None, '19'), ('overworld-streaming', root, '19'),
+            (mode, root, '0'), (mode, root, '01'), (mode, root, 'not-a-number'),
+            (mode, root, '1' * 21), (mode, root, '12 13'),
+        ]:
+            with self.subTest(world=world, value=value):
+                result, events = self.run_entry([78], world_mode=world,
+                                                region_save_dir=save, recovery=value)
+                self.assertEqual(result.returncode, 78)
+                self.assertEqual(events, [])
+        _, events = self.run_entry([0, 78], world_mode=mode, region_save_dir=root, recovery='19')
+        self.assertEqual([e['command'][0] for e in events],
+                         ['--check-config', '--serve-overworld-multiplayer', '--serve-overworld-multiplayer'])
+        for event in events[:2]:
+            self.assertEqual(event['environment']['IRONLEAF_RECOVER_FALLEN_FROM'], '19')
+        self.assertNotIn('IRONLEAF_RECOVER_FALLEN_FROM', events[2]['environment'])
 
     def test_overworld_multiplayer_refuses_session_persistence_and_missing_uuids(self):
         result, events = self.run_entry(

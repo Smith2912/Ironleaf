@@ -7,6 +7,7 @@
 mod chat;
 mod commands;
 mod maps;
+mod mob_sounds;
 mod movement;
 mod play;
 mod progress;
@@ -43,8 +44,8 @@ use ironleaf_integration::{
         resolve_structure_chest_loot,
     },
     world_runtime::{
-        ContainerClickResult, OpenedContainerInfo, RuntimeContainerKind, RuntimeEntitySnapshot,
-        RuntimeEvent, RuntimeItemStack, damage_player_shield, melee_guard,
+        ContainerClickResult, MoveContact, OpenedContainerInfo, RuntimeContainerKind,
+        RuntimeEntitySnapshot, RuntimeEvent, RuntimeItemStack, damage_player_shield, melee_guard,
     },
 };
 use ironleaf_java::{
@@ -86,12 +87,13 @@ use ironleaf_model::{
     VanillaBlockState, VanillaItemId, blocks as vanilla_blocks, items as vanilla_items,
 };
 use ironleaf_nbt::{NbtLimits, text::Mutf8Limits, text_write::encode_prefixed_mutf8};
+#[cfg(feature = "railway-playtest")]
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     combat_effects::{
         self, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId, EffectSet,
         EnchantmentId, PotionId, TargetKind, apply_potion_with_duration_scale, block_break_ticks,
-        calculate_epf, melee_attack_with_stats,
+        melee_attack_with_stats,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
@@ -503,6 +505,7 @@ pub(crate) struct PlayerSessionState {
     pub pending_disconnect: bool,
     pub pending_teleport_pos: Option<[f64; 3]>,
     movement: movement::Tracker,
+    sound_limits: mob_sounds::Limits,
     pub outbound: VecDeque<Vec<u8>>,
 }
 
@@ -675,6 +678,7 @@ fn block_overlaps_player(pos: BlockPos, ppos: [f64; 3]) -> bool {
 pub(crate) struct MultiplayerWorld {
     editors: play::Editors,
     streams: streaming::StreamState,
+    mob_audio: mob_sounds::Tracker,
     maps: Vec<maps::Survey>,
     board: scoreboard::Scoreboard,
     offline_progress: BTreeMap<[u8; 16], progress::Progress>,
@@ -733,11 +737,11 @@ impl MultiplayerWorld {
     ) -> Result<Self, String> {
         let max_players = max_players.max(1);
         let coordinator = Box::new(
-            MultiplayerWorldCoordinator::open_with_shard_radius(
+            MultiplayerWorldCoordinator::open_for_streaming(
                 config,
-                SessionPolicy::Multiplayer,
                 yard_policy,
                 streaming_radius,
+                streaming_radius.min(2),
                 max_players,
             )
             .map_err(|e| format!("{e:?}"))?,
@@ -754,9 +758,8 @@ impl MultiplayerWorld {
     ) -> Result<Self, String> {
         let max_players = max_players.max(1);
         let coordinator = Box::new(
-            MultiplayerWorldCoordinator::open_with_radii(
+            MultiplayerWorldCoordinator::open_for_streaming(
                 config,
-                SessionPolicy::Multiplayer,
                 yard_policy,
                 streaming_radius.max(1),
                 0,
@@ -862,6 +865,7 @@ impl MultiplayerWorld {
             maps: Vec::new(),
             editors: Default::default(),
             streams: Default::default(),
+            mob_audio: Default::default(),
             board: Default::default(),
             offline_progress: BTreeMap::new(),
         })
@@ -1209,6 +1213,7 @@ impl MultiplayerWorld {
             pending_disconnect: false,
             pending_teleport_pos: Some(start_pos),
             movement: movement::Tracker::default(),
+            sound_limits: Default::default(),
             outbound: VecDeque::new(),
         };
 
@@ -1424,6 +1429,7 @@ impl MultiplayerWorld {
         self.uuid_to_entity.insert(uuid, entity_id);
         self.offline_progress.remove(&uuid);
         self.players.insert(entity_id, player);
+        self.refresh_chunk_priorities(active_dim);
         Ok(entity_id)
     }
 
@@ -1657,9 +1663,11 @@ impl MultiplayerWorld {
     }
 
     pub(crate) fn remove_player(&mut self, entity_id: i32) {
+        self.cancel_respawn(entity_id);
         let Some(player) = self.players.remove(&entity_id) else {
             return;
         };
+        self.refresh_chunk_priorities(player.dimension);
         self.uuid_to_entity.remove(&player.uuid);
         if self.offline_progress.len() >= 128 {
             self.offline_progress.pop_first();
@@ -3596,6 +3604,27 @@ impl MultiplayerWorld {
             {
                 let tid = player.next_teleport_id();
                 self.streams.corrections += 1;
+                if cand_pos[1] < old_pos[1] {
+                    self.streams.downhill_corrections += 1;
+                }
+                if let MoveContact::Block(pos, state) = outcome.contact {
+                    self.streams.block_corrections += 1;
+                    // A client that predicted a block break or retained an
+                    // old chunk can keep walking into the same unseen block.
+                    // Repair that one known block before the position retry.
+                    if player.sent_chunks.contains(&ChunkPos {
+                        x: pos.x.div_euclid(16),
+                        z: pos.z.div_euclid(16),
+                    }) && let Ok(packed_position) = packed_position::pack(pos.x, pos.y, pos.z)
+                        && let Ok(frame) =
+                            encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                                packed_position,
+                                state_id: state.0 as i32,
+                            })
+                    {
+                        player.push_frame(frame);
+                    }
+                }
                 player.position = rb_pos;
                 player.yaw = rb_yaw;
                 player.pitch = rb_pitch;
@@ -3619,6 +3648,9 @@ impl MultiplayerWorld {
             return;
         }
 
+        if outcome.contact == MoveContact::DepartingEdge {
+            self.streams.edge_descents += 1;
+        }
         let mut center_changed: Option<(ChunkPos, ChunkPos)> = None;
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.received_movement_this_tick = true;
@@ -3717,6 +3749,8 @@ impl MultiplayerWorld {
         // Rebuilding the small window is cheaper than a linear queue search
         // for every candidate, and drops stale requests after movement.
         player.pending_chunks.clear();
+        let dim = player.dimension;
+        let resident = self.coordinator.runtime().dimensions.dimension(dim).store();
 
         for dx in -radius..=radius {
             for dz in -radius..=radius {
@@ -3724,12 +3758,18 @@ impl MultiplayerWorld {
                     x: new_center.x + dx,
                     z: new_center.z + dz,
                 };
-                if !player.sent_chunks.contains(&pos) {
+                // A shared cache under pressure can evict a stationary
+                // viewer's terrain. Warm and refresh the immediate area
+                // even when the client still has the earlier version.
+                if !player.sent_chunks.contains(&pos)
+                    || (dx.abs() <= 1 && dz.abs() <= 1 && !resident.is_loaded(pos))
+                {
                     player.pending_chunks.push_back(pos);
                 }
             }
         }
         sort_chunks_by_distance(player.pending_chunks.make_contiguous(), new_center);
+        self.refresh_chunk_priorities(dim);
     }
 
     fn handle_selected_slot(&mut self, entity_id: i32, slot: u8) {
@@ -6625,7 +6665,7 @@ impl MultiplayerWorld {
         }
     }
 
-    fn handle_respawn(&mut self, entity_id: i32) {
+    fn finish_respawn(&mut self, entity_id: i32) {
         let Some((
             uuid,
             old_dim,
@@ -6736,8 +6776,9 @@ impl MultiplayerWorld {
         };
 
         let mut inner_chunks = Vec::with_capacity(9);
-        for dx in -1..=1 {
-            for dz in -1..=1 {
+        let inner_radius = self.streaming_radius.min(1);
+        for dx in -inner_radius..=inner_radius {
+            for dz in -inner_radius..=inner_radius {
                 inner_chunks.push(ChunkPos {
                     x: center_chunk.x + dx,
                     z: center_chunk.z + dz,
@@ -6985,7 +7026,9 @@ impl MultiplayerWorld {
             player.push_frame(frame);
         }
 
+        self.refresh_chunk_priorities(respawn_dim);
         if old_dim != respawn_dim {
+            self.refresh_chunk_priorities(old_dim);
             if let Ok(rem) =
                 encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![entity_id]))
             {
@@ -8766,7 +8809,7 @@ impl MultiplayerWorld {
     }
 
     fn sync_runtime_entities_and_player_damage(&mut self) -> Vec<[u8; 16]> {
-        let mut fatal_uuids = Vec::new();
+        let mut resolved = Vec::new();
         let player_keys: Vec<(i32, [u8; 16], VanillaDimensionId, bool)> = self
             .players
             .iter()
@@ -8783,161 +8826,91 @@ impl MultiplayerWorld {
             {
                 self.broadcast_player_shared_flags_if_changed(eid);
             }
-            let rt_player_eid = self
+            let Some(rp) = self.coordinator.runtime().players.get(&uuid) else {
+                continue;
+            };
+            let rt_player_eid = rp.entity_id;
+            let blocked = rp.creative
+                || rp.spectator
+                || self.players.get(&eid).is_some_and(|p| p.invulnerable);
+            let shield = self.coordinator.runtime().is_player_shield_warmed_up(uuid);
+            let health = rp.health;
+            let Some(ent) = self
                 .coordinator
-                .runtime()
-                .players
-                .get(&uuid)
-                .map_or(-1, |rp| rp.entity_id);
-            let Some((ent_health, ent_vel)) = self
-                .coordinator
-                .runtime()
-                .dim_runtime(dim)
+                .runtime_mut()
+                .dim_runtime_mut(dim)
                 .entities
-                .get(rt_player_eid)
-                .map(|e| (e.health, e.vel))
+                .get_mut(rt_player_eid)
             else {
                 continue;
             };
-            let mut dmg_applied: Option<(f32, i32, f32, bool, String)> = None;
-            if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
-                if ent_health + 1.0e-4 < rp.health {
-                    let raw = rp.health - ent_health;
-                    let armor_ench: Vec<Vec<(EnchantmentId, u8)>> = rp.slots[36..40]
-                        .iter()
-                        .filter_map(|s| s.as_ref().map(RuntimeItemStack::enchantments))
-                        .collect();
-                    let ench_refs: Vec<&[(EnchantmentId, u8)]> =
-                        armor_ench.iter().map(Vec::as_slice).collect();
-                    let mut armor = 0.0_f32;
-                    let mut toughness = 0.0_f32;
-                    for item in rp.slots[36..40].iter().flatten() {
-                        if let Some(meta) = vanilla_items::item_meta(item.item) {
-                            armor += meta.armor;
-                            toughness += meta.armor_toughness;
-                        }
-                    }
-                    let blocked = rp.shield_blocking
-                        && rp.shield_disable_ticks == 0
-                        && rp.shield_use_ticks >= combat_effects::SHIELD_BLOCK_DELAY_TICKS;
-                    let final_dmg = if blocked {
-                        0.0
-                    } else {
-                        let epf = calculate_epf(&ench_refs, SimDamageKind::Melee);
-                        let damage = combat_effects::mitigate_damage(
-                            raw,
-                            SimDamageKind::Melee,
-                            armor,
-                            toughness,
-                            0,
-                            &rp.effects,
-                            epf,
-                        );
-                        let absorbed = rp.absorption.min(damage);
-                        rp.absorption -= absorbed;
-                        damage - absorbed
-                    };
-                    if final_dmg > 0.0 {
-                        rp.health = (rp.health - final_dmg).max(0.0);
-                    }
-                    let died = rp.health <= 0.0;
-                    dmg_applied = Some((
-                        rp.health,
-                        i32::from(rp.food),
-                        rp.saturation,
-                        died,
-                        rp.username.clone(),
-                    ));
-                }
+            let hit = ent.pending_player_hit.take();
+            let velocity = std::mem::replace(&mut ent.vel, [0.0; 3]);
+            // Entity physics records raw damage. Resolve it once against the
+            // player's actual equipment and effects. Regeneration can also
+            // produce a health difference and must never count as a new hit.
+            if ent.health != health {
+                ent.health = health;
+                ent.data.set_health(health);
             }
-            if let Some(rp_health) = self
-                .coordinator
-                .runtime()
-                .players
-                .get(&uuid)
-                .map(|rp| rp.health)
-                && let Some(ent) = self
-                    .coordinator
-                    .runtime_mut()
-                    .dim_runtime_mut(dim)
-                    .entities
-                    .get_mut(rt_player_eid)
+            let Some((amount, kind)) = hit.filter(|_| !blocked && health > 0.0) else {
+                continue;
+            };
+            if shield
+                && matches!(
+                    kind,
+                    SimDamageKind::Melee | SimDamageKind::Projectile | SimDamageKind::Explosion
+                )
             {
-                ent.health = rp_health;
-                ent.vel = [0.0; 3];
+                continue;
             }
-            if let Some((health, food, sat, died, name)) = dmg_applied {
-                let prev_cp_air = self.coordinator.player(&uuid).map(|cp| cp.air_ticks);
-                self.coordinator
-                    .sync_runtime_player_vitals_to_coordinator(uuid);
-                if let Some(prev_air) = prev_cp_air
-                    && prev_air < 0
-                    && let Some(cp) = self.coordinator.player_mut(&uuid)
-                    && cp.air_ticks == 0
-                {
-                    cp.air_ticks = prev_air;
-                }
-                if died {
-                    self.pending_intents
-                        .retain(|intent| intent.player_uuid != uuid);
-                    let _ = self.coordinator.set_player_health_dead(uuid, 0.0);
-                    self.coordinator.mark_player_dead(uuid);
-                    fatal_uuids.push(uuid);
-                }
-                if let Some(p) = self.players.get_mut(&eid) {
-                    p.health = health;
-                    p.last_food = food;
-                    p.last_saturation = sat;
-                    p.dead = died;
-                    if died {
-                        p.dirty_motion = false;
-                        p.mining = None;
-                        p.active_use = None;
-                        p.open_machine_data.clear();
-                        p.open_machine_slots.clear();
-                        if let Some((cid, _)) = p.open_container.take()
-                            && let Ok(cf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::ContainerClose {
-                                    container_id: cid,
-                                })
-                        {
-                            p.push_frame(cf);
-                        }
-                    }
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health,
-                        food,
-                        saturation: sat,
-                    }) {
-                        p.push_frame(hf);
-                    }
-                    if !died
-                        && ent_vel.iter().any(|v| v.abs() > 1.0e-4)
-                        && let Ok(kb) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
-                                entity_id: eid,
-                                velocity: ent_vel,
-                            })
-                    {
-                        p.push_frame(kb);
-                    }
-                }
-                self.broadcast_entity_hurt_in_dim(
-                    dim,
-                    eid,
-                    None,
-                    0.0,
-                    None,
-                    "minecraft:mob_attack",
-                );
-                if died {
-                    self.emit_player_death_packets_and_maybe_respawn(
-                        eid,
-                        uuid,
-                        format!("{name} was slain"),
-                    );
-                }
+            let Ok(lost) = self
+                .coordinator
+                .runtime_mut()
+                .apply_player_damage(uuid, amount, kind, None)
+            else {
+                continue;
+            };
+            let prev_air = self.coordinator.player(&uuid).map(|cp| cp.air_ticks);
+            self.coordinator
+                .sync_runtime_player_vitals_to_coordinator(uuid);
+            if let Some(air) = prev_air
+                && air < 0
+                && let Some(cp) = self.coordinator.player_mut(&uuid)
+                && cp.air_ticks == 0
+            {
+                cp.air_ticks = air;
             }
+            // PlayerVitalsChanged drives SetHealth and death handling when
+            // events are drained. Do not overwrite it with older shard vitals.
+            resolved.push(uuid);
+            // A fully absorbed hit still causes knockback and hurt feedback.
+            if lost > 0.0 {
+                self.streams.entity_hits += 1;
+            }
+            if self.coordinator.player(&uuid).is_some_and(|p| !p.dead)
+                && velocity.iter().any(|v| v.abs() > 1.0e-4)
+                && let Ok(kb) = encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
+                    entity_id: eid,
+                    velocity,
+                })
+                && let Some(p) = self.players.get_mut(&eid)
+            {
+                p.push_frame(kb);
+            }
+            self.broadcast_entity_hurt_in_dim(
+                dim,
+                eid,
+                None,
+                0.0,
+                None,
+                match kind {
+                    SimDamageKind::Projectile => "minecraft:arrow",
+                    SimDamageKind::Explosion => "minecraft:explosion",
+                    SimDamageKind::Melee => "minecraft:mob_attack",
+                    _ => "minecraft:generic",
+                },
+            );
         }
 
         let active_dims: BTreeSet<VanillaDimensionId> =
@@ -8981,7 +8954,7 @@ impl MultiplayerWorld {
                     });
             }
         }
-        fatal_uuids
+        resolved
     }
 
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
@@ -9053,7 +9026,7 @@ impl MultiplayerWorld {
                 p.position = rider.position;
             }
         }
-        let mut handled_fatal_uuids: Vec<[u8; 16]> = Vec::new();
+        let mut handled_runtime_uuids: Vec<[u8; 16]> = Vec::new();
         for ev in &report.vitals_events {
             if ev.dead
                 && let Some(p) = self.players.get_mut(&ev.entity_id)
@@ -9071,10 +9044,10 @@ impl MultiplayerWorld {
                 if let Some(p) = self.players.get_mut(victim_entity_id) {
                     p.dead = true;
                 }
-                handled_fatal_uuids.push(*victim_uuid);
+                handled_runtime_uuids.push(*victim_uuid);
             }
         }
-        handled_fatal_uuids.extend(self.players.values().filter_map(|p| {
+        handled_runtime_uuids.extend(self.players.values().filter_map(|p| {
             (!p.dead
                 && self
                     .coordinator
@@ -9090,7 +9063,12 @@ impl MultiplayerWorld {
             self.emit_combat_event(event);
         }
         self.sync_open_machines_and_active_actions();
-        handled_fatal_uuids.extend(self.sync_runtime_entities_and_player_damage());
+        handled_runtime_uuids.extend(self.sync_runtime_entities_and_player_damage());
+        self.streams.mob_sounds += self.mob_audio.tick(
+            self.coordinator.runtime(),
+            &mut self.players,
+            self.world_tick,
+        );
         let invalid_container_uuids = self.coordinator.runtime_mut().validate_open_containers();
         for inv_uuid in invalid_container_uuids {
             if let Some(&eid) = self.uuid_to_entity.get(&inv_uuid)
@@ -9111,7 +9089,7 @@ impl MultiplayerWorld {
 
         for ev in &report.vitals_events {
             if !ev.dead
-                && (handled_fatal_uuids.contains(&ev.player_uuid)
+                && (handled_runtime_uuids.contains(&ev.player_uuid)
                     || self.players.get(&ev.entity_id).is_some_and(|p| p.dead))
             {
                 continue;
@@ -9603,7 +9581,9 @@ impl MultiplayerWorld {
                 player.push_frame(df);
             }
         }
+        self.refresh_chunk_priorities(to);
         if from != to {
+            self.refresh_chunk_priorities(from);
             if let Ok(rem) =
                 encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![eid]))
             {
@@ -9710,6 +9690,7 @@ impl MultiplayerWorld {
     fn flush_all_runtime_events(&mut self) {
         let events = self.coordinator.runtime_mut().drain_events();
         let mut dirty_light_chunks: BTreeSet<(VanillaDimensionId, ChunkPos)> = BTreeSet::new();
+        let mut vitals = BTreeSet::new();
         for ev in events {
             match ev {
                 RuntimeEvent::BlockChanged {
@@ -10367,13 +10348,44 @@ impl MultiplayerWorld {
                 }
                 RuntimeEvent::PlayerVitalsChanged { player_uuid } => {
                     if let Some(&eid) = self.uuid_to_entity.get(&player_uuid)
+                        && vitals.insert(player_uuid)
                         && let Some(rp) = self.coordinator.runtime().players.get(&player_uuid)
                     {
+                        // Several events can refer to the same current snapshot.
+                        // In a tick that both heals and hits, wait for the hit
+                        // to resolve before sending that snapshot. Retain the
+                        // heal even if a shield later absorbs all the damage.
+                        if rp.health > 0.0
+                            && self
+                                .players
+                                .get(&eid)
+                                .is_some_and(|p| !p.dead && p.dimension == rp.dimension)
+                            && self
+                                .coordinator
+                                .runtime()
+                                .dim_runtime(rp.dimension)
+                                .entities
+                                .get(rp.entity_id)
+                                .is_some_and(|e| e.pending_player_hit.is_some())
+                        {
+                            self.coordinator
+                                .runtime_mut()
+                                .pending_events
+                                .push(RuntimeEvent::PlayerVitalsChanged { player_uuid });
+                            continue;
+                        }
                         let (health, food, sat, air) =
                             (rp.health, i32::from(rp.food), rp.saturation, rp.air_ticks);
                         let became_dead =
                             health <= 0.0 && self.players.get(&eid).is_some_and(|p| !p.dead);
                         if let Some(p) = self.players.get_mut(&eid) {
+                            // Preparing drops queues another vitals event in
+                            // a nested flush after the fatal hit was sent.
+                            let repeated_death = health == 0.0
+                                && p.dead
+                                && p.health == health
+                                && p.last_food == food
+                                && p.last_saturation == sat;
                             p.health = health;
                             p.last_food = food;
                             p.last_saturation = sat;
@@ -10394,12 +10406,13 @@ impl MultiplayerWorld {
                                     p.push_frame(cf);
                                 }
                             }
-                            if let Ok(hf) =
-                                encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                                    health,
-                                    food,
-                                    saturation: sat,
-                                })
+                            if !repeated_death
+                                && let Ok(hf) =
+                                    encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
+                                        health,
+                                        food,
+                                        saturation: sat,
+                                    })
                             {
                                 p.push_frame(hf);
                             }
@@ -11504,15 +11517,23 @@ mod runtime_server {
                             let sample = sample_animals(&w.coordinator);
                             let [overworld, nether, end] = sample.current;
                             let tps = f64::from(active_ticks) / active_time.max(TICK_INTERVAL).as_secs_f64();
-                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end}",
+                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end} block_corrections={} downhill_corrections={} edge_descents={} entity_hits={} mob_sounds={} respawns={} cold_respawns={} max_respawn_ms={}",
                                 f64::from(ticks)/elapsed.as_secs_f64(), w.players.is_empty(),
                                 max_tick.as_millis(), max_gap.as_millis(),
                                 s.max_slice.as_millis(), s.sent, s.generated, queued, w.players.len(), entities, s.corrections, errors,
-                                sample.saved, sample.matched);
+                                sample.saved, sample.matched, s.block_corrections, s.downhill_corrections, s.edge_descents, s.entity_hits, s.mob_sounds, s.respawns, s.cold_respawns, s.max_respawn.as_millis());
                         }
                         w.streams.sent = 0;
                         w.streams.generated = 0;
                         w.streams.corrections = 0;
+                        w.streams.block_corrections = 0;
+                        w.streams.downhill_corrections = 0;
+                        w.streams.edge_descents = 0;
+                        w.streams.entity_hits = 0;
+                        w.streams.mob_sounds = 0;
+                        w.streams.respawns = 0;
+                        w.streams.cold_respawns = 0;
+                        w.streams.max_respawn = Duration::ZERO;
                         w.streams.max_slice = Duration::ZERO;
                         ticks = 0;
                         active_ticks = 0;
@@ -14135,6 +14156,94 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn cold_respawn_waits_for_lighting_without_blocking_or_repeating() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let uuid = [1; 16];
+        let center = ironleaf_world::chunk_position(world.coordinator.runtime().default_spawn_pos);
+        let missing = ChunkPos {
+            x: center.x + 2,
+            z: center.z - 2,
+        };
+        world.kill_session_player(eid);
+        world
+            .players
+            .get_mut(&eid)
+            .ok_or("session")?
+            .outbound
+            .clear();
+        assert!(
+            world
+                .coordinator
+                .runtime_mut()
+                .dimensions
+                .dimension_mut(dim)
+                .unload_chunk(missing)
+        );
+        world.handle_respawn(eid);
+        world.handle_respawn(eid);
+        assert_eq!(world.streams.cold_respawns, 1);
+        assert_eq!(world.streams.respawns, 0);
+        assert!(world.coordinator.player(&uuid).ok_or("shard")?.dead);
+        assert!(world.players[&eid].dead && world.players[&eid].outbound.is_empty());
+        assert!(
+            !world
+                .coordinator
+                .runtime()
+                .dimensions
+                .store(dim)
+                .is_loaded(missing)
+        );
+        let tick = world.world_tick;
+        world.step_world_tick()?;
+        assert_eq!(world.world_tick, tick + 1);
+        let until = Instant::now() + Duration::from_secs(90);
+        while world.players[&eid].dead {
+            assert!(Instant::now() < until, "cold spawn stalled");
+            world.poll_chunk_streams()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        world.poll_chunk_streams()?;
+        world.handle_respawn(eid);
+        assert_eq!(world.streams.respawns, 1);
+        assert_eq!(world.streams.generated, 1);
+        let receiver = world.players.get_mut(&eid).ok_or("session")?;
+        let frames = decode_all_outbound(&mut receiver.outbound)?;
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_RESPAWN_ID)
+                .count(),
+            1
+        );
+        assert_eq!(frames.iter().filter(|(id, _)| *id == 0x2e).count(), 9);
+        assert_eq!(receiver.health, 20.0);
+        assert_eq!(receiver.position, world.spawn_pos);
+        // Disconnecting during another cold preparation cancels the request.
+        world.kill_session_player(eid);
+        world
+            .coordinator
+            .runtime_mut()
+            .set_player_spawnpoint(
+                uuid,
+                dim,
+                BlockPos {
+                    x: 120,
+                    y: 73,
+                    z: 40,
+                },
+                true,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        world.handle_respawn(eid);
+        assert_eq!(world.streams.cold_respawns, 2);
+        world.remove_player(eid);
+        world.poll_chunk_streams()?;
+        assert_eq!(world.streams.respawns, 1);
         Ok(())
     }
 
@@ -17113,6 +17222,655 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    fn flat_mob_arena() -> Result<(MultiplayerWorld, i32), String> {
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 2, 1)?;
+        let uuid = [1; 16];
+        let eid = world.admit_player(uuid, "Walker".to_string(), Vec::new())?;
+        send_accept_tp(&mut world, eid)?;
+        let rt = world.coordinator.runtime_mut();
+        rt.set_gamerule("spawn_mobs", "false")?;
+        rt.set_gamerule("natural_health_regeneration", "false")?;
+        rt.set_client_loaded(uuid);
+        rt.day_time = 18_000;
+        // Consume the initial teleport acknowledgement before moving into
+        // the arena, as a client must after joining.
+        world.step_world_tick()?;
+        let rt = world.coordinator.runtime_mut();
+        let grass = vanilla_blocks::default_state_by_name("grass_block").ok_or("grass")?;
+        let state = rt.dimensions.dimension_mut(VanillaDimensionId::Overworld);
+        for x in 0..16 {
+            for z in 0..16 {
+                state
+                    .set_block_raw(BlockPos { x, y: 134, z }, grass)
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        let pos = [4.5, 135.0, 8.5];
+        world
+            .coordinator
+            .set_player_position(uuid, pos, [0.0; 2])
+            .map_err(|e| format!("{e:?}"))?;
+        let p = world.players.get_mut(&eid).ok_or("session")?;
+        p.position = pos;
+        p.outbound.clear();
+        Ok((world, eid))
+    }
+
+    type HeardSound = (String, SoundSource, [i32; 3]);
+
+    fn received_sounds(p: &mut PlayerSessionState) -> Result<Vec<HeardSound>, String> {
+        let mut heard = Vec::new();
+        for (id, payload) in decode_all_outbound(&mut p.outbound)? {
+            if id == multiplayer_packets::CLIENTBOUND_SOUND_ID {
+                let ClientboundMultiplayer::Sound {
+                    sound:
+                        SoundHolder::Direct {
+                            location,
+                            fixed_range: None,
+                        },
+                    source,
+                    x_scaled_8,
+                    y_scaled_8,
+                    z_scaled_8,
+                    volume,
+                    pitch,
+                    ..
+                } = multiplayer_packets::decode_clientbound(id, &payload)
+                    .map_err(|e| format!("{e:?}"))?
+                else {
+                    return Err("sound packet".into());
+                };
+                assert!(volume > 0.0 && pitch > 0.0);
+                heard.push((location, source, [x_scaled_8, y_scaled_8, z_scaled_8]));
+            }
+        }
+        Ok(heard)
+    }
+
+    #[test]
+    fn mob_audio_is_positional_and_tracks_real_motion_damage_and_death() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let rt = world.coordinator.runtime_mut();
+        let pos = [6.5, 135.0, 8.5];
+        let cow = rt
+            .spawn_mob(dim, EntityTypeId::COW, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        let pig = rt
+            .spawn_mob(dim, EntityTypeId::PIG, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.overworld.entities.get_mut(pig).ok_or("pig")?.silent = true;
+        // Extra receivers exercise filtering without adding AI targets.
+        let listener = world.players[&eid].clone();
+        let mut receivers = BTreeMap::from([
+            (1, listener.clone()),
+            (2, listener.clone()),
+            (3, listener.clone()),
+            (4, listener),
+        ]);
+        receivers.get_mut(&2).ok_or("far")?.position[0] = 23.0;
+        receivers.get_mut(&3).ok_or("nether")?.dimension = VanillaDimensionId::Nether;
+        receivers
+            .get_mut(&4)
+            .ok_or("busy")?
+            .outbound
+            .resize(MAX_OUTBOUND_QUEUE_FRAMES / 2, Vec::new());
+        let mut audio = mob_sounds::Tracker::default();
+        for tick in 1..=151 {
+            audio.tick(rt, &mut receivers, tick);
+        }
+        let heard = received_sounds(receivers.get_mut(&1).ok_or("near")?)?;
+        assert_eq!(
+            heard,
+            [(
+                "minecraft:entity.cow.ambient".to_owned(),
+                SoundSource::Neutral,
+                [52, 1080, 68]
+            )]
+        );
+        assert!(receivers[&2].outbound.is_empty() && receivers[&3].outbound.is_empty());
+        assert_eq!(receivers[&4].outbound.len(), MAX_OUTBOUND_QUEUE_FRAMES / 2);
+
+        for tick in 152..=156 {
+            let animal = rt.overworld.entities.get_mut(cow).ok_or("cow")?;
+            animal.on_ground = true;
+            animal.pos[0] += 0.25;
+            audio.tick(rt, &mut receivers, tick);
+        }
+        rt.overworld.entities.get_mut(cow).ok_or("cow")?.health -= 1.0;
+        audio.tick(rt, &mut receivers, 157);
+        let heard = received_sounds(receivers.get_mut(&1).ok_or("near")?)?;
+        assert_eq!(
+            heard.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
+            ["minecraft:entity.cow.step", "minecraft:entity.cow.hurt"]
+        );
+
+        let animal = rt.overworld.entities.get_mut(cow).ok_or("cow")?;
+        animal.health = 0.0;
+        animal.removed = true;
+        rt.overworld.entities.get_mut(pig).ok_or("pig")?.removed = true;
+        world.step_world_tick()?;
+        let death = received_sounds(world.players.get_mut(&eid).ok_or("listener")?)?;
+        assert_eq!(death.len(), 1);
+        assert_eq!(death[0].0, "minecraft:entity.cow.death");
+        world.step_world_tick()?;
+        assert!(received_sounds(world.players.get_mut(&eid).ok_or("listener")?)?.is_empty());
+        assert_eq!(world.streams.mob_sounds, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mob_sound_budget_limits_a_full_herd_and_preserves_hostile_warnings() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let rt = world.coordinator.runtime_mut();
+        let mut audio = mob_sounds::Tracker::default();
+        let creeper = rt
+            .spawn_mob(dim, EntityTypeId::CREEPER, [3.5, 135.0, 8.5])
+            .map_err(|e| format!("{e:?}"))?;
+        while rt.overworld.entities.non_player_count()
+            < ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD
+        {
+            rt.spawn_mob(dim, EntityTypeId::HORSE, [5.5, 135.0, 8.5])
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        let ticks = 200;
+        for tick in 1..=ticks {
+            for animal in rt.overworld.entities.entities_mut() {
+                if animal.id == creeper
+                    && let EntityKindState::Mob(brain) = &mut animal.kind
+                {
+                    brain.creeper_swell = i8::from(tick >= 60);
+                } else if animal.type_id == EntityTypeId::HORSE {
+                    animal.pos[2] += if tick % 2 == 0 { 0.125 } else { -0.125 };
+                    animal.on_ground = true;
+                }
+            }
+            audio.tick(rt, &mut world.players, tick);
+        }
+        let heard = received_sounds(world.players.get_mut(&eid).ok_or("listener")?)?;
+        let count = |s: &str| heard.iter().filter(|e| e.0 == s).count();
+        assert!((1..=15).contains(&count("minecraft:entity.horse.ambient")));
+        assert!((1..=50).contains(&count("minecraft:entity.horse.step")));
+        assert_eq!(count("minecraft:entity.creeper.primed"), 1);
+        assert!(heard.iter().any(|e| e.1 == SoundSource::Hostile));
+        assert!(heard.len() <= 66);
+        Ok(())
+    }
+
+    #[test]
+    fn mob_creeper_warns_then_damages_the_survival_player_once() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let pos = [7.4, 135.0, 8.5];
+        let id = world
+            .coordinator
+            .runtime_mut()
+            .spawn_mob(dim, EntityTypeId::CREEPER, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        for _ in 0..30 {
+            let mob = world
+                .coordinator
+                .runtime_mut()
+                .overworld
+                .entities
+                .get_mut(id)
+                .ok_or("missing creeper")?;
+            mob.pos = pos;
+            mob.vel = [0.0; 3];
+            world.step_world_tick()?;
+        }
+        let player = world.players.get_mut(&eid).ok_or("survivor")?;
+        assert!(player.health > 0.0 && player.health < 20.0);
+        assert_eq!(world.streams.entity_hits, 1);
+        let frames = decode_all_outbound(&mut player.outbound)?;
+        let warning = frames.iter().position(|(id, bytes)| {
+            *id == multiplayer_packets::CLIENTBOUND_SOUND_ID && matches!(
+                multiplayer_packets::decode_clientbound(*id, bytes),
+                Ok(ClientboundMultiplayer::Sound { sound: SoundHolder::Direct { location, .. }, source: SoundSource::Hostile, .. })
+                if location == "minecraft:entity.creeper.primed"
+            )
+        }).ok_or("no audible warning")?;
+        let health = frames.iter().position(|(id, bytes)| {
+            *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID && matches!(
+                multiplayer_packets::decode_clientbound(*id, bytes),
+                Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health == player.health
+            )
+        }).ok_or("no damage update")?;
+        assert!(warning < health);
+        Ok(())
+    }
+
+    #[test]
+    fn mob_hit_and_food_healing_send_only_the_final_health() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let uuid = [1; 16];
+        let rt = world.coordinator.runtime_mut();
+        rt.set_gamerule("natural_health_regeneration", "true")?;
+        let rp = rt.players.get_mut(&uuid).ok_or("missing player")?;
+        rp.health = 17.0;
+        rp.regen_timer = 9;
+        let entity = rt
+            .overworld
+            .entities
+            .get_mut(rp.entity_id)
+            .ok_or("player entity")?;
+        entity.health = 17.0;
+        rt.spawn_mob(
+            VanillaDimensionId::Overworld,
+            EntityTypeId::ZOMBIE,
+            [5.65, 135.0, 8.5],
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        world
+            .coordinator
+            .sync_runtime_player_vitals_to_coordinator(uuid);
+        world.players.get_mut(&eid).ok_or("session")?.health = 17.0;
+        world.step_world_tick()?;
+        let p = world.players.get_mut(&eid).ok_or("session")?;
+        assert!((p.health - (14.0 + 5.0 / 6.0)).abs() < 0.00001);
+        let mut received = Vec::new();
+        for (id, payload) in decode_all_outbound(&mut p.outbound)? {
+            if id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID
+                && let Ok(ClientboundMultiplayer::SetHealth { health, .. }) =
+                    multiplayer_packets::decode_clientbound(id, &payload)
+            {
+                received.push(health);
+            }
+        }
+        assert_eq!(received, [p.health]);
+        assert_eq!(
+            world.coordinator.player(&uuid).ok_or("shard")?.health,
+            p.health
+        );
+        world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn mob_hits_repeat_after_immunity_and_reach_the_survival_client() -> Result<(), String> {
+        for (ty, x, first, period) in [
+            (EntityTypeId::ZOMBIE, 5.65, 1, 20),
+            (EntityTypeId::SKELETON, 10.5, 4, 40),
+        ] {
+            let (mut world, eid) = flat_mob_arena()?;
+            let uuid = [1; 16];
+            let dim = VanillaDimensionId::Overworld;
+            let pos = [x, 135.0, 8.5];
+            let mob = world
+                .coordinator
+                .runtime_mut()
+                .spawn_mob(dim, ty, pos)
+                .map_err(|e| format!("{e:?}"))?;
+            let mut hits = Vec::new();
+            for t in 1..=first + period * 2 {
+                let attacker = world
+                    .coordinator
+                    .runtime_mut()
+                    .overworld
+                    .entities
+                    .get_mut(mob)
+                    .ok_or("missing attacker")?;
+                attacker.pos = pos;
+                attacker.vel = [0.0; 3];
+                world.step_world_tick()?;
+                let rt = world.coordinator.runtime();
+                let player = rt
+                    .overworld
+                    .entities
+                    .get(rt.players[&uuid].entity_id)
+                    .ok_or("player entity")?;
+                assert_eq!(player.pos, [4.5, 135.0, 8.5]);
+                if t == first {
+                    assert!(
+                        player.invulnerable_ticks > 0,
+                        "attacker {ty:?}, at {:?}, hp {}",
+                        rt.overworld.entities.get(mob).map(|e| e.pos),
+                        player.health
+                    );
+                }
+                let p = world.players.get_mut(&eid).ok_or("session")?;
+                let health = p.health;
+                assert_eq!(
+                    health,
+                    world.coordinator.player(&uuid).ok_or("shard")?.health
+                );
+                assert_eq!(health, world.coordinator.runtime().players[&uuid].health);
+                let packets = decode_all_outbound(&mut p.outbound)?;
+                let health_updates = packets
+                    .iter()
+                    .filter(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID)
+                    .count();
+                assert_eq!(
+                    health_updates,
+                    usize::from(t >= first && (t - first) % period == 0)
+                );
+                if packets
+                    .iter()
+                    .any(|(id, _)| *id == multiplayer_packets::CLIENTBOUND_DAMAGE_EVENT_ID)
+                {
+                    assert!(packets.iter().any(|(id, bytes)| matches!(
+                        multiplayer_packets::decode_clientbound(*id, bytes),
+                        Ok(ClientboundMultiplayer::SetHealth { health: h, .. }) if h == health
+                    )));
+                    hits.push((t, health));
+                }
+            }
+            assert_eq!(
+                hits,
+                [
+                    (first, 17.0),
+                    (first + period, 14.0),
+                    (first + 2 * period, 11.0)
+                ],
+                "{ty:?}"
+            );
+            assert_eq!(world.streams.entity_hits, 3);
+            world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fully_absorbed_mob_hit_still_sends_knockback_and_hurt_feedback() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let uuid = [1; 16];
+        let rt = world.coordinator.runtime_mut();
+        rt.apply_status_effect_by_name(uuid, "absorption", 200, 0, false, true)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(rt.players[&uuid].absorption, 4.0);
+        rt.spawn_mob(
+            VanillaDimensionId::Overworld,
+            EntityTypeId::ZOMBIE,
+            [5.65, 135.0, 8.5],
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        world.step_world_tick()?;
+        assert_eq!(world.coordinator.runtime().players[&uuid].absorption, 1.0);
+        assert_eq!(world.streams.entity_hits, 0);
+        let player = world.players.get_mut(&eid).ok_or("session")?;
+        assert_eq!(player.health, 20.0);
+        let (mut impulses, mut hurts, mut damage_events) = (0, 0, 0);
+        for (id, bytes) in decode_all_outbound(&mut player.outbound)? {
+            match multiplayer_packets::decode_clientbound(id, &bytes) {
+                Ok(ClientboundMultiplayer::SetEntityMotion {
+                    entity_id,
+                    velocity,
+                }) if entity_id == eid => {
+                    assert!(velocity[0] < 0.0 && velocity[1] > 0.0);
+                    impulses += 1;
+                }
+                Ok(ClientboundMultiplayer::HurtAnimation { entity_id, .. }) if entity_id == eid => {
+                    hurts += 1
+                }
+                Ok(ClientboundMultiplayer::DamageEvent { entity_id, .. }) if entity_id == eid => {
+                    damage_events += 1
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((impulses, hurts, damage_events), (1, 1, 1));
+        world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn mob_damage_respects_defenses_and_never_treats_healing_as_a_hit() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let uuid = [1; 16];
+        let rt_id = world.coordinator.runtime().players[&uuid].entity_id;
+        let item = |name| {
+            vanilla_items::item_from_name(name)
+                .map(|i| RuntimeItemStack::new(i, 1))
+                .ok_or("missing item")
+        };
+        let attacker = world
+            .coordinator
+            .runtime_mut()
+            .spawn_mob(
+                VanillaDimensionId::Overworld,
+                EntityTypeId::ZOMBIE,
+                [5.65, 135.0, 8.5],
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        // Start a new independent exchange without waiting for attack cooldown.
+        let exchange = |world: &mut MultiplayerWorld| -> Result<f32, String> {
+            let rt = world.coordinator.runtime_mut();
+            let me = rt
+                .overworld
+                .entities
+                .get_mut(rt_id)
+                .ok_or("player entity")?;
+            me.invulnerable_ticks = 0;
+            let zombie = rt.overworld.entities.get_mut(attacker).ok_or("zombie")?;
+            zombie.pos = [5.65, 135.0, 8.5];
+            if let EntityKindState::Mob(brain) = &mut zombie.kind {
+                brain.attack_cooldown = 0;
+            }
+            world.step_world_tick()?;
+            Ok(world.players.get(&eid).ok_or("session")?.health)
+        };
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.creative = true;
+        assert_eq!(exchange(&mut world)?, 20.0);
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.creative = false;
+        rp.slots[40] = Some(item("shield")?);
+        rp.shield_blocking = true;
+        rp.shield_use_ticks = combat_effects::SHIELD_BLOCK_DELAY_TICKS;
+        assert_eq!(exchange(&mut world)?, 20.0);
+        // Neither creative immunity nor a shield block should register a hit.
+        let player = world.players.get_mut(&eid).ok_or("session")?;
+        for (id, bytes) in decode_all_outbound(&mut player.outbound)? {
+            assert!(!matches!(
+                multiplayer_packets::decode_clientbound(id, &bytes),
+                Ok(ClientboundMultiplayer::SetEntityMotion { entity_id, .. }
+                    | ClientboundMultiplayer::HurtAnimation { entity_id, .. }
+                    | ClientboundMultiplayer::DamageEvent { entity_id, .. }) if entity_id == eid
+            ));
+        }
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.shield_blocking = false;
+        rp.slots[40] = None;
+        rp.slots[38] = Some(item("diamond_chestplate")?);
+        let armored = exchange(&mut world)?;
+        assert!(armored > 17.0 && armored < 20.0, "armored {armored}");
+        assert_eq!(world.streams.entity_hits, 1);
+
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.health += 0.5;
+        assert!(world.sync_runtime_entities_and_player_damage().is_empty());
+        assert_eq!(world.streams.entity_hits, 1);
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.slots[38] = None;
+        rp.slots[40] = Some(item("totem_of_undying")?);
+        rp.health = 2.0;
+        world
+            .coordinator
+            .sync_runtime_player_vitals_to_coordinator(uuid);
+        assert_eq!(exchange(&mut world)?, 1.0);
+        assert!(!world.players[&eid].dead);
+        assert!(world.coordinator.runtime().players[&uuid].slots[40].is_none());
+        let rp = world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("player")?;
+        rp.absorption = 0.0;
+        rp.effects = EffectSet::new();
+        world
+            .players
+            .get_mut(&eid)
+            .ok_or("session")?
+            .outbound
+            .clear();
+        assert_eq!(exchange(&mut world)?, 0.0);
+        assert!(world.players[&eid].dead);
+        assert!(world.coordinator.player(&uuid).ok_or("shard")?.dead);
+        let death =
+            decode_all_outbound(&mut world.players.get_mut(&eid).ok_or("session")?.outbound)?;
+        for expected in [
+            multiplayer_packets::CLIENTBOUND_SET_HEALTH_ID,
+            multiplayer_packets::CLIENTBOUND_PLAYER_COMBAT_KILL_ID,
+        ] {
+            assert_eq!(death.iter().filter(|(id, _)| *id == expected).count(), 1);
+        }
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .overworld
+                .entities
+                .get(rt_id)
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn descending_grass_edges_respect_walls_and_resync_an_unseen_block() -> Result<(), String> {
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 2, 1)?;
+        let uuid = [1; 16];
+        let eid = world.admit_player(uuid, "Walker".to_string(), Vec::new())?;
+        send_accept_tp(&mut world, eid)?;
+        let dim = VanillaDimensionId::Overworld;
+        let grass = vanilla_blocks::default_state_by_name("grass_block").ok_or("grass")?;
+        let state = world
+            .coordinator
+            .runtime_mut()
+            .dimensions
+            .dimension_mut(dim);
+        for x in 14..=23 {
+            state
+                .set_block_raw(
+                    BlockPos {
+                        x,
+                        y: 128 - (x - 14) / 2,
+                        z: 8,
+                    },
+                    grass,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        let move_to = |world: &mut MultiplayerWorld, pos, grounded: bool| {
+            world.handle_movement(
+                eid,
+                Movement {
+                    position: Some(pos),
+                    rotation: None,
+                    flags: u8::from(grounded),
+                },
+            );
+        };
+        let start = [15.99, 129.0, 8.5];
+        for speed in [0.13, 0.21585, 0.28061] {
+            world
+                .coordinator
+                .set_player_position(uuid, start, [0.0; 2])
+                .map_err(|e| format!("{e:?}"))?;
+            world.players.get_mut(&eid).ok_or("session")?.position = start;
+            for i in 0..4 {
+                let edge = 16.0 + f64::from(i) * 2.0;
+                let y = 129.0 - f64::from(i);
+                let mut x = edge + 0.25;
+                let mut pos = [x - speed, y, 8.5];
+                move_to(&mut world, pos, true);
+                world.step_world_tick()?;
+                for drop in [0.0784, 0.233632, 0.46416, 0.76848, 1.0] {
+                    pos = [x, y - drop, 8.5];
+                    move_to(&mut world, pos, drop == 1.0);
+                    world.handle_movement(
+                        eid,
+                        Movement {
+                            position: None,
+                            rotation: Some([90.0, 20.0]),
+                            flags: u8::from(drop == 1.0),
+                        },
+                    );
+                    world.step_world_tick()?;
+                    assert_eq!(world.players[&eid].position, pos);
+                    assert_eq!(world.coordinator.runtime().players[&uuid].position, pos);
+                    assert_eq!(
+                        world.coordinator.player(&uuid).ok_or("shard")?.position,
+                        pos
+                    );
+                    x += speed;
+                }
+            }
+        }
+        assert_eq!(world.streams.corrections, 0);
+        assert_eq!(world.streams.edge_descents, 12);
+
+        // With only one block between drops, the next edge can pass under
+        // the player before their previous descent has ended.
+        let above = [16.07665, 129.2315238272, 8.5];
+        world
+            .coordinator
+            .set_player_position(uuid, above, [0.0; 2])
+            .map_err(|e| format!("{e:?}"))?;
+        world.players.get_mut(&eid).ok_or("session")?.position = above;
+        let below = [16.2925, 128.8549, 8.5];
+        move_to(&mut world, below, false);
+        assert_eq!(world.players[&eid].position, below);
+        assert_eq!(world.streams.edge_descents, 13);
+        assert_eq!(world.streams.corrections, 0);
+
+        // A player reversing into the face after the outward step may not
+        // use a tolerated edge to walk through the block or through a floor.
+        world
+            .coordinator
+            .set_player_position(uuid, start, [0.0; 2])
+            .map_err(|e| format!("{e:?}"))?;
+        world.players.get_mut(&eid).ok_or("session")?.position = start;
+        let lip = [16.25, 128.9216, 8.5];
+        move_to(&mut world, lip, false);
+        let player = world.players.get_mut(&eid).ok_or("session")?;
+        player.sent_chunks.insert(ChunkPos { x: 0, z: 0 });
+        player.outbound.clear();
+        move_to(&mut world, [16.14, 128.77, 8.5], false);
+        let player = world.players.get(&eid).ok_or("session")?;
+        assert_eq!(player.position, lip);
+        assert_eq!(world.streams.corrections, 1);
+        assert_eq!(world.streams.downhill_corrections, 1);
+        assert_eq!(world.streams.block_corrections, 1);
+        let expected = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+            packed_position: packed_position::pack(15, 128, 8).map_err(|e| format!("{e:?}"))?,
+            state_id: grass.0 as i32,
+        })?;
+        assert_eq!(player.outbound.front(), Some(&expected));
+        assert!(player.pending_teleport_id.is_some());
         Ok(())
     }
 
