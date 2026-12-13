@@ -1508,7 +1508,7 @@ pub fn tick_shard_entities(
     let snaps: Vec<TargetSnap> = shard
         .entities()
         .iter()
-        .filter(|e| !e.removed && e.dimension == world.dimension())
+        .filter(|e| !e.removed && e.dimension == world.dimension() && e.can_tick(world))
         .map(|e| {
             let effs = shard.entity_effects(e.id);
             let in_love = mob_extra.get(&e.id).is_some_and(|ex| ex.love_ticks > 0);
@@ -1582,7 +1582,7 @@ pub fn tick_shard_entities(
 
     let mut paired_breeders: Vec<i32> = Vec::new();
 
-    let hard = entities::hard_colliders(shard);
+    let hard = entities::hard_colliders(shard, world);
     let count = shard.entities().len();
     for idx in 0..count {
         let ent = &mut shard.entities_mut()[idx];
@@ -1595,11 +1595,7 @@ pub fn tick_shard_entities(
         if matches!(ent.kind, EntityKindState::Player { .. }) {
             continue;
         }
-        if matches!(
-            ent.kind,
-            EntityKindState::Mob(_) | EntityKindState::Mount(_)
-        ) && !ent.has_terrain(world)
-        {
+        if !ent.can_tick(world) {
             continue;
         }
         if let EntityKindState::Mount(m) = &ent.kind {
@@ -4158,6 +4154,7 @@ mod tests {
         blocks: HashMap<BlockPos, VanillaBlockState>,
         world_tick: u64,
         day_time: u64,
+        unloaded_from_x: Option<i32>,
     }
 
     impl TestWorld {
@@ -4166,6 +4163,7 @@ mod tests {
                 blocks: HashMap::new(),
                 world_tick: 0,
                 day_time: 14_000, // night default so hostiles don't burn unexpectedly
+                unloaded_from_x: None,
             }
         }
     }
@@ -4179,6 +4177,10 @@ mod tests {
     impl WorldAccess for TestWorld {
         fn dimension(&self) -> DimensionId {
             DimensionId::Overworld
+        }
+
+        fn is_position_loaded(&self, pos: BlockPos) -> bool {
+            self.geometry().contains_y(pos.y) && self.unloaded_from_x.is_none_or(|x| pos.x < x)
         }
 
         fn get_block(&self, pos: BlockPos) -> Result<VanillaBlockState, WorldError> {
@@ -4556,6 +4558,100 @@ mod tests {
             "position {:?}",
             e.pos
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unloaded_animals_do_not_accumulate_pushes_or_cramming_damage() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        world.unloaded_from_x = Some(16);
+        let mut ops = MockEntityOps::default();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        // The left cow is active. Neither half of a contact with an
+        // inactive entity may produce a push, even across a chunk edge.
+        let mut spawn = |kind, x, z| {
+            shard
+                .spawn_entity(kind, dim, [x, 64.0, z])
+                .map_err(|e| format!("{e:?}"))
+        };
+        let left = spawn(EntityTypeId::COW, 15.9, 0.5)?;
+        let right = spawn(EntityTypeId::COW, 16.2, 0.5)?;
+        let horse = spawn(EntityTypeId::HORSE, 19.5, 0.5)?;
+        let pig = spawn(EntityTypeId::PIG, 19.8, 0.5)?;
+        for _ in 0..25 {
+            spawn(EntityTypeId::PIG, 24.5, 5.5)?;
+        }
+        shard.apply_effect(horse, ActiveEffect::new(EffectId::LEVITATION, 10, 0));
+        for tick in 1..=200 {
+            world.world_tick = tick;
+            shard.tick_non_mob_entities(&mut world, &mut ops);
+        }
+        assert_eq!(shard.non_player_count(), 29);
+        for e in shard.entities() {
+            assert_eq!(e.vel, [0.0; 3]);
+            assert_eq!(e.health, e.max_health);
+        }
+        assert!(
+            shard
+                .entity_effects(horse)
+                .is_some_and(|e| e.has(EffectId::LEVITATION))
+        );
+        world.unloaded_from_x = None;
+        world.world_tick += 1;
+        tick_shard_entities(&mut shard, &mut world, &mut ops);
+        for (id, x) in [(left, 15.9), (right, 16.2), (horse, 19.5), (pig, 19.8)] {
+            let e = shard.get(id).ok_or("missing animal")?;
+            assert!((e.pos[0] - x).abs() < 0.1);
+        }
+        assert!(shard.get(horse).ok_or("horse")?.vel[0] < 0.0);
+        assert!(shard.get(pig).ok_or("pig")?.vel[0] > 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn entering_water_replaces_a_land_heading_away_from_shore() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let water = blocks::fluid_to_block_state(ironleaf_model::FluidId::WATER, 8, false);
+        for x in -8..=12 {
+            for z in -8..=8 {
+                for y in 62..=64 {
+                    let state = if x < 0 { VanillaBlockState(1) } else { water };
+                    world.blocks.insert(BlockPos { x, y, z }, state);
+                }
+            }
+        }
+        for kind in [
+            EntityTypeId::HORSE,
+            EntityTypeId::COW,
+            EntityTypeId::CHICKEN,
+            EntityTypeId::PIG,
+        ] {
+            let mut shard = EntityShardManager::new();
+            let id = shard
+                .spawn_entity(kind, DimensionId::Overworld, [3.5, 64.3, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let entity = shard.get_mut(id).ok_or("missing swimmer")?;
+            let (timer, dir) = match &mut entity.kind {
+                EntityKindState::Mount(m) => (&mut m.wander_timer, &mut m.wander_dir),
+                EntityKindState::Mob(m) => (&mut m.wander_timer, &mut m.wander_dir),
+                _ => return Err("expected an animal".into()),
+            };
+            *timer = 100;
+            *dir = [1.0, 0.0];
+            let mut reached_land = false;
+            for tick in 1..=80 {
+                world.world_tick = tick;
+                tick_shard_entities(&mut shard, &mut world, &mut ops);
+                let e = shard.get(id).ok_or("lost swimmer")?;
+                if e.pos[0] < 0.0 && e.pos[1] == 65.0 && e.on_ground && !e.in_water {
+                    reached_land = true;
+                    break;
+                }
+            }
+            assert!(reached_land, "{kind:?} followed the old land heading");
+        }
         Ok(())
     }
 

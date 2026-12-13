@@ -80,9 +80,24 @@ impl Pose {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Baseline {
+    pose: Pose,
+    deferred: bool,
+}
+
+impl From<Pose> for Baseline {
+    fn from(pose: Pose) -> Self {
+        Self {
+            pose,
+            deferred: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tracker {
-    sent: BTreeMap<i32, Pose>,
+    sent: BTreeMap<i32, Baseline>,
     next: i32,
 }
 
@@ -96,7 +111,8 @@ impl Tracker {
                 pitch: snap.pitch,
                 head_yaw: snap.head_yaw,
                 on_ground: false,
-            },
+            }
+            .into(),
         );
     }
 
@@ -104,11 +120,26 @@ impl Tracker {
         self.sent.remove(&id);
     }
 
-    pub fn sync(&mut self, live: &BTreeMap<i32, Pose>, queue: &mut VecDeque<Vec<u8>>) {
+    pub fn sync(
+        &mut self,
+        live: &BTreeMap<i32, Pose>,
+        queue: &mut VecDeque<Vec<u8>>,
+        visible: impl Fn([f64; 3]) -> bool,
+    ) {
         self.sent.retain(|id, _| live.contains_key(id));
         // Resume at the first skipped entity so a crowd cannot permanently
         // starve later IDs. Preserve headroom for critical gameplay frames.
         for (&id, &pose) in live.range(self.next..).chain(live.range(..self.next)) {
+            // Keep the client's last position until it or the current
+            // position is in view. A return must not replay seconds of
+            // skipped movement as a single relative walking step.
+            if !visible(pose.position)
+                && let Some(last) = self.sent.get_mut(&id)
+                && !visible(last.pose.position)
+            {
+                last.deferred |= last.pose.position != pose.position;
+                continue;
+            }
             if !self.send(id, pose, queue) {
                 self.next = id;
                 return;
@@ -118,7 +149,11 @@ impl Tracker {
     }
 
     pub fn send(&mut self, entity_id: i32, pose: Pose, queue: &mut VecDeque<Vec<u8>>) -> bool {
-        let prev = self.sent.get(&entity_id).copied();
+        let prev = self
+            .sent
+            .get(&entity_id)
+            .filter(|p| !p.deferred)
+            .map(|p| p.pose);
         let body = pose.body(entity_id, prev);
         let head = prev
             .is_none_or(|p| pack_degrees(p.head_yaw) != pack_degrees(pose.head_yaw))
@@ -137,7 +172,7 @@ impl Tracker {
         if let (Ok(body), Ok(head)) = (body.map(encode).transpose(), head.map(encode).transpose()) {
             queue.extend(body);
             queue.extend(head);
-            self.sent.insert(entity_id, pose);
+            self.sent.insert(entity_id, pose.into());
         }
         true
     }
@@ -167,7 +202,7 @@ mod tests {
     fn long_walk_does_not_drift_or_resend_unchanged_angles() -> Result<(), String> {
         let mut tracker = Tracker::default();
         let mut queue = VecDeque::new();
-        tracker.sent.insert(7, START);
+        tracker.sent.insert(7, START.into());
         let mut client_x = START.position[0];
         let mut pose = START;
         for tick in 1..=1200 {
@@ -218,7 +253,7 @@ mod tests {
     fn teleport_resets_the_baseline_and_removal_forgets_it() -> Result<(), String> {
         let mut tracker = Tracker::default();
         let mut queue = VecDeque::new();
-        tracker.sent.insert(7, START);
+        tracker.sent.insert(7, START.into());
         let mut pose = START;
         pose.position[0] += 8.0;
         tracker.send(7, pose, &mut queue);
@@ -236,8 +271,77 @@ mod tests {
                 ..
             }]
         ));
-        tracker.sync(&BTreeMap::new(), &mut queue);
+        tracker.sync(&BTreeMap::new(), &mut queue, |_| true);
         assert!(tracker.sent.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn only_visible_mobs_stream_motion_and_reentry_resyncs() -> Result<(), String> {
+        let mut nearby = Tracker::default();
+        let mut live = BTreeMap::new();
+        for id in 1..=512 {
+            let mut pose = START;
+            pose.position[0] = if id <= 16 { 8.0 } else { 96.0 };
+            nearby.sent.insert(id, pose.into());
+            pose.position[0] += 0.125;
+            live.insert(id, pose);
+        }
+        let mut all = nearby.clone();
+        let mut full = VecDeque::new();
+        let mut queue = VecDeque::new();
+        all.sync(&live, &mut full, |_| true);
+        nearby.sync(&live, &mut queue, |p| p[0] < 64.0);
+        let bytes = |frames: &VecDeque<Vec<u8>>| frames.iter().map(Vec::len).sum::<usize>();
+        eprintln!(
+            "512 moving mobs, all visible vs 16 visible: {} vs {} bytes",
+            bytes(&full),
+            bytes(&queue)
+        );
+        assert_eq!(full.len(), 512);
+        assert_eq!(queue.len(), 16);
+        assert!(packets(&mut queue)?.iter().all(|p| matches!(
+            p,
+            Packet::MoveEntityPos {
+                entity_id: 1..=16,
+                delta: [512, 0, 0],
+                ..
+            }
+        )));
+        // One mob approaches, another leaves. The remaining 495 stay out
+        // of view. The viewer must not see a stale animal at the old spot.
+        live.get_mut(&17).ok_or("missing animal")?.position[0] = 63.875;
+        live.get_mut(&1).ok_or("missing animal")?.position[0] = 96.0;
+        nearby.sync(&live, &mut queue, |p| p[0] < 64.0);
+        let moved = packets(&mut queue)?;
+        assert!(matches!(
+            moved.as_slice(),
+            [
+                Packet::EntityPositionSync { entity_id: 1, .. },
+                Packet::EntityPositionSync { entity_id: 17, .. },
+                Packet::RotateHead { entity_id: 17, .. },
+            ]
+        ));
+        // The viewer approaches a mob that moved less than a block while
+        // its terrain was missing. A full queue must not lose the resync.
+        live.retain(|id, _| *id == 18);
+        queue.resize(MOVEMENT_LIMIT, Vec::new());
+        nearby.sync(&live, &mut queue, |_| true);
+        queue.clear();
+        nearby.sync(&live, &mut queue, |_| true);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [
+                Packet::EntityPositionSync {
+                    entity_id: 18,
+                    position: [96.125, ..],
+                    ..
+                },
+                Packet::RotateHead { entity_id: 18, .. },
+            ]
+        ));
+        nearby.sync(&live, &mut queue, |_| true);
+        assert!(queue.is_empty());
         Ok(())
     }
 
@@ -247,7 +351,7 @@ mod tests {
         let mut queue = VecDeque::new();
         let mut live = BTreeMap::new();
         for id in 1..=512 {
-            tracker.sent.insert(id, START);
+            tracker.sent.insert(id, START.into());
             live.insert(
                 id,
                 Pose {
@@ -257,14 +361,14 @@ mod tests {
                 },
             );
         }
-        tracker.sync(&live, &mut queue);
+        tracker.sync(&live, &mut queue, |_| true);
         assert_eq!(queue.len(), MOVEMENT_LIMIT);
         queue.clear();
         for p in live.values_mut() {
             p.position[0] += 0.125;
             p.head_yaw = 180.0;
         }
-        tracker.sync(&live, &mut queue);
+        tracker.sync(&live, &mut queue, |_| true);
         assert_eq!(queue.len(), MOVEMENT_LIMIT);
         let updates = packets(&mut queue)?;
         assert!(matches!(

@@ -2135,7 +2135,13 @@ impl EntityInstance {
 
     // An absent chunk is not an air column. Saved mobs can outlive the
     // loaded terrain, especially during a restart or a long-distance trip.
-    pub(crate) fn has_terrain(&self, world: &dyn WorldAccess) -> bool {
+    pub(crate) fn can_tick(&self, world: &dyn WorldAccess) -> bool {
+        if !matches!(
+            self.kind,
+            EntityKindState::Mob(_) | EntityKindState::Mount(_)
+        ) {
+            return true;
+        }
         let geom = world.geometry();
         world.is_position_loaded(BlockPos {
             x: self.pos[0].floor() as i32,
@@ -2672,11 +2678,14 @@ pub(crate) struct HardCollider {
     bounds: EntityAabb,
 }
 
-pub(crate) fn hard_colliders(shard: &EntityShardManager) -> Vec<HardCollider> {
+pub(crate) fn hard_colliders(
+    shard: &EntityShardManager,
+    world: &dyn WorldAccess,
+) -> Vec<HardCollider> {
     shard
         .entities()
         .iter()
-        .filter(|e| e.is_hard_collider())
+        .filter(|e| e.is_hard_collider() && e.can_tick(world))
         .map(|e| HardCollider {
             id: e.id,
             dim: e.dimension,
@@ -3021,6 +3030,7 @@ pub(crate) fn step_entity_physics_inner(
     let feet_fluid = fluid_at(feet_state);
     let eye_fluid = fluid_at(eye_state);
 
+    let was_in_water = entity.in_water;
     entity.in_water = feet_fluid.is_some_and(|(f, _, _)| f.is_water())
         || eye_fluid.is_some_and(|(f, _, _)| f.is_water());
     entity.in_lava = feet_fluid.is_some_and(|(f, _, _)| f.is_lava())
@@ -3030,6 +3040,16 @@ pub(crate) fn step_entity_physics_inner(
         entity.fire_ticks = 0;
         entity.fall_distance = 0.0;
         entity.data.set_shared_flag(SHARED_FLAG_ON_FIRE, false);
+        // A land heading can point away from the nearest shore. In
+        // particular, free mounts choose that heading before their first
+        // fluid sample after a reload. Let idle steering choose again once.
+        if !was_in_water && entity.walks_on_land() && meta.category == EntityCategory::Creature {
+            match &mut entity.kind {
+                EntityKindState::Mount(m) if entity.passenger_ids.is_empty() => m.wander_timer = 0,
+                EntityKindState::Mob(brain) => brain.wander_timer = 0,
+                _ => {}
+            }
+        }
     }
     if entity.in_lava && !meta.fire_immune {
         entity.fire_ticks = entity.fire_ticks.max(300);
@@ -3690,13 +3710,24 @@ impl EntityShardManager {
     }
 
     pub fn tick_entity_effects(&mut self, world_tick: u64) {
+        self.tick_effects_if(world_tick, |_| true);
+    }
+
+    fn tick_effects_if(&mut self, world_tick: u64, active: impl Fn(&EntityInstance) -> bool) {
         let ids: Vec<i32> = self.entity_effects.keys().copied().collect();
         for id in ids {
             let Some((health, max_health, is_undead, alive)) = self
                 .entities
                 .iter()
                 .find(|e| e.id == id && !e.removed)
-                .map(|e| (e.health, e.max_health, e.meta().is_undead, e.is_alive()))
+                .map(|e| {
+                    (
+                        e.health,
+                        e.max_health,
+                        e.meta().is_undead,
+                        e.is_alive() && active(e),
+                    )
+                })
             else {
                 self.entity_effects.remove(&id);
                 continue;
@@ -3945,7 +3976,7 @@ impl EntityShardManager {
     ) {
         let world_tick = world.world_tick();
         let len = self.entities.len();
-        let hard = hard_colliders(self);
+        let hard = hard_colliders(self, world);
         self.returned_tridents.clear();
         self.pearl_teleports.clear();
 
@@ -4000,16 +4031,12 @@ impl EntityShardManager {
             if self.entities[idx].removed {
                 continue;
             }
-            if matches!(self.entities[idx].kind, EntityKindState::Mount(_))
-                && !self.entities[idx].has_terrain(world)
-            {
-                continue;
-            }
             let type_id = self.entities[idx].type_id;
             if matches!(
                 self.entities[idx].kind,
                 EntityKindState::Mob(_) | EntityKindState::Player { .. }
-            ) {
+            ) || !self.entities[idx].can_tick(world)
+            {
                 continue;
             }
 
@@ -5141,7 +5168,7 @@ impl EntityShardManager {
         }
 
         // Tick active status effects on living entities.
-        self.tick_entity_effects(world_tick);
+        self.tick_effects_if(world_tick, |e| e.can_tick(world));
 
         // Sync passenger positions to vehicles.
         let vehicle_positions: Vec<(i32, [f64; 3], f32)> = self
@@ -5162,13 +5189,25 @@ impl EntityShardManager {
         }
 
         // Entity soft pushing + maxEntityCramming (`24` -> `6.0F` damage at `1/4` chance).
-        self.push_entities_and_cramming(self.max_entity_cramming, world_tick);
+        // Paused mobs must be absent on both sides of a contact. Otherwise
+        // they build up impulse every tick without moving apart or applying
+        // drag, then shoot across the chunk when terrain becomes available.
+        self.push_entities_if(self.max_entity_cramming, world_tick, |e| e.can_tick(world));
 
         let _ = self.purge_removed();
     }
 
     /// Vanilla `LivingEntity.pushEntities` + `Entity.push` (`maxEntityCramming = 24` -> `6.0F` at `1/4` chance).
     pub fn push_entities_and_cramming(&mut self, max_entity_cramming: usize, world_tick: u64) {
+        self.push_entities_if(max_entity_cramming, world_tick, |_| true);
+    }
+
+    fn push_entities_if(
+        &mut self,
+        max_entity_cramming: usize,
+        world_tick: u64,
+        active: impl Fn(&EntityInstance) -> bool,
+    ) {
         let len = self.entities.len();
         let mut vel_deltas: Vec<[f64; 3]> = vec![[0.0; 3]; len];
         let mut cram_damages: Vec<usize> = Vec::new();
@@ -5176,6 +5215,7 @@ impl EntityShardManager {
         // Cache each hitbox once. A sweep along X rules out distant pairs
         // before touching the much larger entity records. Prefix maxima
         // include wide and asymmetric hitboxes that start far to the left.
+        let mut pushers = Vec::with_capacity(len);
         let mut candidates: Vec<_> = self
             .entities
             .iter()
@@ -5188,8 +5228,15 @@ impl EntityShardManager {
                             e.kind,
                             EntityKindState::Boat(_) | EntityKindState::Minecart(_)
                         ))
+                    && active(e)
             })
-            .map(|(i, e)| (i, e.dimension, e.aabb(), f64::NEG_INFINITY))
+            .map(|(i, e)| {
+                let bounds = e.aabb();
+                if e.max_health > 0.0 {
+                    pushers.push((i, bounds));
+                }
+                (i, e.dimension, bounds, f64::NEG_INFINITY)
+            })
             .collect();
         candidates.sort_unstable_by(|a, b| a.2.min[0].total_cmp(&b.2.min[0]));
         let mut right = f64::NEG_INFINITY;
@@ -5198,11 +5245,8 @@ impl EntityShardManager {
             *end = right;
         }
         let mut pushable_indices = Vec::new();
-        for (i, ent_i) in self.entities.iter().enumerate() {
-            if !ent_i.is_alive() || ent_i.max_health <= 0.0 || ent_i.riding_entity_id.is_some() {
-                continue;
-            }
-            let aabb_i = ent_i.aabb();
+        for (i, aabb_i) in pushers {
+            let ent_i = &self.entities[i];
             let first = candidates.partition_point(|entry| entry.3 <= aabb_i.min[0]);
             pushable_indices.clear();
             for &(j, dim, bounds, _) in &candidates[first..] {
@@ -6892,7 +6936,7 @@ mod tests {
                 1.8,
                 0.0,
                 &world,
-                Some((e, &hard_colliders(&shard))),
+                Some((e, &hard_colliders(&shard, &world))),
             );
             assert!(blocked);
             assert!((pos[0] + 0.3 - shard.get(id).ok_or("collider")?.aabb().min[0]).abs() < 1e-6);

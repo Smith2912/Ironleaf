@@ -614,7 +614,7 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
     }
 
     // Reload from ILRG v3 and verify damaged sword + EndDragonFight + End dimension survive.
-    let reloaded = MultiplayerWorldCoordinator::open_with_radii(
+    let mut reloaded = MultiplayerWorldCoordinator::open_with_radii(
         &cfg,
         SessionPolicy::Alpha30,
         YardPolicy::Material64,
@@ -623,6 +623,18 @@ fn real_tcp_socket_roundtrip_handlers_and_ilrg_v3_reload() -> Result<(), String>
         4,
     )
     .map_err(show)?;
+    assert!(reloaded.runtime().players.is_empty());
+    let saved = reloaded
+        .loaded_checkpoint()
+        .and_then(|cp| cp.players.iter().find(|p| p.player_uuid == [1; 16]))
+        .ok_or("missing offline player")?;
+    assert_eq!(saved.dimension_key, VanillaDimensionId::End.as_str());
+    let tool = saved.slots[4].as_ref().ok_or("missing saved tool")?;
+    assert_eq!(tool.item, diamond_sword.0);
+    assert_eq!(tool.wear.as_ref().map(|w| w.damage), Some(77));
+    reloaded
+        .admit_player_with_username([1; 16], "Alice", None)
+        .map_err(show)?;
     assert_eq!(
         reloaded
             .runtime()
