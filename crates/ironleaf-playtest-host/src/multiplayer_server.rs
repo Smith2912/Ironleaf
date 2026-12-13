@@ -8884,10 +8884,10 @@ impl MultiplayerWorld {
             // PlayerVitalsChanged drives SetHealth and death handling when
             // events are drained. Do not overwrite it with older shard vitals.
             resolved.push(uuid);
-            if lost <= 0.0 {
-                continue;
+            // A fully absorbed hit still causes knockback and hurt feedback.
+            if lost > 0.0 {
+                self.streams.entity_hits += 1;
             }
-            self.streams.entity_hits += 1;
             if self.coordinator.player(&uuid).is_some_and(|p| !p.dead)
                 && velocity.iter().any(|v| v.abs() > 1.0e-4)
                 && let Ok(kb) = encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {
@@ -17576,6 +17576,50 @@ mod tests {
     }
 
     #[test]
+    fn fully_absorbed_mob_hit_still_sends_knockback_and_hurt_feedback() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let uuid = [1; 16];
+        let rt = world.coordinator.runtime_mut();
+        rt.apply_status_effect_by_name(uuid, "absorption", 200, 0, false, true)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(rt.players[&uuid].absorption, 4.0);
+        rt.spawn_mob(
+            VanillaDimensionId::Overworld,
+            EntityTypeId::ZOMBIE,
+            [5.65, 135.0, 8.5],
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        world.step_world_tick()?;
+        assert_eq!(world.coordinator.runtime().players[&uuid].absorption, 1.0);
+        assert_eq!(world.streams.entity_hits, 0);
+        let player = world.players.get_mut(&eid).ok_or("session")?;
+        assert_eq!(player.health, 20.0);
+        let (mut impulses, mut hurts, mut damage_events) = (0, 0, 0);
+        for (id, bytes) in decode_all_outbound(&mut player.outbound)? {
+            match multiplayer_packets::decode_clientbound(id, &bytes) {
+                Ok(ClientboundMultiplayer::SetEntityMotion {
+                    entity_id,
+                    velocity,
+                }) if entity_id == eid => {
+                    assert!(velocity[0] < 0.0 && velocity[1] > 0.0);
+                    impulses += 1;
+                }
+                Ok(ClientboundMultiplayer::HurtAnimation { entity_id, .. }) if entity_id == eid => {
+                    hurts += 1
+                }
+                Ok(ClientboundMultiplayer::DamageEvent { entity_id, .. }) if entity_id == eid => {
+                    damage_events += 1
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((impulses, hurts, damage_events), (1, 1, 1));
+        world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
+
+    #[test]
     fn mob_damage_respects_defenses_and_never_treats_healing_as_a_hit() -> Result<(), String> {
         let (mut world, eid) = flat_mob_arena()?;
         let uuid = [1; 16];
@@ -17630,6 +17674,16 @@ mod tests {
         rp.shield_blocking = true;
         rp.shield_use_ticks = combat_effects::SHIELD_BLOCK_DELAY_TICKS;
         assert_eq!(exchange(&mut world)?, 20.0);
+        // Neither creative immunity nor a shield block should register a hit.
+        let player = world.players.get_mut(&eid).ok_or("session")?;
+        for (id, bytes) in decode_all_outbound(&mut player.outbound)? {
+            assert!(!matches!(
+                multiplayer_packets::decode_clientbound(id, &bytes),
+                Ok(ClientboundMultiplayer::SetEntityMotion { entity_id, .. }
+                    | ClientboundMultiplayer::HurtAnimation { entity_id, .. }
+                    | ClientboundMultiplayer::DamageEvent { entity_id, .. }) if entity_id == eid
+            ));
+        }
         let rp = world
             .coordinator
             .runtime_mut()
