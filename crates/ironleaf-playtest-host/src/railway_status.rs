@@ -309,6 +309,7 @@ mod tests {
             assert!(text.contains("Original Ironleaf private playtest"));
             assert!(text.contains("\"protocol\":777"));
             assert!(text.contains(&format!("\"favicon\":\"{FAVICON}\"")));
+            assert_eq!(text.matches("\"enforcesSecureChat\":false").count(), 1);
             verify_favicon(text)?;
             assert!(!text.contains("Pumpkin"));
             assert!(reader.remaining().is_empty());

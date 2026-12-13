@@ -53,14 +53,14 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`25 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`28 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
 | Domain | Progress | Primary Crates | Current State |
 | --- | :---: | --- | --- |
 | 1. Transport, Framing, Crypto & NBT | 🚧 `4/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Core framing/MUTF-8/text complete; Windows OpenSSL & online auth parity open |
-| 2. Handshake, Status, Login & Configuration | 🚧 `3/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | Protocol codecs/state machines complete; startup brand/tags/non-core fallback open |
+| 2. Handshake, Status, Login & Configuration | ✅ `6/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | [Protocol 777 startup and negotiation](docs/CONFIGURATION_PROTOCOL_777.md) cover both pack paths and all 15 tag groups |
 | 3. Play Codecs, Components & Entity Metadata | 🚧 `5/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-playtest-host` | All `144` CB + `69` SB codecs present; `110/122` components & mob metadata semantics open |
 | 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
 | 5. Block Updates, Fluids, Ticks & Redstone | 🚧 `1/6` | `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration` | Core neighbor/fluid/redstone/tick scheduling wired; ~70 blocks, blockEvents & Sculk open |
@@ -69,7 +69,7 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop, anti-cheat bounds, `KeepAlive` RTT & `59` `GameRules` wired; remaining packets/commands/systems open |
 | 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
-| **Total** | **`25/55`** | **All 12 Crates** | **`25` Done / `30` Todo** |
+| **Total** | **`28/55`** | **All 12 Crates** | **`28` Done / `27` Todo** |
 
 ---
 
@@ -82,13 +82,13 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 - ⏳ **Todo** — Wire `ironleaf-wire::profile::resolve()` cleanly rather than returning `Err(ProfileError::EvidenceRequired)` for non-test resolution paths.
 - ⏳ **Todo** — Verify end-to-end RSA-1024 key exchange, AES-128-CFB8 stream encryption, and Mojang `hasJoined` online-mode session auth on Linux OpenSSL `3.5.9` builds (`--features railway-playtest`) and document Windows OpenSSL build support if needed.
 
-### 2. Handshake, Status, Login & Configuration Protocol (`3/6` Done)
+### 2. Handshake, Status, Login & Configuration Protocol (`6/6` Done)
 - ✅ **Done** — MC `26.3` Handshake (`1` Status, `2` Login, `3` Transfer) and Server List Ping JSON (`"26.3"`, `protocol 777`, `Ping`/`Pong`).
 - ✅ **Done** — Full Login state machine (`Hello`, `Key`, `CustomQuery`/`Answer`, `LoginCompression`, `LoginFinished` with `UUID sessionId`, `LoginAcknowledged`, `LoginDisconnect`).
 - ✅ **Done** — Configuration codec coverage including `CustomClickAction`, `ServerLinks`, `CustomReportDetails`, `ResourcePackPush`/`Pop`, `ShowDialog` (context-free compound), `SelectKnownPacks`, `RegistryData`, `UpdateTags`, and `Disconnect` NBT.
-- ⏳ **Todo** — Emit optional `"enforcesSecureChat"` consistently in `status.rs` and enforce MC `26.3` `PLAYER_NAME` (`16`) / `Property` length caps in `login.rs`.
-- ⏳ **Todo** — Emit `CustomPayload("minecraft:brand")`, `UpdateEnabledFeaturesPacket(0x0d)`, and `ServerLinks(0x11)` during live configuration startup when appropriate.
-- ⏳ **Todo** — Implement full inline serialized NBT `RegistryData` fallback (`Set.of()` when client rejects `minecraft:core` `KnownPacks`) and add remaining `minecraft:point_of_interest_type` tags (`15/15` networked tag groups).
+- ✅ **Done** — Protocol 777 status reports `enforcesSecureChat: false` with or without a favicon. Login enforces UTF-16 limits of 16 units for player names and 64 / 32,767 / 1,024 for property names, values and signatures.
+- ✅ **Done** — Multiplayer startup sends `minecraft:brand`, optional `ServerLinks` (`0x11`, configured by `IRONLEAF_BUG_REPORT_URL`), `minecraft:vanilla` enabled features (`0x0d`) and the known-pack offer.
+- ✅ **Done** — [Full registry negotiation](docs/CONFIGURATION_PROTOCOL_777.md) preserves IDs across both paths. An exact core echo permits omitted values. Other valid selections receive inline NBT for all 432 entries in 32 registries. Both paths send 15/15 tag groups, including `minecraft:point_of_interest_type`.
 
 ### 3. Play Protocol Codecs, Data Components & Entity Metadata (`5/8` Done)
 - ✅ **Done** — Register wire IDs and round-trip codecs for all `144 / 144` clientbound (`0x00..=0x8f`) and `69 / 69` serverbound (`0x00..=0x44`) Play packets in `multiplayer_packets.rs`.

@@ -1214,7 +1214,7 @@ fn phase_a_configuration_exchange_full_vanilla_registries_and_tags() -> Result<(
         );
     }
 
-    // Verify actual tag member IDs 1:1 against 2b0e90a6 datapack tags for ALL 14/14 groups.
+    // Verify actual tag member IDs 1:1 against 2b0e90a6 datapack tags for all 15 groups.
     let static_raw = git_cat_batch(&[
         "assets/blocks.json",
         "assets/items.json",
