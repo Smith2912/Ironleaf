@@ -1667,9 +1667,13 @@ impl MultiplayerWorld {
         self.offline_progress.insert(player.uuid, player.progress);
         self.pending_intents
             .retain(|intent| intent.player_uuid != player.uuid);
-        let _ = self.coordinator.retire_player(player.uuid);
+        if self.coordinator.retire_player(player.uuid).is_err() {
+            eprintln!("Ironleaf player retirement failed");
+        }
         if self.players.is_empty() {
-            let _ = self.coordinator.enqueue_checkpoint();
+            if self.coordinator.enqueue_checkpoint().is_err() {
+                eprintln!("Ironleaf last-player checkpoint enqueue failed");
+            }
             return;
         }
         if let (Ok(rm_entity), Ok(rm_info), Ok(leave_chat)) = (
@@ -11272,15 +11276,41 @@ mod runtime_server {
         )
     }
 
+    // Keep the listener, status pings, login terrain and shutdown responsive.
+    // Only admitted Play sessions should advance simulation or autosave timers.
+    pub(super) fn step_if_occupied(world: &mut MultiplayerWorld) -> Result<bool, String> {
+        if world.players.is_empty() {
+            return Ok(false);
+        }
+        world.step_world_tick()?;
+        Ok(true)
+    }
+
     pub(super) fn finish_world(world: &mut MultiplayerWorld) -> Result<(), RailwayError> {
-        // shutdown_in_place enqueues dirty state, drains the writer and joins it.
-        // Never signal a clean stop when the last checkpoint was refused.
-        world.coordinator.mark_dirty();
-        world
+        // The last logout already queued a snapshot. Avoid rewriting a loaded,
+        // untouched save on an idle restart. Always drain outstanding writes,
+        // including dirty state if enqueue on logout failed.
+        let never_saved = world.coordinator.loaded_checkpoint().is_none()
+            && world
+                .coordinator
+                .persistence_status()
+                .is_some_and(|s| s.last_enqueued_generation == 0);
+        if !world.players.is_empty() || never_saved {
+            world.coordinator.mark_dirty();
+        }
+        let generation = world
             .coordinator
             .shutdown_in_place()
-            .map(|_| ())
-            .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))
+            .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))?;
+        if let Some(generation) = generation {
+            let sample = sample_animals(&world.coordinator);
+            println!(
+                "Ironleaf save complete generation={generation} animals={} matched_animals={}",
+                sample.current.iter().sum::<usize>(),
+                sample.matched
+            );
+        }
+        Ok(())
     }
 
     #[derive(Default)]
@@ -11288,6 +11318,17 @@ mod runtime_server {
         pub saved: usize,
         pub matched: usize,
         pub current: [usize; 3],
+    }
+
+    impl AnimalSample {
+        pub(super) fn verify_restore(&self) -> Result<(), RailwayError> {
+            if self.matched != self.saved {
+                return Err(RailwayError::Setup(
+                    "incomplete animal restore, save left untouched",
+                ));
+            }
+            Ok(())
+        }
     }
 
     // Count the same population at boot and in the periodic diagnostics.
@@ -11373,6 +11414,7 @@ mod runtime_server {
                 sample.saved,
                 sample.matched
             );
+            sample.verify_restore()?;
         }
         let world = Rc::new(RefCell::new(world_inner));
         let config = Rc::new(config);
@@ -11425,6 +11467,7 @@ mod runtime_server {
             let mut previous = since;
             let mut ticks = 0_u32;
             let mut active_ticks = 0_u32;
+            let mut active_time = Duration::ZERO;
             let mut errors = 0_u32;
             let mut max_tick = Duration::ZERO;
             let mut max_gap = Duration::ZERO;
@@ -11432,15 +11475,21 @@ mod runtime_server {
             loop {
                 interval.tick().await;
                 let start = Instant::now();
-                max_gap = max_gap.max(start.duration_since(previous));
+                let gap = start.duration_since(previous);
+                max_gap = max_gap.max(gap);
                 previous = start;
                 {
                     let mut w = tick_world.borrow_mut();
-                    active_ticks += u32::from(!w.players.is_empty());
-                    if let Err(err) = w.step_world_tick() {
-                        errors += 1;
-                        if std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some() {
-                            eprintln!("multiplayer world tick warning: {err}");
+                    if !w.players.is_empty() {
+                        active_time += gap;
+                    }
+                    match step_if_occupied(&mut w) {
+                        Ok(advanced) => active_ticks += u32::from(advanced),
+                        Err(err) => {
+                            errors += 1;
+                            if std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some() {
+                                eprintln!("multiplayer world tick warning: {err}");
+                            }
                         }
                     }
                     ticks += 1;
@@ -11454,8 +11503,10 @@ mod runtime_server {
                             let entities = w.coordinator.runtime().dim_runtime(VanillaDimensionId::Overworld).entities.non_player_count();
                             let sample = sample_animals(&w.coordinator);
                             let [overworld, nether, end] = sample.current;
-                            println!("Ironleaf performance tps={:.2} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end}",
-                                f64::from(ticks)/elapsed.as_secs_f64(), max_tick.as_millis(), max_gap.as_millis(),
+                            let tps = f64::from(active_ticks) / active_time.max(TICK_INTERVAL).as_secs_f64();
+                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end}",
+                                f64::from(ticks)/elapsed.as_secs_f64(), w.players.is_empty(),
+                                max_tick.as_millis(), max_gap.as_millis(),
                                 s.max_slice.as_millis(), s.sent, s.generated, queued, w.players.len(), entities, s.corrections, errors,
                                 sample.saved, sample.matched);
                         }
@@ -11465,6 +11516,7 @@ mod runtime_server {
                         w.streams.max_slice = Duration::ZERO;
                         ticks = 0;
                         active_ticks = 0;
+                        active_time = Duration::ZERO;
                         errors = 0;
                         max_tick = Duration::ZERO;
                         max_gap = Duration::ZERO;
@@ -11576,6 +11628,160 @@ mod tests {
 
     #[cfg(feature = "railway-playtest")]
     #[test]
+    fn first_join_after_restart_sends_valid_item_and_orb_slots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ironleaf-rejoin-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let open = || MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0);
+        let dim = VanillaDimensionId::Overworld;
+        let pos = [8.5, 75.0, 8.5];
+        let apple = vanilla_items::item_from_name("apple").ok_or("missing apple")?;
+        let mut world = open()?;
+        let rt = world.coordinator.runtime_mut();
+        rt.spawn_item_entity(dim, pos, apple, 3)?;
+        let id = rt.spawn_mob(dim, EntityTypeId::EXPERIENCE_ORB, pos)?;
+        let orb = rt
+            .dim_runtime_mut(dim)
+            .entities
+            .get_mut(id)
+            .ok_or("missing orb")?;
+        if let EntityKindState::XpOrb(state) = &mut orb.kind {
+            state.value = 12;
+        }
+        runtime_server::finish_world(&mut world).map_err(|e| format!("{e:?}"))?;
+        drop(world);
+
+        let mut world = open()?;
+        let player = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        let frames = decode_all_outbound(
+            &mut world
+                .players
+                .get_mut(&player)
+                .ok_or("missing player")?
+                .outbound,
+        )?;
+        let mut seen = Vec::new();
+        for (id, payload) in frames {
+            if id != multiplayer_packets::CLIENTBOUND_SET_ENTITY_DATA_ID {
+                continue;
+            }
+            let ClientboundMultiplayer::SetEntityData { entity_id, entries } =
+                multiplayer_packets::decode_clientbound(id, &payload)
+                    .map_err(|e| format!("{e:?}"))?
+            else {
+                return Err("expected entity metadata".into());
+            };
+            if entity_id == player {
+                continue;
+            }
+            let ent = world
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .get(entity_id)
+                .ok_or("unknown entity")?;
+            // Both client layouts have exactly nine slots. Index 9 makes
+            // the client abort the entire connection during initial spawn.
+            assert_eq!(
+                entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+                (0..=8).collect::<Vec<_>>()
+            );
+            match (ent.type_id, &entries[8].value) {
+                (EntityTypeId::ITEM, EntityDataValue::ItemStack(Some(stack))) => {
+                    assert_eq!((stack.item_id, stack.count), (apple.0 as i32, 3));
+                }
+                (EntityTypeId::EXPERIENCE_ORB, EntityDataValue::Int(12)) => {}
+                _ => return Err("incorrect metadata for restored entity".into()),
+            }
+            seen.push(ent.type_id);
+        }
+        assert_eq!(seen, [EntityTypeId::ITEM, EntityTypeId::EXPERIENCE_ORB]);
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    #[test]
+    fn empty_multiplayer_pauses_animals_and_autosaves_until_the_next_join()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use runtime_server::{finish_world, step_if_occupied};
+        let dir = std::env::temp_dir().join(format!("ironleaf-pause-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let open = || MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0);
+        let save = dir.join("region.ilrg");
+        let mut world = open()?;
+        let dim = VanillaDimensionId::Overworld;
+        let id = world.coordinator.runtime_mut().spawn_mob(
+            dim,
+            EntityTypeId::HORSE,
+            [1.5, 140.0, 1.5],
+        )?;
+        let horse = |w: &MultiplayerWorld| {
+            w.coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .get(id)
+                .map(|e| (e.uuid, e.pos, e.vel, e.age_ticks, e.health))
+        };
+        let before = horse(&world).ok_or("missing horse")?;
+        let first_tick = world.coordinator.world_tick();
+        for _ in 0..1200 {
+            assert!(!step_if_occupied(&mut world)?);
+        }
+        assert_eq!(world.coordinator.world_tick(), first_tick);
+        assert_eq!(horse(&world), Some(before));
+        assert!(!save.exists());
+
+        for step in 1..=2 {
+            let player = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
+            assert!(step_if_occupied(&mut world)?);
+            assert_eq!(world.coordinator.world_tick(), first_tick + step);
+            world.remove_player(player);
+            // The last logout must queue a save even with no more simulation.
+            let after = horse(&world).ok_or("lost horse")?;
+            assert!(after.1[1] < before.1[1]);
+            assert!(after.3 > before.3);
+            for _ in 0..1200 {
+                assert!(!step_if_occupied(&mut world)?);
+            }
+            assert_eq!(horse(&world), Some(after));
+            assert_eq!(world.coordinator.world_tick(), first_tick + step);
+            let generation = world
+                .coordinator
+                .flush_persistence()
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(generation, Some(step));
+        }
+        finish_world(&mut world).map_err(|e| format!("{e:?}"))?;
+        drop(world);
+        let bytes = std::fs::read(&save)?;
+        let mut world = open()?;
+        let checkpoint = world
+            .coordinator
+            .loaded_checkpoint()
+            .ok_or("no logout save")?;
+        assert_eq!(checkpoint.generation, 2);
+        assert_eq!(checkpoint.players.len(), 1);
+        assert_eq!(
+            runtime_server::sample_animals(&world.coordinator).matched,
+            1
+        );
+        assert!(!step_if_occupied(&mut world)?);
+        finish_world(&mut world).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(std::fs::read(&save)?, bytes);
+        assert_eq!(std::fs::read(dir.join("region.ilrg.safety"))?, bytes);
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    #[test]
     fn animal_samples_match_the_loaded_save_across_dimensions()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("ironleaf-animals-{}", std::process::id()));
@@ -11600,12 +11806,14 @@ mod tests {
         let restored = runtime_server::sample_animals(&world.coordinator);
         assert_eq!(restored.current, [2, 1, 1]);
         assert_eq!((restored.saved, restored.matched), (4, 4));
+        assert!(restored.verify_restore().is_ok());
         // Changing one identity without changing the population must be visible.
         let runtime = world.coordinator.runtime_mut();
         runtime.dim_runtime_mut(ow).entities.entities_mut()[0].uuid = [0xff; 16];
         let changed = runtime_server::sample_animals(&world.coordinator);
         assert_eq!(changed.current, [2, 1, 1]);
         assert_eq!((changed.saved, changed.matched), (4, 3));
+        assert!(changed.verify_restore().is_err());
         drop(world);
         std::fs::remove_dir_all(dir)?;
         Ok(())

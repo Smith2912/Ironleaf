@@ -36,7 +36,10 @@ use ironleaf_sim::{
 };
 use ironleaf_storage::{
     actors::{StoredStack, StoredToolWear},
-    host::async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter},
+    host::{
+        async_region::{AsyncRegionError, AsyncRegionStatus, AsyncRegionWriter},
+        region::{RegionStore, SafetyCopy},
+    },
     region_checkpoint::{
         DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION,
         MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, REGION_INVENTORY_SLOTS,
@@ -674,11 +677,12 @@ impl MultiplayerWorldCoordinator {
 
         let (async_writer, loaded_checkpoint) = match config.region_save_dir() {
             Some(save_dir) => {
-                let (writer, loaded) = AsyncRegionWriter::open_v3(
+                let (store, loaded) = RegionStore::load_v3_or_upgrade(
                     save_dir,
                     |b| legacy_to_vanilla_block(b).0,
                     |i| legacy_to_vanilla_item(LegacyItemId(i)).0,
-                )?;
+                )
+                .map_err(AsyncRegionError::from)?;
                 if let Some(ref checkpoint) = loaded {
                     if checkpoint
                         .players
@@ -694,7 +698,21 @@ impl MultiplayerWorldCoordinator {
                             "region checkpoint seed mismatch",
                         ));
                     }
+                    // Preserve original bytes before runtime conversion, terrain
+                    // generation or a background writer can change anything.
+                    match store.preserve_checkpoint_once().map_err(|err| {
+                        eprintln!("Ironleaf safety copy verification failed, refusing to start");
+                        AsyncRegionError::from(err)
+                    })? {
+                        SafetyCopy::Created(generation) => println!(
+                            "Ironleaf safety_copy=created generation={generation} byte_match=true"
+                        ),
+                        SafetyCopy::Retained(generation) => println!(
+                            "Ironleaf safety_copy=retained generation={generation} crc_valid=true"
+                        ),
+                    }
                 }
+                let writer = AsyncRegionWriter::from_store(store)?;
                 (Some(writer), loaded)
             }
             None => (None, None),
@@ -4476,7 +4494,7 @@ mod tests {
     use ironleaf_integration::normal_region::{
         COAL_ITEM, IRON_INGOT_ITEM, OAK_PLANKS_ITEM, RAW_IRON_ITEM, STICK_ITEM,
     };
-    use ironleaf_storage::host::region::{RegionStore, RegionStoreError};
+    use ironleaf_storage::host::region::RegionStoreError;
     use std::{
         fs,
         path::PathBuf,
@@ -4867,6 +4885,7 @@ mod tests {
             assert!(loaded.is_none());
             store.commit(&initial_cp).map_err(show)?;
         }
+        let original = std::fs::read(dir.0.join("region.ilrg")).map_err(show)?;
 
         // Open MultiplayerWorldCoordinator on that directory: auto-loads ILRG v1 gen 1.
         let config = RailwayConfig::from_uuid_sources(Some(u1_str), Some(u2_str))
@@ -4924,6 +4943,10 @@ mod tests {
             .map_err(show)?;
         let committed_gen = coord.shutdown().map_err(show)?;
         assert_eq!(committed_gen, Some(3));
+        assert_eq!(
+            std::fs::read(dir.0.join("region.ilrg.safety")).map_err(show)?,
+            original
+        );
 
         // Verify persisted ILRG v3 checkpoint preserves both UUIDs and upgraded V1 data.
         let (store3, loaded3) = RegionStore::load_v3_or_upgrade(
@@ -5071,6 +5094,7 @@ mod tests {
                 "region checkpoint player UUID disagrees with allowlist"
             ))
         ));
+        assert!(!mismatch_dir.0.join("region.ilrg.safety").exists());
         Ok(())
     }
 

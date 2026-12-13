@@ -12105,6 +12105,7 @@ impl WorldRuntime {
                     inst.health = ent.health;
                     inst.data.set_health(ent.health);
                     restore_entity_from_stored_v3(inst, ent);
+                    inst.sync_spawn_metadata();
                     if let EntityKindState::Projectile(proj) = &mut inst.kind
                         && proj.kind == ProjectileKind::Trident
                         && let Some((damage, components_nbt)) =
@@ -14893,18 +14894,12 @@ fn restore_entity_kind_payload(ent: &mut EntityInstance, payload: &[u8]) {
                         exploration_decoration: None,
                     });
                 }
-                let villager_data = if let Some(ref mut v) = brain.villager {
+                if let Some(ref mut v) = brain.villager {
                     v.level = level;
                     v.xp = xp;
                     if !decoded_offers.is_empty() {
                         v.offers = decoded_offers;
                     }
-                    Some((v.biome_type, v.profession, v.level))
-                } else {
-                    None
-                };
-                if let Some((biome, prof, lvl)) = villager_data {
-                    ent.data.set_villager_data(biome, prof, lvl);
                 }
             }
         }
@@ -16074,8 +16069,6 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
                 v.is_sleeping = sv.is_sleeping;
                 v.is_wandering_trader = sv.is_wandering_trader;
                 v.despawn_delay = sv.despawn_delay;
-                ent.data
-                    .set_villager_data(v.biome_type, v.profession, v.level);
                 Box::new(v)
             });
             let brain = MobBrainState {
@@ -17207,6 +17200,61 @@ mod tests {
 
         let report = rt.step_tick().map_err(|e| e.to_string())?;
         assert_eq!(report.world_tick, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_preserves_join_metadata_for_each_entity_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use ironleaf_sim::entities::ENTITIES;
+        let cfg = WorldRuntimeConfig {
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        };
+        let mut rt = WorldRuntime::new(cfg.clone())?;
+        let dim = DimensionId::Overworld;
+        let pos = [1.5, 84.0, 1.5];
+        let diamond = items::item_from_name("diamond").ok_or("missing diamond")?;
+        rt.spawn_item_entity(dim, pos, diamond, 3)?;
+        for meta in &ENTITIES {
+            if matches!(meta.id, EntityTypeId::ITEM | EntityTypeId::PLAYER) {
+                continue;
+            }
+            let id = rt.spawn_mob(dim, meta.id, pos)?;
+            let ent = rt
+                .dim_runtime_mut(dim)
+                .entities
+                .get_mut(id)
+                .ok_or("missing entity")?;
+            if meta.id == EntityTypeId::COW {
+                ent.apply_damage(2.5, None, 0);
+            }
+            if let EntityKindState::XpOrb(orb) = &mut ent.kind {
+                orb.value = 12;
+                ent.sync_kind_metadata();
+            }
+        }
+        let checkpoint = rt.to_checkpoint_v3(1)?;
+        let bytes = encode_region_checkpoint_v3(&checkpoint).map_err(|e| format!("{e:?}"))?;
+        let loaded = WorldRuntime::upgrade_and_restore(cfg, &bytes)?;
+        // A client can join before the first tick. Its slots and serializers
+        // come from the entity type, not the generic fields in a save record.
+        let after = loaded.list_dimension_entities(dim);
+        assert_eq!(after.len(), ENTITIES.len() - 1);
+        for before in rt.list_dimension_entities(dim) {
+            let entity = after
+                .iter()
+                .find(|e| e.uuid == before.uuid)
+                .ok_or("missing restored entity")?;
+            assert_eq!(entity.type_id, before.type_id);
+            assert_eq!(
+                entity.encoded_metadata,
+                before.encoded_metadata,
+                "{:?}",
+                before.type_id.meta().map(|m| m.name)
+            );
+        }
         Ok(())
     }
 
