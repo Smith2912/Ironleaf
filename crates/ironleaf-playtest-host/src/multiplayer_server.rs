@@ -17057,33 +17057,6 @@ mod tests {
         send_accept_tp(&mut world, e1)?;
         send_accept_tp(&mut world, e2)?;
 
-        // Ender Pearl emits Cooldown (0x16) and spawns pearl
-        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
-        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
-            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
-        }
-        if let Some(p) = world.players.get_mut(&e1) {
-            p.outbound.clear();
-        }
-        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
-            hand: Hand::Main,
-            sequence: 1,
-            y_rot: 0.0,
-            x_rot: 0.0,
-        })
-        .map_err(|e| format!("{e:?}"))?;
-        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
-        let cd_frames =
-            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
-        assert!(cd_frames.iter().any(|(id, payload)| {
-            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
-                && matches!(
-                    multiplayer_packets::decode_clientbound(*id, payload),
-                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
-                    if cooldown_group == "minecraft:ender_pearl"
-                )
-        }));
-
         // Water suppresses falling crit + Totem rescues lethal PvP hit with EntityEvent(35)
         let water_vs = legacy_to_vanilla_block(WATER);
         let att_pos = world.players.get(&e1).ok_or("missing e1")?.position;
@@ -17092,11 +17065,12 @@ mod tests {
             y: (att_pos[1] + 1.62).floor() as i32,
             z: att_pos[2].floor() as i32,
         };
-        let _ = world.coordinator.runtime_mut().set_block(
-            VanillaDimensionId::Overworld,
-            att_head,
-            water_vs,
-        );
+        world
+            .coordinator
+            .runtime_mut()
+            .set_block(VanillaDimensionId::Overworld, att_head, water_vs)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(world.player_head_in_water(VanillaDimensionId::Overworld, att_pos));
         let totem = vanilla_items::item_from_name("totem_of_undying").ok_or("missing totem")?;
         if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[2; 16]) {
             rp.health = 1.0;
@@ -17148,6 +17122,13 @@ mod tests {
         }
         for _ in 0..25 {
             world.step_world_tick()?;
+            assert!(
+                world
+                    .players
+                    .get(&e1)
+                    .ok_or("missing e1")?
+                    .block_head_in_water
+            );
         }
         let drown_frames =
             decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
@@ -17157,6 +17138,35 @@ mod tests {
                     multiplayer_packets::decode_clientbound(*id, payload),
                     Ok(ClientboundMultiplayer::EntityEvent { entity_id, event_id: 67 })
                     if entity_id == e1
+                )
+        }));
+
+        // Throw last. An impact can teleport the player out of the water
+        // during the breathing and drowning checks above.
+        // Ender Pearl emits Cooldown (0x16) and spawns pearl
+        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
+        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
+            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
+        }
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
+        let cd_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(cd_frames.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
+                    if cooldown_group == "minecraft:ender_pearl"
                 )
         }));
 
