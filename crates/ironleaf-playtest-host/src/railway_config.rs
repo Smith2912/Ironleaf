@@ -16,6 +16,7 @@ pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
 pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
 pub const BUG_REPORT_URL_ENV: &str = "IRONLEAF_BUG_REPORT_URL";
 pub const WORLD_SEED_ENV: &str = "IRONLEAF_WORLD_SEED";
+pub const OPERATOR_UUIDS_ENV: &str = "IRONLEAF_OPERATOR_UUIDS";
 pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
 pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
 
@@ -215,6 +216,7 @@ impl MultiUuidAllowlist {
 pub struct RailwayConfig {
     membership: UuidAllowlist,
     multi_membership: MultiUuidAllowlist,
+    operators: Option<MultiUuidAllowlist>,
     gameplay: crate::gameplay_mode::GameplayMode,
     yard_policy: YardPolicy,
     session_policy: SessionPolicy,
@@ -264,6 +266,7 @@ impl RailwayConfig {
         Ok(Self {
             membership,
             multi_membership,
+            operators: None,
             gameplay: Default::default(),
             yard_policy: YardPolicy::default(),
             session_policy: SessionPolicy::Railway60,
@@ -281,6 +284,22 @@ impl RailwayConfig {
             MultiUuidAllowlist::push_unique(&mut self.multi_membership.entries, item)?;
         }
         Ok(self)
+    }
+    /// Adding an operator never admits a new UUID to the world.
+    pub fn with_operator_uuids_csv(mut self, csv: &str) -> Result<Self, RailwayConfigError> {
+        if csv.len() > 128 * 37 - 1 {
+            return Err(RailwayConfigError);
+        }
+        let operators =
+            MultiUuidAllowlist::from_sources(None, Some(csv)).map_err(|_| RailwayConfigError)?;
+        if !operators.uuids().iter().all(|uuid| self.allows_uuid(uuid)) {
+            return Err(RailwayConfigError);
+        }
+        self.operators = Some(operators);
+        Ok(self)
+    }
+    pub fn operators(&self) -> Option<&MultiUuidAllowlist> {
+        self.operators.as_ref()
     }
     pub fn gameplay(&self) -> crate::gameplay_mode::GameplayMode {
         self.gameplay
@@ -556,6 +575,33 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("secret-region-save"));
         assert!(rendered.contains("[redacted]"));
+        Ok(())
+    }
+
+    #[test]
+    fn operator_list_requires_existing_membership() -> Result<(), String> {
+        let uuid = "01010101-0101-0101-0101-010101010101";
+        let unknown = "02020202-0202-0202-0202-020202020202";
+        let config = || RailwayConfig::new(uuid).map_err(|_| "invalid fixture".to_owned());
+        assert!(config()?.operators().is_none());
+        for input in [
+            "",
+            unknown,
+            "invalid",
+            &format!("{uuid},{unknown}"),
+            &vec![uuid; 129].join(","),
+        ] {
+            assert!(config()?.with_operator_uuids_csv(input).is_err());
+        }
+        let configured = config()?
+            .with_operator_uuids_csv(uuid)
+            .map_err(|_| "valid operator")?;
+        assert!(
+            configured
+                .operators()
+                .is_some_and(|ops| ops.contains(&[1; 16]))
+        );
+        assert!(!format!("{configured:?}").contains(uuid));
         Ok(())
     }
 

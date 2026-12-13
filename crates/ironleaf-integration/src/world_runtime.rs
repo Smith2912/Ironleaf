@@ -7,6 +7,8 @@
 //! `EntityShardManager` + `mob_behaviors`, `portals`, `EndDragonFight`, and `ILRG v3`
 //! checkpoint round-tripping with lossless legacy `v1`/`v2` upgrades.
 
+mod encounters;
+mod interactive_blocks;
 mod trident;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1051,6 +1053,7 @@ pub enum RuntimeContainerKind {
     BlastFurnace,
     Smoker,
     BrewingStand,
+    Beacon,
     EnchantingTable,
     Anvil,
     Stonecutter,
@@ -1073,6 +1076,7 @@ impl RuntimeContainerKind {
             Self::DoubleChest { .. } => Some(5),
             Self::Dispenser | Self::Dropper => Some(6),
             Self::Anvil => Some(8),
+            Self::Beacon => Some(9),
             Self::BlastFurnace => Some(10),
             Self::BrewingStand => Some(11),
             Self::CraftingTable => Some(12),
@@ -1097,6 +1101,7 @@ impl RuntimeContainerKind {
             Self::CraftingTable => 10,
             Self::Furnace | Self::BlastFurnace | Self::Smoker => 3,
             Self::BrewingStand => 5,
+            Self::Beacon => 1,
             Self::EnchantingTable => 2,
             Self::Anvil => 3,
             Self::Stonecutter => 2,
@@ -1128,6 +1133,7 @@ impl RuntimeContainerKind {
             Self::BlastFurnace => "Blast Furnace",
             Self::Smoker => "Smoker",
             Self::BrewingStand => "Brewing Stand",
+            Self::Beacon => "Beacon",
             Self::EnchantingTable => "Enchant",
             Self::Anvil => "Repair & Name",
             Self::Stonecutter => "Stonecutter",
@@ -2411,6 +2417,7 @@ impl WorldAccess for DimWorldBridge<'_> {
 
 /// Complete Phases A–E multi-dimension gameplay runtime.
 pub struct WorldRuntime {
+    encounters: encounters::Encounters,
     warnings: BTreeMap<[u8; 16], (u64, u8)>,
     pub timers: ironleaf_sim::timer_queue::TimerQueue,
     pub config: WorldRuntimeConfig,
@@ -2513,6 +2520,7 @@ impl WorldRuntime {
 
         Ok(Self {
             config: clamped_config,
+            encounters: Default::default(),
             dimensions,
             overworld,
             nether,
@@ -2873,6 +2881,7 @@ impl WorldRuntime {
             && !(block_name(old_state).is_some_and(|n| n.contains("anvil"))
                 && block_name(new_state).is_some_and(|n| n.contains("anvil")))
         {
+            self.remove_encounter(dim, pos);
             let affected_players: Vec<[u8; 16]> = self
                 .players
                 .iter()
@@ -3396,6 +3405,14 @@ impl WorldRuntime {
             f64::from(pos.z) + 0.5,
         ];
 
+        if bname == "jukebox" {
+            self.pending_events.push(RuntimeEvent::LevelEvent {
+                dimension: dim,
+                pos,
+                event_id: 1011,
+                data: 0,
+            });
+        }
         // Drop or package container contents before `set_block(..., AIR)` clears maps.
         if is_shulker {
             let contents = self.dim_runtime_mut(dim).chest_slots.remove(&pos);
@@ -7314,6 +7331,12 @@ impl WorldRuntime {
             }
         }
 
+        if self.world_tick % 20 == 0 {
+            self.tick_encounters();
+        }
+        if self.world_tick % 40 == 0 {
+            self.pulse_conduits();
+        }
         if self.world_tick % 80 == 0 {
             self.apply_active_beacon_pulses();
         }
@@ -8675,14 +8698,16 @@ impl WorldRuntime {
                     z: rpos.z.div_euclid(16),
                 };
                 let _ = self.ensure_chunk(rdim, chunk);
-                if self
-                    .get_block(rdim, rpos)
-                    .ok()
-                    .and_then(block_name)
-                    .is_some_and(|n| n.ends_with("_bed") || n == "respawn_anchor")
-                {
-                    target_dim = rdim;
-                    target_block = rpos;
+                if let Ok(state) = self.get_block(rdim, rpos) {
+                    let spawn = match block_name(state) {
+                        Some("respawn_anchor") => self.anchor_respawn(rdim, rpos, state)?,
+                        Some(name) if name.ends_with("_bed") => Some(rpos),
+                        _ => None,
+                    };
+                    if let Some(valid) = spawn {
+                        target_dim = rdim;
+                        target_block = valid;
+                    }
                 }
             }
         }
@@ -8799,6 +8824,7 @@ impl WorldRuntime {
             "blast_furnace" => RuntimeContainerKind::BlastFurnace,
             "smoker" => RuntimeContainerKind::Smoker,
             "brewing_stand" => RuntimeContainerKind::BrewingStand,
+            "beacon" => RuntimeContainerKind::Beacon,
             "enchanting_table" => RuntimeContainerKind::EnchantingTable,
             "anvil" | "chipped_anvil" | "damaged_anvil" => RuntimeContainerKind::Anvil,
             "stonecutter" => RuntimeContainerKind::Stonecutter,
@@ -8954,7 +8980,7 @@ impl WorldRuntime {
                 ) => {
                     return_items.extend(session.temp_slots.into_iter().take(2).flatten());
                 }
-                Some(RuntimeContainerKind::Stonecutter) => {
+                Some(RuntimeContainerKind::Stonecutter | RuntimeContainerKind::Beacon) => {
                     return_items.extend(session.temp_slots.into_iter().take(1).flatten());
                 }
                 Some(RuntimeContainerKind::SmithingTable) => {
@@ -9312,7 +9338,7 @@ impl WorldRuntime {
                                 if drag_type == 2 && creative {
                                     for idx in targets {
                                         let mut full = cur.clone();
-                                        full.count = cur.max_stack_size();
+                                        full.count = slot_max_count(&kind, idx, cur);
                                         working[idx] = Some(full);
                                     }
                                     cursor = None;
@@ -9326,7 +9352,7 @@ impl WorldRuntime {
                                         if cur.count == 0 {
                                             break;
                                         }
-                                        let max_s = cur.max_stack_size();
+                                        let max_s = slot_max_count(&kind, idx, cur);
                                         let existing_cnt =
                                             working[idx].as_ref().map_or(0, |s| s.count);
                                         let room = max_s.saturating_sub(existing_cnt);
@@ -9843,12 +9869,14 @@ impl WorldRuntime {
                 {
                     let a = working[slot_idx].clone();
                     let b = working[target_idx].clone();
-                    let ok_a = b
-                        .as_ref()
-                        .is_none_or(|st| can_place_in_menu_slot(&kind, slot_idx, st));
-                    let ok_b = a
-                        .as_ref()
-                        .is_none_or(|st| can_place_in_menu_slot(&kind, target_idx, st));
+                    let ok_a = b.as_ref().is_none_or(|st| {
+                        can_place_in_menu_slot(&kind, slot_idx, st)
+                            && st.count <= slot_max_count(&kind, slot_idx, st)
+                    });
+                    let ok_b = a.as_ref().is_none_or(|st| {
+                        can_place_in_menu_slot(&kind, target_idx, st)
+                            && st.count <= slot_max_count(&kind, target_idx, st)
+                    });
                     if ok_a && ok_b {
                         working[slot_idx] = b;
                         working[target_idx] = a;
@@ -10569,6 +10597,7 @@ impl WorldRuntime {
                     out.resize(9, None);
                 }
             }
+            RuntimeContainerKind::Beacon => out.push(sess.and_then(|s| s.temp_slots[0].clone())),
             RuntimeContainerKind::EnchantingTable | RuntimeContainerKind::Stonecutter => {
                 out.push(sess.and_then(|s| s.temp_slots[0].clone()));
                 out.push(sess.and_then(|s| s.temp_slots[1].clone()));
@@ -10756,6 +10785,11 @@ impl WorldRuntime {
                     for (i, dst) in slots.iter_mut().enumerate() {
                         *dst = working.get(i).cloned().flatten();
                     }
+                }
+            }
+            RuntimeContainerKind::Beacon => {
+                if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
+                    sess.temp_slots[0] = working.first().cloned().flatten();
                 }
             }
             RuntimeContainerKind::EnchantingTable | RuntimeContainerKind::Stonecutter => {
@@ -11232,6 +11266,19 @@ impl WorldRuntime {
                 } else {
                     vec![(0, 0), (1, 0)]
                 }
+            }
+            RuntimeContainerKind::Beacon => {
+                let Some(bp) = pos else { return Vec::new() };
+                let current = rt.beacons.get(&bp);
+                let encode = |effect: Option<EffectId>| effect.map_or(0, |e| i16::from(e.0) + 1);
+                vec![
+                    (
+                        0,
+                        i16::from(self.compute_beacon_pyramid_levels(p.dimension, bp)),
+                    ),
+                    (1, encode(current.and_then(|b| b.primary))),
+                    (2, encode(current.and_then(|b| b.secondary))),
+                ]
             }
             RuntimeContainerKind::EnchantingTable => {
                 if let Some(sess) = self.player_menus.get(&player_uuid) {
@@ -12749,6 +12796,53 @@ impl WorldRuntime {
                 .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
         }
         Ok(ok)
+    }
+
+    /// Commit a paid menu selection only after revalidating the player, block and pyramid.
+    pub fn purchase_beacon_effects(
+        &mut self,
+        uuid: [u8; 16],
+        pos: BlockPos,
+        primary: Option<EffectId>,
+        secondary: Option<EffectId>,
+    ) -> Result<bool, WorldRuntimeError> {
+        let Some(p) = self.players.get(&uuid) else {
+            return Err(WorldRuntimeError::PlayerNotFound);
+        };
+        let Some((id, RuntimeContainerKind::Beacon, Some(target))) = p.open_container else {
+            return Ok(false);
+        };
+        if p.spectator
+            || p.health <= 0.
+            || pos != target
+            || !self.is_open_container_still_valid(uuid)
+            || primary.is_none()
+        {
+            return Ok(false);
+        }
+        let paid = self
+            .player_menus
+            .get(&uuid)
+            .filter(|s| s.container_id == id)
+            .and_then(|s| s.temp_slots[0].as_ref())
+            .is_some_and(|s| {
+                s.count == 1 && can_place_in_menu_slot(&RuntimeContainerKind::Beacon, 0, s)
+            });
+        if !paid
+            || secondary.is_some_and(|e| {
+                self.compute_beacon_pyramid_levels(p.dimension, pos) < 4
+                    || (e != EffectId::REGENERATION && Some(e) != primary)
+            })
+        {
+            return Ok(false);
+        }
+        if !self.set_beacon_effects(uuid, pos, primary, secondary)? {
+            return Ok(false);
+        }
+        if let Some(s) = self.player_menus.get_mut(&uuid) {
+            s.temp_slots[0] = None;
+        }
+        Ok(true)
     }
 
     /// Configures a beacon's active primary and optional secondary effects (validated against pyramid level).
@@ -15056,6 +15150,10 @@ fn can_place_in_menu_slot(
             4 => stack.brewing_fuel_points().is_some(),
             _ => true,
         },
+        RuntimeContainerKind::Beacon if slot_idx == 0 => matches!(
+            items::item_name(stack.item),
+            Some("iron_ingot" | "gold_ingot" | "emerald" | "diamond" | "netherite_ingot")
+        ),
         RuntimeContainerKind::SmithingTable if slot_idx < 3 => {
             ironleaf_sim::vanilla_recipes::smithing_slot_accepts(slot_idx, stack.item)
         }
@@ -15074,7 +15172,7 @@ fn can_place_in_menu_slot(
 
 fn slot_max_count(kind: &RuntimeContainerKind, slot_idx: usize, stack: &RuntimeItemStack) -> u8 {
     match kind {
-        RuntimeContainerKind::EnchantingTable if slot_idx == 0 => 1,
+        RuntimeContainerKind::Beacon | RuntimeContainerKind::EnchantingTable if slot_idx == 0 => 1,
         RuntimeContainerKind::BrewingStand if slot_idx < 3 => 1,
         RuntimeContainerKind::Inventory if (5..=8).contains(&slot_idx) => 1,
         _ => stack.max_stack_size(),
@@ -16264,6 +16362,7 @@ fn block_matches_container_kind(bname: &str, kind: &RuntimeContainerKind) -> boo
         RuntimeContainerKind::BlastFurnace => bname == "blast_furnace",
         RuntimeContainerKind::Smoker => bname == "smoker",
         RuntimeContainerKind::BrewingStand => bname == "brewing_stand",
+        RuntimeContainerKind::Beacon => bname == "beacon",
         RuntimeContainerKind::EnchantingTable => bname == "enchanting_table",
         RuntimeContainerKind::Anvil => matches!(bname, "anvil" | "chipped_anvil" | "damaged_anvil"),
         RuntimeContainerKind::Stonecutter => bname == "stonecutter",

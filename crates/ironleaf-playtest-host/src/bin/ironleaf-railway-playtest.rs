@@ -1,8 +1,8 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::{
-        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, RailwayConfig, RailwayWorldMode,
-        SESSION_POLICY_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed,
+        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, OPERATOR_UUIDS_ENV, RailwayConfig,
+        RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV, parse_world_seed,
         session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
@@ -125,6 +125,20 @@ fn main() -> ExitCode {
             return ExitCode::from(78);
         }
         RailwayWorldMode::Yard
+    };
+    let config = if world_mode == RailwayWorldMode::OverworldMultiplayer
+        && let Some(operators) = std::env::var_os(OPERATOR_UUIDS_ENV)
+    {
+        let Some(config) = operators
+            .to_str()
+            .and_then(|csv| config.with_operator_uuids_csv(csv).ok())
+        else {
+            eprintln!("Operator list must contain up to 128 allowlisted UUIDs");
+            return ExitCode::from(78);
+        };
+        config
+    } else {
+        config
     };
     let Ok(region_save_dir) = parse_region_save_dir(std::env::var_os(REGION_SAVE_DIR_ENV)) else {
         eprintln!("Explicit region save directory configuration refused");

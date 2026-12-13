@@ -738,7 +738,16 @@ pub const PLAYER_INFO_UPDATE_LIST_ORDER: u8 = 1 << 6;
 pub const PLAYER_INFO_UPDATE_HAT: u8 = 1 << 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteChatSession {
+    pub session_id: [u8; 16],
+    pub expires_at_ms: i64,
+    pub public_key: Vec<u8>,
+    pub key_signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInfoEntry {
+    pub chat_session: Option<RemoteChatSession>,
     pub uuid: [u8; 16],
     pub name: String,
     pub properties: Vec<ProfileProperty>,
@@ -9765,7 +9774,13 @@ pub fn encode_clientbound_with_geometry(
                     }
                 }
                 if actions & PLAYER_INFO_INITIALIZE_CHAT != 0 {
-                    out.push(0); // no RemoteChatSession
+                    out.push(u8::from(entry.chat_session.is_some()));
+                    if let Some(session) = &entry.chat_session {
+                        out.extend_from_slice(&session.session_id);
+                        out.extend_from_slice(&session.expires_at_ms.to_be_bytes());
+                        encode_byte_array(&mut out, &session.public_key, 512)?;
+                        encode_byte_array(&mut out, &session.key_signature, 4096)?;
+                    }
                 }
                 if actions & PLAYER_INFO_UPDATE_GAME_MODE != 0 {
                     if entry.game_mode > 3 {
@@ -11652,9 +11667,19 @@ pub fn decode_clientbound_with_geometry(
                         });
                     }
                 }
-                if actions & PLAYER_INFO_INITIALIZE_CHAT != 0 && read_bool(&mut r)? {
-                    return Err(MultiplayerPacketError::InvalidEnum(1));
-                }
+                let chat_session =
+                    if actions & PLAYER_INFO_INITIALIZE_CHAT != 0 && read_bool(&mut r)? {
+                        let mut session_id = [0; 16];
+                        session_id.copy_from_slice(r.take(16, 16)?);
+                        Some(RemoteChatSession {
+                            session_id,
+                            expires_at_ms: read_i64_be(&mut r)?,
+                            public_key: decode_byte_array(&mut r, 512)?,
+                            key_signature: decode_byte_array(&mut r, 4096)?,
+                        })
+                    } else {
+                        None
+                    };
                 if actions & PLAYER_INFO_UPDATE_GAME_MODE != 0 {
                     game_mode = u8::try_from(r.varint()?)
                         .ok()
@@ -11677,6 +11702,7 @@ pub fn decode_clientbound_with_geometry(
                     show_hat = read_bool(&mut r)?;
                 }
                 entries.push(PlayerInfoEntry {
+                    chat_session,
                     uuid,
                     name,
                     properties,
@@ -14789,12 +14815,19 @@ mod tests {
         let packets = [
             ClientboundMultiplayer::PlayerInfoUpdate {
                 actions: PLAYER_INFO_ADD_PLAYER
+                    | PLAYER_INFO_INITIALIZE_CHAT
                     | PLAYER_INFO_UPDATE_GAME_MODE
                     | PLAYER_INFO_UPDATE_LISTED
                     | PLAYER_INFO_UPDATE_LATENCY
                     | PLAYER_INFO_UPDATE_DISPLAY_NAME
                     | PLAYER_INFO_UPDATE_HAT,
                 entries: vec![PlayerInfoEntry {
+                    chat_session: Some(RemoteChatSession {
+                        session_id: [3; 16],
+                        expires_at_ms: 5_000_000,
+                        public_key: include_bytes!("signed_chat/player.bin").to_vec(),
+                        key_signature: include_bytes!("signed_chat/certificate.bin").to_vec(),
+                    }),
                     uuid: [7; 16],
                     name: "Alice".into(),
                     properties: vec![ProfileProperty {
