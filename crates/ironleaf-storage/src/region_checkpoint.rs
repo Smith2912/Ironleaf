@@ -3125,6 +3125,20 @@ fn verify_and_extract_payload<'a>(
     Ok((generation, payload))
 }
 
+/// Verify the bounded ILRG envelope and CRC without upgrading or rewriting its payload.
+pub(crate) fn verified_generation(bytes: &[u8]) -> Result<u64, RegionCheckpointError> {
+    for magic in [
+        REGION_CHECKPOINT_MAGIC,
+        REGION_CHECKPOINT_V2_MAGIC,
+        REGION_CHECKPOINT_V3_MAGIC,
+    ] {
+        if bytes.starts_with(magic) {
+            return verify_and_extract_payload(bytes, magic).map(|(generation, _)| generation);
+        }
+    }
+    Err(RegionCheckpointError::InvalidMagic)
+}
+
 fn read_ground(reader: &mut Reader<'_>) -> Result<StoredRegionGround, RegionCheckpointError> {
     let ground_revision = read_u64(reader)?;
     let ground_tick = read_u64(reader)?;

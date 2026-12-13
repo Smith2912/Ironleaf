@@ -19,6 +19,7 @@ use std::{
 const LOCK_FILENAME: &str = ".ironleaf-region-writer.lock";
 const TARGET_FILENAME: &str = "region.ilrg";
 const TEMP_FILENAME: &str = "region.ilrg.tmp";
+const SAFETY_FILENAME: &str = "region.ilrg.safety";
 const HEADER_BYTES: usize = 21;
 const MAX_REGION_FILE_BYTES: usize = MAX_REGION_CHECKPOINT_BYTES + HEADER_BYTES;
 
@@ -43,6 +44,14 @@ pub enum RegionIoStage {
     TargetOpenedMetadata,
     TargetRead,
     TargetRename,
+    SafetyPublish,
+    SafetySync,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyCopy {
+    Created(u64),
+    Retained(u64),
 }
 
 #[derive(Debug)]
@@ -55,6 +64,7 @@ pub enum RegionStoreError {
     UnsafePath,
     AlreadyLocked,
     TempExists,
+    SafetyVerificationFailed,
     GenerationOverflow,
     GenerationConflict {
         expected: u64,
@@ -481,13 +491,48 @@ impl RegionStore {
         self.commit_encoded_bytes(checkpoint.generation, &encoded)
     }
 
-    fn commit_encoded_bytes(
-        &mut self,
-        generation: u64,
-        encoded: &[u8],
-    ) -> Result<u64, RegionStoreError> {
+    /// Keep one independent pre-play snapshot, never an alias of the active
+    /// save. Caller holds the exclusive region lock. The reserved temp name
+    /// is cleaned up on restart even if publication was interrupted.
+    pub fn preserve_checkpoint_once(&self) -> Result<SafetyCopy, RegionStoreError> {
+        let safety = self.root.join(SAFETY_FILENAME);
+        if let Some(bytes) = read_bounded_region_file(&safety)? {
+            let generation = crate::region_checkpoint::verified_generation(&bytes)
+                .map_err(RegionStoreError::Corrupt)?;
+            return Ok(SafetyCopy::Retained(generation));
+        }
+        let original = read_bounded_region_file(&self.root.join(TARGET_FILENAME))?
+            .ok_or(RegionStoreError::SafetyVerificationFailed)?;
+        let generation = crate::region_checkpoint::verified_generation(&original)
+            .map_err(RegionStoreError::Corrupt)?;
+        if generation != self.current_generation {
+            return Err(RegionStoreError::GenerationConflict {
+                expected: self.current_generation,
+                actual: generation,
+            });
+        }
+
+        let temp = self.write_synced_temp(&original)?;
+        if read_bounded_region_file(&temp)?.as_ref() != Some(&original) {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        // Atomic create-if-absent. Only the independent temp inode is linked.
+        // A concurrent file or symlink at the destination is never replaced.
+        fs::hard_link(&temp, &safety)
+            .map_err(|error| io_err(RegionIoStage::SafetyPublish, error))?;
+        fs::remove_file(&temp).map_err(|error| io_err(RegionIoStage::TempRemove, error))?;
+        #[cfg(unix)]
+        File::open(&self.root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| io_err(RegionIoStage::SafetySync, error))?;
+        if read_bounded_region_file(&safety)?.as_ref() != Some(&original) {
+            return Err(RegionStoreError::SafetyVerificationFailed);
+        }
+        Ok(SafetyCopy::Created(generation))
+    }
+
+    fn write_synced_temp(&self, encoded: &[u8]) -> Result<PathBuf, RegionStoreError> {
         let temp_path = self.root.join(TEMP_FILENAME);
-        let target_path = self.root.join(TARGET_FILENAME);
         match fs::symlink_metadata(&temp_path) {
             Ok(meta) => {
                 verify_regular_non_symlink(&meta, false)?;
@@ -497,7 +542,13 @@ impl RegionStore {
             Err(error) => return Err(io_err(RegionIoStage::TempMetadata, error)),
         }
 
-        let mut file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .write(true)
             .create_new(true)
             .open(&temp_path)
@@ -519,7 +570,16 @@ impl RegionStore {
         })();
         drop(file);
         write_result?;
+        Ok(temp_path)
+    }
 
+    fn commit_encoded_bytes(
+        &mut self,
+        generation: u64,
+        encoded: &[u8],
+    ) -> Result<u64, RegionStoreError> {
+        let temp_path = self.write_synced_temp(encoded)?;
+        let target_path = self.root.join(TARGET_FILENAME);
         fs::rename(&temp_path, &target_path)
             .map_err(|error| io_err(RegionIoStage::TargetRename, error))?;
         // Commit point passed: never turn directory sync uncertainty into failure
@@ -694,6 +754,87 @@ mod tests {
         let (reopened, loaded) = RegionStore::open_or_init(&root).map_err(|e| format!("{e:?}"))?;
         assert_eq!(reopened.current_generation(), 2);
         assert_eq!(loaded.as_ref(), Some(&cp2));
+        Ok(())
+    }
+
+    #[test]
+    fn safety_copy_keeps_original_bytes_across_commits_and_reopens() -> Result<(), String> {
+        let dir = TempDir::new("safety-once")?;
+        let show = |e| format!("{e:?}");
+        let active = dir.0.join(TARGET_FILENAME);
+        let safety = dir.0.join(SAFETY_FILENAME);
+        let (mut store, _) = RegionStore::open_or_init(&dir.0).map_err(show)?;
+        assert!(store.preserve_checkpoint_once().is_err());
+        assert!(!safety.exists());
+        let first = sample_checkpoint(1);
+        store.commit(&first).map_err(show)?;
+        let bytes = fs::read(&active).map_err(|e| e.to_string())?;
+        assert_eq!(
+            store.preserve_checkpoint_once().map_err(show)?,
+            SafetyCopy::Created(1)
+        );
+        assert_eq!(fs::read(&safety).map_err(|e| e.to_string())?, bytes);
+        assert_eq!(fs::read(&active).map_err(|e| e.to_string())?, bytes);
+        assert!(!dir.0.join(TEMP_FILENAME).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let original = fs::metadata(&active).map_err(|e| e.to_string())?;
+            let copy = fs::metadata(&safety).map_err(|e| e.to_string())?;
+            assert_ne!(original.ino(), copy.ino());
+            assert_eq!((original.nlink(), copy.nlink()), (1, 1));
+            assert_eq!(copy.mode() & 0o077, 0);
+        }
+        let second = sample_checkpoint(2);
+        store.commit(&second).map_err(show)?;
+        drop(store);
+        // An interruption between publishing the copy and unlinking the
+        // temporary name is recovered by the normal locked startup cleanup.
+        fs::hard_link(&safety, dir.0.join(TEMP_FILENAME)).map_err(|e| e.to_string())?;
+        let (store, loaded) = RegionStore::open_or_init(&dir.0).map_err(show)?;
+        assert_eq!(loaded, Some(second));
+        assert_eq!(
+            store.preserve_checkpoint_once().map_err(show)?,
+            SafetyCopy::Retained(1)
+        );
+        assert_eq!(fs::read(&safety).map_err(|e| e.to_string())?, bytes);
+        assert_eq!(
+            decode_region_checkpoint(&bytes).map_err(|e| format!("{e:?}"))?,
+            first
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn safety_copy_rejects_a_damaged_or_unsafe_destination_without_overwrite() -> Result<(), String>
+    {
+        let dir = TempDir::new("safety-invalid")?;
+        let show = |e| format!("{e:?}");
+        let active = dir.0.join(TARGET_FILENAME);
+        let safety = dir.0.join(SAFETY_FILENAME);
+        let (mut store, _) = RegionStore::open_or_init(&dir.0).map_err(show)?;
+        store.commit(&sample_checkpoint(1)).map_err(show)?;
+        let bytes = fs::read(&active).map_err(|e| e.to_string())?;
+        let mut damaged = bytes.clone();
+        damaged[20] ^= 1;
+        fs::write(&safety, &damaged).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            store.preserve_checkpoint_once(),
+            Err(RegionStoreError::Corrupt(_))
+        ));
+        assert_eq!(fs::read(&safety).map_err(|e| e.to_string())?, damaged);
+        #[cfg(unix)]
+        {
+            fs::remove_file(&safety).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&active, &safety).map_err(|e| e.to_string())?;
+            assert!(matches!(
+                store.preserve_checkpoint_once(),
+                Err(RegionStoreError::UnsafePath)
+            ));
+            assert!(safety.is_symlink());
+        }
+        assert_eq!(fs::read(&active).map_err(|e| e.to_string())?, bytes);
+        assert!(!dir.0.join(TEMP_FILENAME).exists());
         Ok(())
     }
 

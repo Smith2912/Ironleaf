@@ -522,13 +522,14 @@ pub const HORSE_FLAG_MOUTH_OPEN: u8 = 0x40;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntityData {
     entries: Vec<EntityDataEntry>,
+    // Set only when the entity type defines the living entity layout.
+    // A saved health value (or even a float at slot 9) cannot establish this.
+    living: bool,
 }
 
 impl EntityData {
     pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn set(&mut self, index: u8, value: EntityDataValue) {
@@ -603,7 +604,10 @@ impl EntityData {
     }
 
     pub fn set_health(&mut self, health: f32) {
-        self.set(data_idx::HEALTH, EntityDataValue::Float(health));
+        // Nonliving types may end at slot 8 or use slot 9 for unrelated data.
+        if self.living {
+            self.set(data_idx::HEALTH, EntityDataValue::Float(health));
+        }
     }
 
     pub fn set_baby(&mut self, baby: bool) {
@@ -2049,11 +2053,9 @@ impl EntityInstance {
         data.set(data_idx::POSE, EntityDataValue::Pose(EntityPose::Standing));
         data.set(data_idx::TICKS_FROZEN, EntityDataValue::Int(0));
         if max_health > 0.0 || type_id == EntityTypeId::ARMOR_STAND {
+            data.living = true;
             data.set(data_idx::LIVING_FLAGS, EntityDataValue::Byte(0));
-            data.set(
-                data_idx::HEALTH,
-                EntityDataValue::Float(if max_health > 0.0 { max_health } else { 20.0 }),
-            );
+            data.set_health(if max_health > 0.0 { max_health } else { 20.0 });
             data.set(
                 data_idx::EFFECT_PARTICLES,
                 EntityDataValue::Particles(Vec::new()),
@@ -2067,12 +2069,6 @@ impl EntityInstance {
             );
         }
         data.define_specific(type_id, &kind);
-        if let EntityKindState::Mob(ref brain) = kind
-            && let Some(ref v) = brain.villager
-            && !v.is_wandering_trader
-        {
-            data.set_villager_data(v.biome_type, v.profession, v.level);
-        }
         let mut entity = Self {
             id,
             uuid,
@@ -2106,8 +2102,21 @@ impl EntityInstance {
             data,
             kind,
         };
-        entity.sync_kind_metadata();
+        entity.sync_spawn_metadata();
         entity
+    }
+
+    /// Project both new and restored entities before their first simulation tick.
+    pub fn sync_spawn_metadata(&mut self) {
+        // Wandering traders share trading state, but lack the profession slots.
+        if self.type_id == EntityTypeId::VILLAGER
+            && let EntityKindState::Mob(brain) = &self.kind
+            && let Some(v) = &brain.villager
+        {
+            self.data
+                .set_villager_data(v.biome_type, v.profession, v.level);
+        }
+        self.sync_kind_metadata();
     }
 
     #[inline]
