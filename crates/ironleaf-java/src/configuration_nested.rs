@@ -11,7 +11,11 @@ use ironleaf_wire::{
     primitive::{Reader, StringLimits, encode_varint},
 };
 pub const MAXIMUM_PAYLOAD_BYTES: usize = 2097151;
+/// Ceiling for any one count prefix or NBT collection.
 pub const MAXIMUM_ENTRIES: usize = 4096;
+/// Aggregate across the packet. Protocol 777 tags alone require 20,450
+/// entries (15 registries, 773 tags and 19,662 member IDs).
+pub const MAXIMUM_TOTAL_ENTRIES: usize = 24_576;
 pub const MAXIMUM_NBT_NODES: usize = 65536;
 pub const MAXIMUM_WORK_UNITS: usize = 134217728;
 
@@ -29,7 +33,7 @@ impl NestedLimits {
     pub fn validate(self) -> Result<(), NestedError> {
         if self.maximum_payload_bytes == 0
             || self.maximum_payload_bytes > MAXIMUM_PAYLOAD_BYTES
-            || self.maximum_entries > MAXIMUM_ENTRIES
+            || self.maximum_entries > MAXIMUM_TOTAL_ENTRIES
             || self.maximum_text_bytes > self.maximum_payload_bytes
             || self.maximum_nbt_bytes > self.maximum_payload_bytes
             || self.maximum_nbt_nodes > MAXIMUM_NBT_NODES

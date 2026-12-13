@@ -341,7 +341,7 @@ fn reference_ids_direction_and_big_endian_port_with_one_frame_consumption()
             maximum_bytes: 98_301,
             maximum_utf16_units: 32_767
         })?,
-        "{\"version\":{\"name\":\"candidate\",\"protocol\":777},\"players\":{\"max\":1,\"online\":0,\"sample\":[]},\"description\":{\"text\":\"original candidate\"}}"
+        "{\"version\":{\"name\":\"candidate\",\"protocol\":777},\"players\":{\"max\":1,\"online\":0,\"sample\":[]},\"description\":{\"text\":\"original candidate\"},\"enforcesSecureChat\":false}"
     );
     assert!(reader.remaining().is_empty());
     let mut zero = candidate()?;
@@ -411,7 +411,7 @@ fn status_discovery_advertises_release_protocol_and_echoes_then_closes() -> Resu
                 maximum_bytes: 98_301,
                 maximum_utf16_units: 32_767,
             })?,
-            "{\"version\":{\"name\":\"candidate\",\"protocol\":777},\"players\":{\"max\":1,\"online\":0,\"sample\":[]},\"description\":{\"text\":\"original candidate\"}}"
+            "{\"version\":{\"name\":\"candidate\",\"protocol\":777},\"players\":{\"max\":1,\"online\":0,\"sample\":[]},\"description\":{\"text\":\"original candidate\"},\"enforcesSecureChat\":false}"
         );
         assert!(reader.remaining().is_empty());
         assert_eq!(session.phase(), Phase::AwaitPing);
