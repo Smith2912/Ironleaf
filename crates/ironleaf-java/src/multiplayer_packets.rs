@@ -260,6 +260,7 @@ pub const MAXIMUM_PAYLOAD_BYTES: usize = 65_536;
 pub const MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES: usize = chunk_semantics::MAXIMUM_SEMANTIC_BYTES;
 pub const MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES: usize = 4_194_304;
 pub const MAXIMUM_ENTRIES: usize = 128;
+const MAXIMUM_TEXT_LIST_ENTRIES: usize = MAXIMUM_ENTRIES * 2;
 pub const MAXIMUM_CHAT_TEXT_BYTES: usize = 32_767;
 pub const MAXIMUM_COMMAND_BYTES: usize = 512;
 
@@ -4462,6 +4463,9 @@ fn check_utf16_limit(value: &str, max_units: usize) -> Result<(), MultiplayerPac
 }
 
 fn encode_nbt_string_payload(out: &mut Vec<u8>, value: &str) -> Result<(), MultiplayerPacketError> {
+    if value.len() > MAXIMUM_CHAT_TEXT_BYTES {
+        return Err(MultiplayerPacketError::TextLimit);
+    }
     let units: Vec<u16> = value.encode_utf16().collect();
     let limits = mutf8_limits(MAXIMUM_CHAT_TEXT_BYTES);
     let body_len = text_write::encoded_length(&units, limits)
@@ -4571,10 +4575,11 @@ fn encode_nbt_component_list_field(
     items: &[NbtTextComponent],
     depth: usize,
 ) -> Result<(), MultiplayerPacketError> {
-    if items.len() > MAXIMUM_ENTRIES * 2 {
+    if items.len() > MAXIMUM_TEXT_LIST_ENTRIES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     let mut encoded = Vec::with_capacity(items.len());
+    let mut size = 0;
     let mut all_strings = true;
     for item in items {
         let mut raw = Vec::new();
@@ -4582,6 +4587,10 @@ fn encode_nbt_component_list_field(
         let Some((&tag_id, payload)) = raw.split_first() else {
             return Err(MultiplayerPacketError::InvalidScalar);
         };
+        size += raw.len();
+        if size > MAXIMUM_PAYLOAD_BYTES {
+            return Err(MultiplayerPacketError::TextLimit);
+        }
         all_strings &= tag_id == 0x08;
         encoded.push((tag_id, payload.to_vec()));
     }
@@ -4817,15 +4826,44 @@ fn encode_nbt_component_inner(
     component: &NbtTextComponent,
     depth: usize,
 ) -> Result<(), MultiplayerPacketError> {
+    let component = match component {
+        NbtTextComponent::Plain(text) => TextComponentRef::Plain(text),
+        NbtTextComponent::Compound { text, color, bold } => TextComponentRef::Compound {
+            text,
+            color: color.as_deref(),
+            bold: *bold,
+        },
+        NbtTextComponent::Rich(node) => TextComponentRef::Rich(node),
+    };
+    encode_component_ref(out, component, depth)
+}
+
+/// Borrow the two public text representations without cloning recursive nodes.
+pub(crate) enum TextComponentRef<'a> {
+    Plain(&'a str),
+    Compound {
+        text: &'a str,
+        color: Option<&'a str>,
+        bold: Option<bool>,
+    },
+    Rich(&'a TextComponentNode),
+}
+
+pub(crate) fn encode_component_ref(
+    out: &mut Vec<u8>,
+    component: TextComponentRef<'_>,
+    depth: usize,
+) -> Result<(), MultiplayerPacketError> {
+    let start = out.len();
     if depth > 16 {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     match component {
-        NbtTextComponent::Plain(text) => {
+        TextComponentRef::Plain(text) => {
             out.push(0x08);
             encode_nbt_string_payload(out, text)?;
         }
-        NbtTextComponent::Compound { text, color, bold } => {
+        TextComponentRef::Compound { text, color, bold } => {
             out.push(0x0a);
             encode_nbt_string_field(out, "text", text)?;
             if let Some(color) = color {
@@ -4835,11 +4873,11 @@ fn encode_nbt_component_inner(
                 encode_nbt_string_field(out, "color", color)?;
             }
             if let Some(bold) = bold {
-                encode_nbt_bool_field(out, "bold", *bold)?;
+                encode_nbt_bool_field(out, "bold", bold)?;
             }
             out.push(0x00);
         }
-        NbtTextComponent::Rich(node) => {
+        TextComponentRef::Rich(node) => {
             let content_count = usize::from(node.text.is_some())
                 + usize::from(node.translate.is_some())
                 + usize::from(node.keybind.is_some())
@@ -4857,12 +4895,18 @@ fn encode_nbt_component_inner(
                     encode_nbt_string_field(out, "fallback", fallback)?;
                 }
                 if !node.with.is_empty() {
-                    if node.with.len() > MAXIMUM_ENTRIES * 2 {
+                    if node.with.len() > MAXIMUM_TEXT_LIST_ENTRIES {
                         return Err(MultiplayerPacketError::CollectionLimit);
                     }
                     let mut args = Vec::with_capacity(node.with.len());
+                    let mut size = 0;
                     for arg in &node.with {
-                        args.push(encode_nbt_translation_arg_payload(out, arg, depth)?);
+                        let encoded = encode_nbt_translation_arg_payload(out, arg, depth)?;
+                        size += encoded.1.len();
+                        if size > MAXIMUM_PAYLOAD_BYTES {
+                            return Err(MultiplayerPacketError::TextLimit);
+                        }
+                        args.push(encoded);
                     }
                     let first_tag = args.first().map_or(0x08, |(t, _)| *t);
                     let uniform = args.iter().all(|(t, _)| *t == first_tag);
@@ -4983,6 +5027,9 @@ fn encode_nbt_component_inner(
             }
             out.push(0x00);
         }
+    }
+    if out.len() - start > MAXIMUM_PAYLOAD_BYTES {
+        return Err(MultiplayerPacketError::TextLimit);
     }
     Ok(())
 }
@@ -5473,7 +5520,7 @@ fn decode_nbt_component_tag(
         0x09 => {
             let elem_tag = r.take(1, 1)?[0];
             let count = nonneg(read_i32_be(r)?)?;
-            if count == 0 || count > MAXIMUM_ENTRIES * 2 {
+            if count == 0 || count > MAXIMUM_TEXT_LIST_ENTRIES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             let mut items = Vec::with_capacity(count);
@@ -5482,12 +5529,17 @@ fn decode_nbt_component_tag(
             }
             let mut iter = items.into_iter();
             let first = iter.next().ok_or(MultiplayerPacketError::CollectionLimit)?;
-            let rest: Vec<NbtTextComponent> = iter.collect();
-            if rest.is_empty() {
-                Ok(first)
-            } else {
-                Ok(first.with_extra(rest))
+            if count == 1 {
+                return Ok(first);
             }
+            let mut node = first.into_node();
+            // Two bounded lists can overflow when combined. Let inventory preserve
+            // the validated root as raw NBT if the flattened node cannot be encoded.
+            if node.extra.len() + iter.len() > MAXIMUM_TEXT_LIST_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            node.extra.extend(iter);
+            Ok(NbtTextComponent::Rich(Box::new(node)))
         }
         0x0a => {
             let mut node = TextComponentNode::default();
@@ -5510,20 +5562,24 @@ fn decode_nbt_component_tag(
             let mut object_player: Option<TextObjectPlayer> = None;
             let mut object_hat: Option<bool> = None;
             let mut fallback_comp: Option<NbtTextComponent> = None;
+            let mut fields = std::collections::BTreeSet::new();
             loop {
                 let tag = r.take(1, 1)?[0];
                 if tag == 0x00 {
                     break;
                 }
                 let name = read_nbt_string_payload(r)?;
+                if !fields.insert(name.clone()) {
+                    return Err(MultiplayerPacketError::InvalidIdentifier);
+                }
                 match (tag, name.as_str()) {
-                    (_, "") => {
-                        // Mixed-list wrapper `{"": "literal"}`
-                        if tag == 0x08 && node.text.is_none() {
-                            node.text = Some(read_nbt_string_payload(r)?);
-                        } else {
-                            let _ = skip_nbt_tag_payload(tag, r, depth + 1)?;
+                    // NBT mixed lists wrap a literal as a single unnamed field.
+                    (0x08, "") if fields.len() == 1 => {
+                        let text = read_nbt_string_payload(r)?;
+                        if r.take(1, 1)?[0] != 0 {
+                            return Err(MultiplayerPacketError::InvalidIdentifier);
                         }
+                        return Ok(NbtTextComponent::Plain(text));
                     }
                     (0x08, "text") => node.text = Some(read_nbt_string_payload(r)?),
                     (0x08, "translate") => {
@@ -5537,7 +5593,7 @@ fn decode_nbt_component_tag(
                     (0x09, "with") => {
                         let elem_tag = r.take(1, 1)?[0];
                         let count = nonneg(read_i32_be(r)?)?;
-                        if count > MAXIMUM_ENTRIES * 2 {
+                        if count > MAXIMUM_TEXT_LIST_ENTRIES {
                             return Err(MultiplayerPacketError::CollectionLimit);
                         }
                         let mut args = Vec::with_capacity(count);
@@ -5620,7 +5676,7 @@ fn decode_nbt_component_tag(
                     (0x09, "extra") => {
                         let elem_tag = r.take(1, 1)?[0];
                         let count = nonneg(read_i32_be(r)?)?;
-                        if count > MAXIMUM_ENTRIES * 2 {
+                        if count > MAXIMUM_TEXT_LIST_ENTRIES {
                             return Err(MultiplayerPacketError::CollectionLimit);
                         }
                         let mut extras = Vec::with_capacity(count);
@@ -5630,7 +5686,13 @@ fn decode_nbt_component_tag(
                         node.extra = extras;
                         has_rich = true;
                     }
-                    (0x08, "color") => node.color = Some(read_nbt_string_payload(r)?),
+                    (0x08, "color") => {
+                        let color = read_nbt_string_payload(r)?;
+                        if color.len() > 64 {
+                            return Err(MultiplayerPacketError::TextLimit);
+                        }
+                        node.color = Some(color);
+                    }
                     (0x03, "shadow_color") => {
                         node.shadow_color = Some(read_i32_be(r)?);
                         has_rich = true;
@@ -5807,12 +5869,18 @@ fn decode_nbt_component(r: &mut Reader<'_>) -> Result<NbtTextComponent, Multipla
         maximum_bytes: MAXIMUM_PAYLOAD_BYTES,
         maximum_depth: 16,
         maximum_tags: 1024,
-        maximum_collection_length: 256,
+        maximum_collection_length: MAXIMUM_TEXT_LIST_ENTRIES,
         maximum_string_bytes: MAXIMUM_CHAT_TEXT_BYTES,
     };
     let slice = r.remaining();
     let parsed = parse_prefix(slice, RootMode::UnnamedNetwork, limits)?;
     r.take(parsed.consumed, parsed.consumed)?;
+    decode_component_root(parsed)
+}
+
+pub(crate) fn decode_component_root(
+    parsed: ironleaf_nbt::ParsedRoot<'_>,
+) -> Result<NbtTextComponent, MultiplayerPacketError> {
     let mut pr = Reader::new(parsed.payload);
     let comp = decode_nbt_component_tag(parsed.tag_id, &mut pr, 0)?;
     if !pr.remaining().is_empty() {

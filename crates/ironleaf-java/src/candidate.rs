@@ -2,13 +2,9 @@
 //! Provenance, confidence and original policy deviations: M11_HANDSHAKE_STATUS.md.
 use crate::{
     Phase, Session, SessionError, SessionStep, StatusInfo,
-    profile::{ExperimentalSchema, SchemaError},
+    profile::{SchemaError, schema_for_target},
 };
-use ironleaf_wire::{
-    frame::FrameLimits,
-    primitive::StringLimits,
-    profile::{Target, release_identity},
-};
+use ironleaf_wire::profile::Target;
 
 /// Caller hardening caps may reduce the reference maxima and reject more input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,28 +40,9 @@ impl Java26_3StatusCandidate {
         {
             return Err(SchemaError::InvalidLimits);
         }
-        let schema = ExperimentalSchema {
-            protocol_number: release_identity(Target::Java26_3).protocol_number,
-            handshake_id: 0,
-            status_request_id: 0,
-            status_ping_id: 1,
-            status_response_id: 0,
-            status_pong_id: 1,
-            status_next_state: 1,
-            login_next_state: 2,
-            frame_limits: FrameLimits {
-                maximum_body_bytes: limits.maximum_frame_body_bytes,
-                maximum_length_prefix_bytes: 3,
-            },
-            address_limits: StringLimits {
-                maximum_bytes: 765,
-                maximum_utf16_units: 255,
-            },
-            status_json_limits: StringLimits {
-                maximum_bytes: limits.maximum_status_json_bytes,
-                maximum_utf16_units: 32_767,
-            },
-        };
+        let mut schema = schema_for_target(Target::Java26_3)?;
+        schema.frame_limits.maximum_body_bytes = limits.maximum_frame_body_bytes;
+        schema.status_json_limits.maximum_bytes = limits.maximum_status_json_bytes;
         Ok(Self {
             session: Session::new_with_transfer(schema, 3, true)?,
         })

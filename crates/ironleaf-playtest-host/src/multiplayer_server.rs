@@ -10007,45 +10007,12 @@ mod runtime_server {
         Ok(out)
     }
 
-    async fn drive_connection(
+    async fn exchange_keys(
         stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) {
-        if let Err(err) = handle_connection(stream, config, factory, world).await {
-            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
-        }
-    }
-
-    async fn handle_connection(
-        stream: TcpStream,
-        config: Rc<RailwayConfig>,
-        factory: Rc<NativeLoginFactory>,
-        world: Rc<RefCell<MultiplayerWorld>>,
-    ) -> Result<(), &'static str> {
-        let _ = stream.set_nodelay(true);
-        let started = Instant::now();
-        let auth_deadline = started + AUTH_WINDOW;
-        let whole_deadline =
-            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
-
-        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
-            Ok(InitialKind::Status) => {
-                crate::railway_playtest::serve_status(
-                    stream,
-                    started + crate::railway_status::STATUS_LIMIT,
-                )
-                .await
-                .map_err(|_| "status request failed")?;
-                return Ok(());
-            }
-            Ok(InitialKind::Login) => {
-                println!("Original Ironleaf multiplayer connection classified: login.");
-            }
-            Err(_) => return Err("initial handshake classification failed"),
-        }
-
+        factory: &NativeLoginFactory,
+        auth_deadline: Instant,
+        whole_deadline: Instant,
+    ) -> Result<ironleaf_auth_admission_candidate::ConnectionAdmissionOwner, &'static str> {
         let login = factory
             .mint_login(SessionPolicy::Multiplayer)
             .map_err(|_| "native login key minting failed")?;
@@ -10103,6 +10070,157 @@ mod runtime_server {
                 }
             }
         }
+        Ok(owner)
+    }
+
+    async fn finish_login(
+        session: &mut BoundedSessionOwner<'_>,
+        uuid: [u8; 16],
+        pump: &mut OutboundPump,
+    ) -> Result<Vec<u8>, &'static str> {
+        let transfer_frames = encode_compression_and_finished(session, uuid)
+            .map_err(|_| "login transfer framing failed")?;
+        pump.enqueue_raw(&transfer_frames);
+
+        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
+        let mut inbound = Vec::new();
+        let ack_deadline = Instant::now() + CONFIG_WINDOW;
+        loop {
+            if Instant::now() >= ack_deadline {
+                return Err("login acknowledged timeout");
+            }
+            let wrote = pump
+                .poll_flush(session, || None)
+                .map_err(|_| "login transfer write failed")?;
+            let read = read_more_plaintext(session, &mut inbound)
+                .map_err(|_| "login acknowledged read failed")?;
+
+            if pump.is_drained()
+                && session
+                    .cipher_output()
+                    .map_err(|_| "cipher output check failed")?
+                    .is_empty()
+                && !inbound.is_empty()
+                && let Some(frame) =
+                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
+                        .map_err(|_| "login acknowledged decode failed")?
+            {
+                let consumed = frame.consumed;
+                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
+                    .map_err(|_| "login acknowledged packet invalid")?;
+                if !matches!(packet, ServerboundLogin::Acknowledged) {
+                    return Err("unexpected login packet while awaiting Acknowledged");
+                }
+                inbound.drain(..consumed);
+                break;
+            }
+            if !wrote && !read {
+                tokio::time::sleep(IO_POLL_BURST).await;
+            }
+        }
+
+        // Retain any coalesced configuration bytes on the original connection.
+        Ok(inbound)
+    }
+
+    /// One real online-mode login, with no world, save, or Play admission.
+    #[test]
+    #[ignore = "requires a signed-in Java 26.3 client and live Minecraft services"]
+    fn live_mojang_login() -> Result<(), &'static str> {
+        let factory = NativeLoginFactory::new(KeyMode::LegacyLogin1024)
+            .map_err(|_| "native factory failed")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "loopback bind failed")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "listener setup failed")?;
+        let address = listener.local_addr().map_err(|_| "missing local address")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "runtime setup failed")?;
+        runtime.block_on(async {
+            eprintln!("Use Direct Connection to join {address} within 120 seconds.");
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let stream = loop {
+                if Instant::now() >= deadline {
+                    return Err("no client connected");
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(25)).await
+                    }
+                    Err(_) => return Err("accept failed"),
+                }
+            };
+            drop(listener);
+            let start = Instant::now();
+            let auth = start + AUTH_WINDOW;
+            if !matches!(
+                crate::railway_playtest::initial_kind(&stream, auth).await,
+                Ok(InitialKind::Login)
+            ) {
+                return Err("expected a protocol 777 direct login");
+            }
+            let mut owner =
+                exchange_keys(stream, &factory, auth, start + Duration::from_secs(60)).await?;
+            let mut session = owner
+                .obtain_bounded_session()
+                .await
+                .map_err(|_| "online verification failed")?;
+            let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
+            finish_login(&mut session, uuid, &mut OutboundPump::new()).await?;
+            let identity = session
+                .session_identity()
+                .map_err(|_| "lost session identity")?;
+            let receipt = session
+                .close_checked()
+                .map_err(|_| "session close failed")?;
+            assert!(receipt.matches(&identity));
+            Ok(())
+        })
+    }
+
+    async fn drive_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) {
+        if let Err(err) = handle_connection(stream, config, factory, world).await {
+            eprintln!("Original Ironleaf multiplayer connection closed with error: {err}");
+        }
+    }
+
+    async fn handle_connection(
+        stream: TcpStream,
+        config: Rc<RailwayConfig>,
+        factory: Rc<NativeLoginFactory>,
+        world: Rc<RefCell<MultiplayerWorld>>,
+    ) -> Result<(), &'static str> {
+        let _ = stream.set_nodelay(true);
+        let started = Instant::now();
+        let auth_deadline = started + AUTH_WINDOW;
+        let whole_deadline =
+            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
+
+        match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
+            Ok(InitialKind::Status) => {
+                crate::railway_playtest::serve_status(
+                    stream,
+                    started + crate::railway_status::STATUS_LIMIT,
+                )
+                .await
+                .map_err(|_| "status request failed")?;
+                return Ok(());
+            }
+            Ok(InitialKind::Login) => {
+                println!("Original Ironleaf multiplayer connection classified: login.");
+            }
+            Err(_) => return Err("initial handshake classification failed"),
+        }
+
+        let mut owner = exchange_keys(stream, &factory, auth_deadline, whole_deadline).await?;
         let mut session = owner.obtain_bounded_session().await.map_err(|err| {
             eprintln!("Original Ironleaf multiplayer Mojang auth failed: {err:?}");
             "Mojang authentication or cipher cutover failed"
@@ -10144,46 +10262,7 @@ mod runtime_server {
             return Err(reason);
         }
 
-        let transfer_frames = encode_compression_and_finished(&session, uuid)
-            .map_err(|_| "login transfer framing failed")?;
-        pump.enqueue_raw(&transfer_frames);
-
-        // Drain SetCompression + LoginFinished and wait for LoginAcknowledged (0x03).
-        let mut inbound = Vec::new();
-        let ack_deadline = Instant::now() + CONFIG_WINDOW;
-        loop {
-            if Instant::now() >= ack_deadline {
-                return Err("login acknowledged timeout");
-            }
-            let wrote = pump
-                .poll_flush(&mut session, || None)
-                .map_err(|_| "login transfer write failed")?;
-            let read = read_more_plaintext(&mut session, &mut inbound)
-                .map_err(|_| "login acknowledged read failed")?;
-
-            if pump.is_drained()
-                && session
-                    .cipher_output()
-                    .map_err(|_| "cipher output check failed")?
-                    .is_empty()
-                && !inbound.is_empty()
-                && let Some(frame) =
-                    decode_compressed(&inbound, COMPRESSION_THRESHOLD, login_frame_limits())
-                        .map_err(|_| "login acknowledged decode failed")?
-            {
-                let consumed = frame.consumed;
-                let packet = login::decode_serverbound(frame.id, &frame.payload, login_limits())
-                    .map_err(|_| "login acknowledged packet invalid")?;
-                if !matches!(packet, ServerboundLogin::Acknowledged) {
-                    return Err("unexpected login packet while awaiting Acknowledged");
-                }
-                inbound.drain(..consumed);
-                break;
-            }
-            if !wrote && !read {
-                tokio::time::sleep(IO_POLL_BURST).await;
-            }
-        }
+        let mut inbound = finish_login(&mut session, uuid, &mut pump).await?;
 
         // Configuration exchange (with compression enabled at threshold=256).
         let mut configuration =

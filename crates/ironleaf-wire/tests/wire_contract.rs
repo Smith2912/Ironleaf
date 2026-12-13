@@ -140,9 +140,13 @@ fn frame_rejects_bad_headers_before_body_allocation() {
 }
 
 #[test]
-fn unresolved_release_cannot_be_advertised() {
-    assert!(matches!(
-        profile::resolve(Target::Java26_3),
-        Err(ProfileError::EvidenceRequired(Target::Java26_3))
-    ));
+fn resolved_profile_enforces_three_byte_framing() -> Result<(), ProfileError> {
+    let limits = profile::resolve(Target::Java26_3)?.frame_limits();
+    assert_eq!(limits.maximum_body_bytes, 2_097_151);
+    assert_eq!(limits.maximum_length_prefix_bytes, 3);
+    assert_eq!(
+        frame::decode_uncompressed(&[0x80; 3], limits),
+        Err(WireError::LimitExceeded)
+    );
+    Ok(())
 }

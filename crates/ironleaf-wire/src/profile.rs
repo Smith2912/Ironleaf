@@ -28,19 +28,36 @@ pub enum ProfileError {
     EvidenceRequired(Target),
 }
 
-/// A future profile owns packet schemas, state transitions and wire limits.
-/// No resolved profile exists until packet schema evidence is reviewed.
-#[derive(Debug)]
+/// Wire identity and framing for a supported target. Packet IDs and state
+/// transitions live in ironleaf-java, independently of release metadata.
+#[derive(Debug, Clone, Copy)]
 pub struct VersionProfile {
-    protocol_number: i32,
+    identity: ReleaseIdentity,
+    frame_limits: crate::frame::FrameLimits,
 }
 
 impl VersionProfile {
     pub fn protocol_number(&self) -> i32 {
-        self.protocol_number
+        self.identity.protocol_number
+    }
+
+    pub fn identity(&self) -> ReleaseIdentity {
+        self.identity
+    }
+
+    pub fn frame_limits(&self) -> crate::frame::FrameLimits {
+        self.frame_limits
     }
 }
 
 pub fn resolve(target: Target) -> Result<VersionProfile, ProfileError> {
-    Err(ProfileError::EvidenceRequired(target))
+    match target {
+        Target::Java26_3 => Ok(VersionProfile {
+            identity: release_identity(target),
+            frame_limits: crate::frame::FrameLimits {
+                maximum_body_bytes: 2_097_151,
+                maximum_length_prefix_bytes: 3,
+            },
+        }),
+    }
 }
