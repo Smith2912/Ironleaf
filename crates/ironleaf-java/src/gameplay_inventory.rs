@@ -2622,6 +2622,64 @@ mod vanilla_component_tests {
         Ok(())
     }
 
+    // Two components in list form. The first already has its own extra list.
+    fn component_list_with_extras(count: i32) -> Vec<u8> {
+        let mut raw = b"\x09\x0a\0\0\0\x02\x08\0\x04text\0\x01a\x09\0\x05extra\x08".to_vec();
+        raw.extend_from_slice(&count.to_be_bytes());
+        for _ in 0..count {
+            raw.extend_from_slice(b"\0\x01x");
+        }
+        raw.extend_from_slice(b"\0\x08\0\x04text\0\x01b\0");
+        raw
+    }
+
+    #[test]
+    fn component_list_at_flattened_limit_stays_rich() -> Result<(), InventoryCodecError> {
+        let raw = component_list_with_extras(255);
+        let component = read_text_nbt(&mut raw.as_slice())?;
+        let TextComponentNbt::Rich(node) = &component else {
+            return Err(InventoryCodecError::ComponentPatch);
+        };
+        assert_eq!(node.extra.len(), 256);
+        assert_eq!(node.extra[0].text(), "x");
+        assert_eq!(node.extra[255].text(), "b");
+        let mut encoded = Vec::new();
+        append_text_nbt(&mut encoded, &component)?;
+        assert_eq!(read_text_nbt(&mut encoded.as_slice())?, component);
+        Ok(())
+    }
+
+    #[test]
+    fn flattened_extra_overflow_preserves_entire_custom_name() -> Result<(), InventoryCodecError> {
+        let list = component_list_with_extras(256);
+        let mut nested = b"\x0a\x08\0\x04text\0\x04book\x0a\0\x0bhover_event\
+            \x08\0\x06action\0\x09show_text\x09\0\x05value"
+            .to_vec();
+        nested.extend_from_slice(&list[1..]);
+        nested.extend_from_slice(&[0, 0]);
+
+        let limits = InventoryLimits::vanilla_extended();
+        for root in [list, nested] {
+            let stack = VanillaItemStack {
+                count: 1,
+                item_id: 100,
+                added_components: vec![
+                    ItemDataComponent::CustomName(TextComponentNbt::RawTag(root)),
+                    ItemDataComponent::RepairCost(3),
+                ],
+                removed_components: vec![],
+            };
+            let wire = encode_vanilla_optional_stack(Some(&stack), limits)?;
+            let decoded = decode_vanilla_optional_stack(&wire, limits)?;
+            assert_eq!(
+                encode_vanilla_optional_stack(decoded.as_ref(), limits)?,
+                wire
+            );
+            assert_eq!(decoded, Some(stack));
+        }
+        Ok(())
+    }
+
     #[test]
     fn reject_oversized_or_invalid_rich_text_before_append() {
         for node in [

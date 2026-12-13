@@ -260,6 +260,7 @@ pub const MAXIMUM_PAYLOAD_BYTES: usize = 65_536;
 pub const MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES: usize = chunk_semantics::MAXIMUM_SEMANTIC_BYTES;
 pub const MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES: usize = 4_194_304;
 pub const MAXIMUM_ENTRIES: usize = 128;
+const MAXIMUM_TEXT_LIST_ENTRIES: usize = MAXIMUM_ENTRIES * 2;
 pub const MAXIMUM_CHAT_TEXT_BYTES: usize = 32_767;
 pub const MAXIMUM_COMMAND_BYTES: usize = 512;
 
@@ -4574,7 +4575,7 @@ fn encode_nbt_component_list_field(
     items: &[NbtTextComponent],
     depth: usize,
 ) -> Result<(), MultiplayerPacketError> {
-    if items.len() > MAXIMUM_ENTRIES * 2 {
+    if items.len() > MAXIMUM_TEXT_LIST_ENTRIES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     let mut encoded = Vec::with_capacity(items.len());
@@ -4894,7 +4895,7 @@ pub(crate) fn encode_component_ref(
                     encode_nbt_string_field(out, "fallback", fallback)?;
                 }
                 if !node.with.is_empty() {
-                    if node.with.len() > MAXIMUM_ENTRIES * 2 {
+                    if node.with.len() > MAXIMUM_TEXT_LIST_ENTRIES {
                         return Err(MultiplayerPacketError::CollectionLimit);
                     }
                     let mut args = Vec::with_capacity(node.with.len());
@@ -5519,7 +5520,7 @@ fn decode_nbt_component_tag(
         0x09 => {
             let elem_tag = r.take(1, 1)?[0];
             let count = nonneg(read_i32_be(r)?)?;
-            if count == 0 || count > MAXIMUM_ENTRIES * 2 {
+            if count == 0 || count > MAXIMUM_TEXT_LIST_ENTRIES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             let mut items = Vec::with_capacity(count);
@@ -5528,14 +5529,17 @@ fn decode_nbt_component_tag(
             }
             let mut iter = items.into_iter();
             let first = iter.next().ok_or(MultiplayerPacketError::CollectionLimit)?;
-            let rest: Vec<NbtTextComponent> = iter.collect();
-            if rest.is_empty() {
-                Ok(first)
-            } else {
-                let mut node = first.into_node();
-                node.extra.extend(rest);
-                Ok(NbtTextComponent::Rich(Box::new(node)))
+            if count == 1 {
+                return Ok(first);
             }
+            let mut node = first.into_node();
+            // Two bounded lists can overflow when combined. Let inventory preserve
+            // the validated root as raw NBT if the flattened node cannot be encoded.
+            if node.extra.len() + iter.len() > MAXIMUM_TEXT_LIST_ENTRIES {
+                return Err(MultiplayerPacketError::CollectionLimit);
+            }
+            node.extra.extend(iter);
+            Ok(NbtTextComponent::Rich(Box::new(node)))
         }
         0x0a => {
             let mut node = TextComponentNode::default();
@@ -5589,7 +5593,7 @@ fn decode_nbt_component_tag(
                     (0x09, "with") => {
                         let elem_tag = r.take(1, 1)?[0];
                         let count = nonneg(read_i32_be(r)?)?;
-                        if count > MAXIMUM_ENTRIES * 2 {
+                        if count > MAXIMUM_TEXT_LIST_ENTRIES {
                             return Err(MultiplayerPacketError::CollectionLimit);
                         }
                         let mut args = Vec::with_capacity(count);
@@ -5672,7 +5676,7 @@ fn decode_nbt_component_tag(
                     (0x09, "extra") => {
                         let elem_tag = r.take(1, 1)?[0];
                         let count = nonneg(read_i32_be(r)?)?;
-                        if count > MAXIMUM_ENTRIES * 2 {
+                        if count > MAXIMUM_TEXT_LIST_ENTRIES {
                             return Err(MultiplayerPacketError::CollectionLimit);
                         }
                         let mut extras = Vec::with_capacity(count);
@@ -5865,7 +5869,7 @@ fn decode_nbt_component(r: &mut Reader<'_>) -> Result<NbtTextComponent, Multipla
         maximum_bytes: MAXIMUM_PAYLOAD_BYTES,
         maximum_depth: 16,
         maximum_tags: 1024,
-        maximum_collection_length: 256,
+        maximum_collection_length: MAXIMUM_TEXT_LIST_ENTRIES,
         maximum_string_bytes: MAXIMUM_CHAT_TEXT_BYTES,
     };
     let slice = r.remaining();
