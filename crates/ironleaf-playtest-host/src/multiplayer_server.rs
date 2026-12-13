@@ -147,8 +147,34 @@ pub(crate) fn play_limits() -> PlayLimits {
 
 pub(crate) fn core_exchange_with_compression(
     threshold: usize,
+    bug_report_url: Option<&str>,
 ) -> Result<ConfigurationExchange, String> {
-    let exchange = ConfigurationExchange::new_core_profile(ExchangeLimits::vanilla_full())
+    use ironleaf_java::configuration::{
+        ClientboundConfiguration as Packet, Identifiers, ServerLinks,
+    };
+    use ironleaf_java::configuration_frame::CandidateConfigurationPayload::Simple;
+
+    let limits = ExchangeLimits::vanilla_full();
+    let mut preamble = vec![Simple(Packet::CustomPayload {
+        identifier: "minecraft:brand",
+        payload: b"\x08Ironleaf",
+    })];
+    let mut link = vec![1, 1, 0]; // one known label, Bug Report
+    if let Some(url) = bug_report_url {
+        if url.len() > limits.simple.maximum_payload_bytes {
+            return Err("server link exceeds configuration budget".into());
+        }
+        let (prefix, n) = encode_varint(url.len() as i32);
+        link.extend_from_slice(&prefix[..n]);
+        link.extend_from_slice(url.as_bytes());
+        preamble.push(Simple(Packet::ServerLinks(
+            ServerLinks::from_encoded(&link, 1, 0).map_err(|e| format!("{e:?}"))?,
+        )));
+    }
+    preamble.push(Simple(Packet::Features(
+        Identifiers::from_encoded(b"\x01\x11minecraft:vanilla", 1).map_err(|e| format!("{e:?}"))?,
+    )));
+    let exchange = ConfigurationExchange::new_core_profile_with_preamble(&preamble, limits)
         .map_err(|e| format!("{e:?}"))?
         .with_full_vanilla_runtime_additions()
         .map_err(|e| format!("{e:?}"))?;
@@ -10160,8 +10186,9 @@ mod runtime_server {
         }
 
         // Configuration exchange (with compression enabled at threshold=256).
-        let mut configuration = core_exchange_with_compression(COMPRESSION_THRESHOLD)
-            .map_err(|_| "configuration initialization failed")?;
+        let mut configuration =
+            core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())
+                .map_err(|_| "configuration initialization failed")?;
         let config_deadline = Instant::now() + CONFIG_WINDOW;
         loop {
             if Instant::now() >= config_deadline {
@@ -10543,6 +10570,100 @@ mod tests {
     }
 
     #[test]
+    fn compressed_configuration_startup_and_empty_packs() -> Result<(), String> {
+        use ironleaf_java::configuration::{
+            ClientboundConfiguration as Packet, ServerLinkLabel, decode_clientbound,
+        };
+        use std::ffi::OsStr;
+
+        for invalid in [
+            "",
+            "https://",
+            "https://user@host/",
+            "http://host/",
+            "https://host/\n",
+        ] {
+            assert!(
+                test_config()?
+                    .with_bug_report_url(Some(OsStr::new(invalid)))
+                    .is_err()
+            );
+        }
+        for url in [None, Some("https://example.org/issues")] {
+            let config = test_config()?
+                .with_bug_report_url(url.map(OsStr::new))
+                .map_err(|e| format!("{e:?}"))?;
+            let mut exchange =
+                core_exchange_with_compression(COMPRESSION_THRESHOLD, config.bug_report_url())?;
+            let mut offer = exchange.peek_output().ok_or("missing offer")?;
+            let mut ids = vec![];
+            let limits = ExchangeLimits::vanilla_full();
+            while !offer.is_empty() {
+                let frame = decode_compressed(offer, COMPRESSION_THRESHOLD, limits.frame)
+                    .map_err(|e| format!("{e:?}"))?
+                    .ok_or("truncated preamble")?;
+                ids.push(frame.id);
+                match decode_clientbound(frame.id, &frame.payload, limits.simple)
+                    .map_err(|e| format!("{e:?}"))?
+                {
+                    Packet::CustomPayload {
+                        identifier,
+                        payload,
+                    } => {
+                        assert_eq!(identifier, "minecraft:brand");
+                        assert_eq!(payload, b"\x08Ironleaf");
+                    }
+                    Packet::ServerLinks(links) => {
+                        assert_eq!(links.len(), 1);
+                        let entry = links.iter().next().ok_or("missing link")?;
+                        assert_eq!(entry.label, ServerLinkLabel::Known(0));
+                        assert_eq!(Some(entry.link), url);
+                    }
+                    Packet::Features(features) => {
+                        assert!(features.iter().eq(["minecraft:vanilla"]))
+                    }
+                    Packet::KnownPacks(packs) => {
+                        assert_eq!(packs.len(), 1);
+                        let core = packs.iter().next().ok_or("missing core")?;
+                        assert_eq!(
+                            (core.namespace, core.id, core.version),
+                            ("minecraft", "core", "26.3")
+                        );
+                    }
+                    _ => return Err("unexpected startup packet".into()),
+                }
+                offer = &offer[frame.consumed..];
+            }
+            assert_eq!(
+                ids,
+                if url.is_some() {
+                    vec![1, 0x11, 0x0d, 0x0f]
+                } else {
+                    vec![1, 0x0d, 0x0f]
+                }
+            );
+            exchange
+                .consume_written(exchange.output_plan().offer_bytes)
+                .map_err(|e| format!("{e:?}"))?;
+            let decline = encode_compressed(7, &[0], COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                exchange
+                    .receive_consumed(&decline)
+                    .map_err(|e| format!("{e:?}"))?,
+                Some(decline.len())
+            );
+            let data = exchange.peek_output().ok_or("missing fallback")?;
+            let first = decode_compressed(data, COMPRESSION_THRESHOLD, limits.frame)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("missing biomes")?;
+            assert_eq!(first.id, 7);
+            assert!(first.payload.windows(11).any(|v| v == b"temperature"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn admit_two_players_stages_join_chunks_and_remote_visibility() -> Result<(), String> {
         let cfg = test_config()?;
         let mut world = MultiplayerWorld::open_test_with_radius(
@@ -10553,7 +10674,7 @@ mod tests {
         )?;
         assert_eq!(TICK_INTERVAL, Duration::from_millis(50));
         assert_eq!(CHECKPOINT_INTERVAL_TICKS, 100);
-        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         assert_eq!(
             exchange.compression_threshold(),
             Some(COMPRESSION_THRESHOLD)
@@ -12300,7 +12421,7 @@ mod tests {
         // VarInt(240) = [0xf0, 0x01], EOF_MARKER = 255
         assert_eq!(decoded.payload.as_ref(), &[1, 1, 1, 0xf0, 0x01, 255]);
 
-        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD)?;
+        let mut exchange = core_exchange_with_compression(COMPRESSION_THRESHOLD, None)?;
         let offer_len = exchange.peek_output().ok_or("missing offer")?.len();
         exchange
             .consume_written(offer_len)
