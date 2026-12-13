@@ -6,6 +6,18 @@
 
 The Ubuntu x86-64 job verifies pinned toolchain binaries and the OpenSSL bootstrap, builds OpenSSL 3.5.9, fetches the workspace lock, and runs offline formatting, strict Clippy, workspace tests and example tests with a two-job Cargo limit. The `vanilla_diff` tests use synthetic data and local generation. Five native tests each run in a separate process because native initialization is process-wide. Each must report one passing test. The remaining Railway tests, release build, storage budget, expiry tests under UID 2626, deployment unit tests and configuration checks for both region preview and multiplayer must all pass. A skipped job or the compile-only test step of ordinary CI leaves this gate open.
 
+### December 13 qualification runs
+
+| Source | Workflow revision | Result |
+| --- | --- | --- |
+| Main `dd68ace7` | `17a52b70` | [Failed](https://github.com/Smith2912/Ironleaf/actions/runs/49081387692) on redstone deferral and villager gossip in `challenger_phase_cde`. |
+| Alpha candidate `166249da` | `8624d9ee` | [Passed](https://github.com/Smith2912/Ironleaf/actions/runs/49082796502) with OpenSSL 3.5.9. The run passed 2,850 workspace tests and 376 Railway tests. One workspace test and three Railway tests were ignored. This revision checked region preview. |
+| PR #14 `8e9fc160` | `8e9fc160` | [Passed](https://github.com/Smith2912/Ironleaf/actions/runs/49083315239) with OpenSSL 3.5.9. The run passed 2,995 workspace tests, eight example tests and 397 Railway tests. One workspace test and four Railway tests were ignored. Both worker configurations passed. |
+
+Both green jobs passed strict workspace Clippy, the Railway release build, 14 expiry tests as UID 2626 and 25 deployment tests. Separate local runs passed the normally ignored 60-second deadline test and two native loopback cancellation tests. The remaining Railway exclusions are a subprocess entry point exercised by its parent and the signed-in login test. The optional Railway build still emits dead-code warnings.
+
+The initial [alpha failure](https://github.com/Smith2912/Ironleaf/actions/runs/49081390011) came from a missing historical fixture. The source checkout now includes history so the structure test can read commit `2b0e90a6`. The bootstrap checkout remains pinned. Counts include all five isolated native tests once. The Linux runs do not establish client acceptance or deploy a worker.
+
 ## Read-only world comparison
 
 Use a trusted, stopped, disposable vanilla world copy outside the repository. Record the server version, settings, seed, data packs, game time and region SHA-256 before comparing. Check the signed seed against `data/minecraft/world_gen_settings.dat` and the release against `level.dat`. The command takes the seed and dimension from the operator. A region file alone cannot establish either.
@@ -21,7 +33,7 @@ Each invocation builds a fresh 3×3 neighborhood in X then Z order and computes 
 
 ## Observed seed 0 differences
 
-The [approved October 22 capture](https://github.com/Smith2912/Ironleaf/actions/runs/39792385351/job/119871399812) contains a partial world export. The December 13 comparison used the unchanged generator from `927c1614` and verified the archive digest and every raw file against its manifest. The archive SHA-256 is `7e622816553a2306c9e39ebc874fe658c0e226752bfa713f1483ae1c0bef60e4`. The Overworld `r.0.0.mca` SHA-256 is `69e5fc21849e76d0d876582863f8df69b6d11720ebb5c45b1f749df06296934b`.
+The [approved October 22 capture](https://github.com/Smith2912/Ironleaf/actions/runs/39792385351/job/119871399812) contains a partial world export. The December 13 comparison verified the archive digest and every raw file against its manifest. Rebuilding at `8e9fc160` and rerunning the nine comparisons produced identical output. The archive SHA-256 is `7e622816553a2306c9e39ebc874fe658c0e226752bfa713f1483ae1c0bef60e4`. The Overworld `r.0.0.mca` SHA-256 is `69e5fc21849e76d0d876582863f8df69b6d11720ebb5c45b1f749df06296934b`.
 
 The saved level reports vanilla 26.3, data version 5023, the vanilla data pack and game time 4. The generation settings record seed 0, Overworld noise, structures enabled and no bonus chest. Only the origin was explicitly requested. The exported region contained nine full, lit chunks, each covering 98,304 cells from Y −64 through 319. All nine comparisons returned 1. A partial neighbor and a missing chunk each returned 2.
 
