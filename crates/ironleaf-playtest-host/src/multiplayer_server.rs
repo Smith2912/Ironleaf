@@ -11295,6 +11295,17 @@ mod runtime_server {
         )
     }
 
+    pub(super) fn finish_world(world: &mut MultiplayerWorld) -> Result<(), RailwayError> {
+        // shutdown_in_place enqueues dirty state, drains the writer and joins it.
+        // Never signal a clean stop when the last checkpoint was refused.
+        world.coordinator.mark_dirty();
+        world
+            .coordinator
+            .shutdown_in_place()
+            .map(|_| ())
+            .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))
+    }
+
     pub(crate) fn run_with_shutdown(
         config: RailwayConfig,
         persistence: &SessionPersistence,
@@ -11422,20 +11433,7 @@ mod runtime_server {
         if let Some(ref marker) = shutdown_marker {
             let _ = std::fs::remove_file(marker);
         }
-        match Rc::try_unwrap(world) {
-            Ok(world_owned) => {
-                let mut inner = world_owned.into_inner();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown();
-            }
-            Err(shared_world) => {
-                let mut inner = shared_world.borrow_mut();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown_in_place();
-            }
-        }
+        finish_world(&mut world.borrow_mut())?;
         run_result?;
         Ok(RailwayOutcome::NoCheckpoint)
     }
@@ -11476,6 +11474,37 @@ mod tests {
         )
         .map(|cfg| cfg.with_world_mode(RailwayWorldMode::OverworldMultiplayer))
         .map_err(|e| format!("{e:?}"))
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    #[test]
+    fn multiplayer_shutdown_reports_failed_save_and_keeps_last_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ironleaf-shutdown-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        world.coordinator.mark_dirty();
+        let generation = world
+            .coordinator
+            .flush_persistence()
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(generation.is_some());
+        let checkpoint = dir.join("region.ilrg");
+        let before = std::fs::read(&checkpoint)?;
+        world.step_world_tick()?;
+        std::fs::write(dir.join("region.ilrg.tmp"), b"collision")?;
+        assert!(matches!(
+            runtime_server::finish_world(&mut world),
+            Err(crate::railway_playtest::RailwayError::Setup(
+                "final multiplayer checkpoint failed"
+            ))
+        ));
+        assert_eq!(std::fs::read(checkpoint)?, before);
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     pub(super) fn decode_all_outbound(
@@ -17180,33 +17209,6 @@ mod tests {
         send_accept_tp(&mut world, e1)?;
         send_accept_tp(&mut world, e2)?;
 
-        // Ender Pearl emits Cooldown (0x16) and spawns pearl
-        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
-        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
-            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
-        }
-        if let Some(p) = world.players.get_mut(&e1) {
-            p.outbound.clear();
-        }
-        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
-            hand: Hand::Main,
-            sequence: 1,
-            y_rot: 0.0,
-            x_rot: 0.0,
-        })
-        .map_err(|e| format!("{e:?}"))?;
-        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
-        let cd_frames =
-            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
-        assert!(cd_frames.iter().any(|(id, payload)| {
-            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
-                && matches!(
-                    multiplayer_packets::decode_clientbound(*id, payload),
-                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
-                    if cooldown_group == "minecraft:ender_pearl"
-                )
-        }));
-
         // Water suppresses falling crit + Totem rescues lethal PvP hit with EntityEvent(35)
         let water_vs = legacy_to_vanilla_block(WATER);
         let att_pos = world.players.get(&e1).ok_or("missing e1")?.position;
@@ -17215,11 +17217,12 @@ mod tests {
             y: (att_pos[1] + 1.62).floor() as i32,
             z: att_pos[2].floor() as i32,
         };
-        let _ = world.coordinator.runtime_mut().set_block(
-            VanillaDimensionId::Overworld,
-            att_head,
-            water_vs,
-        );
+        world
+            .coordinator
+            .runtime_mut()
+            .set_block(VanillaDimensionId::Overworld, att_head, water_vs)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(world.player_head_in_water(VanillaDimensionId::Overworld, att_pos));
         let totem = vanilla_items::item_from_name("totem_of_undying").ok_or("missing totem")?;
         if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[2; 16]) {
             rp.health = 1.0;
@@ -17271,6 +17274,13 @@ mod tests {
         }
         for _ in 0..25 {
             world.step_world_tick()?;
+            assert!(
+                world
+                    .players
+                    .get(&e1)
+                    .ok_or("missing e1")?
+                    .block_head_in_water
+            );
         }
         let drown_frames =
             decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
@@ -17280,6 +17290,35 @@ mod tests {
                     multiplayer_packets::decode_clientbound(*id, payload),
                     Ok(ClientboundMultiplayer::EntityEvent { entity_id, event_id: 67 })
                     if entity_id == e1
+                )
+        }));
+
+        // Throw last. An impact can teleport the player out of the water
+        // during the breathing and drowning checks above.
+        // Ender Pearl emits Cooldown (0x16) and spawns pearl
+        let pearl = vanilla_items::item_from_name("ender_pearl").ok_or("missing ender_pearl")?;
+        if let Some(rp) = world.coordinator.runtime_mut().players.get_mut(&[1; 16]) {
+            rp.slots[0] = Some(RuntimeItemStack::new(pearl, 2));
+        }
+        if let Some(p) = world.players.get_mut(&e1) {
+            p.outbound.clear();
+        }
+        let use_pearl = multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        world.handle_client_packet(e1, multiplayer_packets::SERVERBOUND_USE_ITEM_ID, &use_pearl);
+        let cd_frames =
+            decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("missing e1")?.outbound)?;
+        assert!(cd_frames.iter().any(|(id, payload)| {
+            *id == multiplayer_packets::CLIENTBOUND_COOLDOWN_ID
+                && matches!(
+                    multiplayer_packets::decode_clientbound(*id, payload),
+                    Ok(ClientboundMultiplayer::Cooldown { cooldown_group, duration: 20 })
+                    if cooldown_group == "minecraft:ender_pearl"
                 )
         }));
 

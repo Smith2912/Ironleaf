@@ -2260,7 +2260,17 @@ fn probe_7_iron_golem_gossip_and_cooldown() -> Result<(), String> {
     g_cfg.random_tick_speed = 0;
     let mut rt_golem = WorldRuntime::new(g_cfg).map_err(dbg_err)?;
     let mut vid_list = Vec::new();
+    // Claims are validated against real points of interest on the first AI tick.
+    let bed = state_prop(state_named("white_bed")?, "facing", "north")?;
+    let head = state_prop(bed, "part", "head")?;
+    let foot = state_prop(bed, "part", "foot")?;
     for i in 0..4_i32 {
+        let bed_pos = BlockPos { x: i, y: 64, z: 2 };
+        for (z, state) in [(2, head), (3, foot)] {
+            rt_golem
+                .set_block(DimensionId::Overworld, BlockPos { z, ..bed_pos }, state)
+                .map_err(dbg_err)?;
+        }
         let vid = rt_golem
             .spawn_mob(
                 DimensionId::Overworld,
@@ -2272,8 +2282,7 @@ fn probe_7_iron_golem_gossip_and_cooldown() -> Result<(), String> {
             && let EntityKindState::Mob(ref mut brain) = ent.kind
             && let Some(ref mut v) = brain.villager
         {
-            v.bed_pos = Some(BlockPos { x: i, y: 64, z: 2 });
-            v.workstation_pos = Some(BlockPos { x: i, y: 64, z: 3 });
+            v.bed_pos = Some(bed_pos);
             record_gossip(v, [0x99_u8; 16], GossipKind::MajorPositive, 20);
         }
         vid_list.push(vid);

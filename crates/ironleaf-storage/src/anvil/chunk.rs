@@ -61,10 +61,22 @@ pub fn block_state(state: State) -> Result<Tag> {
     Ok(Tag::Compound(c))
 }
 pub fn parse_state(tag: &Tag) -> Result<State> {
-    let c = tag.compound()?;
-    let block = blocks::block_from_name(c.field("id")?.string()?).ok_or(Error::Palette)?;
+    // 26.3 encodes default states as strings. In mixed NBT lists a
+    // singleton compound with the empty key wraps each string.
+    let (name, properties) = match tag {
+        Tag::String(name) => (name.as_str(), None),
+        Tag::Compound(c) if c.contains_key("") => {
+            if c.len() != 1 {
+                return Err(Error::Palette);
+            }
+            (c.field("")?.string()?, None)
+        }
+        Tag::Compound(c) => (c.field("id")?.string()?, c.get("properties")),
+        _ => return Err(Error::Palette),
+    };
+    let block = blocks::block_from_name(name).ok_or(Error::Palette)?;
     let mut state = blocks::default_state(block).ok_or(Error::Palette)?;
-    if let Some(props) = c.get("properties") {
+    if let Some(props) = properties {
         for (k, v) in props.compound()? {
             state = blocks::with_property(state, k, v.string()?).ok_or(Error::Palette)?
         }

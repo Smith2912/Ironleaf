@@ -27,6 +27,8 @@ use ironleaf_model::{
 
 /// Maximum scheduled redstone ticks processed per world tick.
 pub const MAX_REDSTONE_TICKS_PER_TICK: usize = 65_536;
+/// Bound pending work separately so one full batch can remain deferred.
+pub const MAX_PENDING_REDSTONE_TICKS: usize = 2 * MAX_REDSTONE_TICKS_PER_TICK;
 /// Maximum neighbor updates propagated per block mutation batch.
 pub const MAX_NEIGHBOR_UPDATES: usize = 512;
 /// Maximum blocks a piston can push or pull in a single action.
@@ -1635,7 +1637,7 @@ impl RedstoneEngine {
         priority: RedstoneTickPriority,
     ) {
         let key = (pos, block);
-        if self.scheduled_keys.len() >= MAX_REDSTONE_TICKS_PER_TICK
+        if self.scheduled_keys.len() >= MAX_PENDING_REDSTONE_TICKS
             || self.scheduled_keys.contains(&key)
         {
             return;

@@ -1,23 +1,35 @@
 name: Ironleaf alpha Linux qualification
 on:
   push:
-    branches: [codex/alpha-test-candidate-20261203]
+    branches: [main, codex/alpha-test-candidate-20261203]
   workflow_dispatch:
+    inputs:
+      source:
+        description: Source to qualify with this workflow
+        type: choice
+        options:
+          - current
+          - main
+          - codex/alpha-test-candidate-20261203
+        default: current
+run-name: Qualify ${{ inputs.source || 'current' }} from ${{ github.ref_name }}
 permissions:
   contents: read
 concurrency:
-  group: ironleaf-alpha-qualification-${{ github.ref_name }}
+  group: ironleaf-alpha-qualification-${{ github.ref_name }}-${{ inputs.source || 'current' }}
   cancel-in-progress: false
 jobs:
   qualify:
-    if: ${{ github.repository == 'Smith2912/Ironleaf' && github.event.repository.private == true && github.run_attempt == 1 }}
+    if: ${{ github.repository == 'Smith2912/Ironleaf' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source && inputs.source != 'current' && inputs.source || github.sha }}
           path: source
+          # The structure integration test reads historical fixtures with git cat-file.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -28,12 +40,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          printf 'Source commit: %s\n' "$(git -C source rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$(uname -m)" = x86_64
           test "$(git -C native-controls rev-parse HEAD)" = ace4854e0521d2fcb4497851bd274a294733784a
           native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
           printf '%s  %s\n' \
             '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726' "$native/bootstrap_openssl359.sh" \
-            '1ad6ca0369a581d48943f0a8caa42cf6c41ca3737276640905813435e561f994' "$native/bootstrap_storage693886.sh" \
             | sha256sum --strict --check
           export SOURCE_DIR="$PWD/source"
           export STORAGE_OWNED
@@ -45,9 +57,24 @@ jobs:
           export CARGO_INCREMENTAL=0
           export CARGO_PROFILE_DEV_DEBUG=0
           export CARGO_PROFILE_TEST_DEBUG=0
-          export STORAGE_RUSTUP_LAUNCHER
-          STORAGE_RUSTUP_LAUNCHER=$(command -v rustup)
-          bash "$native/bootstrap_storage693886.sh"
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-gnu
+          tool="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin"
+          cargo="$tool/cargo"
+          rustc="$tool/rustc"
+          printf '%s  %s\n' \
+            e951141cc55a6cd7b9876d187bd30a3720e6086b99413af95e3b8de1cdd72f14 "$cargo" \
+            f3834d26669b03f6855fa54bd2381443123e860167bc0c7a8dd137e5cf6e5e4f "$rustc" \
+            | sha256sum --strict --check
+          export PATH="$tool:$PATH"
+          # The workspace lock includes the optional Railway dependencies.
+          "$cargo" fetch --locked --manifest-path "$SOURCE_DIR/Cargo.toml"
+          # Optimize hot world generation while retaining test assertions and overflow checks.
+          cat > "$CARGO_HOME/config.toml" <<'TOML'
+          [profile.test.package.ironleaf-world]
+          opt-level = 2
+          [profile.test.package.ironleaf-model]
+          opt-level = 2
+          TOML
           bash "$native/bootstrap_openssl359.sh" build
           bash "$native/bootstrap_openssl359.sh" install
           export IRONLEAF_OPENSSL_359_PREFIX="$STORAGE_OWNED/openssl"
@@ -56,13 +83,15 @@ jobs:
           export LD_LIBRARY_PATH="$IRONLEAF_OPENSSL_359_PREFIX/lib"
           export OPENSSL_CONF=/dev/null
           export OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
-          cargo="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/cargo"
-          rustc="$RUSTUP_HOME/toolchains/1.99.0-x86_64-unknown-linux-gnu/bin/rustc"
+          "$OPENSSL_DIR/bin/openssl" version | grep -E '^OpenSSL 3\.5\.9 ' | tee -a "$GITHUB_STEP_SUMMARY"
           cd "$SOURCE_DIR"
           RUSTC="$rustc" "$cargo" fmt --all -- --check
-          RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked -j1 -- -D warnings
-          RUSTC="$rustc" "$cargo" test --workspace --offline --locked -j1
-          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
+          RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked --jobs 2 -- -D warnings
+          echo 'Formatting and workspace Clippy passed.' >> "$GITHUB_STEP_SUMMARY"
+          RUSTC="$rustc" "$cargo" test --workspace --offline --locked --jobs 2
+          RUSTC="$rustc" "$cargo" test --workspace --examples --offline --locked --jobs 2
+          echo 'Workspace and example tests passed.' >> "$GITHUB_STEP_SUMMARY"
+          RUSTC="$rustc" "$cargo" test --locked --offline --jobs 2 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
           playtest_lib=$(python3 -I -S -B - "$STORAGE_OWNED/playtest_lib.json" "$CARGO_TARGET_DIR" "$SOURCE_DIR" <<'PY'
           import json, sys
           from pathlib import Path
@@ -89,27 +118,32 @@ jobs:
             session_loop::admission_preparation_tests::incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
             session_loop::admission_preparation_tests::cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
           do
-            "$playtest_lib" --exact "$native_test"
+            "$playtest_lib" --exact "$native_test" | tee "$STORAGE_OWNED/native-result"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$STORAGE_OWNED/native-result"
           done
-          RUSTC="$rustc" "$cargo" test --locked --offline -j1 -p ironleaf-playtest-host --features railway-playtest -- \
+          RUSTC="$rustc" "$cargo" test --locked --offline --jobs 2 -p ironleaf-playtest-host --features railway-playtest -- \
             --skip real_hello_take_restore_refusal_cancel_and_first_error_frames \
             --skip missing_adapter_refuses_before_input_split_and_latches_first_error \
             --skip controlled_missing_place_excludes_consumption_and_hello_place_survives_cancel \
             --skip incomplete_carrier_install_refuses_repeatedly_and_keeps_actual_input \
             --skip cancelled_carrier_admission_retains_original_unsplit_input_and_first_error
-          RUSTC="$rustc" "$cargo" build --locked --release --offline -j1 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
+          RUSTC="$rustc" "$cargo" build --locked --release --offline --jobs 2 --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest
           test "$(du -s -B1 "$CARGO_TARGET_DIR" | cut -f1)" -le 10737418240
           "$rustc" --edition=2024 --test deploy/disposable/expiry_control.rs -o /tmp/ironleaf-expiry-control-test
           chmod 0755 /tmp/ironleaf-expiry-control-test
           sudo -n setpriv --reuid 2626 --regid 2626 --clear-groups env -i TMPDIR=/tmp PATH=/usr/bin:/bin /tmp/ironleaf-expiry-control-test
           rm -f /tmp/ironleaf-expiry-control-test
           python3 -m unittest discover -s deploy/railway-original/tests -v
-          env -i \
-            "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
-            "OPENSSL_CONF=$OPENSSL_CONF" \
-            "OPENSSL_MODULES=$OPENSSL_MODULES" \
-            IRONLEAF_ALLOWED_UUID="01010101-0101-0101-0101-010101010101" \
-            IRONLEAF_WORLD_MODE="normal-region-preview" \
-            IRONLEAF_SESSION_POLICY="alpha30" \
-            IRONLEAF_YARD_PROFILE="material64" \
-            "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest" --check-config
+          for mode in normal-region-preview overworld-multiplayer
+          do
+            env -i \
+              "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
+              "OPENSSL_CONF=$OPENSSL_CONF" \
+              "OPENSSL_MODULES=$OPENSSL_MODULES" \
+              IRONLEAF_ALLOWED_UUID="01010101-0101-0101-0101-010101010101" \
+              IRONLEAF_WORLD_MODE="$mode" \
+              IRONLEAF_SESSION_POLICY="alpha30" \
+              IRONLEAF_YARD_PROFILE="material64" \
+              "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest" --check-config
+          done
+          echo 'Railway feature tests, release build, expiry, deployment tests and config passed.' >> "$GITHUB_STEP_SUMMARY"

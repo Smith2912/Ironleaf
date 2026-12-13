@@ -12,7 +12,7 @@ mod region;
 pub use compression::{gunzip, gzip};
 use ironleaf_nbt::RootMode::NamedFile;
 pub use nbt::{Compound, Tag};
-pub use region::RegionKind;
+pub use region::{RegionKind, read_terrain_snapshot};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},

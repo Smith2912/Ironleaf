@@ -192,6 +192,22 @@ fn decode_record(kind: RegionKind, pos: ChunkPos, id: u8, bytes: &[u8]) -> Resul
     Ok(root)
 }
 
+/// Read a terrain chunk from a trusted, immutable copy of a dimension's
+/// region directory. No session lock is created. Never use on a live world.
+pub fn read_terrain_snapshot(
+    dir: &Path,
+    pos: ChunkPos,
+) -> Result<Option<chunk::SerializableChunkData>> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(Error::Path);
+    }
+    let Some((id, bytes)) = Region::open(dir.to_owned(), pos)?.record()? else {
+        return Ok(None);
+    };
+    let root = decode_record(RegionKind::Terrain, pos, id, &bytes)?;
+    chunk::SerializableChunkData::from_nbt(root).map(Some)
+}
+
 impl AnvilStore {
     fn region(&self, dim: &str, kind: RegionKind, pos: ChunkPos, create: bool) -> Result<Region> {
         let (ns, path) = resource(dim)?;
