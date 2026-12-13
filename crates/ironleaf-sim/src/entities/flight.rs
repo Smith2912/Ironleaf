@@ -145,16 +145,17 @@ impl EntityShardManager {
 
     /// Embedded arrows stay fixed. Returning tridents ignore block clipping
     /// and cannot deal a second hit on the way back.
-    pub(super) fn tick_embedded(&mut self, idx: usize) -> bool {
+    pub(super) fn tick_embedded_or_returning(&mut self, idx: usize) -> bool {
         let e = &self.entities[idx];
         let EntityKindState::Projectile(p) = &e.kind else {
             return false;
         };
-        if !p.in_ground {
-            return false;
-        }
         let trident = p.kind == ProjectileKind::Trident;
         let loyalty = if trident { p.loyalty.min(3) } else { 0 };
+        let returning = loyalty > 0 && self.pierced_entities.contains_key(&e.id);
+        if !p.in_ground && !returning {
+            return false;
+        }
         let pickup = p.pickup_allowed;
         let owner = p
             .owner_id

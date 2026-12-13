@@ -3909,7 +3909,7 @@ impl EntityShardManager {
                 self.step_eye(idx, events);
                 continue;
             }
-            if self.tick_embedded(idx) {
+            if self.tick_embedded_or_returning(idx) {
                 continue;
             }
             if let EntityKindState::Projectile(p) = &self.entities[idx].kind
@@ -4004,10 +4004,14 @@ impl EntityShardManager {
             let mut pending_explosion: Option<([f64; 3], f32, bool, bool)> = None;
             let mut pending_place_block: Option<(BlockPos, VanillaBlockState)> = None;
 
+            // Tridents spend their single hit even if they are still airborne.
+            let spent_trident =
+                type_id == EntityTypeId::TRIDENT && self.pierced_entities.contains_key(&self_id);
             // Pre-compute entity-vs-entity scans while `self.entities` is borrowed only immutably.
             let proj_hit: Option<(f64, i32, bool, bool)> =
                 if let EntityKindState::Projectile(ref proj) = self.entities[idx].kind
                     && !proj.in_ground
+                    && !spent_trident
                 {
                     let proj_half_w = f64::from(type_id.meta().map_or(0.25, |m| m.width)) * 0.5;
                     let margin = proj_half_w + 0.3;
@@ -4290,9 +4294,13 @@ impl EntityShardManager {
                                             self.pierced_entities.entry(self_id).or_default();
                                         pierced.push(hit_id);
                                         if proj_mut.kind == ProjectileKind::Trident {
-                                            proj_mut.in_ground = true;
-                                            proj_mut.shake_ticks = 0;
-                                            clear_vel = true;
+                                            // Only block contact embeds the trident. Leave a small
+                                            // rebound so gravity or Loyalty can take over next tick.
+                                            self.entities[idx].vel = [
+                                                -pre_vel[0] * 0.01,
+                                                -pre_vel[1] * 0.1,
+                                                -pre_vel[2] * 0.01,
+                                            ];
                                         } else if proj_mut.pierce_level == 0
                                             || pierced.len() >= pierce_cap
                                         {
@@ -6632,6 +6640,57 @@ mod tests {
             ground && !blocked && (pos[1] - 64.5).abs() < 1e-6,
             "{pos:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn trident_entity_hit_spends_damage_but_only_blocks_embed() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        for loyalty in [0, 3] {
+            let mut world = MockWorld::flat();
+            let mut events = MockEntityOps::default();
+            let mut shard = EntityShardManager::new();
+            let owner = shard.spawn_player([1; 16], dim, [-3.0, 70.0, 0.5]);
+            let cow = shard
+                .spawn_entity(EntityTypeId::COW, dim, [3.0, 70.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let id = shard
+                .spawn_entity(EntityTypeId::TRIDENT, dim, [0.0, 70.5, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let spear = shard.get_mut(id).ok_or("trident")?;
+            spear.vel = [3.0, 0.0, 0.0];
+            if let EntityKindState::Projectile(p) = &mut spear.kind {
+                p.loyalty = loyalty;
+                p.owner_id = Some(owner);
+            }
+            shard.tick_non_mob_entities(&mut world, &mut events);
+            let target = shard.get(cow).ok_or("target")?;
+            assert!(target.health < target.max_health);
+            let impact = shard.get(id).ok_or("impact")?;
+            assert!(matches!(&impact.kind, EntityKindState::Projectile(p) if !p.in_ground));
+            let impact_pos = impact.pos;
+            let below = shard
+                .spawn_entity(EntityTypeId::COW, dim, [impact_pos[0], 67.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let mut returns = Vec::new();
+            for _ in 0..20 {
+                shard.tick_non_mob_entities(&mut world, &mut events);
+                returns.extend(shard.take_returned_tridents());
+            }
+            let second = shard.get(below).ok_or("second target")?;
+            assert_eq!(second.health, second.max_health);
+            if loyalty == 0 {
+                let landed = shard.get(id).ok_or("landed trident")?;
+                assert!((landed.pos[1] - 64.0).abs() < 1e-6);
+                assert!(matches!(&landed.kind, EntityKindState::Projectile(p) if p.in_ground));
+                assert!(returns.is_empty());
+            } else {
+                assert!(shard.get(id).is_none());
+                assert!(
+                    matches!(returns.as_slice(), [(projectile, recipient, _)] if *projectile == id && *recipient == owner)
+                );
+            }
+        }
         Ok(())
     }
 

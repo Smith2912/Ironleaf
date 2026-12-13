@@ -1808,6 +1808,18 @@ pub struct DimensionRuntime {
 }
 
 impl DimensionRuntime {
+    fn set_cart_stacks(&mut self, id: i32, slots: Vec<Option<RuntimeItemStack>>) {
+        // Refresh the simulation's slot mask on both menu writes and save restoration.
+        let protected = std::array::from_fn(|i| {
+            slots
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|s| s.damage != 0 || !s.components_nbt.is_empty())
+        });
+        self.entities.set_hopper_protected_slots(id, protected);
+        self.cart_stacks.insert(id, slots);
+    }
+
     fn new(dimension: DimensionId, center: ChunkPos) -> Self {
         Self {
             dimension,
@@ -4515,6 +4527,53 @@ impl WorldRuntime {
         step_mount_control(vehicle, input)
     }
 
+    /// Spill storage carts while both the simulation counts and the runtime
+    /// components are still available. Refuse removal if the entire inventory
+    /// cannot be spawned, so a retry never duplicates a partial spill.
+    fn mark_defeated_entity_removed(
+        &mut self,
+        dim: DimensionId,
+        id: i32,
+    ) -> Result<bool, WorldRuntimeError> {
+        let rt = self.dim_runtime(dim);
+        let Some(entity) = rt.entities.get(id) else {
+            return Ok(false);
+        };
+        if let EntityKindState::Minecart(cart) = &entity.kind
+            && let Some(slots) = &cart.chest_slots
+        {
+            let pos = entity.pos;
+            let size = if cart.kind == MinecartKind::Hopper {
+                5
+            } else {
+                27
+            };
+            let stacks = cart_inventory(rt, id, slots, size);
+            let available = ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD
+                .saturating_sub(rt.entities.non_player_count());
+            if stacks.iter().flatten().count() > available {
+                return Ok(false);
+            }
+            if stacks
+                .iter()
+                .flatten()
+                .any(|s| !s.item.is_valid() || s.count == 0 || s.count > s.max_stack_size())
+            {
+                return Err(WorldRuntimeError::World(WorldError::Unavailable));
+            }
+            for stack in stacks.into_iter().flatten() {
+                self.spawn_item_stack_entity(dim, pos, stack)?;
+            }
+            self.dim_runtime_mut(dim).cart_stacks.remove(&id);
+        }
+        let Some(entity) = self.dim_runtime_mut(dim).entities.get_mut(id) else {
+            return Ok(false);
+        };
+        entity.health = 0.0;
+        entity.removed = true;
+        Ok(true)
+    }
+
     /// Attacks an entity (including `EnderDragon` parts, `EndCrystal`s, or players)
     /// with live attacker/defender combat modifiers, 5-tick shield warm-up, Thorns, and Totem rescue.
     pub fn attack_entity(
@@ -4914,9 +4973,6 @@ impl WorldRuntime {
                     record_gossip(v, player_uuid, GossipKind::MajorNegative, 25);
                 }
                 let died = ent.health <= 0.0;
-                if died {
-                    ent.removed = true;
-                }
                 if let Some(out) = outcome
                     && out.sweep
                     && out.sweep_damage > 0.0
@@ -4925,6 +4981,12 @@ impl WorldRuntime {
                 }
                 hit_info = Some((died, ent_type, ent_pos, ent_in_water));
             }
+            if matches!(hit_info, Some((true, ..)))
+                && !self.mark_defeated_entity_removed(dim, target_id)?
+            {
+                return Ok(false);
+            }
+            let rt = self.dim_runtime_mut(dim);
             let mut sweep_deaths = Vec::new();
             for (center_pos, sweep_dmg) in sweep_hits {
                 for other in rt.entities.entities_mut() {
@@ -4944,13 +5006,15 @@ impl WorldRuntime {
                         other.health = (other.health - sweep_dmg).max(0.0);
                         other.data.set_health(other.health);
                         if other.health <= 0.0 {
-                            other.removed = true;
                             sweep_deaths.push(other.id);
                         }
                     }
                 }
             }
             for dead_id in sweep_deaths {
+                if !self.mark_defeated_entity_removed(dim, dead_id)? {
+                    continue;
+                }
                 self.pending_events.push(RuntimeEvent::EntityRemoved {
                     dimension: dim,
                     entity_id: dead_id,
@@ -9773,7 +9837,7 @@ impl WorldRuntime {
                     for (slot, src) in slots.iter_mut().zip(working).take(clen) {
                         *slot = src.as_ref().map(|s| (s.item, s.count));
                     }
-                    rt.cart_stacks.insert(*id, working[..clen].to_vec());
+                    rt.set_cart_stacks(*id, working[..clen].to_vec());
                 }
             }
             RuntimeContainerKind::Chest
@@ -11100,7 +11164,7 @@ impl WorldRuntime {
                         EntityTypeId::CHEST_MINECART | EntityTypeId::HOPPER_MINECART
                     ) && slots.len() <= 27
                     {
-                        self.dim_runtime_mut(dim).cart_stacks.insert(eid, slots);
+                        self.dim_runtime_mut(dim).set_cart_stacks(eid, slots);
                     }
                 }
                 if let Some(ds) = dropped_restore {
@@ -11449,16 +11513,7 @@ impl WorldRuntime {
             self.handle_player_death(uuid)?;
             return Ok(true);
         }
-        let removed = {
-            let rt = self.dim_runtime_mut(dim);
-            if let Some(ent) = rt.entities.get_mut(target_entity_id) {
-                ent.health = 0.0;
-                ent.removed = true;
-                true
-            } else {
-                false
-            }
-        };
+        let removed = self.mark_defeated_entity_removed(dim, target_entity_id)?;
         if removed {
             self.pending_events.push(RuntimeEvent::EntityRemoved {
                 dimension: dim,
@@ -15029,6 +15084,119 @@ mod tests {
         REGION_CHECKPOINT_V2_MAGIC, RegionCheckpointV2, encode_region_checkpoint_v2,
         encode_region_checkpoint_v3,
     };
+
+    #[test]
+    fn storage_cart_pickup_and_destruction_preserve_full_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 42,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let uuid = [7; 16];
+        rt.admit_or_get_player(uuid, "Rider".to_string());
+        let mut pos = rt.players.get(&uuid).ok_or("player")?.position;
+        pos[0] += 2.0;
+        let diamond = items::item_from_name("diamond").ok_or("diamond")?;
+        let mut named = RuntimeItemStack::new(diamond, 2);
+        named.with_custom_name(Some("Named"));
+        let plain = RuntimeItemStack::new(diamond, 3);
+        let trident = items::item_from_name("trident").ok_or("trident")?;
+        let mut damaged = RuntimeItemStack::with_damage(trident, 1, 5);
+        damaged.with_enchantments(&[(EnchantmentId::LOYALTY, 3)], false);
+
+        for (ty, hopper, last) in [
+            (EntityTypeId::HOPPER_MINECART, true, 4),
+            (EntityTypeId::CHEST_MINECART, false, 26),
+        ] {
+            let id = rt.spawn_mob(dim, ty, pos).map_err(|e| e.to_string())?;
+            assert!(
+                rt.interact_with_entity(uuid, id, None)
+                    .map_err(|e| e.to_string())?
+            );
+            let kind = RuntimeContainerKind::StorageCart { id, hopper };
+            let mut slots = rt.open_cart_slots(uuid).ok_or("cart menu")?;
+            slots[0] = Some(named.clone());
+            slots[last] = Some(damaged.clone());
+            rt.write_back_menu_slots(uuid, dim, &kind, None, &slots, None);
+            if hopper {
+                let item = rt
+                    .spawn_item_entity(dim, pos, diamond, 3)
+                    .map_err(|e| e.to_string())?;
+                rt.step_tick().map_err(|e| e.to_string())?;
+                assert!(rt.overworld.entities.get(item).is_none());
+                let updated = rt.open_cart_slots(uuid).ok_or("hopper menu")?;
+                assert_eq!(updated[0].as_ref(), Some(&named));
+                assert_eq!(updated[1].as_ref(), Some(&plain));
+            }
+            if !hopper {
+                // One free entity slot cannot hold both stacks. A later retry
+                // must still drop the original contents exactly once.
+                let limit = ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD;
+                let mut fillers = Vec::new();
+                let entities = &mut rt.overworld.entities;
+                for _ in entities.non_player_count()..limit - 1 {
+                    fillers.push(
+                        entities
+                            .spawn_entity(EntityTypeId::PIG, dim, pos)
+                            .map_err(|e| format!("{e:?}"))?,
+                    );
+                }
+                assert!(
+                    !rt.kill_player_or_entity(dim, id)
+                        .map_err(|e| e.to_string())?
+                );
+                assert_eq!(rt.overworld.entities.non_player_count(), limit - 1);
+                assert_eq!(rt.open_cart_slots(uuid).ok_or("retained cart")?, slots);
+                for filler in fillers {
+                    rt.overworld.entities.remove_entity(filler);
+                }
+            }
+            rt.close_container(uuid);
+            let before = rt
+                .overworld
+                .entities
+                .entities()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>();
+            assert!(
+                rt.attack_entity(uuid, id, Some(100.0))
+                    .map_err(|e| e.to_string())?
+            );
+            assert!(rt.overworld.entities.get(id).is_none());
+            assert!(!rt.overworld.cart_stacks.contains_key(&id));
+            let drops = rt
+                .overworld
+                .entities
+                .entities()
+                .iter()
+                .filter_map(|e| {
+                    if let EntityKindState::Item(item) = e.kind
+                        && !before.contains(&e.id)
+                    {
+                        Some(
+                            rt.overworld
+                                .dropped_stacks
+                                .get(&e.id)
+                                .cloned()
+                                .unwrap_or_else(|| RuntimeItemStack::new(item.item, item.count)),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(drops.len(), if hopper { 3 } else { 2 });
+            assert!(drops.contains(&named));
+            assert!(drops.contains(&damaged));
+            assert_eq!(drops.contains(&plain), hopper);
+        }
+        Ok(())
+    }
 
     #[test]
     fn section_seven_cart_inventory_cure_and_projectiles() -> Result<(), String> {

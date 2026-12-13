@@ -6,12 +6,24 @@ pub(super) struct VehicleState {
     input: Option<RiderVehicleInput>,
     submerged: u8,
     hopper_disabled: bool,
+    protected_slots: [bool; 5],
     activation_delay: u8,
     spawner_delay: u16,
     command: Option<(String, bool)>,
 }
 
 impl EntityShardManager {
+    /// The simulation only transfers plain items. Patched stacks are owned by
+    /// the runtime and must never gain items through an ID-only merge.
+    pub fn set_hopper_protected_slots(&mut self, id: i32, slots: [bool; 5]) {
+        if self
+            .get(id)
+            .is_some_and(|e| e.type_id == EntityTypeId::HOPPER_MINECART)
+        {
+            self.vehicles.entry(id).or_default().protected_slots = slots;
+        }
+    }
+
     /// Called after the host checks permissions, game mode and interaction range.
     pub fn configure_command_cart(&mut self, id: i32, command: String, track_output: bool) -> bool {
         if command.len() > 32500
@@ -110,8 +122,8 @@ impl EntityShardManager {
                     return;
                 };
                 let mut left = item.count;
-                for slot in &mut slots[..5] {
-                    if slot.is_some_and(|(it, _)| it != item.item) {
+                for (slot, protected) in slots.iter_mut().zip(state.protected_slots) {
+                    if protected || slot.is_some_and(|(it, _)| it != item.item) {
                         continue;
                     }
                     let (_, count) = slot.get_or_insert((item.item, 0));
