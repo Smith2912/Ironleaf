@@ -59,7 +59,33 @@ With `IRONLEAF_REGION_SAVE_DIR` set, the first startup with a valid existing `re
 
 The first performance sample and subsequent active samples report `scheduler_hz` for the timer and `tps` for successful simulation ticks during occupied time. An idle interval has `paused=true`, `active_ticks=0` and `tps=0`. During play, check `max_gap_ms`, `max_tick_ms`, `pending` and `corrections` together. The target is 20 ticks per second, or 50 ms per tick.
 
+When a player steps down past a full block, the first position below its top may overlap its lip by up to 1/16 block. The player must cross from above, move away from the edge and descend by at most one block per move. This also covers a player still airborne from the previous step. `edge_descents` counts accepted departures. When the player collides with a solid block, the server resends that block to the affected player if the client already received its chunk. `block_corrections` and `downhill_corrections` are overlapping subsets of `corrections`. These aggregate counts omit names and coordinates.
+
+When a view moves, the shared chunk cache favors terrain close to any player in that dimension, including the extra ring used for lighting. The cache keeps each player's immediate 3×3 area resident during streaming. Even 64 widely separated players need at most 576 of the 1,024 slots for these areas. A moving view requests any missing nearby chunks again, even if the client previously received them. Distant terrain can still leave the cache.
+
+World spawn and its lighting neighbors use at most 25 additional slots. When a respawn needs more terrain, the streaming worker prepares it while the player remains dead. The server waits for the first batch and its lighting neighbors before spending an anchor charge or sending the respawn. Duplicate requests share one pending operation per session. Leaving cancels the request. The log counts completed `respawns` and queued `cold_respawns` separately. The two counts can fall in different samples. `max_respawn_ms` measures the final synchronous work after terrain is ready.
+
+Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. Empty socket shards release their player lists. The standalone coordinator retains its editors for legacy block commands.
+
 The `saved_animals` count comes from the startup checkpoint. Each matching live identity, species and dimension contributes at most once to `matched_animals`. Normal gameplay can change these counts. Ordinary wild animals count toward the natural spawn cap, which scales up to ten per player at full coverage. Spawn attempts occur every 400 ticks. The cap never removes existing animals.
+
+### Mob movement, sounds and damage
+
+On dry ground, walkers alternate short walks and rests. Pursuit adds less horizontal acceleration on the ground and still less while airborne. The steering change leaves player-controlled riding, jumps, knockback and water drag independent. Tests measure sustained movement on a flat surface. Terrain, movement effects and collisions change the observed speed.
+
+The server requests sounds by name from the connected client. Listeners within 16 blocks in the same dimension can receive calls, footsteps, swimming sounds, attacks, hurts and deaths. Hostile and friendly creatures use their respective volume controls. Silent mobs, unloaded terrain and backed-up connections are excluded. Steps depend on distance traveled. Limits on calls and steps are independent of combat warnings. `mob_sounds` counts queued packets across listeners. A packet count cannot establish that the user's client played a sound.
+
+The sound routing uses names checked against the [Java 26.3 sound event registry](https://github.com/misode/mcmeta/blob/26.3-registries/sound_event/data.json). The client supplies the audio. Some species share a voice or have no idle call. This covers common interactions and does not reproduce every material, age, equipment or voice variant.
+
+Player hit immunity counts down once per simulation tick. The host resolves a recorded hit against equipment, effects, absorption and death protection before sending health changes. Healing alone never creates a hit. Mob explosions check cover before block destruction. `entity_hits` counts hits that reduced player health, excluding fully absorbed damage. Tests cover repeated melee and ranged hits, the creeper warning and damage sequence, shields, armor, creative immunity and totem use.
+
+### One-time recovery of animals that fell through unloaded terrain
+
+This operation requires maintainer approval. Leave `IRONLEAF_RECOVER_FALLEN_FROM` unset during normal operation. For a confirmed incident in a persistent multiplayer world, set it for one startup to the positive decimal generation of the existing V3 safety copy. Remove the override after that deployment. The worker checks the active save under the writer lock before listening. It requires an older checkpoint with the same seed, no later world time and matching saved player identities.
+
+Only stationary, airborne Overworld land animals near the world floor with a fatal fall of at least 96 blocks qualify. The path must pass through at least eight unedited solid layers. The worker skips ambiguous identities, riders and animals that have moved since the copy. A missing animal keeps its saved identity and attributes. An animal still stranded at the same coordinates keeps its current attributes. The worker searches for dry, unobstructed natural ground within 48 horizontal blocks, checking up to 64 candidates and loading at most 128 new chunks. It never replaces the world, deletes an animal or changes a block to make space.
+
+Check the `animal_recovery` log for confirmed cases, missing animals restored, stranded animals moved and cases skipped. A successful repair advances the active generation and keeps the original safety copy. The small `.ironleaf-animal-recovery` receipt is synced before the atomic save replacement to prevent a second application. If startup stops between these writes, inspect the receipt and active generation offline before taking any further action. Keep the receipt with the save.
 
 ## Reproducible checks
 
@@ -73,6 +99,12 @@ cargo test -p ironleaf-integration --features shared-snapshot-renderer --lib --j
 cargo test -p ironleaf-playtest-host --lib --jobs 2 -- multiplayer_progress_ track_a_ railway_config:: --test-threads=2
 cargo test -p ironleaf-playtest-host --test track_a_play_parity --jobs 2 -- --test-threads=2
 cargo test -p ironleaf-storage --lib --jobs 2 -- safety_copy --test-threads=2
+cargo test -p ironleaf-storage --lib --jobs 2 -- recovery_fence --test-threads=1
+cargo test -p ironleaf-world --lib --jobs 2 -- moving_views_keep --test-threads=1
+cargo test -p ironleaf-sim --lib --jobs 2 -- idle_walkers_avoid a_dense_restart --test-threads=1
+cargo test -p ironleaf-sim --lib --jobs 2 -- dry_walkers mob_blast free_horse --test-threads=1
+cargo test -p ironleaf-playtest-host --lib --jobs 2 -- multiplayer_server::mob_sounds multiplayer_server::tests::mob_ cold_respawn streaming_migrations --test-threads=1
+cargo test -p ironleaf-playtest-host --lib --jobs 2 -- descending_grass_edges fall_recovery_requires animal_recovery_requires --test-threads=1
 cargo test -p ironleaf-integration --features shared-snapshot-renderer --lib --jobs 2 -- checkpoint_preserves_join_metadata_for_each_entity_type --test-threads=1
 cargo test -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- first_join_after_restart empty_multiplayer_pauses animal_samples_match --test-threads=1
 cargo test -p ironleaf-playtest-host --lib --release --locked --jobs 2 -- streaming::benchmarks --ignored --test-threads=1 --nocapture

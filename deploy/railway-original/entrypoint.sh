@@ -98,6 +98,12 @@ exec_clean() {
     if [ "${IRONLEAF_WORLD_SEED+x}" = x ]; then
         set -- IRONLEAF_WORLD_SEED="$IRONLEAF_WORLD_SEED" "$@"
     fi
+    if [ "${IRONLEAF_RECOVER_FALLEN_FROM+x}" = x ]; then
+        [ "$world_mode" = overworld-multiplayer ] && [ "$has_region_save" -eq 1 ] || exit 78
+        case "$IRONLEAF_RECOVER_FALLEN_FROM" in ''|0*|*[!0-9]*) exit 78 ;; esac
+        [ "${#IRONLEAF_RECOVER_FALLEN_FROM}" -le 20 ] || exit 78
+        set -- IRONLEAF_RECOVER_FALLEN_FROM="$IRONLEAF_RECOVER_FALLEN_FROM" "$@"
+    fi
     if [ "$persistence" -eq 1 ]; then
         exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
             IRONLEAF_WORLD_MODE="$world_mode" \
@@ -153,6 +159,8 @@ while :; do
             /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
     fi
     worker=$!
+    # A worker retry must not inherit an old operator request.
+    unset IRONLEAF_RECOVER_FALLEN_FROM
     if wait "$worker"; then status=0; else status=$?; fi
     worker=''
     case "$status" in

@@ -16,13 +16,52 @@ const DIMENSIONS: [VanillaDimensionId; 3] = [
 #[derive(Default)]
 pub(super) struct StreamState {
     last_player: Option<i32>,
+    pending_respawns: VecDeque<i32>,
+    pub respawns: usize,
+    pub cold_respawns: usize,
+    pub max_respawn: Duration,
     pub corrections: usize,
+    pub block_corrections: usize,
+    pub downhill_corrections: usize,
+    pub edge_descents: usize,
+    pub entity_hits: usize,
+    pub mob_sounds: usize,
     pub sent: usize,
     pub generated: usize,
     pub max_slice: Duration,
 }
 
 impl MultiplayerWorld {
+    /// Account for stationary players too. The order only changes on a
+    /// view transition, never on each terrain lookup or simulation tick.
+    pub(super) fn refresh_chunk_priorities(&mut self, dim: VanillaDimensionId) {
+        let mut centers: Vec<_> = self
+            .players
+            .values()
+            .filter(|p| p.dimension == dim && !p.pending_disconnect)
+            .map(|p| p.center_chunk)
+            .collect();
+        let rt = self.coordinator.runtime();
+        if dim == rt.default_spawn_dim {
+            // Four overlapping 3x3 neighborhoods cover the spawn batch
+            // and its lighting halo. This reserves at most 25 extra slots.
+            let center = ironleaf_world::chunk_position(rt.default_spawn_pos);
+            for dx in [-1, 1] {
+                for dz in [-1, 1] {
+                    centers.push(ChunkPos {
+                        x: center.x + dx,
+                        z: center.z + dz,
+                    });
+                }
+            }
+        }
+        self.coordinator
+            .runtime_mut()
+            .dimensions
+            .dimension_mut(dim)
+            .prioritize_visible_chunks(&centers, self.streaming_radius.max(0) as u32);
+    }
+
     /// A saved player can be well outside the boot area. Finish generating
     /// their initial 3x3 batch and light halo before the synchronous join.
     #[cfg(feature = "railway-playtest")]
@@ -42,7 +81,16 @@ impl MultiplayerWorld {
         {
             self.streams.generated += 1;
         }
-        let radius = self.streaming_radius.min(1);
+        self.prepare_inner(dim, center, self.streaming_radius.min(1))
+    }
+
+    fn prepare_inner(
+        &mut self,
+        dim: VanillaDimensionId,
+        center: ChunkPos,
+        radius: i32,
+    ) -> Result<bool, &'static str> {
+        let runtime = self.coordinator.runtime_mut();
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let chunk = ChunkPos {
@@ -51,13 +99,77 @@ impl MultiplayerWorld {
                 };
                 if !runtime
                     .prepare_streamed_chunk(dim, chunk)
-                    .map_err(|_| "join terrain request failed")?
+                    .map_err(|_| "initial terrain request failed")?
                 {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
+    }
+
+    // Request only missing chunks. Do not move a dead player, consume a
+    // respawn anchor or send any part of the batch until it is ready.
+    fn try_respawn(&mut self, id: i32) -> Result<bool, &'static str> {
+        let Some(p) = self
+            .players
+            .get(&id)
+            .filter(|p| p.dead && !p.pending_disconnect)
+        else {
+            return Ok(true);
+        };
+        let rt = self.coordinator.runtime();
+        let personal = rt.players.get(&p.uuid).and_then(|rp| rp.respawn);
+        let default = (
+            rt.default_spawn_dim,
+            ironleaf_world::chunk_position(rt.default_spawn_pos),
+        );
+        let radius = self.streaming_radius.min(1);
+        if let Some((dim, block, forced)) = personal {
+            // A charged anchor can select an adjacent block across a seam.
+            let extra = i32::from(
+                !forced
+                    && dim == VanillaDimensionId::Nether
+                    && [block.x, block.z]
+                        .iter()
+                        .any(|v| matches!(v.rem_euclid(16), 0 | 15)),
+            );
+            if !self.prepare_inner(dim, ironleaf_world::chunk_position(block), radius + extra)? {
+                return Ok(false);
+            }
+        }
+        // A destroyed bed or empty anchor can fall back to world spawn.
+        if !matches!(personal, Some((_, _, true)))
+            && !self.prepare_inner(default.0, default.1, radius)?
+        {
+            return Ok(false);
+        }
+        let start = Instant::now();
+        self.finish_respawn(id);
+        if self.players.get(&id).is_some_and(|p| p.dead) {
+            return Err("failed to complete prepared respawn");
+        }
+        self.streams.respawns += 1;
+        self.streams.max_respawn = self.streams.max_respawn.max(start.elapsed());
+        Ok(true)
+    }
+
+    pub(super) fn handle_respawn(&mut self, id: i32) {
+        if self.streams.pending_respawns.contains(&id) {
+            return;
+        }
+        match self.try_respawn(id) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.streams.cold_respawns += 1;
+                self.streams.pending_respawns.push_back(id);
+            }
+            Err(reason) => eprintln!("Ironleaf respawn warning: {reason}"),
+        }
+    }
+
+    pub(super) fn cancel_respawn(&mut self, id: i32) {
+        self.streams.pending_respawns.retain(|&p| p != id);
     }
 
     /// Serve one ready batch in round-robin order. A player waiting for
@@ -78,11 +190,23 @@ impl MultiplayerWorld {
                 }
             }
         }
+        // Advance at most one respawn per poll. A cold destination does
+        // not prevent another listener from receiving ready chunks.
+        if let Some(id) = self.streams.pending_respawns.pop_front() {
+            if !self.try_respawn(id)? {
+                self.streams.pending_respawns.push_back(id);
+            }
+            if start.elapsed() >= STREAM_SLICE {
+                self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
+                return Ok(());
+            }
+        }
         let mut ready: Vec<_> = self
             .players
             .iter()
             .filter(|(_, p)| {
                 !p.pending_disconnect
+                    && !p.dead
                     && !p.pending_chunks.is_empty()
                     && p.outbound.len() + STREAMING_BATCH_CHUNKS + 2 <= MAX_OUTBOUND_QUEUE_FRAMES
             })

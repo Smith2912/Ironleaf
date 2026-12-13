@@ -12,7 +12,7 @@ pub use registry::{
     SpawnRestrictionLocation, entity_from_name, entity_meta,
 };
 
-use crate::combat_effects::{ActiveEffect, EffectId, EffectSet, JavaLcg};
+use crate::combat_effects::{ActiveEffect, DamageKind, EffectId, EffectSet, JavaLcg};
 use crate::fluids::{FluidFamily, FluidState};
 use crate::mob_behaviors::can_see_sky;
 use ironleaf_model::{
@@ -2010,6 +2010,9 @@ pub struct EntityInstance {
     pub fire_ticks: i16,
     pub frozen_ticks: i32,
     pub invulnerable_ticks: u16,
+    /// The player host applies armor, absorption and death protection once.
+    /// Keep the untruncated hit separate from health changes due to healing.
+    pub pending_player_hit: Option<(f32, DamageKind)>,
     pub fall_distance: f32,
     pub age_ticks: u32,
     pub no_gravity: bool,
@@ -2090,6 +2093,7 @@ impl EntityInstance {
             fire_ticks: 0,
             frozen_ticks: 0,
             invulnerable_ticks: 0,
+            pending_player_hit: None,
             fall_distance: 0.0,
             age_ticks: 0,
             no_gravity: false,
@@ -2299,6 +2303,16 @@ impl EntityInstance {
         attacker_pos: Option<[f64; 3]>,
         world_tick: u64,
     ) -> f32 {
+        self.apply_damage_kind(amount, attacker_pos, world_tick, DamageKind::Generic)
+    }
+
+    pub(crate) fn apply_damage_kind(
+        &mut self,
+        amount: f32,
+        attacker_pos: Option<[f64; 3]>,
+        world_tick: u64,
+        kind: DamageKind,
+    ) -> f32 {
         if self.removed || self.max_health <= 0.0 || self.health <= 0.0 || !amount.is_finite() {
             return 0.0;
         }
@@ -2306,6 +2320,9 @@ impl EntityInstance {
             return 0.0;
         }
         let applied = amount.max(0.0);
+        if self.type_id == EntityTypeId::PLAYER && applied > 0.0 {
+            self.pending_player_hit = Some((applied, kind));
+        }
         self.health = (self.health - applied).max(0.0);
         self.invulnerable_ticks = DEFAULT_IFRAME_TICKS;
         self.data.set_health(self.health);
@@ -3445,6 +3462,7 @@ pub struct EntityShardManager {
     bullets: HashMap<i32, flight::BulletFlight>,
     returned_tridents: Vec<(i32, i32, [f64; 3])>,
     pearl_teleports: Vec<(i32, [f64; 3])>,
+    mob_deaths: Vec<(EntityTypeId, [f64; 3])>,
     /// Items with additional runtime components cannot enter plain cart slots.
     pub protected_items: std::collections::HashSet<i32>,
     entities: Vec<EntityInstance>,
@@ -3479,6 +3497,7 @@ impl EntityShardManager {
             bullets: HashMap::new(),
             returned_tridents: Vec::new(),
             pearl_teleports: Vec::new(),
+            mob_deaths: Vec::new(),
             protected_items: Default::default(),
             non_player_count: 0,
             falling_block_count: 0,
@@ -3773,7 +3792,7 @@ impl EntityShardManager {
                     ent.invulnerable_ticks = 0;
                     let _ = ent.apply_damage(dmg, None, world_tick);
                     ent.invulnerable_ticks = prev_iframes;
-                    if ent.health <= 0.0 {
+                    if ent.health <= 0.0 && ent.type_id != EntityTypeId::PLAYER {
                         ent.removed = true;
                     }
                 }
@@ -3824,6 +3843,26 @@ impl EntityShardManager {
         );
         uuid[6] = (uuid[6] & 0x0F) | 0x40;
         uuid[8] = (uuid[8] & 0x3F) | 0x80;
+        // Checkpoints retain UUIDs but reassign dense runtime IDs. A newly
+        // allocated ID can therefore reproduce a surviving animal's UUID.
+        // Vary only the high prefix on a collision, preserving version and
+        // variant bits, network IDs and deterministic allocation.
+        if self.entities.iter().any(|e| e.uuid == uuid) {
+            let used: std::collections::BTreeSet<_> = self
+                .entities
+                .iter()
+                .filter(|e| e.uuid[4..] == uuid[4..])
+                .map(|e| [e.uuid[0], e.uuid[1], e.uuid[2], e.uuid[3]])
+                .collect();
+            // Zero is occupied, so at least one of 1..=len is free.
+            for prefix in 1..=used.len() {
+                let bytes = (prefix as u32).to_be_bytes();
+                if !used.contains(&bytes) {
+                    uuid[..4].copy_from_slice(&bytes);
+                    break;
+                }
+            }
+        }
         (id, uuid)
     }
 
@@ -3973,6 +4012,12 @@ impl EntityShardManager {
             v.passenger_ids.retain(|&id| id != passenger_id);
         }
         Ok(prev_vehicle)
+    }
+
+    /// Audible deaths from the last tick only, bounded by the shard limit.
+    /// Despawns and ordinary removal must never produce a death cue.
+    pub fn mob_deaths(&self) -> &[(EntityTypeId, [f64; 3])] {
+        &self.mob_deaths
     }
 
     /// Tick non-mob entities: items (despawn/pickup delay), XP orbs, primed TNT,
@@ -4955,7 +5000,12 @@ impl EntityShardManager {
                         target.data.set_health(target.health);
                     }
                 } else if hit.damage > 0.0 {
-                    let applied = target.apply_damage(hit.damage, hit.src_pos, world_tick);
+                    let applied = target.apply_damage_kind(
+                        hit.damage,
+                        hit.src_pos,
+                        world_tick,
+                        DamageKind::Projectile,
+                    );
                     if applied > 0.0
                         && let Some(kb) = hit.knockback
                     {
@@ -4963,7 +5013,9 @@ impl EntityShardManager {
                         target.vel[1] += kb[1];
                         target.vel[2] += kb[2];
                     }
-                    if target.health <= 0.0 {
+                    // The player host still has to resolve defensive effects
+                    // and the death or respawn flow on this same entity.
+                    if target.health <= 0.0 && target.type_id != EntityTypeId::PLAYER {
                         target.removed = true;
                     }
                 } else if let Some(kb) = hit.knockback {
@@ -5065,7 +5117,7 @@ impl EntityShardManager {
                             } else {
                                 let dmg = f32::from(6_u16 << effect.amplifier.min(4)) * scale;
                                 let _ = t.apply_damage(dmg, Some(sp.center), world_tick);
-                                if t.health <= 0.0 {
+                                if t.health <= 0.0 && t.type_id != EntityTypeId::PLAYER {
                                     t.removed = true;
                                 }
                             }
@@ -5203,7 +5255,12 @@ impl EntityShardManager {
         // drag, then shoot across the chunk when terrain becomes available.
         self.push_entities_if(self.max_entity_cramming, world_tick, |e| e.can_tick(world));
 
-        let _ = self.purge_removed();
+        self.mob_deaths.clear();
+        for ent in self.purge_removed() {
+            if !ent.silent && ent.health <= 0.0 && ent.max_health > 0.0 && ent.meta().mob {
+                self.mob_deaths.push((ent.type_id, ent.pos));
+            }
+        }
     }
 
     /// Vanilla `LivingEntity.pushEntities` + `Entity.push` (`maxEntityCramming = 24` -> `6.0F` at `1/4` chance).
@@ -5316,7 +5373,9 @@ impl EntityShardManager {
         for i in cram_damages {
             if !self.entities[i].removed {
                 let _ = self.entities[i].apply_damage(CRAMMING_DAMAGE, None, world_tick);
-                if self.entities[i].health <= 0.0 {
+                if self.entities[i].health <= 0.0
+                    && self.entities[i].type_id != EntityTypeId::PLAYER
+                {
                     self.entities[i].removed = true;
                 }
             }
@@ -6236,6 +6295,34 @@ mod tests {
         data.clear_dirty();
         assert!(!data.has_dirty());
         assert_eq!(data.encode_wire_bytes(true), vec![0xFF]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_dense_restart_cannot_reuse_a_saved_animals_uuid() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        let mut old = EntityShardManager::new();
+        for _ in 0..3 {
+            old.spawn_entity(EntityTypeId::COW, dim, [0.0; 3])
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        let survivor = old.get(3).ok_or("old cow")?.uuid;
+        let mut second = survivor;
+        second[..4].copy_from_slice(&1u32.to_be_bytes());
+        let mut restored = EntityShardManager::new();
+        for uuid in [survivor, second] {
+            let id = restored
+                .spawn_entity(EntityTypeId::COW, dim, [0.0; 3])
+                .map_err(|e| format!("{e:?}"))?;
+            restored.get_mut(id).ok_or("restored cow")?.uuid = uuid;
+        }
+        let item = restored
+            .spawn_entity(EntityTypeId::ITEM, dim, [0.0; 3])
+            .map_err(|e| format!("{e:?}"))?;
+        let id = restored.get(item).ok_or("drop")?.uuid;
+        assert_eq!(item, 3);
+        assert_eq!(&id[..4], &2u32.to_be_bytes());
+        assert_eq!(&id[4..], &survivor[4..]);
         Ok(())
     }
 

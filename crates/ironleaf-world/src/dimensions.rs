@@ -116,9 +116,11 @@ pub struct DimensionState {
     geometry: DimensionGeometry,
     max_chunks: usize,
     store: ChunkStore,
+    store_exposed: bool,
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
     chunk_lru: VecDeque<ChunkPos>,
+    viewer_centers: Vec<ChunkPos>,
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
     biome_grids: BTreeMap<ChunkPos, Arc<VanillaBiomeGrid>>,
     light_chunks: BTreeMap<ChunkPos, Arc<ChunkLightData>>,
@@ -161,9 +163,11 @@ impl DimensionState {
             geometry,
             max_chunks: capped_chunks,
             store,
+            store_exposed: false,
             generator,
             terrain_worker: None,
             chunk_lru: VecDeque::new(),
+            viewer_centers: Vec::new(),
             chunk_status: BTreeMap::new(),
             biome_grids: BTreeMap::new(),
             light_chunks: BTreeMap::new(),
@@ -195,7 +199,33 @@ impl DimensionState {
 
     #[inline]
     pub fn store_mut(&mut self) -> &mut ChunkStore {
+        // External callers can unload chunks behind the companion maps.
+        self.store_exposed = true;
         &mut self.store
+    }
+
+    /// Prefer nearby chunks and their light halo, using age to break ties.
+    /// Keep the immediate 3x3 around each viewer through subsequent inserts.
+    /// Even 64 disjoint views use at most 576 of the 1024 slots for this.
+    pub fn prioritize_visible_chunks(&mut self, centers: &[ChunkPos], view_radius: u32) {
+        self.viewer_centers.clear();
+        if centers.is_empty() {
+            return;
+        }
+        // Leave at least one more 3x3 available for a streaming request.
+        // Very small test stores can fall back to distance ordering alone.
+        if centers.len() <= self.max_chunks.saturating_sub(9) / 9 {
+            self.viewer_centers.extend_from_slice(centers);
+        }
+        let outer = view_radius.saturating_add(2);
+        self.chunk_lru.make_contiguous().sort_by_cached_key(|p| {
+            let distance = centers
+                .iter()
+                .map(|c| c.x.abs_diff(p.x).max(c.z.abs_diff(p.z)))
+                .min()
+                .unwrap_or(outer);
+            outer.saturating_sub(distance)
+        });
     }
 
     #[inline]
@@ -331,6 +361,7 @@ impl DimensionState {
     }
 
     pub fn prune_unloaded_companion_maps(&mut self) {
+        self.store_exposed = false;
         let store = &self.store;
         self.chunk_status.retain(|cp, _| store.is_loaded(*cp));
         self.biome_grids.retain(|cp, _| store.is_loaded(*cp));
@@ -466,10 +497,27 @@ impl DimensionState {
         let pos = generated.position;
         let status = generated.status;
 
-        // Evict stale companion maps if store was unloaded directly, then evict LRU chunk if full.
-        self.prune_unloaded_companion_maps();
+        // Normal installation and eviction maintain the maps incrementally.
+        // Avoid a full scan of every loaded chunk on every streamed insert.
+        if self.store_exposed {
+            self.prune_unloaded_companion_maps();
+        }
         if !self.store.is_loaded(pos) {
             while self.store.loaded_chunks() >= self.max_chunks {
+                // Simultaneous joins can fill the cache after the last
+                // priority refresh. Move protected entries to the back once
+                // instead of walking the same prefix for every insertion.
+                if !self.viewer_centers.is_empty() {
+                    let skip = self.chunk_lru.iter().position(|p| {
+                        !self
+                            .viewer_centers
+                            .iter()
+                            .any(|c| c.x.abs_diff(p.x) <= 1 && c.z.abs_diff(p.z) <= 1)
+                    });
+                    if let Some(count) = skip {
+                        self.chunk_lru.rotate_left(count);
+                    }
+                }
                 let victim = self
                     .chunk_lru
                     .pop_front()
@@ -577,7 +625,9 @@ impl DimensionState {
         self.light_chunks.remove(&chunk);
         self.light_engine.unload_chunk(chunk);
         self.clear_chunk_metadata(chunk);
-        self.prune_unloaded_companion_maps();
+        if self.store_exposed {
+            self.prune_unloaded_companion_maps();
+        }
         existed
     }
 
@@ -1209,6 +1259,78 @@ mod tests {
             world_light >= 12,
             "torch at x=14 should keep x=16 lit in neighbor chunk, got {world_light}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_distant_views_keep_footing_until_logout() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 55, 27)?;
+        let left = ChunkPos { x: -100, z: -200 };
+        let right = ChunkPos { x: 100, z: 200 };
+        let mut sample = state
+            .generator_mut()
+            .generate_chunk_to_status(left, ChunkStatus::Features)?;
+        let mut install = |state: &mut DimensionState, p| {
+            sample.position = p;
+            sample.snapshot.position = p;
+            state.install_generated_chunk(sample.clone())
+        };
+        state.prioritize_visible_chunks(&[left, right], 12);
+        let mut footing = Vec::new();
+        for c in [left, right] {
+            for x in c.x - 1..=c.x + 1 {
+                for z in c.z - 1..=c.z + 1 {
+                    let p = ChunkPos { x, z };
+                    install(&mut state, p)?;
+                    footing.push(p);
+                }
+            }
+        }
+        for x in 0..80 {
+            let remote = ChunkPos { x, z: 0 };
+            install(&mut state, remote)?;
+            assert!(state.store().is_loaded(remote));
+            assert!(footing.iter().all(|p| state.store().is_loaded(*p)));
+        }
+        assert_eq!(state.store().loaded_chunks(), 27);
+        state.prioritize_visible_chunks(&[left], 12);
+        for x in 80..110 {
+            install(&mut state, ChunkPos { x, z: 0 })?;
+        }
+        assert!(state.store().is_loaded(left));
+        assert!(!state.store().is_loaded(right));
+        state.prioritize_visible_chunks(&[], 12);
+        for x in 110..140 {
+            install(&mut state, ChunkPos { x, z: 0 })?;
+        }
+        assert!(!state.store().is_loaded(left));
+        assert_eq!(state.store().loaded_chunks(), 27);
+        Ok(())
+    }
+
+    #[test]
+    fn moving_views_keep_nearby_chunks_and_prune_external_unloads() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 55, 4)?;
+        let at = |x| ChunkPos { x, z: 0 };
+        for x in [0, 8, 3, 11] {
+            state.ensure_chunk(at(x))?;
+        }
+        state.prioritize_visible_chunks(&[at(0), at(8)], 2);
+        state.ensure_chunk(at(1))?;
+        state.ensure_chunk(at(7))?;
+        for x in [0, 1, 7, 8] {
+            assert!(state.store().is_loaded(at(x)));
+            assert!(state.light_data(at(x)).is_some());
+        }
+        state.prioritize_visible_chunks(&[at(1)], 2);
+        state.ensure_chunk(at(2))?;
+        assert!(!state.store().is_loaded(at(8)));
+        assert!(state.store_mut().unload_chunk(at(7)));
+        state.ensure_chunk(at(3))?;
+        assert!(!state.chunk_lru.contains(&at(7)));
+        assert!(state.biome_grid(at(7)).is_none());
+        assert!(state.light_data(at(7)).is_none());
+        assert_eq!(state.store().loaded_chunks(), 4);
         Ok(())
     }
 

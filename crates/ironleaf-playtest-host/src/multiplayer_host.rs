@@ -54,6 +54,7 @@ use std::{
 };
 
 const PVP_REACH_BLOCKS: f64 = 4.0;
+mod fall_recovery;
 const PVP_IFRAME_TICKS: u64 = 10;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
 const KNOCKBACK_VERTICAL: f64 = 0.4;
@@ -554,7 +555,8 @@ impl From<MultiplayerAdmissionError> for MultiplayerError {
 
 struct RegionShard {
     shard_id: RegionShardId,
-    editor: ChunkEditor,
+    // Socket sessions already use WorldRuntime for terrain and actors.
+    editor: Option<ChunkEditor>,
     players: Vec<MultiplayerPlayerState>,
     mobs: Vec<MobEntity>,
     tick: u64,
@@ -581,7 +583,7 @@ pub struct MultiplayerWorldCoordinator {
     allowlist: MultiUuidAllowlist,
     yard_policy: YardPolicy,
     world_seed: i64,
-    editor_radius: i32,
+    editor_radius: Option<i32>,
     max_players: usize,
     auto_checkpoint_interval: Option<u64>,
     world_tick: u64,
@@ -663,19 +665,58 @@ impl MultiplayerWorldCoordinator {
         editor_radius: i32,
         max_players: usize,
     ) -> Result<Self, MultiplayerError> {
+        Self::open_inner(
+            config,
+            yard_policy,
+            shard_radius,
+            editor_radius,
+            max_players,
+            true,
+        )
+    }
+
+    /// The socket path owns blocks and mobs in WorldRuntime. Building a
+    /// second terrain window for every player migration stalls all clients.
+    #[cfg(any(feature = "railway-playtest", test))]
+    pub(crate) fn open_for_streaming(
+        config: &RailwayConfig,
+        yard_policy: YardPolicy,
+        radius: i32,
+        bootstrap_radius: i32,
+        max_players: usize,
+    ) -> Result<Self, MultiplayerError> {
+        Self::open_inner(
+            config,
+            yard_policy,
+            radius,
+            bootstrap_radius,
+            max_players,
+            false,
+        )
+    }
+
+    fn open_inner(
+        config: &RailwayConfig,
+        yard_policy: YardPolicy,
+        shard_radius: i32,
+        bootstrap_radius: i32,
+        max_players: usize,
+        legacy_editors: bool,
+    ) -> Result<Self, MultiplayerError> {
         if !(1..=STREAMING_OVERWORLD_RADIUS).contains(&shard_radius) {
             return Err(MultiplayerError::Configuration(
                 "shard radius must be between 1 and STREAMING_OVERWORLD_RADIUS",
             ));
         }
-        let editor_radius = editor_radius.clamp(0, 2);
+        let bootstrap_radius = bootstrap_radius.clamp(0, 2);
+        let editor_radius = legacy_editors.then_some(bootstrap_radius);
         if max_players == 0 || config.multi_membership().is_empty() {
             return Err(MultiplayerError::Configuration(
                 "multiplayer host requires non-empty allowlist and positive player limit",
             ));
         }
 
-        let (async_writer, loaded_checkpoint) = match config.region_save_dir() {
+        let (mut region_store, mut loaded_checkpoint) = match config.region_save_dir() {
             Some(save_dir) => {
                 let (store, loaded) = RegionStore::load_v3_or_upgrade(
                     save_dir,
@@ -712,8 +753,7 @@ impl MultiplayerWorldCoordinator {
                         ),
                     }
                 }
-                let writer = AsyncRegionWriter::from_store(store)?;
-                (Some(writer), loaded)
+                (Some(store), loaded)
             }
             None => (None, None),
         };
@@ -721,26 +761,12 @@ impl MultiplayerWorldCoordinator {
         let world_seed = config.world_seed();
         let mut shards = BTreeMap::new();
         let origin_id = RegionShardId { rx: 0, rz: 0 };
-        let origin_editor = build_shard_editor(origin_id, editor_radius, world_seed)?;
-        shards.insert(
-            origin_id,
-            RegionShard {
-                shard_id: origin_id,
-                editor: origin_editor,
-                players: Vec::new(),
-                mobs: Vec::new(),
-                tick: 0,
-                dirty: false,
-            },
-        );
-
+        // The material ledger still uses the original bootstrap window.
+        let origin_editor = build_shard_editor(origin_id, bootstrap_radius, world_seed)?;
         let (base_ledger, base_slots, base_cursor, base_inventory_max_count) = {
-            let Some(origin_shard) = shards.get(&origin_id) else {
-                return Err(MultiplayerError::Configuration("origin shard missing"));
-            };
             let resource_cfg = assembly::resource_yard_config_for(yard_policy)
                 .map_err(MultiplayerError::Assembly)?
-                .for_full_depth_region(&origin_shard.editor);
+                .for_full_depth_region(&origin_editor);
             let profile = resource_cfg.profile();
             let mut inventory = Inventory::new(
                 PLAYER_CUSTODY_SLOTS,
@@ -759,7 +785,7 @@ impl MultiplayerWorldCoordinator {
             let fresh_resources = MiningResources::fresh(
                 profile,
                 ResourceView {
-                    editor: &origin_shard.editor,
+                    editor: &origin_editor,
                     inventory: &inventory,
                     cursor: None,
                     ground: &[],
@@ -796,6 +822,18 @@ impl MultiplayerWorldCoordinator {
             (ledger, slots, None, profile.resource_stack_limit())
         };
 
+        shards.insert(
+            origin_id,
+            RegionShard {
+                shard_id: origin_id,
+                editor: legacy_editors.then_some(origin_editor),
+                players: Vec::new(),
+                mobs: Vec::new(),
+                tick: 0,
+                dirty: false,
+            },
+        );
+
         let mut saved_players = BTreeMap::new();
         let mut saved_players_v3 = BTreeMap::new();
         let rt_cfg = WorldRuntimeConfig {
@@ -815,6 +853,17 @@ impl MultiplayerWorldCoordinator {
             rt
         });
 
+        if let (Some(source), Some(store), Some(checkpoint)) = (
+            config.recover_fallen_from,
+            region_store.as_mut(),
+            loaded_checkpoint.as_mut(),
+        ) {
+            fall_recovery::recover_once(source, store, checkpoint, &mut runtime)?;
+        }
+        let async_writer = region_store
+            .map(AsyncRegionWriter::from_store)
+            .transpose()?;
+
         let (
             primary_player_uuid,
             world_time,
@@ -831,7 +880,7 @@ impl MultiplayerWorldCoordinator {
                 .iter()
                 .find(|d| d.dimension_key == "minecraft:overworld")
                 .or_else(|| checkpoint.dimensions.first());
-            if let Some(ow) = overworld_data {
+            if let Some(ow) = overworld_data.filter(|_| legacy_editors) {
                 let mut partitioned: BTreeMap<RegionShardId, Vec<(BlockPos, BlockState)>> =
                     BTreeMap::new();
                 for &(pos, raw_state) in &ow.block_deltas {
@@ -846,18 +895,18 @@ impl MultiplayerWorldCoordinator {
                 }
                 for (shard_id, deltas) in partitioned {
                     let shard = ensure_shard(&mut shards, shard_id, editor_radius, world_seed)?;
+                    let editor = shard
+                        .editor
+                        .as_mut()
+                        .ok_or(MultiplayerError::Configuration("missing checkpoint editor"))?;
                     let in_window: Vec<(BlockPos, BlockState)> = deltas
                         .into_iter()
                         .filter(|&(pos, _)| {
-                            shard
-                                .editor
-                                .contains_chunk(ironleaf_world::chunk_position(pos))
+                            editor.contains_chunk(ironleaf_world::chunk_position(pos))
                         })
                         .collect();
                     if !in_window.is_empty() {
-                        shard
-                            .editor
-                            .apply_streaming_deltas(&in_window, checkpoint.generation)?;
+                        editor.apply_streaming_deltas(&in_window, checkpoint.generation)?;
                     }
                 }
             }
@@ -974,7 +1023,7 @@ impl MultiplayerWorldCoordinator {
             daylight_frozen: false,
             next_entity_id: 1_000_001,
             next_mob_entity_id: MOB_ENTITY_ID_BASE,
-            mob_spawning_enabled: true,
+            mob_spawning_enabled: legacy_editors,
             mob_drop_table: MobDropTable::default(),
             shards,
             player_shards: BTreeMap::new(),
@@ -1007,7 +1056,7 @@ impl MultiplayerWorldCoordinator {
     }
 
     pub fn natural_regeneration(&self) -> bool {
-        self.natural_regeneration
+        self.natural_regeneration && self.runtime.rule_bool("natural_health_regeneration")
     }
 
     pub fn furnace_rules(&self) -> &FurnaceRules {
@@ -1208,7 +1257,8 @@ impl MultiplayerWorldCoordinator {
     pub fn resident_memory_bytes(&self) -> usize {
         self.shards
             .values()
-            .map(|shard| shard.editor.resident_memory_bytes())
+            .filter_map(|shard| shard.editor.as_ref())
+            .map(ChunkEditor::resident_memory_bytes)
             .sum()
     }
 
@@ -1247,7 +1297,7 @@ impl MultiplayerWorldCoordinator {
 
     pub fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         let shard_id = RegionShardId::from_block(pos);
-        self.shards.get(&shard_id)?.editor.block(pos).ok()
+        self.shards.get(&shard_id)?.editor.as_ref()?.block(pos).ok()
     }
 
     /// Admit a player UUID checked against the configured single/multi allowlist.
@@ -2560,6 +2610,7 @@ impl MultiplayerWorldCoordinator {
             }
         }
 
+        let natural_regeneration = self.natural_regeneration();
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
         let worker_threads = if shard_count <= 1 {
@@ -2571,7 +2622,6 @@ impl MultiplayerWorldCoordinator {
 
         let current_tick = self.world_tick;
         let current_day_time = self.day_time;
-        let natural_regeneration = self.natural_regeneration;
         let keep_inventory = self.runtime.keep_inventory();
         let mob_drop_table = &self.mob_drop_table;
         let step = |shard: &mut RegionShard| {
@@ -2727,6 +2777,12 @@ impl MultiplayerWorldCoordinator {
             self.player_shards.insert(player.uuid, dest_shard_id);
             self.dirty_since_enqueue = true;
         }
+        if self.editor_radius.is_none() {
+            // A traversed socket region has no independent block or mob
+            // state. Keep the shard list bounded by the active sessions.
+            self.shards
+                .retain(|_, shard| !shard.players.is_empty() || !shard.mobs.is_empty());
+        }
         for (mob, dest_shard_id) in migrated_mobs {
             if let Some(dest) = self.shards.get_mut(&dest_shard_id)
                 && !dest.players.is_empty()
@@ -2790,6 +2846,9 @@ impl MultiplayerWorldCoordinator {
         let mut pending: Vec<(RegionShardId, MobKind, [f64; 3])> = Vec::new();
 
         for (&shard_id, shard) in &self.shards {
+            let Some(editor) = shard.editor.as_ref() else {
+                continue;
+            };
             if shard.players.is_empty() {
                 continue;
             }
@@ -2813,8 +2872,7 @@ impl MultiplayerWorldCoordinator {
                 ^ (shard_id.rz as i64 as u64).wrapping_mul(0xBF58_476D);
 
             if passive_count < MAX_PASSIVE_PER_SHARD
-                && let Some(pos) =
-                    find_mob_spawn_pos(&shard.editor, &alive_players, true, shard_seed)
+                && let Some(pos) = find_mob_spawn_pos(editor, &alive_players, true, shard_seed)
             {
                 let kind = match splitmix64(shard_seed ^ 0x11) % 3 {
                     0 => MobKind::Pig,
@@ -2826,7 +2884,7 @@ impl MultiplayerWorldCoordinator {
             if night_spawning
                 && hostile_count < MAX_HOSTILE_PER_SHARD
                 && let Some(pos) =
-                    find_mob_spawn_pos(&shard.editor, &alive_players, false, shard_seed ^ 0x55)
+                    find_mob_spawn_pos(editor, &alive_players, false, shard_seed ^ 0x55)
             {
                 pending.push((shard_id, MobKind::Zombie, pos));
             }
@@ -2981,9 +3039,9 @@ impl MultiplayerWorldCoordinator {
             }
         }
         let mut world_revision = 0_u64;
-        for shard in self.shards.values() {
-            world_revision = world_revision.saturating_add(shard.editor.revision());
-            for &(pos, legacy_state) in &shard.editor.streaming_deltas() {
+        for editor in self.shards.values().filter_map(|s| s.editor.as_ref()) {
+            world_revision = world_revision.saturating_add(editor.revision());
+            for &(pos, legacy_state) in &editor.streaming_deltas() {
                 merged_deltas
                     .entry(pos)
                     .or_insert_with(|| legacy_to_vanilla_block(legacy_state).0);
@@ -3034,13 +3092,15 @@ fn build_shard_editor(
 fn ensure_shard(
     shards: &mut BTreeMap<RegionShardId, RegionShard>,
     shard_id: RegionShardId,
-    editor_radius: i32,
+    editor_radius: Option<i32>,
     world_seed: i64,
 ) -> Result<&mut RegionShard, MultiplayerError> {
     match shards.entry(shard_id) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
-            let editor = build_shard_editor(shard_id, editor_radius, world_seed)?;
+            let editor = editor_radius
+                .map(|radius| build_shard_editor(shard_id, radius, world_seed))
+                .transpose()?;
             Ok(entry.insert(RegionShard {
                 shard_id,
                 editor,
@@ -3261,7 +3321,13 @@ fn step_single_shard(
                     }
                 }
             };
-            let outcome = match shard.editor.apply(command) {
+            let editor = shard
+                .editor
+                .as_mut()
+                .ok_or(MultiplayerError::InvalidIntent(
+                    "legacy block action without an editor",
+                ))?;
+            let outcome = match editor.apply(command) {
                 Ok(event) => Some(event.outcome),
                 Err(ironleaf_integration::edit_owner::EditError::WrongChunk) => {
                     if command.expected != command.replacement {
@@ -3305,8 +3371,9 @@ fn step_single_shard(
         let in_water = player.head_in_water
             || shard
                 .editor
-                .block(eye_pos)
-                .is_ok_and(|s| s == WATER || is_region_underwater_flora(s));
+                .as_ref()
+                .and_then(|editor| editor.block(eye_pos).ok())
+                .is_some_and(|s| s == WATER || is_region_underwater_flora(s));
         if let Some(event) = tick_player_vitals(player, in_water, natural_regeneration) {
             shard.dirty = true;
             if event.dead {
@@ -3357,14 +3424,20 @@ fn step_single_shard(
             continue;
         }
 
+        let editor = shard
+            .editor
+            .as_ref()
+            .ok_or(MultiplayerError::Configuration(
+                "legacy mob without an editor",
+            ))?;
         let outcome = tick_mob(
             &mut mob,
             world_tick,
             day_time,
             nearest.map(|(t, _)| t),
-            |pos| is_mob_solid_block(&shard.editor, pos),
-            |pos| shard.editor.block(pos) == Ok(WATER),
-            |pos| is_mob_sky_exposed(&shard.editor, pos),
+            |pos| is_mob_solid_block(editor, pos),
+            |pos| editor.block(pos) == Ok(WATER),
+            |pos| is_mob_sky_exposed(editor, pos),
         );
 
         if let Some(fire_dmg) = outcome.damaged_by_fire {
@@ -3467,7 +3540,7 @@ fn step_single_shard(
         players_stepped,
         edits_applied,
         player_state_updated,
-        editor_revision: shard.editor.revision(),
+        editor_revision: shard.editor.as_ref().map_or(0, ChunkEditor::revision),
     };
     Ok(ShardStepOutcome {
         report,
@@ -4608,6 +4681,81 @@ mod tests {
     }
 
     #[test]
+    fn streaming_migrations_reuse_runtime_terrain_and_keep_distant_edits() -> Result<(), String> {
+        let dir = TempDir::new("runtime-terrain")?;
+        let cfg =
+            RailwayConfig::from_uuid_sources(Some("01010101-0101-0101-0101-010101010101"), None)
+                .map_err(show)?
+                .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+                .with_region_save_dir(Some(dir.0.clone()));
+        let open = || {
+            MultiplayerWorldCoordinator::open_for_streaming(&cfg, YardPolicy::Material64, 1, 2, 4)
+                .map_err(show)
+        };
+        let mut server = open()?;
+        let uuid = [1; 16];
+        server.admit_player(uuid).map_err(show)?;
+        server.runtime_mut().set_gamerule("spawn_mobs", "false")?;
+        for x in [
+            255.75, 256.05, 255.75, -255.75, -256.05, -255.75, 256.05, 768.05, 255.75,
+        ] {
+            let pos = [x, 140.0, 0.5];
+            let start = std::time::Instant::now();
+            let report = server
+                .step_tick(&[PlayerTickIntent {
+                    player_uuid: uuid,
+                    move_to: Some(pos),
+                    grounded: Some(true),
+                    rotation: None,
+                    selected_slot: None,
+                    action: None,
+                }])
+                .map_err(show)?;
+            println!(
+                "x={x} step_us={} migrated={} size={} kb shards={}",
+                start.elapsed().as_micros(),
+                report.players_migrated,
+                server.resident_memory_bytes() / 1024,
+                server.active_shard_count()
+            );
+            assert_eq!(server.active_shard_count(), 1);
+            assert_eq!(server.resident_memory_bytes(), 0);
+            assert_eq!(server.player(&uuid).ok_or("player")?.position, pos);
+            assert_eq!(server.runtime().players[&uuid].position, pos);
+        }
+        let dim = DimensionId::Overworld;
+        let pos = BlockPos {
+            x: 512,
+            y: 141,
+            z: 1,
+        };
+        let chunk = chunk_position(pos);
+        server
+            .runtime_mut()
+            .ensure_chunk(dim, chunk)
+            .map_err(show)?;
+        server
+            .runtime_mut()
+            .set_block_by_name(dim, pos, "diamond_block")
+            .map_err(show)?;
+        let expected = server.runtime().get_block(dim, pos).map_err(show)?;
+        server.mark_dirty();
+        server.shutdown().map_err(show)?;
+        let mut loaded = open()?;
+        assert_eq!(loaded.resident_memory_bytes(), 0);
+        loaded
+            .runtime_mut()
+            .ensure_chunk(dim, chunk)
+            .map_err(show)?;
+        assert_eq!(
+            loaded.runtime().get_block(dim, pos).map_err(show)?,
+            expected
+        );
+        loaded.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
     fn parallel_sharded_ticks_step_disjoint_regions_and_migrate_players() -> Result<(), String> {
         let u1_str = "01010101-0101-0101-0101-010101010101";
         let u2_str = "02020202-0202-0202-0202-020202020202";
@@ -4650,12 +4798,21 @@ mod tests {
             .shards
             .get(&RegionShardId { rx: -1, rz: 1 })
             .ok_or("shard 2 missing")?;
-        let (pos0, st0) =
-            find_surface_breakable(&shard0.editor, ChunkPos { x: 0, z: 0 }).ok_or("no block 0")?;
-        let (pos1, st1) =
-            find_surface_breakable(&shard1.editor, ChunkPos { x: 32, z: 0 }).ok_or("no block 1")?;
-        let (pos2, st2) = find_surface_breakable(&shard2.editor, ChunkPos { x: -32, z: 32 })
-            .ok_or("no block 2")?;
+        let (pos0, st0) = find_surface_breakable(
+            shard0.editor.as_ref().ok_or("editor")?,
+            ChunkPos { x: 0, z: 0 },
+        )
+        .ok_or("no block 0")?;
+        let (pos1, st1) = find_surface_breakable(
+            shard1.editor.as_ref().ok_or("editor")?,
+            ChunkPos { x: 32, z: 0 },
+        )
+        .ok_or("no block 1")?;
+        let (pos2, st2) = find_surface_breakable(
+            shard2.editor.as_ref().ok_or("editor")?,
+            ChunkPos { x: -32, z: 32 },
+        )
+        .ok_or("no block 2")?;
 
         let report = coord
             .step_tick(&[
@@ -4790,6 +4947,160 @@ mod tests {
     }
 
     #[test]
+    fn fall_recovery_requires_failed_physics_and_never_rewinds_the_save() -> Result<(), String> {
+        use ironleaf_sim::entities::EntityTypeId;
+        use ironleaf_storage::region_checkpoint::encode_region_checkpoint_v3;
+        let dir = TempDir::new("recover-stalled")?;
+        let open = |source: Option<&str>| {
+            let cfg = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+                .map_err(show)?
+                .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+                .with_region_save_dir(Some(dir.0.clone()))
+                .with_fall_recovery(source.map(std::ffi::OsStr::new))
+                .map_err(show)?;
+            MultiplayerWorldCoordinator::open_with_radii(
+                &cfg,
+                SessionPolicy::Multiplayer,
+                YardPolicy::Material64,
+                1,
+                0,
+                2,
+            )
+            .map_err(show)
+        };
+        let dim = DimensionId::Overworld;
+        let mut server = open(None)?;
+        server.admit_player([1; 16]).map_err(show)?;
+        for (index, ty) in [
+            EntityTypeId::COW,
+            EntityTypeId::PIG,
+            EntityTypeId::SHEEP,
+            EntityTypeId::CHICKEN,
+            EntityTypeId::COW,
+            EntityTypeId::HORSE,
+            EntityTypeId::PIG,
+            EntityTypeId::COW,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut pos = [4.5 + index as f64, -62.865, 8.5];
+            if index == 2 {
+                pos[1] = 64.0;
+            }
+            let id = server.runtime_mut().spawn_mob(dim, ty, pos).map_err(show)?;
+            let e = server
+                .runtime_mut()
+                .dim_runtime_mut(dim)
+                .entities
+                .get_mut(id)
+                .ok_or("missing fixture")?;
+            e.fall_distance = 126.865;
+            e.on_ground = false;
+            match index {
+                0 => {
+                    e.custom_name = Some("Daisy".into());
+                    e.health = 7.0;
+                }
+                1 => e.vel[1] = -1.5,
+                2 => {
+                    e.fall_distance = 0.0;
+                    e.on_ground = true;
+                }
+                4 => e.fall_distance = 2.0,
+                6 => e.no_gravity = true,
+                _ => {}
+            }
+        }
+        let mut old = server.capture_checkpoint_v3(10).map_err(show)?;
+        drop(server);
+        let oi = old
+            .dimensions
+            .iter()
+            .position(|d| d.dimension_key == dim.as_str())
+            .ok_or("world")?;
+        let ids: Vec<_> = old.dimensions[oi].entities.iter().map(|e| e.uuid).collect();
+        assert_eq!(ids.len(), 8);
+        // A real excavated shaft must never be mistaken for a phantom fall.
+        for y in -63..=63 {
+            old.dimensions[oi]
+                .block_deltas
+                .push((BlockPos { x: 11, y, z: 8 }, 0));
+        }
+        let mut live = old.clone();
+        live.generation = 12;
+        live.world_time += 301;
+        live.players[0].xp_level = 42;
+        live.dimensions[oi].entities.retain(|e| e.uuid == ids[5]);
+        let path = dir.0.join("region.ilrg");
+        let safety = dir.0.join("region.ilrg.safety");
+        let original = encode_region_checkpoint_v3(&old).map_err(show)?;
+        let current = encode_region_checkpoint_v3(&live).map_err(show)?;
+        fs::write(&safety, &original).map_err(show)?;
+        fs::write(&path, &current).map_err(show)?;
+        for selector in [None, Some("9")] {
+            let server = open(selector)?;
+            assert_eq!(server.loaded_checkpoint(), Some(&live));
+            drop(server);
+            assert_eq!(fs::read(&path).map_err(show)?, current);
+        }
+        let mut server = open(Some("10"))?;
+        let updated = server
+            .loaded_checkpoint()
+            .ok_or("missing recovered checkpoint")?;
+        assert_eq!(updated.generation, 13);
+        assert_eq!(updated.world_time, live.world_time);
+        assert_eq!(updated.players, live.players);
+        assert_eq!(
+            updated.dimensions[oi].block_deltas,
+            live.dimensions[oi].block_deltas
+        );
+        assert_eq!(updated.dimensions[oi].entities.len(), 2);
+        for i in [0, 5] {
+            let e = updated.dimensions[oi]
+                .entities
+                .iter()
+                .find(|e| e.uuid == ids[i])
+                .ok_or("missing animal")?;
+            let src = &old.dimensions[oi].entities[i];
+            assert_eq!(e.type_id, src.type_id);
+            assert_eq!(e.health, src.health);
+            assert_eq!(
+                e.instance.as_ref().ok_or("state")?.custom_name,
+                src.instance.as_ref().ok_or("source")?.custom_name
+            );
+            assert!(e.position[1] >= 57.0);
+            assert!(
+                (e.position[0] - src.position[0]).hypot(e.position[2] - src.position[2]) <= 12.0
+            );
+            assert_eq!(e.velocity, [0.0; 3]);
+        }
+        for _ in 0..3 {
+            server.step_tick(&[]).map_err(show)?;
+        }
+        for i in [0, 5] {
+            let e = server
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .entities()
+                .iter()
+                .find(|e| e.uuid == ids[i] && !e.removed)
+                .ok_or("lost animal")?;
+            assert_eq!(e.health, old.dimensions[oi].entities[i].health);
+        }
+        drop(server);
+        // An ordinary death later must not be silently undone at restart.
+        live.generation = 14;
+        live.dimensions[oi].entities.clear();
+        fs::write(&path, encode_region_checkpoint_v3(&live).map_err(show)?).map_err(show)?;
+        let restarted = open(Some("10"))?;
+        assert_eq!(restarted.loaded_checkpoint(), Some(&live));
+        assert_eq!(fs::read(&safety).map_err(show)?, original);
+        Ok(())
+    }
+
+    #[test]
     fn saved_players_remain_offline_until_admission() -> Result<(), String> {
         let dir = TempDir::new("offline-players")?;
         let config = RailwayConfig::from_uuid_sources(
@@ -4912,8 +5223,11 @@ mod tests {
             .shards
             .get(&RegionShardId { rx: 0, rz: 0 })
             .ok_or("shard 0 missing")?;
-        let (pos0, st0) =
-            find_surface_breakable(&shard0.editor, ChunkPos { x: 0, z: 0 }).ok_or("no surface")?;
+        let (pos0, st0) = find_surface_breakable(
+            shard0.editor.as_ref().ok_or("editor")?,
+            ChunkPos { x: 0, z: 0 },
+        )
+        .ok_or("no surface")?;
 
         let tick1 = coord
             .step_tick(&[PlayerTickIntent {
