@@ -3866,6 +3866,27 @@ static VANILLA_TAGS: [(&str, u32, u16); 773] = [
     ("minecraft:village", 19647, 15),
 ];
 
+/// Resolve a holder tag against the same static registry projection sent at login.
+pub fn vanilla_tag_contains(registry: &str, tag: &str, id: i32) -> bool {
+    let Ok(id) = u16::try_from(id) else {
+        return false;
+    };
+    let Some(&(_, start, end)) = VANILLA_TAG_GROUPS
+        .iter()
+        .find(|(name, _, _)| *name == registry)
+    else {
+        return false;
+    };
+    let Some(&(_, offset, len)) = VANILLA_TAGS[start..end]
+        .iter()
+        .find(|(name, _, _)| *name == tag || name.strip_prefix("minecraft:") == Some(tag))
+    else {
+        return false;
+    };
+    let start = offset as usize;
+    VANILLA_TAG_MEMBERS[start..start + usize::from(len)].contains(&id)
+}
+
 const VANILLA_TAG_GROUPS: [(&str, usize, usize); 15] = [
     ("minecraft:timeline", 0, 4),
     ("minecraft:banner_pattern", 4, 15),

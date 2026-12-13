@@ -37,7 +37,7 @@ use ironleaf_integration::{
     },
     world_runtime::{
         ContainerClickResult, OpenedContainerInfo, RuntimeContainerKind, RuntimeEntitySnapshot,
-        RuntimeEvent, RuntimeItemStack,
+        RuntimeEvent, RuntimeItemStack, damage_player_shield, melee_guard,
     },
 };
 use ironleaf_java::{
@@ -83,9 +83,9 @@ use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     combat_effects::{
         self, ActiveEffect, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId,
-        EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion, block_break_ticks,
-        calculate_epf, damage_after_armor, damage_after_magic_absorb,
-        melee_attack_with_shield_delay,
+        EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion_with_duration_scale,
+        block_break_ticks, calculate_epf, damage_after_armor, damage_after_magic_absorb,
+        melee_attack_with_stats,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
@@ -2469,6 +2469,7 @@ impl MultiplayerWorld {
         if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
             rp.creative = mode == GameModeWire::Creative;
             rp.spectator = mode == GameModeWire::Spectator;
+            rp.adventure = mode == GameModeWire::Adventure;
             rp.allow_flight = mayfly;
         }
         if let Ok(info_frame) =
@@ -2531,15 +2532,49 @@ impl MultiplayerWorld {
         if dead || !instabuild {
             return;
         }
-        let runtime_stack = item.and_then(|wire| {
-            let raw_id = u32::try_from(wire.item_id).ok()?;
-            let vid = VanillaItemId(raw_id);
-            if !vid.is_valid() || wire.count <= 0 {
-                return None;
+        let runtime_stack = if let Some(wire) = item {
+            // Reject malformed, duplicate and conflicting overrides atomically.
+            // A rejected stack must never become a slot-clear request.
+            let mut seen = [false; gameplay_inventory::VANILLA_DATA_COMPONENT_COUNT as usize];
+            for id in wire
+                .added_components
+                .iter()
+                .map(|(id, _)| id)
+                .chain(&wire.removed_components)
+            {
+                let Some(flag) = seen.get_mut(*id as usize) else {
+                    return;
+                };
+                if std::mem::replace(flag, true) {
+                    return;
+                }
             }
-            let cnt = wire.count.clamp(1, 99) as u8;
-            Some(RuntimeItemStack::new(vid, cnt))
-        });
+            let mut added_components = Vec::new();
+            for (id, bytes) in wire.added_components {
+                let Ok(value) = gameplay_inventory::ItemDataComponent::decode_payload(id, &bytes)
+                else {
+                    return;
+                };
+                added_components.push(value);
+            }
+            let Ok(count) = u8::try_from(wire.count) else {
+                return;
+            };
+            let Some(stack) = RuntimeItemStack::from_java_stack(&VanillaItemStack {
+                item_id: wire.item_id,
+                count,
+                added_components,
+                removed_components: wire.removed_components,
+            }) else {
+                return;
+            };
+            if count > stack.max_stack_size() {
+                return;
+            }
+            Some(stack)
+        } else {
+            None
+        };
 
         if slot == -1 {
             if let Some(st) = runtime_stack {
@@ -2560,7 +2595,7 @@ impl MultiplayerWorld {
         self.coordinator.mark_dirty();
         self.send_player_inventory_slot(entity_id, rp_slot_idx);
         self.broadcast_equipment_in_dim(entity_id);
-        if (36..=39).contains(&rp_slot_idx) {
+        if (36..=40).contains(&rp_slot_idx) || rp_slot_idx < 9 {
             self.emit_player_attributes(entity_id);
         }
     }
@@ -3998,6 +4033,13 @@ impl MultiplayerWorld {
         cur_vs: VanillaBlockState,
         selected_slot: u8,
     ) -> bool {
+        if !self
+            .coordinator
+            .runtime()
+            .permits_break_at(uuid, pos, cur_vs)
+        {
+            return false;
+        }
         let is_underwater_flora =
             vanilla_to_legacy_block_state(cur_vs).is_some_and(is_region_underwater_flora);
         if let Some(bname) = vanilla_blocks::state_to_block(cur_vs)
@@ -4266,6 +4308,7 @@ impl MultiplayerWorld {
                 let current_legacy = current_vs.and_then(vanilla_to_legacy_block_state);
                 let breakable_vs = current_vs.is_some_and(|vs| {
                     !vanilla_blocks::is_air(vs)
+                        && self.coordinator.runtime().permits_break_at(uuid, pos, vs)
                         && vanilla_blocks::hardness(vs) >= 0.0
                         && current_legacy.is_none_or(is_region_breakable)
                 });
@@ -4279,7 +4322,7 @@ impl MultiplayerWorld {
                         && breakable_vs
                         && let Some(cur_vs) = current_vs
                     {
-                        let (held_vid, eff_level, effects, in_water_without_aqua) = {
+                        let (held_vid, eff_level, effects, in_water_without_aqua, mining) = {
                             let head_water = self.player_head_in_water(player_dim, ppos);
                             let rp = self.coordinator.runtime().players.get(&uuid);
                             let held = rp.and_then(|p| p.held_item());
@@ -4298,17 +4341,33 @@ impl MultiplayerWorld {
                                 eff,
                                 rp.map_or_else(EffectSet::new, |p| p.effects.clone()),
                                 head_water && !aqua,
+                                held.and_then(|stack| stack.mining_properties(cur_vs)),
                             )
                         };
-                        let required_ticks = block_break_ticks(
-                            cur_vs,
-                            held_vid,
-                            eff_level,
-                            &effects,
-                            in_water_without_aqua,
-                            grounded,
-                        )
-                        .unwrap_or(1)
+                        let required_ticks = if let Some((speed, correct)) = mining {
+                            let speed = ironleaf_sim::combat_effects::modified_mining_speed(
+                                speed,
+                                eff_level,
+                                &effects,
+                                in_water_without_aqua,
+                                grounded,
+                            );
+                            ironleaf_sim::combat_effects::mining_ticks(
+                                vanilla_blocks::hardness(cur_vs),
+                                speed,
+                                correct,
+                            )
+                        } else {
+                            block_break_ticks(
+                                cur_vs,
+                                held_vid,
+                                eff_level,
+                                &effects,
+                                in_water_without_aqua,
+                                grounded,
+                            )
+                        }
+                        .unwrap_or(u32::MAX)
                         .max(1);
                         if instant_break || required_ticks <= 1 {
                             if let Some(player) = self.players.get_mut(&entity_id) {
@@ -4553,6 +4612,29 @@ impl MultiplayerWorld {
                 z: clicked.z.saturating_add(dz),
             }
         };
+        if !dead
+            && !spectator
+            && in_reach
+            && block_aabb_distance_sq(eye_pos, default_target_pos) <= max_reach_sq
+            && let Ok(Some(_)) = self.coordinator.runtime_mut().use_spawn_egg(
+                uuid,
+                active_slot_idx,
+                clicked,
+                default_target_pos,
+            )
+        {
+            self.coordinator.mark_dirty();
+            self.flush_runtime_events_for_player(uuid);
+            self.send_player_inventory_slot(entity_id, active_slot_idx);
+            self.broadcast_equipment_in_dim(entity_id);
+            if let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(ack) =
+                    encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(use_on.sequence))
+            {
+                player.push_frame(ack);
+            }
+            return;
+        }
         let mut placed = false;
         let placeable_vs = if spectator {
             None
@@ -4560,6 +4642,22 @@ impl MultiplayerWorld {
             self.held_placeable_vanilla_for(uuid, selected_slot, use_on.hand)
         };
         if !dead && let Some(base_vs) = placeable_vs {
+            let prewritten_sign = self
+                .coordinator
+                .runtime()
+                .players
+                .get(&uuid)
+                .and_then(|rp| rp.slots[active_slot_idx].as_ref())
+                .is_some_and(|stack| {
+                    let java = stack.to_java_stack();
+                    [
+                        gameplay_inventory::DATA_COMPONENT_SIGN_TEXT_FRONT,
+                        gameplay_inventory::DATA_COMPONENT_SIGN_TEXT_BACK,
+                        gameplay_inventory::DATA_COMPONENT_WAXED,
+                    ]
+                    .iter()
+                    .any(|&id| java.component(id).is_some())
+                });
             let saved_stack = if instabuild {
                 self.coordinator
                     .runtime()
@@ -4631,6 +4729,7 @@ impl MultiplayerWorld {
                 self.send_player_inventory_slot(entity_id, active_slot_idx);
                 self.broadcast_equipment_in_dim(entity_id);
                 if base_name.ends_with("_sign")
+                    && !prewritten_sign
                     && let Some(player) = self.players.get_mut(&entity_id)
                     && let Ok(sf) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::OpenSignEditor {
@@ -4674,11 +4773,29 @@ impl MultiplayerWorld {
         let Some(dim) = self.players.get(&entity_id).map(|p| p.dimension) else {
             return;
         };
+        let animation = self
+            .players
+            .get(&entity_id)
+            .and_then(|p| self.coordinator.runtime().players.get(&p.uuid))
+            .and_then(|rp| rp.held_item())
+            .and_then(|stack| {
+                let java = stack.to_java_stack();
+                let gameplay_inventory::ItemDataComponent::AttackAnimation(anim) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_ATTACK_ANIMATION)?
+                else {
+                    return None;
+                };
+                Some((
+                    SwingAnimationKind::from_i32(anim.animation).ok()?,
+                    anim.duration,
+                ))
+            });
+        let (animation, duration) = animation.unwrap_or((SwingAnimationKind::Whack, 6));
         let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SwingAnimation {
             entity_id,
             hand: Hand::Main,
-            animation: SwingAnimationKind::Whack,
-            duration: 6,
+            animation,
+            duration,
         }) else {
             return;
         };
@@ -4760,7 +4877,18 @@ impl MultiplayerWorld {
             let dx = def_pos_chk[0] - attacker_pos[0];
             let dy = def_pos_chk[1] - (attacker_pos[1] + att_eye_h);
             let dz = def_pos_chk[2] - attacker_pos[2];
-            if dx * dx + dy * dy + dz * dz > 36.0 {
+            if !self
+                .coordinator
+                .runtime()
+                .players
+                .get(&attacker_uuid)
+                .is_some_and(|att| {
+                    att.can_attack_at(
+                        dx * dx + dy * dy + dz * dz,
+                        self.coordinator.runtime().world_tick,
+                    )
+                })
+            {
                 return;
             }
             let is_raining = attacker_dim == VanillaDimensionId::Overworld
@@ -4792,6 +4920,7 @@ impl MultiplayerWorld {
                 def_shield_blocking,
                 def_shield_disable,
                 def_shield_use_ticks,
+                blocking_item,
                 def_effects,
                 def_armor_enchants,
                 def_armor,
@@ -4805,16 +4934,7 @@ impl MultiplayerWorld {
                     .iter()
                     .filter_map(|s| s.as_ref().map(RuntimeItemStack::enchantments))
                     .collect();
-                let mut armor = 0.0_f32;
-                let mut toughness = 0.0_f32;
-                let mut kb_res = 0.0_f32;
-                for item in rp.slots[36..40].iter().flatten() {
-                    if let Some(meta) = vanilla_items::item_meta(item.item) {
-                        armor += meta.armor;
-                        toughness += meta.armor_toughness;
-                        kb_res += meta.knockback_resistance;
-                    }
-                }
+                let (armor, toughness, kb_res) = rp.equipment_defense();
                 (
                     rp.position,
                     rp.yaw,
@@ -4823,6 +4943,7 @@ impl MultiplayerWorld {
                     rp.shield_blocking,
                     rp.shield_disable_ticks,
                     rp.shield_use_ticks,
+                    rp.blocking_item().cloned(),
                     rp.effects.clone(),
                     ench_vecs,
                     armor,
@@ -4867,27 +4988,32 @@ impl MultiplayerWorld {
                     armor: def_armor,
                     armor_toughness: def_toughness,
                     knockback_resistance: def_kb_res,
-                    shield_blocking: def_shield_blocking,
+                    shield_blocking: def_shield_blocking && blocking_item.is_some(),
                     shield_disable_ticks: def_shield_disable,
                     look_dir: [-dyaw.sin() * dcos, -dpitch.sin(), dyaw.cos() * dcos],
                     pos: def_pos,
                     effects: def_effects,
                 };
                 let held_stack = att.held_item();
-                let weapon = held_stack.map(|s| s.item);
+                let weapon = att.melee_stats();
                 let weapon_enchants = held_stack
                     .map(RuntimeItemStack::enchantments)
                     .unwrap_or_default();
                 let ench_refs: Vec<&[(EnchantmentId, u8)]> =
                     def_armor_enchants.iter().map(Vec::as_slice).collect();
-                melee_attack_with_shield_delay(
+                melee_attack_with_stats(
                     &att_state,
                     &def_state,
                     &ench_refs,
                     weapon,
                     &weapon_enchants,
                     ticks_since,
-                    def_shield_use_ticks,
+                    melee_guard(
+                        blocking_item.as_ref(),
+                        def_shield_use_ticks,
+                        held_stack.and_then(RuntimeItemStack::attack_damage_type),
+                        weapon.disable_ticks,
+                    ),
                 )
             };
             if outcome.blocked_by_shield {
@@ -4899,25 +5025,7 @@ impl MultiplayerWorld {
                         rp.shield_use_ticks = 0;
                         disabled_ticks = outcome.shield_disabled_ticks;
                     }
-                    if outcome.shield_durability_damage > 0 {
-                        for idx in [usize::from(rp.selected_slot.min(8)), 40] {
-                            if let Some(ref mut s) = rp.slots[idx]
-                                && vanilla_items::item_name(s.item) == Some("shield")
-                            {
-                                let next_dmg = s
-                                    .damage
-                                    .saturating_add(outcome.shield_durability_damage as u16);
-                                let max_dur =
-                                    vanilla_items::item_meta(s.item).map_or(336, |m| m.max_damage);
-                                if next_dmg >= max_dur && max_dur > 0 {
-                                    rp.slots[idx] = None;
-                                } else {
-                                    s.damage = next_dmg;
-                                }
-                                break;
-                            }
-                        }
-                    }
+                    damage_player_shield(rp, outcome.shield_durability_damage);
                 }
                 if disabled_ticks > 0 {
                     let _ = self.coordinator.runtime_mut().set_item_cooldown(
@@ -4936,7 +5044,21 @@ impl MultiplayerWorld {
                 self.send_player_inventory_slot(target_id, 40);
                 self.broadcast_equipment_in_dim(target_id);
                 self.broadcast_player_shared_flags_if_changed(target_id);
-                return;
+                if outcome.final_damage <= 0. {
+                    return;
+                }
+            }
+            if outcome.final_damage > 0.
+                && let Some(att) = self
+                    .coordinator
+                    .runtime_mut()
+                    .players
+                    .get_mut(&attacker_uuid)
+                && att.damage_held_weapon()
+            {
+                let slot = usize::from(att.selected_slot.min(8));
+                self.send_player_inventory_slot(attacker_id, slot);
+                self.broadcast_equipment_in_dim(attacker_id);
             }
             let rescued = if outcome.final_damage >= def_health {
                 if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&def_uuid) {
@@ -5019,7 +5141,18 @@ impl MultiplayerWorld {
             let dx = attacker_pos[0] - snap.position[0];
             let dy = (attacker_pos[1] + att_eye_h) - snap.position[1];
             let dz = attacker_pos[2] - snap.position[2];
-            if dx * dx + dy * dy + dz * dz > 36.0 {
+            if !self
+                .coordinator
+                .runtime()
+                .players
+                .get(&attacker_uuid)
+                .is_some_and(|att| {
+                    att.can_attack_at(
+                        dx * dx + dy * dy + dz * dz,
+                        self.coordinator.runtime().world_tick,
+                    )
+                })
+            {
                 return;
             }
             let attacker_yaw = (dz.atan2(dx).to_degrees() as f32) - 90.0;
@@ -5615,6 +5748,92 @@ impl MultiplayerWorld {
         }
     }
 
+    fn play_component_sound(
+        &mut self,
+        eid: i32,
+        sound: &gameplay_inventory::ComponentSound,
+        volume: f32,
+    ) {
+        use gameplay_inventory::RegistryOrDirect;
+        let Some(player) = self.players.get(&eid) else {
+            return;
+        };
+        let [x, y, z] = player.position;
+        let sound = match sound {
+            RegistryOrDirect::Reference(id) => SoundHolder::Reference(*id),
+            RegistryOrDirect::Direct(data) => SoundHolder::Direct {
+                location: data.id.clone(),
+                fixed_range: data.fixed_range.map(|f| f.get()),
+            },
+        };
+        if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Sound {
+            sound,
+            source: SoundSource::Players,
+            x_scaled_8: (x * 8.) as i32,
+            y_scaled_8: (y * 8.) as i32,
+            z_scaled_8: (z * 8.) as i32,
+            volume,
+            pitch: 1.,
+            seed: self.world_seed ^ self.world_tick as i64,
+        }) {
+            self.push_frame_to_dim(player.dimension, frame);
+        }
+    }
+
+    // Search only loaded blocks and require solid support and a clear landing.
+    fn random_consume_teleport(&mut self, eid: i32, diameter: f32) {
+        let Some(p) = self.players.get(&eid) else {
+            return;
+        };
+        let (dim, [x, y, z], yaw, pitch) = (p.dimension, p.position, p.yaw, p.pitch);
+        let diameter = diameter.clamp(0., 128.);
+        if diameter <= 0. {
+            return;
+        }
+        let mut rng =
+            combat_effects::JavaLcg::new(self.world_seed ^ self.world_tick as i64 ^ i64::from(eid));
+        for _ in 0..16 {
+            let mut offset = || f64::from((rng.next_float() - 0.5) * diameter);
+            let mut feet = BlockPos {
+                x: (x + offset()).floor() as i32,
+                y: (y + offset()).floor() as i32,
+                z: (z + offset()).floor() as i32,
+            };
+            for _ in 0..64 {
+                let below = BlockPos {
+                    y: feet.y.saturating_sub(1),
+                    ..feet
+                };
+                let Some(state) = self.current_block_at_in_dim(dim, below) else {
+                    break;
+                };
+                if vanilla_blocks::blocks_motion(state) {
+                    let head = BlockPos {
+                        y: feet.y.saturating_add(1),
+                        ..feet
+                    };
+                    if [feet, head].into_iter().all(|pos| {
+                        self.current_block_at_in_dim(dim, pos)
+                            .is_some_and(vanilla_blocks::is_air)
+                    }) {
+                        self.teleport_player_to(
+                            eid,
+                            dim,
+                            f64::from(feet.x) + 0.5,
+                            f64::from(feet.y),
+                            f64::from(feet.z) + 0.5,
+                            yaw,
+                            pitch,
+                        );
+                        return;
+                    }
+                    break;
+                }
+                feet = below;
+            }
+        }
+    }
+
     fn handle_use_item(&mut self, entity_id: i32, hand: Hand, sequence: i32) {
         let Some((uuid, player_dim, selected_slot, dead, ppos, yaw, pitch)) =
             self.players.get(&entity_id).map(|p| {
@@ -5644,21 +5863,80 @@ impl MultiplayerWorld {
                 .get(&uuid)
                 .and_then(|rp| {
                     let stack = rp.slots.get(slot_idx)?.as_ref()?;
-                    let meta = vanilla_items::item_meta(stack.item)?;
-                    let name = vanilla_items::item_name(stack.item).unwrap_or("");
+                    let name = vanilla_items::item_name(stack.item)?;
+                    let java = stack.to_java_stack();
+                    if java
+                        .removed_components
+                        .contains(&gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                        && (stack.food_properties().is_some()
+                            || matches!(
+                                name,
+                                "potion" | "milk_bucket" | "honey_bottle" | "ominous_bottle"
+                            ))
+                    {
+                        return None;
+                    }
+                    if stack
+                        .use_cooldown()
+                        .is_some_and(|(group, _)| rp.item_cooldowns.is_on_cooldown(&group))
+                    {
+                        return None;
+                    }
+                    let duration =
+                        match java.component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE) {
+                            Some(gameplay_inventory::ItemDataComponent::Consumable(data)) => {
+                                Some(((data.seconds.get() * 20.) as u32).max(1))
+                            }
+                            _ => None,
+                        };
+                    let food = stack.food_properties();
                     Some((
                         stack.item,
                         name,
-                        meta.is_food,
-                        meta.always_eat,
+                        food.is_some() || duration.is_some(),
+                        food.is_none_or(|(_, _, always)| always),
+                        duration,
                         rp.food,
                         rp.shield_disable_ticks,
+                        stack.blocks_attacks(),
+                        java,
                     ))
                 });
-            if let Some((item_id, item_name, is_food, always_eat, food, shield_disable)) = item_info
+            if let Some((
+                item_id,
+                item_name,
+                is_food,
+                always_eat,
+                duration,
+                food,
+                shield_disable,
+                blocks_attacks,
+                java,
+            )) = item_info
             {
+                use gameplay_inventory::{ItemDataComponent as C, RegistryOrDirect};
                 let start_tick = self.world_tick;
-                if item_name == "shield" {
+                if let Some(C::UseEffects(effects)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_USE_EFFECTS)
+                    && !effects.can_sprint
+                    && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
+                {
+                    rp.sprinting = false;
+                }
+                if let Some(C::InteractAnimation(anim)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_INTERACT_ANIMATION)
+                    && let Ok(animation) = SwingAnimationKind::from_i32(anim.animation)
+                    && let Ok(frame) =
+                        encode_multiplayer_frame(&ClientboundMultiplayer::SwingAnimation {
+                            entity_id,
+                            hand,
+                            animation,
+                            duration: anim.duration,
+                        })
+                {
+                    self.push_frame_to_dim(player_dim, frame);
+                }
+                if blocks_attacks {
                     if shield_disable == 0 {
                         if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
                             rp.shield_blocking = true;
@@ -5691,7 +5969,7 @@ impl MultiplayerWorld {
                     item_name,
                     "potion" | "milk_bucket" | "honey_bottle" | "ominous_bottle"
                 ) {
-                    let dur = if item_name == "honey_bottle" { 40 } else { 32 };
+                    let dur = duration.unwrap_or(if item_name == "honey_bottle" { 40 } else { 32 });
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5719,7 +5997,7 @@ impl MultiplayerWorld {
                         }
                         return;
                     }
-                    let dur = if item_name == "dried_kelp" { 16 } else { 32 };
+                    let dur = duration.unwrap_or(if item_name == "dried_kelp" { 16 } else { 32 });
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5753,7 +6031,49 @@ impl MultiplayerWorld {
                     {
                         p.push_frame(bf);
                     }
-                } else if item_name == "goat_horn" {
+                } else if let Some(C::Instrument(instrument)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_INSTRUMENT)
+                    && let RegistryOrDirect::Direct(data) = instrument.as_ref()
+                {
+                    let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) else {
+                        return;
+                    };
+                    let Some(stack) = rp.slots[slot_idx].as_mut() else {
+                        return;
+                    };
+                    let (group, ticks) = stack.use_cooldown().unwrap_or_else(|| {
+                        (
+                            format!("minecraft:{item_name}"),
+                            (20. * data.use_duration.get()) as u32,
+                        )
+                    });
+                    if !rp.item_cooldowns.is_on_cooldown(&group) {
+                        if !rp.creative && stack.max_damage() > 0 {
+                            stack.damage = stack.damage.saturating_add(
+                                u16::try_from(data.durability_damage).unwrap_or(u16::MAX),
+                            );
+                            if stack.damage >= stack.max_damage() {
+                                rp.slots[slot_idx] = None;
+                            }
+                        }
+                        self.play_component_sound(
+                            entity_id,
+                            &data.sound,
+                            (data.range.get() / 16.).max(0.),
+                        );
+                        let _ = self
+                            .coordinator
+                            .runtime_mut()
+                            .set_item_cooldown(uuid, &group, ticks);
+                        self.flush_cooldown_notifications();
+                        self.send_player_inventory_slot(entity_id, slot_idx);
+                        self.coordinator.mark_dirty();
+                    }
+                } else if item_name == "goat_horn"
+                    && !java
+                        .removed_components
+                        .contains(&gameplay_inventory::DATA_COMPONENT_INSTRUMENT)
+                {
                     if !self
                         .coordinator
                         .runtime()
@@ -7996,28 +8316,47 @@ impl MultiplayerWorld {
                 .players
                 .get(&eid)
                 .map_or(VanillaDimensionId::Overworld, |p| p.dimension);
-            let mut updated_vitals: Option<(f32, i32, f32)> = None;
+            let mut previous_health = None;
             let mut effects_changed = false;
             let mut consumed_ok = false;
             let mut chorus_cooldown_used = false;
+            let mut world_effects = Vec::new();
+            let mut cooldown = None;
+            let mut overflow = None;
             if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
                 && let Some(stack) = rp.slots.get(au.slot_idx).and_then(|s| s.clone())
                 && stack.item == au.item
             {
                 consumed_ok = true;
+                let before = (rp.health, rp.food, rp.saturation);
+                let java = stack.to_java_stack();
+                cooldown = stack.use_cooldown();
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
                 match au.kind {
                     ActiveUseKind::Food => {
-                        if item_name == "chorus_fruit" {
-                            chorus_cooldown_used = true;
-                        }
-                        if let Some(meta) = vanilla_items::item_meta(au.item)
-                            && meta.is_food
+                        if item_name == "chorus_fruit"
+                            && java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
                         {
-                            rp.food = rp.food.saturating_add(meta.nutrition).min(20);
-                            rp.saturation =
-                                (rp.saturation + meta.saturation).min(f32::from(rp.food));
-                            if item_name == "golden_apple" {
+                            chorus_cooldown_used = !java
+                                .removed_components
+                                .contains(&gameplay_inventory::DATA_COMPONENT_USE_COOLDOWN);
+                            world_effects.push(gameplay_inventory::ConsumeEffect::Teleport(
+                                gameplay_inventory::TeleportEffect {
+                                    diameter: gameplay_inventory::FiniteF32::from(16_u8),
+                                    directional_particles: false,
+                                },
+                            ));
+                        }
+                        if let Some((nutrition, saturation, _)) = stack.food_properties() {
+                            rp.food = rp.food.saturating_add(nutrition).min(20);
+                            rp.saturation = (rp.saturation + saturation).min(f32::from(rp.food));
+                            if java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
+                                && item_name == "golden_apple"
+                            {
                                 rp.effects
                                     .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
                                         EffectId::REGENERATION,
@@ -8031,7 +8370,11 @@ impl MultiplayerWorld {
                                         0,
                                     ));
                                 effects_changed = true;
-                            } else if item_name == "enchanted_golden_apple" {
+                            } else if java
+                                .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                                .is_none()
+                                && item_name == "enchanted_golden_apple"
+                            {
                                 rp.effects
                                     .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
                                         EffectId::REGENERATION,
@@ -8058,7 +8401,6 @@ impl MultiplayerWorld {
                                     ));
                                 effects_changed = true;
                             }
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     ActiveUseKind::Drink => {
@@ -8068,7 +8410,21 @@ impl MultiplayerWorld {
                         } else if item_name == "potion"
                             && let Some(pid) = stack.potion_id()
                         {
-                            let (heal, dmg) = apply_potion(&mut rp.effects, pid, 1.0, false);
+                            let duration_scale = match java
+                                .component(gameplay_inventory::DATA_COMPONENT_POTION_DURATION_SCALE)
+                            {
+                                Some(
+                                    gameplay_inventory::ItemDataComponent::PotionDurationScale(v),
+                                ) => v.get(),
+                                _ => 1.,
+                            };
+                            let (heal, dmg) = apply_potion_with_duration_scale(
+                                &mut rp.effects,
+                                pid,
+                                1.,
+                                duration_scale,
+                                false,
+                            );
                             if heal > 0.0 {
                                 rp.health = (rp.health + heal).min(rp.max_health);
                             }
@@ -8076,13 +8432,11 @@ impl MultiplayerWorld {
                                 rp.health = (rp.health - dmg).max(0.0);
                             }
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         } else if item_name == "honey_bottle" {
                             rp.food = rp.food.saturating_add(6).min(20);
                             rp.saturation = (rp.saturation + 1.2).min(f32::from(rp.food));
                             rp.effects.remove(EffectId::POISON);
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     _ => {}
@@ -8099,34 +8453,97 @@ impl MultiplayerWorld {
                 } else {
                     None
                 };
-                if let Some(ref mut cur) = rp.slots[au.slot_idx] {
+                if let Some(gameplay_inventory::ItemDataComponent::Consumable(data)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
+                {
+                    world_effects.extend(
+                        data.effects
+                            .iter()
+                            .filter(|e| {
+                                matches!(
+                                    e,
+                                    gameplay_inventory::ConsumeEffect::PlaySound(_)
+                                        | gameplay_inventory::ConsumeEffect::Teleport(_)
+                                )
+                            })
+                            .cloned(),
+                    );
+                    effects_changed |=
+                        rp.consume_effects(&data.effects, (self.world_tick ^ eid as u64) as i64);
+                }
+                if let Some(gameplay_inventory::ItemDataComponent::OminousBottleAmplifier(level)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_OMINOUS_BOTTLE_AMPLIFIER)
+                {
+                    rp.effects.apply(combat_effects::ActiveEffect::new(
+                        EffectId::BAD_OMEN,
+                        120_000,
+                        (*level).min(4) as u8,
+                    ));
+                    effects_changed = true;
+                }
+                if let Some(gameplay_inventory::ItemDataComponent::SuspiciousStewEffects(list)) =
+                    java.component(gameplay_inventory::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS)
+                {
+                    for e in list {
+                        if (e.effect_id as usize) < ironleaf_sim::combat_effects::EFFECT_COUNT {
+                            effects_changed |=
+                                rp.apply_consumed_effect(combat_effects::ActiveEffect::new(
+                                    EffectId(e.effect_id as u8),
+                                    e.duration,
+                                    0,
+                                ));
+                        }
+                    }
+                }
+                if before != (rp.health, rp.food, rp.saturation) {
+                    previous_health = Some(before.0);
+                }
+                let remainder =
+                    match java.component(gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) {
+                        Some(gameplay_inventory::ItemDataComponent::UseRemainder(stack)) => {
+                            RuntimeItemStack::from_java_stack(stack)
+                        }
+                        _ if java
+                            .removed_components
+                            .contains(&gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) =>
+                        {
+                            None
+                        }
+                        _ => replacement_item.map(|rep| RuntimeItemStack::new(rep, 1)),
+                    };
+                if !rp.creative
+                    && let Some(cur) = rp.slots[au.slot_idx].as_mut()
+                {
                     if cur.count > 1 {
                         cur.count -= 1;
-                        if let Some(rep) = replacement_item {
-                            let rem = rp.give_item(rep, 1);
-                            let _ = rem;
+                        if let Some(rep) = remainder {
+                            overflow = rp.give_stack(rep).map(|s| (rp.position, s));
                         }
                     } else {
-                        rp.slots[au.slot_idx] =
-                            replacement_item.map(|rep| RuntimeItemStack::new(rep, 1));
+                        rp.slots[au.slot_idx] = remainder;
                     }
                 }
             }
             if consumed_ok {
-                self.coordinator.mark_dirty();
-                if let Some((health, food, saturation)) = updated_vitals
-                    && let Some(p) = self.players.get_mut(&eid)
-                {
-                    p.health = health;
-                    p.last_food = food;
-                    p.last_saturation = saturation;
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health,
-                        food,
-                        saturation,
-                    }) {
-                        p.push_frame(hf);
+                for effect in world_effects {
+                    match effect {
+                        gameplay_inventory::ConsumeEffect::PlaySound(sound) => {
+                            self.play_component_sound(eid, &sound, 1.)
+                        }
+                        gameplay_inventory::ConsumeEffect::Teleport(data) => {
+                            self.random_consume_teleport(eid, data.diameter.get())
+                        }
+                        _ => {}
                     }
+                }
+                self.coordinator.mark_dirty();
+                if let Some(health) = previous_health {
+                    self.coordinator
+                        .runtime_mut()
+                        .finish_consumption_vitals(uuid, health);
+                    self.coordinator
+                        .sync_runtime_player_vitals_to_coordinator(uuid);
+                    self.flush_runtime_events_for_player(uuid);
                 }
                 if let Ok(done_ev) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
@@ -8143,7 +8560,19 @@ impl MultiplayerWorld {
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
                     self.flush_runtime_events_for_player(uuid);
                 }
-                if chorus_cooldown_used {
+                if let Some((pos, stack)) = overflow {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .spawn_item_stack_entity(dim, pos, stack);
+                }
+                if let Some((group, ticks)) = cooldown {
+                    let _ = self
+                        .coordinator
+                        .runtime_mut()
+                        .set_item_cooldown(uuid, &group, ticks);
+                    self.flush_cooldown_notifications();
+                } else if chorus_cooldown_used {
                     let _ = self
                         .coordinator
                         .runtime_mut()
@@ -11362,6 +11791,121 @@ mod tests {
         assert!(alice_refuse_frames.iter().any(|(id, _)| *id == 0x08));
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn drinking_syncs_instant_effects_and_scales_only_timed_effects() -> Result<(), String> {
+        use gameplay_inventory::{self as c, ItemDataComponent as C};
+
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 8, 0)?;
+        let uuid = [1; 16];
+        let eid = world
+            .admit_player(uuid, "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let potion = vanilla_items::item_from_name("potion").ok_or("potion")?;
+        let instant = |id: EffectId, amplifier| {
+            c::ConsumeEffect::Apply(c::ApplyEffects {
+                probability: 1_u8.into(),
+                effects: vec![c::MobEffectInstanceWire {
+                    effect_id: i32::from(id.0),
+                    details: c::MobEffectDetails {
+                        amplifier,
+                        duration: 1,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        hidden_effect: None,
+                    },
+                }],
+            })
+        };
+        let consumable = |effect| {
+            C::Consumable(c::ConsumableData {
+                seconds: 1_u8.into(),
+                animation: 2,
+                sound: c::RegistryOrDirect::Reference(0),
+                has_particles: false,
+                effects: vec![effect],
+            })
+        };
+        let mut totem = RuntimeItemStack::new(
+            vanilla_items::item_from_name("totem_of_undying").ok_or("totem")?,
+            1,
+        )
+        .to_java_stack();
+        totem.added_components.push(C::DeathProtection(vec![instant(
+            EffectId::INSTANT_HEALTH,
+            1,
+        )]));
+        world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("runtime")?
+            .slots[40] = Some(RuntimeItemStack::from_java_stack(&totem).ok_or("custom totem")?);
+
+        for (pid, scale, extra, expected) in [
+            (
+                PotionId::SWIFTNESS,
+                2.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 0))),
+                14.,
+            ),
+            (PotionId::HEALING, 0.5, None, 18.),
+            (
+                PotionId::WATER,
+                1.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 2))),
+                9.,
+            ),
+        ] {
+            let mut stack = RuntimeItemStack::new(potion, 1);
+            stack.with_potion_id(Some(pid));
+            let mut java = stack.to_java_stack();
+            java.added_components.push(C::PotionDurationScale(
+                c::FiniteF32::new(scale).map_err(|e| format!("{e:?}"))?,
+            ));
+            java.added_components.extend(extra);
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            player.outbound.clear();
+            world
+                .coordinator
+                .runtime_mut()
+                .players
+                .get_mut(&uuid)
+                .ok_or("runtime")?
+                .slots[usize::from(player.selected_slot)] =
+                Some(RuntimeItemStack::from_java_stack(&java).ok_or("custom potion")?);
+            world.handle_use_item(eid, Hand::Main, 1);
+            world.world_tick += 32;
+            world.sync_open_machines_and_active_actions();
+            assert!(world.sync_runtime_entities_and_player_damage().is_empty());
+            let rp = world
+                .coordinator
+                .runtime()
+                .players
+                .get(&uuid)
+                .ok_or("runtime")?;
+            assert_eq!(rp.health, expected);
+            assert_eq!(
+                rp.effects.get(EffectId::SPEED).map(|e| e.duration),
+                Some(7200)
+            );
+            assert_eq!(
+                world.coordinator.player(&uuid).ok_or("coordinator")?.health,
+                expected
+            );
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            assert_eq!(player.health, expected);
+            let packets = decode_all_outbound(&mut player.outbound)?;
+            assert!(packets.iter().any(|(id, bytes)| matches!(
+                multiplayer_packets::decode_clientbound(*id, bytes),
+                Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health == expected
+            )));
+        }
         Ok(())
     }
 
@@ -15446,7 +15990,10 @@ mod tests {
                 item: Some(UntrustedSlotStackWire {
                     item_id: gold_block.0 as i32,
                     count: 16,
-                    added_components: Vec::new(),
+                    added_components: vec![(
+                        gameplay_inventory::DATA_COMPONENT_MAX_STACK_SIZE,
+                        vec![32],
+                    )],
                     removed_components: Vec::new(),
                 }),
             })
@@ -15467,6 +16014,40 @@ mod tests {
             Some((gold_block, 16))
         );
 
+        let held = world
+            .coordinator
+            .runtime()
+            .players
+            .get(&[1; 16])
+            .and_then(|p| p.held_item())
+            .cloned()
+            .ok_or("missing creative stack")?;
+        assert_eq!(held.max_stack_size(), 32);
+        for patch in [
+            vec![(1, vec![100])],
+            vec![(1, vec![1, 1])],
+            vec![(1, vec![32]), (1, vec![64])],
+        ] {
+            world.handle_set_creative_mode_slot(
+                eid,
+                36,
+                Some(UntrustedSlotStackWire {
+                    item_id: gold_block.0 as i32,
+                    count: 1,
+                    added_components: patch,
+                    removed_components: Vec::new(),
+                }),
+            );
+            assert_eq!(
+                world
+                    .coordinator
+                    .runtime()
+                    .players
+                    .get(&[1; 16])
+                    .and_then(|p| p.held_item()),
+                Some(&held)
+            );
+        }
         let pick_bytes =
             multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::PickItemFromBlock {
                 pos: [chest_pos.x, chest_pos.y, chest_pos.z],
