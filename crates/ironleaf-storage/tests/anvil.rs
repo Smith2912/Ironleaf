@@ -378,6 +378,19 @@ fn generator_columns_light_and_biomes_roundtrip() -> Result<()> {
         .read_chunk("minecraft:the_end", NEG)?
         .ok_or(Error::Region)?;
     assert_eq!(saved, chunk);
+    drop(store);
+    let region = dir.0.join("dimensions/minecraft/the_end/region");
+    let file = region.join("r.-1.-2.mca");
+    let bytes = fs::read(&file)?;
+    fs::remove_file(dir.0.join("session.lock"))?;
+    assert_eq!(read_terrain_snapshot(&region, NEG)?, Some(chunk));
+    assert_eq!(
+        read_terrain_snapshot(&region, ChunkPos { x: -2, z: -33 })?,
+        None
+    );
+    assert_eq!(fs::read(&file)?, bytes);
+    assert!(!dir.0.join("session.lock").exists());
+    assert_eq!(fs::read_dir(&region)?.count(), 1);
     let mut total = 0;
     for section in saved.sections {
         if let Some(blocks) = section.blocks {
@@ -509,5 +522,69 @@ fn invalid_nbt_and_palettes_fail_closed() -> Result<()> {
         SerializableChunkData::from_nbt(root),
         Err(Error::Palette)
     ));
+    Ok(())
+}
+
+#[test]
+fn compact_and_mixed_disk_palettes_resolve_default_states() -> Result<()> {
+    use ironleaf_model::blocks;
+
+    let stone = Tag::String("minecraft:stone".into());
+    let wrapped = Tag::Compound(Compound::from([("".into(), stone.clone())]));
+    let expected = blocks::default_state_by_name("stone").ok_or(Error::Palette)?;
+    assert_eq!(parse_state(&stone)?, expected);
+    assert_eq!(parse_state(&wrapped)?, expected);
+    assert!(
+        parse_state(&Tag::Compound(Compound::from([
+            ("".into(), stone.clone()),
+            ("id".into(), Tag::String("minecraft:air".into()))
+        ])))
+        .is_err()
+    );
+    assert!(parse_state(&Tag::String("minecraft:unknown_block".into())).is_err());
+
+    let mut root = SerializableChunkData::new(NEG, -4).into_nbt()?;
+    let mut indices = vec![0; 4096];
+    indices[4095] = 1;
+    let log = blocks::default_state_by_name("oak_log").ok_or(Error::Palette)?;
+    let sideways = blocks::with_property(log, "axis", "x").ok_or(Error::Palette)?;
+    let section = |y, palette| {
+        Tag::Compound(Compound::from([
+            ("Y".into(), Tag::Byte(y)),
+            ("block_states".into(), Tag::Compound(palette)),
+        ]))
+    };
+    root.insert(
+        "sections".into(),
+        Tag::List(
+            10,
+            vec![
+                section(
+                    -4,
+                    Compound::from([("palette".into(), Tag::List(8, vec![stone]))]),
+                ),
+                section(
+                    -3,
+                    Compound::from([
+                        (
+                            "palette".into(),
+                            Tag::List(10, vec![wrapped, block_state(sideways)?]),
+                        ),
+                        ("data".into(), Tag::Longs(pack(&indices, 4)?)),
+                    ]),
+                ),
+            ],
+        ),
+    );
+    let nbt = nbt::decode(&nbt::encode(&root, NamedFile)?, NamedFile)?;
+    let chunk = SerializableChunkData::from_nbt(nbt)?;
+    for section in chunk.sections {
+        let states = section.blocks.ok_or(Error::Palette)?;
+        assert_eq!(states[0], expected);
+        assert_eq!(
+            states[4095],
+            if section.y == -4 { expected } else { sideways }
+        );
+    }
     Ok(())
 }
