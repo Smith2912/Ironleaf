@@ -4,7 +4,7 @@
 
 [Alpha qualification](../.github/workflows/ironleaf-alpha-qualification.yml) runs on pushes to main and the alpha candidate once that branch contains the workflow. A maintainer can also run it through Actions. Select the workflow revision under **Use workflow from**, then choose **current** to test that revision or select one of the two source branches. Record the **source commit** printed in the job summary. For a cross-branch run, the Actions header identifies the workflow revision.
 
-The Ubuntu x86-64 job verifies pinned toolchain binaries and the OpenSSL bootstrap, builds OpenSSL 3.5.9, fetches the workspace lock, and runs offline formatting, strict Clippy and tests with a two-job Cargo limit. Five native tests each run in a separate process because native initialization is process-wide. Each must report one passing test. The remaining Railway tests, release build, storage budget, expiry tests under UID 2626, deployment unit tests and configuration check must all pass. A skipped job or the compile-only test step of ordinary CI leaves this gate open.
+The Ubuntu x86-64 job verifies pinned toolchain binaries and the OpenSSL bootstrap, builds OpenSSL 3.5.9, fetches the workspace lock, and runs offline formatting, strict Clippy, workspace tests and example tests with a two-job Cargo limit. The `vanilla_diff` tests use synthetic data and local generation. Five native tests each run in a separate process because native initialization is process-wide. Each must report one passing test. The remaining Railway tests, release build, storage budget, expiry tests under UID 2626, deployment unit tests and configuration checks for both region preview and multiplayer must all pass. A skipped job or the compile-only test step of ordinary CI leaves this gate open.
 
 ## Read-only world comparison
 
@@ -46,11 +46,25 @@ Older builds reject v3 checkpoints containing more than 65,536 pending redstone 
 
 Use an unmodified, signed-in Java 26.3 client on an isolated test network. Record the server commit, client version, seed, UTC time, expected behavior, actual behavior and pass or failure for each step. Keep account identifiers, tokens, private endpoints, client files and saves out of evidence committed to Git.
 
-1. Follow [online login verification](ONLINE_LOGIN_VERIFICATION.md) for the separate authentication check. It disconnects before Play. Then use the qualified release worker with a disposable region directory, `IRONLEAF_WORLD_MODE=overworld-multiplayer`, `IRONLEAF_SESSION_POLICY=alpha30`, an authorized allowlist and the [multiplayer configuration](MULTIPLAYER_PLAY.md). Validate with `--check-config`, then start with `--serve-overworld-multiplayer`. Restrict network access before starting because the worker binds all interfaces on TCP 25565.
+Follow [online login verification](ONLINE_LOGIN_VERIFICATION.md) for the separate authentication check. It disconnects before Play. For gameplay use a fresh shell with the qualified release worker, its verified OpenSSL environment and the [multiplayer configuration](MULTIPLAYER_PLAY.md), including the chat authority when needed. Restrict network access before starting because the worker binds all interfaces on TCP 25565. Set `WORKER` to the release executable and `TEST_UUID` privately to the authorized player's hyphenated UUID.
+
+```sh
+unset IRONLEAF_SESSION_ROOT IRONLEAF_SESSION_EPOCH IRONLEAF_ALLOWED_UUIDS
+export IRONLEAF_ALLOWED_UUID="${TEST_UUID:?}"
+IRONLEAF_REGION_SAVE_DIR="$(mktemp -d)" || exit 1
+export IRONLEAF_REGION_SAVE_DIR
+export IRONLEAF_WORLD_MODE=overworld-multiplayer IRONLEAF_WORLD_SEED=0
+export IRONLEAF_SESSION_POLICY=alpha30 IRONLEAF_YARD_PROFILE=material64
+"${WORKER:?}" --check-config
+```
+
+Configuration validation does not open the save, load the chat authority or verify authentication. Keep the same directory and seed throughout the restart test. Never point the worker at a vanilla reference world.
+
+1. After a successful configuration check, start `"$WORKER" --serve-overworld-multiplayer`. Confirm the listener starts and the signed-in client reaches Play.
 2. Join, confirm terrain, move across chunk boundaries, gather materials, craft, place, mine, smelt, eat and verify inventory after reconnect.
 3. Observe damage, recovery, death, drops and respawn. Check a naturally spawned mob's movement, targeting and drops from the client.
 4. Toggle a lever, wire, repeater and lamp circuit. Verify delays, power removal and consistent state after chunk reload.
 5. Travel through a Nether portal and back, then enter the End. Check dimension changes, positions, inventory and terrain reloads. Complete the dragon encounter and verify the boss bar, death, rewards, exit portal and return.
-6. Stop cleanly, reopen the same disposable checkpoint and verify player, block and dragon state. Report missing or duplicated items and failed transitions. Record which observations survive a restart.
+6. Disconnect, then create the shutdown marker with `touch "$IRONLEAF_REGION_SAVE_DIR/.ironleaf-shutdown"` from a shell with the same directory setting. Wait for successful exit and verify that `region.ilrg` exists. Restart the same worker without repeating `mktemp` and verify player, block and dragon state. Report missing or duplicated items and failed transitions. Record which observations survive a restart.
 
 Keep failed or unavailable steps open. A protocol peer, login-only test or server-side state assertion cannot demonstrate the client experience. Obtain gameplay and persistence sign-off and explicit maintainer approval before refreshing Railway. Confirm the target environment, existing volume, backup and rollback revision. After an approved refresh verify the deployed SHA, readiness, join and reconnect. Stop on save or compatibility errors and preserve the previous checkpoint for review.

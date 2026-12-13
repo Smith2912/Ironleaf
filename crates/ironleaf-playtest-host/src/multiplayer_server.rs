@@ -11295,6 +11295,17 @@ mod runtime_server {
         )
     }
 
+    pub(super) fn finish_world(world: &mut MultiplayerWorld) -> Result<(), RailwayError> {
+        // shutdown_in_place enqueues dirty state, drains the writer and joins it.
+        // Never signal a clean stop when the last checkpoint was refused.
+        world.coordinator.mark_dirty();
+        world
+            .coordinator
+            .shutdown_in_place()
+            .map(|_| ())
+            .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))
+    }
+
     pub(crate) fn run_with_shutdown(
         config: RailwayConfig,
         persistence: &SessionPersistence,
@@ -11422,20 +11433,7 @@ mod runtime_server {
         if let Some(ref marker) = shutdown_marker {
             let _ = std::fs::remove_file(marker);
         }
-        match Rc::try_unwrap(world) {
-            Ok(world_owned) => {
-                let mut inner = world_owned.into_inner();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown();
-            }
-            Err(shared_world) => {
-                let mut inner = shared_world.borrow_mut();
-                inner.coordinator.mark_dirty();
-                let _ = inner.coordinator.flush_persistence();
-                let _ = inner.coordinator.shutdown_in_place();
-            }
-        }
+        finish_world(&mut world.borrow_mut())?;
         run_result?;
         Ok(RailwayOutcome::NoCheckpoint)
     }
@@ -11476,6 +11474,37 @@ mod tests {
         )
         .map(|cfg| cfg.with_world_mode(RailwayWorldMode::OverworldMultiplayer))
         .map_err(|e| format!("{e:?}"))
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    #[test]
+    fn multiplayer_shutdown_reports_failed_save_and_keeps_last_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ironleaf-shutdown-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        world.coordinator.mark_dirty();
+        let generation = world
+            .coordinator
+            .flush_persistence()
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(generation.is_some());
+        let checkpoint = dir.join("region.ilrg");
+        let before = std::fs::read(&checkpoint)?;
+        world.step_world_tick()?;
+        std::fs::write(dir.join("region.ilrg.tmp"), b"collision")?;
+        assert!(matches!(
+            runtime_server::finish_world(&mut world),
+            Err(crate::railway_playtest::RailwayError::Setup(
+                "final multiplayer checkpoint failed"
+            ))
+        ));
+        assert_eq!(std::fs::read(checkpoint)?, before);
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     pub(super) fn decode_all_outbound(

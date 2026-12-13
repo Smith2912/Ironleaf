@@ -89,7 +89,8 @@ jobs:
           RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked --jobs 2 -- -D warnings
           echo 'Formatting and workspace Clippy passed.' >> "$GITHUB_STEP_SUMMARY"
           RUSTC="$rustc" "$cargo" test --workspace --offline --locked --jobs 2
-          echo 'Workspace tests passed.' >> "$GITHUB_STEP_SUMMARY"
+          RUSTC="$rustc" "$cargo" test --workspace --examples --offline --locked --jobs 2
+          echo 'Workspace and example tests passed.' >> "$GITHUB_STEP_SUMMARY"
           RUSTC="$rustc" "$cargo" test --locked --offline --jobs 2 -p ironleaf-playtest-host --features railway-playtest --lib --no-run --message-format=json > "$STORAGE_OWNED/playtest_lib.json"
           playtest_lib=$(python3 -I -S -B - "$STORAGE_OWNED/playtest_lib.json" "$CARGO_TARGET_DIR" "$SOURCE_DIR" <<'PY'
           import json, sys
@@ -133,13 +134,16 @@ jobs:
           sudo -n setpriv --reuid 2626 --regid 2626 --clear-groups env -i TMPDIR=/tmp PATH=/usr/bin:/bin /tmp/ironleaf-expiry-control-test
           rm -f /tmp/ironleaf-expiry-control-test
           python3 -m unittest discover -s deploy/railway-original/tests -v
-          env -i \
-            "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
-            "OPENSSL_CONF=$OPENSSL_CONF" \
-            "OPENSSL_MODULES=$OPENSSL_MODULES" \
-            IRONLEAF_ALLOWED_UUID="01010101-0101-0101-0101-010101010101" \
-            IRONLEAF_WORLD_MODE="normal-region-preview" \
-            IRONLEAF_SESSION_POLICY="alpha30" \
-            IRONLEAF_YARD_PROFILE="material64" \
-            "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest" --check-config
+          for mode in normal-region-preview overworld-multiplayer
+          do
+            env -i \
+              "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
+              "OPENSSL_CONF=$OPENSSL_CONF" \
+              "OPENSSL_MODULES=$OPENSSL_MODULES" \
+              IRONLEAF_ALLOWED_UUID="01010101-0101-0101-0101-010101010101" \
+              IRONLEAF_WORLD_MODE="$mode" \
+              IRONLEAF_SESSION_POLICY="alpha30" \
+              IRONLEAF_YARD_PROFILE="material64" \
+              "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/ironleaf-railway-playtest" --check-config
+          done
           echo 'Railway feature tests, release build, expiry, deployment tests and config passed.' >> "$GITHUB_STEP_SUMMARY"
