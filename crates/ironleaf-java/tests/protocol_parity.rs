@@ -629,8 +629,24 @@ fn all_122_vanilla_data_components_round_trip_across_packets() -> Result<(), Str
         let decoded_single =
             decode_vanilla_optional_stack(&encoded_single, InventoryLimits::vanilla_extended())
                 .map_err(|e| format!("decode single comp {id}: {e:?}"))?;
-        assert_eq!(decoded_single.as_ref(), Some(&single), "single comp {id}");
-        all_components.push(comp);
+        let decoded = decoded_single.ok_or_else(|| format!("empty stack for {id}"))?;
+        assert_eq!(decoded.item_id, single.item_id);
+        assert_eq!(decoded.count, single.count);
+        assert_eq!(decoded.removed_components, single.removed_components);
+        assert_eq!(decoded.added_components.len(), 1);
+        let typed = &decoded.added_components[0];
+        assert!(!typed.is_raw(), "opaque component {id}");
+        assert_eq!(typed.component_id(), id);
+        if !comp.is_raw() {
+            assert_eq!(typed, &comp);
+        }
+        assert_eq!(
+            encode_vanilla_optional_stack(Some(&decoded), InventoryLimits::vanilla_extended())
+                .map_err(show)?,
+            encoded_single,
+            "wire mismatch for {id}"
+        );
+        all_components.push(typed.clone());
     }
     assert_eq!(all_components.len(), 122);
 
@@ -851,5 +867,230 @@ fn nbt_text_component_rich_events_and_large_payload_round_trip() -> Result<(), S
         }
     );
 
+    Ok(())
+}
+
+#[test]
+fn clientbound_lists_follow_frame_and_explicit_protocol_limits() -> Result<(), String> {
+    use ClientboundMultiplayer as Packet;
+    use ironleaf_java::multiplayer_packets::{
+        AttributeModifierWire, AttributeSnapshotWire, CLIENTBOUND_REMOVE_ENTITIES_ID,
+        MAXIMUM_PAYLOAD_BYTES, MultiplayerPacketError,
+    };
+    let snapshot = AttributeSnapshotWire {
+        attribute_id: 3,
+        base: 1.,
+        modifiers: (0..160)
+            .map(|i| AttributeModifierWire {
+                id: format!("test:m{i}"),
+                amount: 1.,
+                operation: 0,
+            })
+            .collect(),
+    };
+    for packet in [
+        Packet::RemoveEntities((0..4096).collect()),
+        Packet::PlayerInfoRemove(vec![[7; 16]; 200]),
+        Packet::SetPassengers {
+            vehicle_id: 1,
+            passengers: (2..259).collect(),
+        },
+        Packet::ContainerSetContent {
+            container_id: 1,
+            state_id: 0,
+            items: vec![None; 257],
+            carried: None,
+        },
+        Packet::UpdateTags {
+            registries: vec![(
+                "minecraft:item".into(),
+                vec![("test:large".into(), (0..4096).collect())],
+            )],
+        },
+        Packet::UpdateAttributes {
+            entity_id: 1,
+            attributes: vec![snapshot.clone()],
+        },
+    ] {
+        let bytes = encode_clientbound(&packet).map_err(show)?;
+        assert_eq!(
+            decode_clientbound(packet.id(), &bytes).map_err(show)?,
+            packet
+        );
+        assert!(decode_clientbound(packet.id(), &bytes[..bytes.len() - 1]).is_err());
+    }
+    let capped = Packet::UpdateAttributes {
+        entity_id: 1,
+        attributes: vec![snapshot; 129],
+    };
+    assert_eq!(
+        encode_clientbound(&capped),
+        Err(MultiplayerPacketError::CollectionLimit)
+    );
+    assert_eq!(
+        decode_clientbound(capped.id(), &[1, 129, 1]),
+        Err(MultiplayerPacketError::CollectionLimit)
+    );
+    for data in [
+        &[0xff, 0xff, 0xff, 0xff, 7][..],
+        &[0xff, 0xff, 0xff, 0xff, 15],
+        &[0x81, 1, 1],
+    ] {
+        assert!(decode_clientbound(CLIENTBOUND_REMOVE_ENTITIES_ID, data).is_err());
+    }
+    assert!(encode_clientbound(&Packet::RemoveEntities(vec![1; MAXIMUM_PAYLOAD_BYTES])).is_err());
+    Ok(())
+}
+
+#[test]
+fn nested_component_rules_roundtrip_and_reject_invalid_payloads() -> Result<(), String> {
+    use gameplay_inventory::*;
+    let limits = InventoryLimits::vanilla_extended();
+    let mut stack = plain_stack(2, 1)?;
+    let tool = ToolData {
+        rules: vec![
+            ToolRule {
+                blocks: ComponentHolderSet::Ids(vec![3]),
+                speed: Some(FiniteF32::new(4.).map_err(show)?),
+                correct_for_drops: None,
+            },
+            ToolRule {
+                blocks: ComponentHolderSet::Tag("test:ore".into()),
+                speed: None,
+                correct_for_drops: Some(true),
+            },
+        ],
+        default_mining_speed: FiniteF32::new(1.).map_err(show)?,
+        damage_per_block: 3,
+        can_destroy_in_creative: true,
+    };
+    assert_eq!(tool.evaluate(3, |tag, _| tag == "test:ore"), (4., true));
+    assert_eq!(tool.evaluate(5, |_, _| false), (1., false));
+    stack.added_components = vec![
+        ItemDataComponent::Tool(tool),
+        ItemDataComponent::CanBreak(vec![BlockPredicateData {
+            blocks: None,
+            properties: Some(vec![PropertyMatcher {
+                name: "age".into(),
+                test: PropertyTest::Range(PropertyRange {
+                    min: Some("2".into()),
+                    max: Some("15".into()),
+                }),
+            }]),
+            nbt: Some(ComponentTag::from_bytes(vec![10, 0]).map_err(show)?),
+            exact: vec![ItemDataComponent::MapId(17)],
+            partial: vec![],
+        }]),
+        ItemDataComponent::Consumable(ConsumableData {
+            seconds: FiniteF32::new(1.5).map_err(show)?,
+            animation: 1,
+            sound: RegistryOrDirect::Direct(SoundEventData {
+                id: "test:use".into(),
+                fixed_range: None,
+            }),
+            has_particles: true,
+            effects: vec![
+                ConsumeEffect::Clear(()),
+                ConsumeEffect::Remove(ComponentHolderSet::Ids(vec![2])),
+            ],
+        }),
+        ItemDataComponent::Fireworks(FireworksData {
+            flight_duration: 2,
+            explosions: vec![FireworkExplosionData {
+                shape: 1,
+                colors: vec![FixedInt(-1)],
+                fade_colors: vec![FixedInt(123)],
+                trail: true,
+                twinkle: false,
+            }],
+        }),
+    ];
+    let bytes = encode_vanilla_optional_stack(Some(&stack), limits).map_err(show)?;
+    assert_eq!(
+        decode_vanilla_optional_stack(&bytes, limits).map_err(show)?,
+        Some(stack.clone())
+    );
+    for n in 0..bytes.len() {
+        assert!(decode_vanilla_optional_stack(&bytes[..n], limits).is_err());
+    }
+    for payload in [
+        &[1, 2, 1, 0, 1, 0][..],
+        &[1, 2, 1, 0, 23, 1, 127, 128, 0, 0, 0],
+        &[1, 2, 1, 0, 36, 1, 5],
+        &[1, 2, 1, 0, 61, 8, 0, 0],
+    ] {
+        assert!(decode_vanilla_optional_stack(payload, limits).is_err());
+    }
+    for _ in 0..5 {
+        let mut outer = plain_stack(1, 1)?;
+        outer
+            .added_components
+            .push(ItemDataComponent::BundleContents(vec![stack]));
+        stack = outer;
+    }
+    assert!(encode_vanilla_optional_stack(Some(&stack), limits).is_err());
+    Ok(())
+}
+
+#[test]
+fn sign_sides_keep_style_and_wax_and_large_bundles_reencode() -> Result<(), String> {
+    use gameplay_inventory::{SignTextData, TextComponentNbt as Text};
+    use ironleaf_nbt::views::ValueView;
+    let mut stack = plain_stack(1, 1)?;
+    let side = SignTextData {
+        messages: [
+            Text::Plain("😀".into()),
+            Text::Compound {
+                text: "two".into(),
+                color: None,
+                bold: Some(true),
+            },
+            Text::Plain(String::new()),
+            Text::Plain(String::new()),
+        ],
+        filtered: Some(std::array::from_fn(|_| Text::Plain(String::new()))),
+        color: 14,
+        glowing: true,
+    };
+    stack.added_components = vec![
+        ItemDataComponent::SignTextFront(Box::new(side.clone())),
+        ItemDataComponent::SignTextBack(Box::new(side)),
+        ItemDataComponent::Waxed(()),
+    ];
+    let tag = stack.sign_block_entity().map_err(show)?.ok_or("sign")?;
+    let ValueView::Compound(root) = tag.value().map_err(show)? else {
+        return Err("compound".into());
+    };
+    assert!(matches!(
+        root.find_unique(b"is_waxed").map_err(show)?,
+        Some(ValueView::Byte(1))
+    ));
+    for key in ["front_text", "back_text"] {
+        let Some(ValueView::Compound(side)) = root.find_unique(key.as_bytes()).map_err(show)?
+        else {
+            return Err(key.into());
+        };
+        assert!(matches!(
+            side.find_unique(b"color").map_err(show)?,
+            Some(ValueView::String(b"red"))
+        ));
+        for (name, kind) in [("messages", 10), ("filtered_messages", 8)] {
+            let Some(ValueView::List(list)) = side.find_unique(name.as_bytes()).map_err(show)?
+            else {
+                return Err(name.into());
+            };
+            assert_eq!((list.element_tag(), list.len()), (kind, 4));
+        }
+    }
+    let limits = InventoryLimits::vanilla_extended();
+    stack.added_components = vec![ItemDataComponent::BundleContents(vec![
+        plain_stack(1, 1)?;
+        1024
+    ])];
+    let bytes = encode_vanilla_optional_stack(Some(&stack), limits).map_err(show)?;
+    assert_eq!(
+        decode_vanilla_optional_stack(&bytes, limits).map_err(show)?,
+        Some(stack)
+    );
     Ok(())
 }

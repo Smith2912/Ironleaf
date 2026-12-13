@@ -1202,7 +1202,10 @@ pub fn interact_mount(
     false
 }
 
-fn sync_horse_data(_type_id: EntityTypeId, m: &MountState, data: &mut entities::EntityData) {
+fn sync_horse_data(type_id: EntityTypeId, m: &MountState, data: &mut entities::EntityData) {
+    if type_id == EntityTypeId::STRIDER {
+        return;
+    }
     let mut flags = 0_u8;
     if m.tamed {
         flags |= HORSE_FLAG_TAME;
@@ -1582,7 +1585,7 @@ pub fn set_mob_baby(entity: &mut EntityInstance, is_baby: bool) {
     if let EntityKindState::Mob(ref mut brain) = entity.kind {
         brain.is_baby = is_baby;
         brain.age_ticks = if is_baby { -24_000 } else { 0 };
-        entity.data.set_baby(is_baby);
+        entity.data.set_baby_for(entity.type_id, is_baby);
     }
 }
 
@@ -1612,12 +1615,12 @@ pub fn feed_animal_love(
                 b.age_ticks = (b.age_ticks + (-b.age_ticks / 10).max(1)).min(0);
                 if b.age_ticks >= 0 {
                     b.is_baby = false;
-                    ent.data.set_baby(false);
+                    ent.data.set_baby_for(ent.type_id, false);
                 }
             } else {
                 b.is_baby = false;
                 b.age_ticks = 0;
-                ent.data.set_baby(false);
+                ent.data.set_baby_for(ent.type_id, false);
             }
             return true;
         }
@@ -1906,7 +1909,7 @@ pub fn tick_shard_entities(
             b.age_ticks += 1;
             if b.age_ticks >= 0 {
                 b.is_baby = false;
-                ent.data.set_baby(false);
+                ent.data.set_baby_for(ent.type_id, false);
             }
         }
 

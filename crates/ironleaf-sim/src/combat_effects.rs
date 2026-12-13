@@ -3196,6 +3196,22 @@ pub fn block_destroy_speed(
         }
     }
 
+    modified_mining_speed(
+        speed,
+        efficiency_level,
+        effects,
+        in_water_without_aqua_affinity,
+        on_ground,
+    )
+}
+
+pub fn modified_mining_speed(
+    mut speed: f32,
+    efficiency_level: u8,
+    effects: &EffectSet,
+    in_water_without_aqua_affinity: bool,
+    on_ground: bool,
+) -> f32 {
     if speed > 1.0 && efficiency_level > 0 {
         let lvl = f32::from(efficiency_level);
         speed += lvl * lvl + 1.0;
@@ -3236,6 +3252,16 @@ pub fn block_break_ticks(
         on_ground,
     );
     let can_harvest = can_harvest_state(state, tool);
+    mining_ticks(hardness, speed, can_harvest)
+}
+
+pub fn mining_ticks(hardness: f32, speed: f32, can_harvest: bool) -> Option<u32> {
+    if hardness < 0. {
+        return None;
+    }
+    if hardness == 0. {
+        return Some(1);
+    }
     let divisor = if can_harvest { 30.0 } else { 100.0 };
     let progress_per_tick = speed / hardness / divisor;
     if progress_per_tick >= 1.0 {
@@ -3861,12 +3887,76 @@ pub fn melee_attack_with_shield_delay(
     ticks_since_attack: u32,
     defender_shield_use_ticks: u32,
 ) -> MeleeOutcome {
-    let scale = attack_strength_scale(ticks_since_attack, weapon, &attacker.effects);
-    let meta = weapon.and_then(items::item_meta);
-    let weapon_dmg = meta.map_or(0.0, |m| m.attack_damage);
-    let tool_kind = meta.and_then(|m| m.tool_kind);
+    melee_attack_with_stats(
+        attacker,
+        defender,
+        defender_armor_enchants,
+        MeleeItemStats::for_item(weapon),
+        weapon_enchants,
+        ticks_since_attack,
+        MeleeGuard::vanilla(defender_shield_use_ticks),
+    )
+}
 
-    let mut base = 1.0 + weapon_dmg + attacker.effects.attack_damage_bonus();
+#[derive(Default, Debug, Clone, Copy)]
+pub struct BlockResult {
+    pub blocked: f32,
+    pub durability: u32,
+    pub disabled_ticks: u32,
+}
+
+pub struct MeleeGuard<F> {
+    pub ticks: u32,
+    pub custom: F,
+}
+
+impl MeleeGuard<fn(f32, f32) -> Option<BlockResult>> {
+    pub fn vanilla(ticks: u32) -> Self {
+        Self {
+            ticks,
+            custom: |_, _| None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MeleeItemStats {
+    pub damage: f32,
+    pub speed: f32,
+    pub disable_ticks: u32,
+    pub tool_kind: Option<ToolKind>,
+}
+
+impl MeleeItemStats {
+    pub fn for_item(item: Option<VanillaItemId>) -> Self {
+        let meta = item.and_then(items::item_meta);
+        let tool_kind = meta.and_then(|m| m.tool_kind);
+        Self {
+            damage: 1. + meta.map_or(0., |m| m.attack_damage),
+            speed: 4. + meta.map_or(0., |m| m.attack_speed),
+            disable_ticks: if tool_kind == Some(ToolKind::Axe) {
+                SHIELD_AXE_DISABLE_TICKS
+            } else {
+                0
+            },
+            tool_kind,
+        }
+    }
+}
+
+pub fn melee_attack_with_stats(
+    attacker: &AttackerState,
+    defender: &DefenderState,
+    defender_armor_enchants: &[&[(EnchantmentId, u8)]],
+    stats: MeleeItemStats,
+    weapon_enchants: &[(EnchantmentId, u8)],
+    ticks_since_attack: u32,
+    guard: MeleeGuard<impl FnOnce(f32, f32) -> Option<BlockResult>>,
+) -> MeleeOutcome {
+    let speed = (stats.speed * attacker.effects.attack_speed_multiplier()).max(0.1);
+    let scale = ((ticks_since_attack as f32 + 0.5) / (20. / speed)).clamp(0., 1.);
+    let tool_kind = stats.tool_kind;
+    let mut base = stats.damage + attacker.effects.attack_damage_bonus();
     let sharp = enchant_level(weapon_enchants, EnchantmentId::SHARPNESS);
     let smite = enchant_level(weapon_enchants, EnchantmentId::SMITE);
     let boa = enchant_level(weapon_enchants, EnchantmentId::BANE_OF_ARTHROPODS);
@@ -3917,19 +4007,28 @@ pub fn melee_attack_with_shield_delay(
     }
     let raw_damage = (base + ench_bonus).max(0.0);
 
-    let is_axe = tool_kind == Some(ToolKind::Axe);
-    let frontal = is_shield_blocking_frontal(defender.look_dir, defender.pos, attacker.pos);
-    if defender.shield_blocking
-        && defender.shield_disable_ticks == 0
-        && is_shield_warmed_up(defender_shield_use_ticks)
-        && frontal
-    {
-        let shield_dur = if raw_damage >= 3.0 {
-            (1.0 + raw_damage).floor() as u32
-        } else {
-            0
-        };
-        let disabled = if is_axe { SHIELD_AXE_DISABLE_TICKS } else { 0 };
+    let mut block = BlockResult::default();
+    if defender.shield_blocking && defender.shield_disable_ticks == 0 {
+        let dx = attacker.pos[0] - defender.pos[0];
+        let dz = attacker.pos[2] - defender.pos[2];
+        let x = f64::from(defender.look_dir[0]);
+        let z = f64::from(defender.look_dir[2]);
+        let angle = (x * dz - z * dx).atan2(x * dx + z * dz).abs().to_degrees();
+        if let Some(result) = (guard.custom)(raw_damage, angle as f32) {
+            block = result;
+        } else if is_shield_warmed_up(guard.ticks)
+            && is_shield_blocking_frontal(defender.look_dir, defender.pos, attacker.pos)
+        {
+            block.blocked = raw_damage;
+            block.durability = if raw_damage >= 3.0 {
+                (1.0 + raw_damage).floor() as u32
+            } else {
+                0
+            };
+            block.disabled_ticks = stats.disable_ticks;
+        }
+    }
+    if block.blocked > 0. && block.blocked >= raw_damage {
         return MeleeOutcome {
             raw_damage,
             final_damage: 0.0,
@@ -3939,14 +4038,18 @@ pub fn melee_attack_with_shield_delay(
             knockback_strength: 0.0,
             fire_ticks: 0,
             blocked_by_shield: true,
-            shield_durability_damage: shield_dur,
-            shield_disabled_ticks: disabled,
+            shield_durability_damage: block.durability,
+            shield_disabled_ticks: block.disabled_ticks,
             attack_scale: scale,
         };
     }
 
-    let after_armor =
-        damage_after_armor(raw_damage, defender.armor, defender.armor_toughness, breach);
+    let after_armor = damage_after_armor(
+        raw_damage - block.blocked,
+        defender.armor,
+        defender.armor_toughness,
+        breach,
+    );
     let after_res = after_armor * defender.effects.damage_resistance_factor();
     let epf = calculate_epf(defender_armor_enchants, DamageKind::Melee);
     let final_damage = damage_after_magic_absorb(after_res, epf);
@@ -3983,9 +4086,9 @@ pub fn melee_attack_with_shield_delay(
         sweep_damage,
         knockback_strength,
         fire_ticks: u32::from(fire_aspect) * 80,
-        blocked_by_shield: false,
-        shield_durability_damage: 0,
-        shield_disabled_ticks: 0,
+        blocked_by_shield: block.blocked > 0.,
+        shield_durability_damage: block.durability,
+        shield_disabled_ticks: block.disabled_ticks,
         attack_scale: scale,
     }
 }
@@ -4203,12 +4306,31 @@ pub fn select_enchantments(
     cost: u32,
     allow_treasure: bool,
 ) -> Vec<(EnchantmentId, u8)> {
-    let is_book = items::item_name(item) == Some("book");
-    let enchantability = if is_book {
-        1_i32
+    select_with_enchantability(
+        seed,
+        item,
+        cost,
+        allow_treasure,
+        default_enchantability(item),
+    )
+}
+
+fn default_enchantability(item: VanillaItemId) -> i32 {
+    if items::item_name(item) == Some("book") {
+        1
     } else {
         items::item_meta(item).map_or(0, |m| i32::from(m.enchantability))
-    };
+    }
+}
+
+fn select_with_enchantability(
+    seed: i64,
+    item: VanillaItemId,
+    cost: u32,
+    allow_treasure: bool,
+    enchantability: i32,
+) -> Vec<(EnchantmentId, u8)> {
+    let is_book = items::item_name(item) == Some("book");
     if enchantability <= 0 {
         return Vec::new();
     }
@@ -4285,12 +4407,20 @@ pub fn enchant_table_options(
     bookshelves: u8,
     item: VanillaItemId,
 ) -> [EnchantOption; 3] {
-    let is_book = items::item_name(item) == Some("book");
-    let enchantability = if is_book {
-        1
-    } else {
-        items::item_meta(item).map_or(0, |m| m.enchantability)
-    };
+    enchant_table_options_with_value(
+        enchant_seed,
+        bookshelves,
+        item,
+        default_enchantability(item),
+    )
+}
+
+pub fn enchant_table_options_with_value(
+    enchant_seed: i32,
+    bookshelves: u8,
+    item: VanillaItemId,
+    enchantability: i32,
+) -> [EnchantOption; 3] {
     if enchantability == 0 {
         return [
             EnchantOption {
@@ -4328,7 +4458,7 @@ pub fn enchant_table_options(
 
     let build_slot = |slot_idx: u8, cost: u32| {
         let slot_seed = i64::from(enchant_seed).wrapping_add(i64::from(slot_idx));
-        let enchs = select_enchantments(slot_seed, item, cost, false);
+        let enchs = select_with_enchantability(slot_seed, item, cost, false, enchantability);
         let clue = if enchs.is_empty() {
             None
         } else {
@@ -4457,10 +4587,27 @@ pub fn anvil_combine(
     rename: Option<&str>,
     creative_mode: bool,
 ) -> Result<AnvilOutcome, AnvilError> {
+    anvil_combine_with_rules(
+        left,
+        right,
+        rename,
+        creative_mode,
+        items::max_damage(left.item),
+        None,
+    )
+}
+
+pub fn anvil_combine_with_rules(
+    left: &AnvilItem,
+    right: Option<&AnvilItem>,
+    rename: Option<&str>,
+    creative_mode: bool,
+    max_dmg: u16,
+    repairable: Option<bool>,
+) -> Result<AnvilOutcome, AnvilError> {
     if left.item == VanillaItemId::AIR || left.count == 0 {
         return Err(AnvilError::InvalidInput);
     }
-    let max_dmg = items::max_damage(left.item);
     let mut out = left.clone();
     let mut work_cost = 0_u32;
     let mut consumed_units = 0_u8;
@@ -4475,7 +4622,10 @@ pub fn anvil_combine(
             items::item_name(r.item) == Some("enchanted_book") && !r.enchantments.is_empty();
         let l_is_book = items::item_name(left.item) == Some("enchanted_book");
 
-        if max_dmg > 0 && left.damage > 0 && is_repair_material_for(left.item, r.item) {
+        if max_dmg > 0
+            && left.damage > 0
+            && repairable.unwrap_or_else(|| is_repair_material_for(left.item, r.item))
+        {
             let step = (max_dmg / 4).max(1);
             let mut cur_dmg = left.damage;
             while cur_dmg > 0 && consumed_units < r.count {
@@ -4490,7 +4640,7 @@ pub fn anvil_combine(
                 let rem_r = max_dmg.saturating_sub(r.damage);
                 let combined = rem_l
                     .saturating_add(rem_r)
-                    .saturating_add(max_dmg * 12 / 100)
+                    .saturating_add((u32::from(max_dmg) * 12 / 100) as u16)
                     .min(max_dmg);
                 let new_dmg = max_dmg.saturating_sub(combined);
                 if new_dmg < left.damage {

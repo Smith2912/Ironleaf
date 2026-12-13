@@ -259,7 +259,24 @@ pub const SERVERBOUND_CUSTOM_CLICK_ACTION_ID: i32 = 0x44;
 pub const MAXIMUM_PAYLOAD_BYTES: usize = 65_536;
 pub const MAXIMUM_LIGHT_UPDATE_PAYLOAD_BYTES: usize = chunk_semantics::MAXIMUM_SEMANTIC_BYTES;
 pub const MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES: usize = 4_194_304;
+/// Conservative bound for untrusted serverbound claims and text subtrees.
+/// Clientbound lists use their packet budget, except for explicit protocol caps.
 pub const MAXIMUM_ENTRIES: usize = 128;
+
+fn check_frame_size(bytes: usize, limit: usize) -> Result<(), MultiplayerPacketError> {
+    if bytes > limit {
+        return Err(MultiplayerPacketError::PayloadLimit);
+    }
+    Ok(())
+}
+
+/// Reserve only a small prefix even after checking the minimum wire width.
+/// In particular a nested list must not reserve the entire remaining frame
+/// at every level before its first child has been decoded.
+fn frame_list<T>(count: usize) -> Vec<T> {
+    Vec::with_capacity(count.min(256))
+}
+
 pub const MAXIMUM_CHAT_TEXT_BYTES: usize = 32_767;
 pub const MAXIMUM_COMMAND_BYTES: usize = 512;
 
@@ -471,7 +488,7 @@ pub enum SwingAnimationKind {
 }
 
 impl SwingAnimationKind {
-    fn from_i32(value: i32) -> Result<Self, MultiplayerPacketError> {
+    pub fn from_i32(value: i32) -> Result<Self, MultiplayerPacketError> {
         match value {
             0 => Ok(Self::None),
             1 => Ok(Self::Whack),
@@ -6220,7 +6237,7 @@ fn encode_holder_set(out: &mut Vec<u8>, set: &HolderSetWire) -> Result<(), Multi
             push_string(out, tag, 128)?;
         }
         HolderSetWire::Direct(ids) => {
-            if ids.len() > MAXIMUM_ENTRIES * 8 {
+            if ids.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             let len_plus_one = i32::try_from(ids.len() + 1)
@@ -6248,10 +6265,10 @@ fn decode_holder_set(r: &mut Reader<'_>) -> Result<HolderSetWire, MultiplayerPac
         Ok(HolderSetWire::Tag(tag))
     } else {
         let len = (raw - 1) as usize;
-        if len > MAXIMUM_ENTRIES * 8 {
+        if len > r.remaining().len() {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
-        let mut ids = Vec::with_capacity(len);
+        let mut ids = frame_list(len);
         for _ in 0..len {
             let id = r.varint()?;
             if id < 0 {
@@ -6343,12 +6360,13 @@ fn encode_slot_display(
             encode_slot_display(out, remainder, depth + 1)?;
         }
         SlotDisplayWire::Composite(items) => {
-            if items.len() > MAXIMUM_ENTRIES {
+            if items.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, 10);
             push_varint(out, items.len() as i32);
             for item in items {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_slot_display(out, item, depth + 1)?;
             }
         }
@@ -6428,10 +6446,10 @@ fn decode_slot_display(
         }),
         10 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut items = Vec::with_capacity(len);
+            let mut items = frame_list(len);
             for _ in 0..len {
                 items.push(decode_slot_display(r, depth + 1)?);
             }
@@ -6450,7 +6468,7 @@ pub fn encode_vanilla_container_set_content(
     if container_id < 0 || state_id < 0 {
         return Err(MultiplayerPacketError::NegativeValue);
     }
-    if items.len() > MAXIMUM_ENTRIES {
+    if items.len() > MAXIMUM_PAYLOAD_BYTES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     let mut out = Vec::new();
@@ -6458,6 +6476,7 @@ pub fn encode_vanilla_container_set_content(
     push_varint(&mut out, state_id);
     push_varint(&mut out, items.len() as i32);
     for item in items {
+        check_frame_size(out.len(), MAXIMUM_PAYLOAD_BYTES)?;
         append_vanilla_optional_stack_to(&mut out, item.as_ref())?;
     }
     append_vanilla_optional_stack_to(&mut out, carried)?;
@@ -6488,10 +6507,10 @@ pub fn decode_vanilla_container_set_content(
         return Err(MultiplayerPacketError::NegativeValue);
     }
     let len = nonneg(r.varint()?)?;
-    if len > MAXIMUM_ENTRIES {
+    if len > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut items = Vec::with_capacity(len);
+    let mut items = frame_list(len);
     for _ in 0..len {
         items.push(read_via_slice(&mut r, read_vanilla_optional_stack_from)?);
     }
@@ -6668,7 +6687,7 @@ fn encode_entity_data_value(
         },
         EntityDataValue::Particle(p) => encode_particle_data(out, p)?,
         EntityDataValue::Particles(list) => {
-            if list.len() > MAXIMUM_ENTRIES {
+            if list.len() > MAXIMUM_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, list.len() as i32);
@@ -6898,10 +6917,10 @@ fn decode_entity_data_value(
         entity_data_serializer::PARTICLE => Ok(EntityDataValue::Particle(decode_particle_data(r)?)),
         entity_data_serializer::PARTICLES => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut list = Vec::with_capacity(len);
+            let mut list = frame_list(len);
             for _ in 0..len {
                 list.push(decode_particle_data(r)?);
             }
@@ -7126,7 +7145,7 @@ pub fn encode_entity_data_entries(
     out: &mut Vec<u8>,
     entries: &[EntityDataEntry],
 ) -> Result<(), MultiplayerPacketError> {
-    if entries.len() > MAXIMUM_ENTRIES {
+    if entries.len() > usize::from(ENTITY_DATA_EOF_MARKER) {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     for entry in entries {
@@ -7150,7 +7169,7 @@ pub fn decode_entity_data_entries(
         if id == ENTITY_DATA_EOF_MARKER {
             break;
         }
-        if entries.len() >= MAXIMUM_ENTRIES {
+        if entries.len() >= usize::from(ENTITY_DATA_EOF_MARKER) {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
         let serializer_id = r.varint()?;
@@ -7373,7 +7392,7 @@ fn decode_long_array(
     max_len: usize,
 ) -> Result<Vec<i64>, MultiplayerPacketError> {
     let len = nonneg(r.varint()?)?;
-    if len > max_len {
+    if len > max_len || len > r.remaining().len() / 8 {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     let mut vals = Vec::with_capacity(len);
@@ -7409,7 +7428,7 @@ fn decode_varint_array(
     non_negative: bool,
 ) -> Result<Vec<i32>, MultiplayerPacketError> {
     let len = nonneg(r.varint()?)?;
-    if len > max_len {
+    if len > max_len || len > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     let mut vals = Vec::with_capacity(len);
@@ -7783,7 +7802,7 @@ fn encode_command_node_entry(
     entry: &CommandNodeEntryWire,
 ) -> Result<(), MultiplayerPacketError> {
     out.push(entry.flags);
-    encode_varint_array(out, &entry.children, MAXIMUM_ENTRIES * 8, true)?;
+    encode_varint_array(out, &entry.children, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES, true)?;
     if (entry.flags & 8) != 0 {
         let redirect = entry
             .redirect
@@ -7832,7 +7851,7 @@ fn decode_command_node_entry(
     r: &mut Reader<'_>,
 ) -> Result<CommandNodeEntryWire, MultiplayerPacketError> {
     let flags = r.take(1, 1)?[0];
-    let children = decode_varint_array(r, MAXIMUM_ENTRIES * 8, true)?;
+    let children = decode_varint_array(r, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES, true)?;
     let redirect = if (flags & 8) != 0 {
         let id = r.varint()?;
         if id < 0 {
@@ -7978,7 +7997,7 @@ fn encode_chat_type_decoration(
     dec: &ChatTypeDecorationWire,
 ) -> Result<(), MultiplayerPacketError> {
     push_string(out, &dec.translation_key, 32_767)?;
-    if dec.parameters.len() > MAXIMUM_ENTRIES {
+    if dec.parameters.len() > MAXIMUM_PAYLOAD_BYTES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     push_varint(out, dec.parameters.len() as i32);
@@ -7993,10 +8012,10 @@ fn decode_chat_type_decoration(
 ) -> Result<ChatTypeDecorationWire, MultiplayerPacketError> {
     let translation_key = read_string(r, 32_767, 32_767)?;
     let len = nonneg(r.varint()?)?;
-    if len > MAXIMUM_ENTRIES {
+    if len > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut parameters = Vec::with_capacity(len);
+    let mut parameters = frame_list(len);
     for _ in 0..len {
         parameters.push(ChatTypeParameterWire::from_i32(r.varint()?)?);
     }
@@ -8147,11 +8166,12 @@ fn encode_recipe_display(
             crafting_station,
         } => {
             push_varint(out, 0);
-            if ingredients.len() > MAXIMUM_ENTRIES {
+            if ingredients.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, ingredients.len() as i32);
             for slot in ingredients {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_slot_display(out, slot, 0)?;
             }
             encode_slot_display(out, result, 0)?;
@@ -8167,7 +8187,7 @@ fn encode_recipe_display(
             if *width < 0 || *height < 0 {
                 return Err(MultiplayerPacketError::NegativeValue);
             }
-            if ingredients.len() > MAXIMUM_ENTRIES {
+            if ingredients.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, 1);
@@ -8175,6 +8195,7 @@ fn encode_recipe_display(
             push_varint(out, *height);
             push_varint(out, ingredients.len() as i32);
             for slot in ingredients {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_slot_display(out, slot, 0)?;
             }
             encode_slot_display(out, result, 0)?;
@@ -8230,10 +8251,10 @@ fn decode_recipe_display(r: &mut Reader<'_>) -> Result<RecipeDisplayWire, Multip
     match tag {
         0 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut ingredients = Vec::with_capacity(len);
+            let mut ingredients = frame_list(len);
             for _ in 0..len {
                 ingredients.push(decode_slot_display(r, 0)?);
             }
@@ -8252,10 +8273,10 @@ fn decode_recipe_display(r: &mut Reader<'_>) -> Result<RecipeDisplayWire, Multip
                 return Err(MultiplayerPacketError::NegativeValue);
             }
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut ingredients = Vec::with_capacity(len);
+            let mut ingredients = frame_list(len);
             for _ in 0..len {
                 ingredients.push(decode_slot_display(r, 0)?);
             }
@@ -8315,11 +8336,12 @@ fn encode_recipe_book_add_entry(
     push_varint(out, c.category_id);
     out.push(u8::from(c.crafting_requirements.is_some()));
     if let Some(reqs) = &c.crafting_requirements {
-        if reqs.len() > MAXIMUM_ENTRIES {
+        if reqs.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
         push_varint(out, reqs.len() as i32);
         for ing in reqs {
+            check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
             encode_holder_set(out, ing)?;
         }
     }
@@ -8350,10 +8372,10 @@ fn decode_recipe_book_add_entry(
     }
     let crafting_requirements = if read_bool(r)? {
         let len = nonneg(r.varint()?)?;
-        if len > MAXIMUM_ENTRIES {
+        if len > r.remaining().len() {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
-        let mut reqs = Vec::with_capacity(len);
+        let mut reqs = frame_list(len);
         for _ in 0..len {
             reqs.push(decode_holder_set(r)?);
         }
@@ -8399,16 +8421,18 @@ fn encode_advancement_wire(
             encode_identifier_field(out, bg)?;
         }
     }
-    if v.requirements.len() > MAXIMUM_ENTRIES {
+    if v.requirements.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     push_varint(out, v.requirements.len() as i32);
     for group in &v.requirements {
-        if group.len() > MAXIMUM_ENTRIES {
+        check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
+        if group.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
         push_varint(out, group.len() as i32);
         for req in group {
+            check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
             push_string(out, req, 32_767)?;
         }
     }
@@ -8451,16 +8475,16 @@ fn decode_advancement_wire(
         None
     };
     let req_groups = nonneg(r.varint()?)?;
-    if req_groups > MAXIMUM_ENTRIES {
+    if req_groups > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut requirements = Vec::with_capacity(req_groups);
+    let mut requirements = frame_list(req_groups);
     for _ in 0..req_groups {
         let g_len = nonneg(r.varint()?)?;
-        if g_len > MAXIMUM_ENTRIES {
+        if g_len > r.remaining().len() {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
-        let mut group = Vec::with_capacity(g_len);
+        let mut group = frame_list(g_len);
         for _ in 0..g_len {
             group.push(read_string(r, 32_767, 32_767)?);
         }
@@ -8685,7 +8709,7 @@ fn encode_debug_path_nodes(
     out: &mut Vec<u8>,
     nodes: &[DebugPathNodeWire],
 ) -> Result<(), MultiplayerPacketError> {
-    if nodes.len() > MAXIMUM_ENTRIES * 4 {
+    if nodes.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     push_varint(out, nodes.len() as i32);
@@ -8710,10 +8734,10 @@ fn decode_debug_path_nodes(
     r: &mut Reader<'_>,
 ) -> Result<Vec<DebugPathNodeWire>, MultiplayerPacketError> {
     let len = nonneg(r.varint()?)?;
-    if len > MAXIMUM_ENTRIES * 4 {
+    if len > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut nodes = Vec::with_capacity(len);
+    let mut nodes = frame_list(len);
     for _ in 0..len {
         let x = read_i32_be(r)?;
         let y = read_i32_be(r)?;
@@ -8779,11 +8803,12 @@ fn encode_debug_payload(
                 encode_packed_block_pos(out, *pos)?;
             }
             push_varint(out, *travel_ticks);
-            if blacklisted_hives.len() > MAXIMUM_ENTRIES {
+            if blacklisted_hives.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, blacklisted_hives.len() as i32);
             for pos in blacklisted_hives {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_packed_block_pos(out, *pos)?;
             }
         }
@@ -8816,20 +8841,22 @@ fn encode_debug_payload(
             out.push(u8::from(*wants_golem));
             out.extend_from_slice(&anger_level.to_be_bytes());
             for list in [activities, behaviors, memories, gossips] {
-                if list.len() > MAXIMUM_ENTRIES {
+                if list.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(out, list.len() as i32);
                 for s in list {
+                    check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                     push_string(out, s, 32_767)?;
                 }
             }
             for pos_list in [pois, potential_pois] {
-                if pos_list.len() > MAXIMUM_ENTRIES {
+                if pos_list.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(out, pos_list.len() as i32);
                 for pos in pos_list {
+                    check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                     encode_packed_block_pos(out, *pos)?;
                 }
             }
@@ -8851,11 +8878,12 @@ fn encode_debug_payload(
             }
         }
         (4, DebugSubscriptionPayloadWire::GoalSelectors(goals)) => {
-            if goals.len() > MAXIMUM_ENTRIES {
+            if goals.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, goals.len() as i32);
             for g in goals {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 push_varint(out, g.priority);
                 out.push(u8::from(g.is_running));
                 push_string(out, &g.name, 255)?;
@@ -8924,26 +8952,29 @@ fn encode_debug_payload(
         }
         (10, DebugSubscriptionPayloadWire::VillageSections) => {}
         (11, DebugSubscriptionPayloadWire::Raids(positions)) => {
-            if positions.len() > MAXIMUM_ENTRIES {
+            if positions.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, positions.len() as i32);
             for pos in positions {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_packed_block_pos(out, *pos)?;
             }
         }
         (12, DebugSubscriptionPayloadWire::Structures(structures)) => {
-            if structures.len() > MAXIMUM_ENTRIES {
+            if structures.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(out, structures.len() as i32);
             for st in structures {
+                check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                 encode_debug_bbox(out, &st.bounding_box)?;
-                if st.pieces.len() > MAXIMUM_ENTRIES * 4 {
+                if st.pieces.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(out, st.pieces.len() as i32);
                 for piece in &st.pieces {
+                    check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
                     encode_debug_bbox(out, &piece.bounding_box)?;
                     out.push(u8::from(piece.is_start));
                 }
@@ -8985,10 +9016,10 @@ fn decode_debug_payload(
             };
             let travel_ticks = r.varint()?;
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() / 8 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut blacklisted_hives = Vec::with_capacity(len);
+            let mut blacklisted_hives = frame_list(len);
             for _ in 0..len {
                 blacklisted_hives.push(decode_packed_block_pos(r)?);
             }
@@ -9011,10 +9042,10 @@ fn decode_debug_payload(
             let mut str_lists: [Vec<String>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             for slot in &mut str_lists {
                 let len = nonneg(r.varint()?)?;
-                if len > MAXIMUM_ENTRIES {
+                if len > r.remaining().len() {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut vec = Vec::with_capacity(len);
+                let mut vec = frame_list(len);
                 for _ in 0..len {
                     vec.push(read_string(r, 32_767, 32_767)?);
                 }
@@ -9024,10 +9055,10 @@ fn decode_debug_payload(
             let mut pos_lists: [Vec<[i32; 3]>; 2] = [Vec::new(), Vec::new()];
             for slot in &mut pos_lists {
                 let len = nonneg(r.varint()?)?;
-                if len > MAXIMUM_ENTRIES {
+                if len > r.remaining().len() / 8 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut vec = Vec::with_capacity(len);
+                let mut vec = frame_list(len);
                 for _ in 0..len {
                     vec.push(decode_packed_block_pos(r)?);
                 }
@@ -9069,10 +9100,10 @@ fn decode_debug_payload(
         }
         4 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut goals = Vec::with_capacity(len);
+            let mut goals = frame_list(len);
             for _ in 0..len {
                 let priority = r.varint()?;
                 let is_running = read_bool(r)?;
@@ -9152,10 +9183,10 @@ fn decode_debug_payload(
         10 => Ok(DebugSubscriptionPayloadWire::VillageSections),
         11 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() / 8 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut positions = Vec::with_capacity(len);
+            let mut positions = frame_list(len);
             for _ in 0..len {
                 positions.push(decode_packed_block_pos(r)?);
             }
@@ -9163,17 +9194,17 @@ fn decode_debug_payload(
         }
         12 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut structures = Vec::with_capacity(len);
+            let mut structures = frame_list(len);
             for _ in 0..len {
                 let bounding_box = decode_debug_bbox(r)?;
                 let plen = nonneg(r.varint()?)?;
-                if plen > MAXIMUM_ENTRIES * 4 {
+                if plen > r.remaining().len() {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut pieces = Vec::with_capacity(plen);
+                let mut pieces = frame_list(plen);
                 for _ in 0..plen {
                     pieces.push(DebugStructurePieceWire {
                         bounding_box: decode_debug_bbox(r)?,
@@ -9330,11 +9361,12 @@ fn encode_level_chunk_with_light(
         encode_long_array(out, &hm.data, 256)?;
     }
     encode_byte_array(out, chunk_buffer, 2_097_152)?;
-    if block_entities.len() > MAXIMUM_ENTRIES * 8 {
+    if block_entities.len() > MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
     push_varint(out, block_entities.len() as i32);
     for be in block_entities {
+        check_frame_size(out.len(), MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
         if be.block_entity_type < 0 {
             return Err(MultiplayerPacketError::NegativeValue);
         }
@@ -9371,10 +9403,10 @@ fn decode_level_chunk_with_light(
     }
     let chunk_buffer = decode_byte_array(r, 2_097_152)?;
     let be_len = nonneg(r.varint()?)?;
-    if be_len > MAXIMUM_ENTRIES * 8 {
+    if be_len > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut block_entities = Vec::with_capacity(be_len);
+    let mut block_entities = frame_list(be_len);
     for _ in 0..be_len {
         let packed_xz = r.take(1, 1)?[0];
         let y = read_i16_be(r)?;
@@ -9430,10 +9462,10 @@ fn decode_login_packet(
     let player_id = read_i32_be(r)?;
     let hardcore = read_bool(r)?;
     let level_count = nonneg(r.varint()?)?;
-    if level_count > MAXIMUM_ENTRIES {
+    if level_count > r.remaining().len() {
         return Err(MultiplayerPacketError::CollectionLimit);
     }
-    let mut levels = Vec::with_capacity(level_count);
+    let mut levels = frame_list(level_count);
     for _ in 0..level_count {
         levels.push(decode_identifier_field(r)?);
     }
@@ -9473,10 +9505,10 @@ fn decode_map_item_data(
     let locked = read_bool(r)?;
     let decorations = if read_bool(r)? {
         let len = nonneg(r.varint()?)?;
-        if len > MAXIMUM_ENTRIES * 2 {
+        if len > r.remaining().len() {
             return Err(MultiplayerPacketError::CollectionLimit);
         }
-        let mut vec = Vec::with_capacity(len);
+        let mut vec = frame_list(len);
         for _ in 0..len {
             let decoration_type_id = r.varint()?;
             if decoration_type_id < 0 {
@@ -9536,10 +9568,10 @@ fn decode_set_player_team(
         0 => {
             let parameters = decode_team_parameters(r)?;
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES * 8 {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut players = Vec::with_capacity(len);
+            let mut players = frame_list(len);
             for _ in 0..len {
                 players.push(read_string(r, 32_767, 32_767)?);
             }
@@ -9554,10 +9586,10 @@ fn decode_set_player_team(
         },
         3 | 4 => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES * 8 {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut players = Vec::with_capacity(len);
+            let mut players = frame_list(len);
             for _ in 0..len {
                 players.push(read_string(r, 32_767, 32_767)?);
             }
@@ -9586,15 +9618,17 @@ pub fn encode_clientbound_with_geometry(
     packet: &ClientboundMultiplayer,
     light_geometry: ChunkGeometry,
 ) -> Result<Vec<u8>, MultiplayerPacketError> {
+    let maximum_out = clientbound_payload_limit(packet.id());
     let mut out = Vec::new();
     match packet {
         ClientboundMultiplayer::PlayerInfoUpdate { actions, entries } => {
-            if entries.len() > MAXIMUM_ENTRIES {
+            if entries.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             out.push(*actions);
             push_varint(&mut out, entries.len() as i32);
             for entry in entries {
+                check_frame_size(out.len(), maximum_out)?;
                 out.extend_from_slice(&entry.uuid);
                 if actions & PLAYER_INFO_ADD_PLAYER != 0 {
                     if entry.name.len() > 16 {
@@ -9646,11 +9680,12 @@ pub fn encode_clientbound_with_geometry(
             }
         }
         ClientboundMultiplayer::PlayerInfoRemove(uuids) => {
-            if uuids.len() > MAXIMUM_ENTRIES {
+            if uuids.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, uuids.len() as i32);
             for uuid in uuids {
+                check_frame_size(out.len(), maximum_out)?;
                 out.extend_from_slice(uuid);
             }
         }
@@ -9683,11 +9718,12 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, *data);
         }
         ClientboundMultiplayer::RemoveEntities(ids) => {
-            if ids.len() > MAXIMUM_ENTRIES {
+            if ids.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, ids.len() as i32);
             for &id in ids {
+                check_frame_size(out.len(), maximum_out)?;
                 push_varint(&mut out, id);
             }
         }
@@ -9716,10 +9752,11 @@ pub fn encode_clientbound_with_geometry(
             pitch,
             on_ground,
         } => {
-            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+            if steps.is_empty() || steps.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             for step in steps {
+                check_frame_size(out.len(), maximum_out)?;
                 check_f64_arr(&step.position)?;
             }
             check_f32_arr(&[*yaw, *pitch])?;
@@ -9727,6 +9764,7 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, 1); // PositionPath::Type::STEPPED
             push_varint(&mut out, steps.len() as i32);
             for step in steps {
+                check_frame_size(out.len(), maximum_out)?;
                 for coord in &step.position {
                     out.extend_from_slice(&coord.to_be_bytes());
                 }
@@ -9752,13 +9790,14 @@ pub fn encode_clientbound_with_geometry(
             steps,
             on_ground,
         } => {
-            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+            if steps.is_empty() || steps.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             let props = i32::from(*on_ground) | ((steps.len() as i32) << 1);
             push_varint(&mut out, *entity_id);
             push_varint(&mut out, props);
             for step in steps {
+                check_frame_size(out.len(), maximum_out)?;
                 push_varint(&mut out, step.ticks);
                 for d in &step.delta {
                     out.extend_from_slice(&d.to_be_bytes());
@@ -9788,7 +9827,7 @@ pub fn encode_clientbound_with_geometry(
             pitch,
             on_ground,
         } => {
-            if steps.is_empty() || steps.len() > MAXIMUM_ENTRIES * 4 {
+            if steps.is_empty() || steps.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             check_f32_arr(&[*yaw, *pitch])?;
@@ -9796,6 +9835,7 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, *entity_id);
             push_varint(&mut out, props);
             for step in steps {
+                check_frame_size(out.len(), maximum_out)?;
                 push_varint(&mut out, step.ticks);
                 for d in &step.delta {
                     out.extend_from_slice(&d.to_be_bytes());
@@ -9969,12 +10009,13 @@ pub fn encode_clientbound_with_geometry(
             game_time,
             clock_updates,
         } => {
-            if clock_updates.len() > MAXIMUM_ENTRIES {
+            if clock_updates.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             out.extend_from_slice(&game_time.to_be_bytes());
             push_varint(&mut out, clock_updates.len() as i32);
             for entry in clock_updates {
+                check_frame_size(out.len(), maximum_out)?;
                 if entry.clock_id < 0 {
                     return Err(MultiplayerPacketError::NegativeValue);
                 }
@@ -10018,13 +10059,14 @@ pub fn encode_clientbound_with_geometry(
             if *container_id < 0 || *state_id < 0 {
                 return Err(MultiplayerPacketError::NegativeValue);
             }
-            if items.len() > MAXIMUM_ENTRIES {
+            if items.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *container_id);
             push_varint(&mut out, *state_id);
             push_varint(&mut out, items.len() as i32);
             for item in items {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_optional_slot_stack(&mut out, item.as_ref())?;
             }
             encode_optional_slot_stack(&mut out, carried.as_ref())?;
@@ -10187,7 +10229,7 @@ pub fn encode_clientbound_with_geometry(
             if let Some(kb) = player_knockback {
                 check_f64_arr(kb)?;
             }
-            if block_particles.len() > MAXIMUM_ENTRIES {
+            if block_particles.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             for c in center {
@@ -10205,6 +10247,7 @@ pub fn encode_clientbound_with_geometry(
             encode_sound_holder(&mut out, explosion_sound)?;
             push_varint(&mut out, block_particles.len() as i32);
             for entry in block_particles {
+                check_frame_size(out.len(), maximum_out)?;
                 check_f32_arr(&[entry.scaling, entry.speed])?;
                 if entry.weight < 0 {
                     return Err(MultiplayerPacketError::NegativeValue);
@@ -10275,12 +10318,13 @@ pub fn encode_clientbound_with_geometry(
             if *container_id < 0 || *villager_level < 0 || *villager_xp < 0 {
                 return Err(MultiplayerPacketError::NegativeValue);
             }
-            if offers.len() > MAXIMUM_ENTRIES {
+            if offers.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *container_id);
             push_varint(&mut out, offers.len() as i32);
             for offer in offers {
+                check_frame_size(out.len(), maximum_out)?;
                 check_f32_arr(&[offer.price_multiplier])?;
                 encode_merchant_cost(&mut out, &offer.base_cost_a)?;
                 append_vanilla_optional_stack_to(&mut out, Some(&offer.result))?;
@@ -10379,12 +10423,13 @@ pub fn encode_clientbound_with_geometry(
             vehicle_id,
             passengers,
         } => {
-            if passengers.len() > MAXIMUM_ENTRIES {
+            if passengers.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *vehicle_id);
             push_varint(&mut out, passengers.len() as i32);
             for p in passengers {
+                check_frame_size(out.len(), maximum_out)?;
                 push_varint(&mut out, *p);
             }
         }
@@ -10440,19 +10485,20 @@ pub fn encode_clientbound_with_geometry(
             item_sets,
             stonecutter_recipes,
         } => {
-            if item_sets.len() > MAXIMUM_ENTRIES || stonecutter_recipes.len() > MAXIMUM_ENTRIES * 4
-            {
+            if item_sets.len() > maximum_out || stonecutter_recipes.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, item_sets.len() as i32);
             for (key, items) in item_sets {
+                check_frame_size(out.len(), maximum_out)?;
                 validate_identifier(key)?;
-                if items.len() > MAXIMUM_ENTRIES * 8 {
+                if items.len() > maximum_out {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_string(&mut out, key, 128)?;
                 push_varint(&mut out, items.len() as i32);
                 for item_id in items {
+                    check_frame_size(out.len(), maximum_out)?;
                     if *item_id < 0 {
                         return Err(MultiplayerPacketError::NegativeValue);
                     }
@@ -10461,6 +10507,7 @@ pub fn encode_clientbound_with_geometry(
             }
             push_varint(&mut out, stonecutter_recipes.len() as i32);
             for (input, display) in stonecutter_recipes {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_holder_set(&mut out, input)?;
                 encode_slot_display(&mut out, display, 0)?;
             }
@@ -10472,11 +10519,12 @@ pub fn encode_clientbound_with_geometry(
         | ClientboundMultiplayer::StartConfiguration
         | ClientboundMultiplayer::ClearDialog => {}
         ClientboundMultiplayer::AwardStats { stats } => {
-            if stats.len() > MAXIMUM_ENTRIES * 8 {
+            if stats.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, stats.len() as i32);
             for &(stat_type, stat_value, count) in stats {
+                check_frame_size(out.len(), maximum_out)?;
                 if stat_type < 0 || stat_value < 0 {
                     return Err(MultiplayerPacketError::NegativeValue);
                 }
@@ -10502,11 +10550,12 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, *batch_size);
         }
         ClientboundMultiplayer::ChunksBiomes { chunks } => {
-            if chunks.len() > MAXIMUM_ENTRIES * 4 {
+            if chunks.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, chunks.len() as i32);
             for c in chunks {
+                check_frame_size(out.len(), maximum_out)?;
                 out.extend_from_slice(&pack_chunk_pos(c.chunk_x, c.chunk_z).to_be_bytes());
                 encode_byte_array(&mut out, &c.buffer, 2_097_152)?;
             }
@@ -10520,7 +10569,7 @@ pub fn encode_clientbound_with_geometry(
             length,
             suggestions,
         } => {
-            if suggestions.len() > MAXIMUM_ENTRIES * 4 {
+            if suggestions.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *id);
@@ -10528,6 +10577,7 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, *length);
             push_varint(&mut out, suggestions.len() as i32);
             for entry in suggestions {
+                check_frame_size(out.len(), maximum_out)?;
                 push_string(&mut out, &entry.text, 32_767)?;
                 out.push(u8::from(entry.tooltip.is_some()));
                 if let Some(tip) = &entry.tooltip {
@@ -10542,11 +10592,12 @@ pub fn encode_clientbound_with_geometry(
             if *root_index < 0 {
                 return Err(MultiplayerPacketError::NegativeValue);
             }
-            if entries.len() > MAXIMUM_ENTRIES * 8 {
+            if entries.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, entries.len() as i32);
             for entry in entries {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_command_node_entry(&mut out, entry)?;
             }
             push_varint(&mut out, *root_index);
@@ -10565,12 +10616,13 @@ pub fn encode_clientbound_with_geometry(
             push_varint(&mut out, *duration);
         }
         ClientboundMultiplayer::CustomChatCompletions { action, entries } => {
-            if entries.len() > MAXIMUM_ENTRIES * 4 {
+            if entries.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *action as i32);
             push_varint(&mut out, entries.len() as i32);
             for e in entries {
+                check_frame_size(out.len(), maximum_out)?;
                 push_string(&mut out, e, 32_767)?;
             }
         }
@@ -10607,7 +10659,7 @@ pub fn encode_clientbound_with_geometry(
             if *sample_type != 0 {
                 return Err(MultiplayerPacketError::InvalidEnum(*sample_type));
             }
-            encode_long_array(&mut out, sample, MAXIMUM_ENTRIES * 4)?;
+            encode_long_array(&mut out, sample, maximum_out / 8)?;
             push_varint(&mut out, *sample_type);
         }
         ClientboundMultiplayer::DeleteChat { signature } => {
@@ -10637,11 +10689,12 @@ pub fn encode_clientbound_with_geometry(
             out.extend_from_slice(&pack_chunk_pos(*chunk_x, *chunk_z).to_be_bytes());
         }
         ClientboundMultiplayer::GameRuleValues { values } => {
-            if values.len() > MAXIMUM_ENTRIES * 4 {
+            if values.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, values.len() as i32);
             for (k, v) in values {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, k)?;
                 push_string(&mut out, v, 32_767)?;
             }
@@ -10734,13 +10787,14 @@ pub fn encode_clientbound_with_geometry(
             if *max_players < 0 || *chunk_radius < 0 || *simulation_distance < 0 {
                 return Err(MultiplayerPacketError::NegativeValue);
             }
-            if levels.len() > MAXIMUM_ENTRIES {
+            if levels.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             out.extend_from_slice(&player_id.to_be_bytes());
             out.push(u8::from(*hardcore));
             push_varint(&mut out, levels.len() as i32);
             for lvl in levels {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, lvl)?;
             }
             push_varint(&mut out, *max_players);
@@ -10765,11 +10819,12 @@ pub fn encode_clientbound_with_geometry(
             out.push(u8::from(*locked));
             out.push(u8::from(decorations.is_some()));
             if let Some(decs) = decorations {
-                if decs.len() > MAXIMUM_ENTRIES * 2 {
+                if decs.len() > maximum_out {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(&mut out, decs.len() as i32);
                 for d in decs {
+                    check_frame_size(out.len(), maximum_out)?;
                     if d.decoration_type_id < 0 {
                         return Err(MultiplayerPacketError::NegativeValue);
                     }
@@ -10800,12 +10855,13 @@ pub fn encode_clientbound_with_geometry(
             entity_id,
             lerp_steps,
         } => {
-            if lerp_steps.len() > MAXIMUM_ENTRIES {
+            if lerp_steps.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, *entity_id);
             push_varint(&mut out, lerp_steps.len() as i32);
             for step in lerp_steps {
+                check_frame_size(out.len(), maximum_out)?;
                 check_f32_arr(&[step.y_rot, step.x_rot, step.weight])?;
                 encode_vec3_f64(&mut out, step.position)?;
                 encode_vec3_f64(&mut out, step.movement)?;
@@ -10927,17 +10983,18 @@ pub fn encode_clientbound_with_geometry(
             out.push(u8::from(*relative_x));
         }
         ClientboundMultiplayer::RecipeBookAdd { entries, replace } => {
-            if entries.len() > MAXIMUM_ENTRIES * 8 {
+            if entries.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, entries.len() as i32);
             for entry in entries {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_recipe_book_add_entry(&mut out, entry)?;
             }
             out.push(u8::from(*replace));
         }
         ClientboundMultiplayer::RecipeBookRemove { recipes } => {
-            encode_varint_array(&mut out, recipes, MAXIMUM_ENTRIES * 8, true)?;
+            encode_varint_array(&mut out, recipes, maximum_out, true)?;
         }
         ClientboundMultiplayer::RecipeBookSettings(s) => {
             for ts in [s.crafting, s.furnace, s.blast_furnace, s.smoker] {
@@ -10978,11 +11035,12 @@ pub fn encode_clientbound_with_geometry(
             }
         }
         ClientboundMultiplayer::PostEffects { post_effects } => {
-            if post_effects.len() > MAXIMUM_ENTRIES {
+            if post_effects.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, post_effects.len() as i32);
             for id in post_effects {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, id)?;
             }
         }
@@ -11114,11 +11172,12 @@ pub fn encode_clientbound_with_geometry(
                 } => {
                     out.push(0);
                     encode_team_parameters(&mut out, parameters)?;
-                    if players.len() > MAXIMUM_ENTRIES * 8 {
+                    if players.len() > maximum_out {
                         return Err(MultiplayerPacketError::CollectionLimit);
                     }
                     push_varint(&mut out, players.len() as i32);
                     for p in players {
+                        check_frame_size(out.len(), maximum_out)?;
                         push_string(&mut out, p, 32_767)?;
                     }
                 }
@@ -11134,11 +11193,12 @@ pub fn encode_clientbound_with_geometry(
                         4
                     };
                     out.push(method);
-                    if players.len() > MAXIMUM_ENTRIES * 8 {
+                    if players.len() > maximum_out {
                         return Err(MultiplayerPacketError::CollectionLimit);
                     }
                     push_varint(&mut out, players.len() as i32);
                     for p in players {
+                        check_frame_size(out.len(), maximum_out)?;
                         push_string(&mut out, p, 32_767)?;
                     }
                 }
@@ -11264,29 +11324,33 @@ pub fn encode_clientbound_with_geometry(
             progress,
             show_advancements,
         } => {
-            if added.len() > MAXIMUM_ENTRIES * 8
-                || removed.len() > MAXIMUM_ENTRIES * 8
-                || progress.len() > MAXIMUM_ENTRIES * 8
+            if added.len() > maximum_out
+                || removed.len() > maximum_out
+                || progress.len() > maximum_out
             {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             out.push(u8::from(*should_reset));
             push_varint(&mut out, added.len() as i32);
             for adv in added {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_advancement_wire(&mut out, adv)?;
             }
             push_varint(&mut out, removed.len() as i32);
             for id in removed {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, id)?;
             }
             push_varint(&mut out, progress.len() as i32);
             for (adv_id, criteria) in progress {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, adv_id)?;
-                if criteria.len() > MAXIMUM_ENTRIES {
+                if criteria.len() > maximum_out {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(&mut out, criteria.len() as i32);
                 for (crit_id, obtained) in criteria {
+                    check_frame_size(out.len(), maximum_out)?;
                     push_string(&mut out, crit_id, 32_767)?;
                     out.push(u8::from(obtained.is_some()));
                     if let Some(ms) = obtained {
@@ -11300,6 +11364,7 @@ pub fn encode_clientbound_with_geometry(
             entity_id,
             attributes,
         } => {
+            // The outer attribute list has an explicit protocol limit. Its modifiers do not.
             if attributes.len() > 128 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
@@ -11310,13 +11375,14 @@ pub fn encode_clientbound_with_geometry(
                     return Err(MultiplayerPacketError::NegativeValue);
                 }
                 check_f64_arr(&[snap.base])?;
-                if snap.modifiers.len() > MAXIMUM_ENTRIES {
+                if snap.modifiers.len() > maximum_out {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(&mut out, snap.attribute_id);
                 out.extend_from_slice(&snap.base.to_be_bytes());
                 push_varint(&mut out, snap.modifiers.len() as i32);
                 for m in &snap.modifiers {
+                    check_frame_size(out.len(), maximum_out)?;
                     if m.operation > 2 {
                         return Err(MultiplayerPacketError::InvalidEnum(i32::from(m.operation)));
                     }
@@ -11328,19 +11394,21 @@ pub fn encode_clientbound_with_geometry(
             }
         }
         ClientboundMultiplayer::UpdateTags { registries } => {
-            if registries.len() > MAXIMUM_ENTRIES {
+            if registries.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, registries.len() as i32);
             for (reg_id, tags) in registries {
+                check_frame_size(out.len(), maximum_out)?;
                 encode_identifier_field(&mut out, reg_id)?;
-                if tags.len() > MAXIMUM_ENTRIES * 8 {
+                if tags.len() > maximum_out {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 push_varint(&mut out, tags.len() as i32);
                 for (tag_id, ids) in tags {
+                    check_frame_size(out.len(), maximum_out)?;
                     encode_identifier_field(&mut out, tag_id)?;
-                    encode_varint_array(&mut out, ids, MAXIMUM_ENTRIES * 16, true)?;
+                    encode_varint_array(&mut out, ids, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES, true)?;
                 }
             }
         }
@@ -11363,11 +11431,12 @@ pub fn encode_clientbound_with_geometry(
             }
         }
         ClientboundMultiplayer::ServerLinks { links } => {
-            if links.len() > MAXIMUM_ENTRIES {
+            if links.len() > maximum_out {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
             push_varint(&mut out, links.len() as i32);
             for entry in links {
+                check_frame_size(out.len(), maximum_out)?;
                 match &entry.kind {
                     ServerLinkKindWire::BuiltIn(id) => {
                         if !(0..=9).contains(id) {
@@ -11404,10 +11473,7 @@ pub fn encode_clientbound_with_geometry(
             }
         },
     }
-    let maximum_out = clientbound_payload_limit(packet.id());
-    if out.len() > maximum_out {
-        return Err(MultiplayerPacketError::PayloadLimit);
-    }
+    check_frame_size(out.len(), maximum_out)?;
     Ok(out)
 }
 
@@ -11432,10 +11498,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_PLAYER_INFO_UPDATE_ID => {
             let actions = r.take(1, 1)?[0];
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES {
+            if count > r.remaining().len() / 16 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut entries = Vec::with_capacity(count);
+            let mut entries = frame_list(count);
             for _ in 0..count {
                 let mut uuid = [0_u8; 16];
                 uuid.copy_from_slice(r.take(16, 16)?);
@@ -11510,10 +11576,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_PLAYER_INFO_REMOVE_ID => {
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES {
+            if count > r.remaining().len() / 16 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut uuids = Vec::with_capacity(count);
+            let mut uuids = frame_list(count);
             for _ in 0..count {
                 let mut uuid = [0_u8; 16];
                 uuid.copy_from_slice(r.take(16, 16)?);
@@ -11550,10 +11616,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_REMOVE_ENTITIES_ID => {
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES {
+            if count > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut ids = Vec::with_capacity(count);
+            let mut ids = frame_list(count);
             for _ in 0..count {
                 ids.push(r.varint()?);
             }
@@ -11582,10 +11648,10 @@ pub fn decode_clientbound_with_geometry(
                 }
                 1 => {
                     let count = nonneg(r.varint()?)?;
-                    if count == 0 || count > MAXIMUM_ENTRIES * 4 {
+                    if count == 0 || count > r.remaining().len() / 25 {
                         return Err(MultiplayerPacketError::CollectionLimit);
                     }
-                    let mut steps = Vec::with_capacity(count);
+                    let mut steps = frame_list(count);
                     for _ in 0..count {
                         let position = [
                             read_f64_be(&mut r)?,
@@ -11630,7 +11696,7 @@ pub fn decode_clientbound_with_geometry(
                 }
             } else {
                 let count = step_count as usize;
-                if count > MAXIMUM_ENTRIES * 4 || count > r.remaining().len() / 7 {
+                if count > r.remaining().len() / 7 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 let mut steps = Vec::with_capacity(count);
@@ -11672,7 +11738,7 @@ pub fn decode_clientbound_with_geometry(
                 }
             } else {
                 let count = step_count as usize;
-                if count > MAXIMUM_ENTRIES * 4 || count > r.remaining().len() / 7 {
+                if count > r.remaining().len() / 7 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
                 let mut steps = Vec::with_capacity(count);
@@ -11823,10 +11889,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_SET_TIME_ID => {
             let game_time = read_i64_be(&mut r)?;
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES {
+            if count > r.remaining().len() / 10 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut clock_updates = Vec::with_capacity(count);
+            let mut clock_updates = frame_list(count);
             for _ in 0..count {
                 let clock_id = r.varint()?;
                 if clock_id < 0 {
@@ -11923,10 +11989,10 @@ pub fn decode_clientbound_with_geometry(
                 return Err(MultiplayerPacketError::NegativeValue);
             }
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut items = Vec::with_capacity(len);
+            let mut items = frame_list(len);
             for _ in 0..len {
                 items.push(decode_optional_slot_stack(&mut r)?);
             }
@@ -12095,10 +12161,10 @@ pub fn decode_clientbound_with_geometry(
             let explosion_particle = decode_particle_data(&mut r)?;
             let explosion_sound = decode_sound_holder(&mut r)?;
             let bp_len = nonneg(r.varint()?)?;
-            if bp_len > MAXIMUM_ENTRIES {
+            if bp_len > r.remaining().len() / 10 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut block_particles = Vec::with_capacity(bp_len);
+            let mut block_particles = frame_list(bp_len);
             for _ in 0..bp_len {
                 let particle = decode_particle_data(&mut r)?;
                 let scaling = read_f32_be(&mut r)?;
@@ -12183,10 +12249,10 @@ pub fn decode_clientbound_with_geometry(
                 return Err(MultiplayerPacketError::NegativeValue);
             }
             let offer_len = nonneg(r.varint()?)?;
-            if offer_len > MAXIMUM_ENTRIES {
+            if offer_len > r.remaining().len() / 26 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut offers = Vec::with_capacity(offer_len);
+            let mut offers = frame_list(offer_len);
             for _ in 0..offer_len {
                 let base_cost_a = decode_merchant_cost(&mut r)?;
                 let result = read_via_slice(&mut r, read_vanilla_optional_stack_from)?
@@ -12307,10 +12373,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_SET_PASSENGERS_ID => {
             let vehicle_id = r.varint()?;
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut passengers = Vec::with_capacity(len);
+            let mut passengers = frame_list(len);
             for _ in 0..len {
                 passengers.push(r.varint()?);
             }
@@ -12371,18 +12437,18 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_UPDATE_RECIPES_ID => {
             let set_len = nonneg(r.varint()?)?;
-            if set_len > MAXIMUM_ENTRIES {
+            if set_len > r.remaining().len() / 2 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut item_sets = Vec::with_capacity(set_len);
+            let mut item_sets = frame_list(set_len);
             for _ in 0..set_len {
                 let key = read_string(&mut r, 128, 128)?;
                 validate_identifier(&key)?;
                 let list_len = nonneg(r.varint()?)?;
-                if list_len > MAXIMUM_ENTRIES * 8 {
+                if list_len > r.remaining().len() {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut items = Vec::with_capacity(list_len);
+                let mut items = frame_list(list_len);
                 for _ in 0..list_len {
                     let item_id = r.varint()?;
                     if item_id < 0 {
@@ -12393,10 +12459,10 @@ pub fn decode_clientbound_with_geometry(
                 item_sets.push((key, items));
             }
             let stone_len = nonneg(r.varint()?)?;
-            if stone_len > MAXIMUM_ENTRIES * 4 {
+            if stone_len > r.remaining().len() / 2 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut stonecutter_recipes = Vec::with_capacity(stone_len);
+            let mut stonecutter_recipes = frame_list(stone_len);
             for _ in 0..stone_len {
                 let input = decode_holder_set(&mut r)?;
                 let display = decode_slot_display(&mut r, 0)?;
@@ -12410,10 +12476,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_BUNDLE_ID => ClientboundMultiplayer::BundleDelimiter,
         CLIENTBOUND_AWARD_STATS_ID => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES * 8 {
+            if len > r.remaining().len() / 3 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut stats = Vec::with_capacity(len);
+            let mut stats = frame_list(len);
             for _ in 0..len {
                 let stat_type = r.varint()?;
                 let stat_value = r.varint()?;
@@ -12446,10 +12512,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_CHUNK_BATCH_START_ID => ClientboundMultiplayer::ChunkBatchStart,
         CLIENTBOUND_CHUNKS_BIOMES_ID => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES * 4 {
+            if len > r.remaining().len() / 9 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut chunks = Vec::with_capacity(len);
+            let mut chunks = frame_list(len);
             for _ in 0..len {
                 let (chunk_x, chunk_z) = unpack_chunk_pos(read_i64_be(&mut r)?);
                 let buffer = decode_byte_array(&mut r, 2_097_152)?;
@@ -12469,10 +12535,10 @@ pub fn decode_clientbound_with_geometry(
             let start = r.varint()?;
             let length = r.varint()?;
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES * 4 {
+            if count > r.remaining().len() / 2 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut suggestions = Vec::with_capacity(count);
+            let mut suggestions = frame_list(count);
             for _ in 0..count {
                 let text = read_string(&mut r, 32_767, 32_767)?;
                 let tooltip = if read_bool(&mut r)? {
@@ -12491,10 +12557,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_COMMANDS_ID => {
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES * 8 {
+            if count > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut entries = Vec::with_capacity(count);
+            let mut entries = frame_list(count);
             for _ in 0..count {
                 entries.push(decode_command_node_entry(&mut r)?);
             }
@@ -12524,10 +12590,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_CUSTOM_CHAT_COMPLETIONS_ID => {
             let action = CustomChatCompletionAction::from_i32(r.varint()?)?;
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES * 4 {
+            if count > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut entries = Vec::with_capacity(count);
+            let mut entries = frame_list(count);
             for _ in 0..count {
                 entries.push(read_string(&mut r, 32_767, 32_767)?);
             }
@@ -12563,7 +12629,7 @@ pub fn decode_clientbound_with_geometry(
             event: decode_debug_subscription_event(&mut r)?,
         },
         CLIENTBOUND_DEBUG_SAMPLE_ID => {
-            let sample = decode_long_array(&mut r, MAXIMUM_ENTRIES * 4)?;
+            let sample = decode_long_array(&mut r, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES)?;
             let sample_type = r.varint()?;
             if sample_type != 0 {
                 return Err(MultiplayerPacketError::InvalidEnum(sample_type));
@@ -12600,10 +12666,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_GAME_RULE_VALUES_ID => {
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES * 4 {
+            if count > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut values = Vec::with_capacity(count);
+            let mut values = frame_list(count);
             for _ in 0..count {
                 let k = decode_identifier_field(&mut r)?;
                 let v = read_string(&mut r, 32_767, 32_767)?;
@@ -12650,10 +12716,10 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_MOVE_MINECART_ALONG_TRACK_ID => {
             let entity_id = r.varint()?;
             let count = nonneg(r.varint()?)?;
-            if count > MAXIMUM_ENTRIES {
+            if count > r.remaining().len() / 54 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut lerp_steps = Vec::with_capacity(count);
+            let mut lerp_steps = frame_list(count);
             for _ in 0..count {
                 let position = decode_vec3_f64(&mut r)?;
                 let movement = decode_vec3_f64(&mut r)?;
@@ -12783,10 +12849,10 @@ pub fn decode_clientbound_with_geometry(
         },
         CLIENTBOUND_RECIPE_BOOK_ADD_ID => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES * 8 {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut entries = Vec::with_capacity(len);
+            let mut entries = frame_list(len);
             for _ in 0..len {
                 entries.push(decode_recipe_book_add_entry(&mut r)?);
             }
@@ -12794,7 +12860,7 @@ pub fn decode_clientbound_with_geometry(
             ClientboundMultiplayer::RecipeBookAdd { entries, replace }
         }
         CLIENTBOUND_RECIPE_BOOK_REMOVE_ID => ClientboundMultiplayer::RecipeBookRemove {
-            recipes: decode_varint_array(&mut r, MAXIMUM_ENTRIES * 8, true)?,
+            recipes: decode_varint_array(&mut r, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES, true)?,
         },
         CLIENTBOUND_RECIPE_BOOK_SETTINGS_ID => {
             let crafting = RecipeBookTypeSettingsWire {
@@ -12863,10 +12929,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_POST_EFFECTS_ID => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut post_effects = Vec::with_capacity(len);
+            let mut post_effects = frame_list(len);
             for _ in 0..len {
                 post_effects.push(decode_identifier_field(&mut r)?);
             }
@@ -13106,33 +13172,33 @@ pub fn decode_clientbound_with_geometry(
         CLIENTBOUND_UPDATE_ADVANCEMENTS_ID => {
             let should_reset = read_bool(&mut r)?;
             let added_len = nonneg(r.varint()?)?;
-            if added_len > MAXIMUM_ENTRIES * 8 {
+            if added_len > r.remaining().len() / 12 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut added = Vec::with_capacity(added_len);
+            let mut added = frame_list(added_len);
             for _ in 0..added_len {
                 added.push(decode_advancement_wire(&mut r)?);
             }
             let rem_len = nonneg(r.varint()?)?;
-            if rem_len > MAXIMUM_ENTRIES * 8 {
+            if rem_len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut removed = Vec::with_capacity(rem_len);
+            let mut removed = frame_list(rem_len);
             for _ in 0..rem_len {
                 removed.push(decode_identifier_field(&mut r)?);
             }
             let prog_len = nonneg(r.varint()?)?;
-            if prog_len > MAXIMUM_ENTRIES * 8 {
+            if prog_len > r.remaining().len() / 2 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut progress = Vec::with_capacity(prog_len);
+            let mut progress = frame_list(prog_len);
             for _ in 0..prog_len {
                 let adv_id = decode_identifier_field(&mut r)?;
                 let crit_len = nonneg(r.varint()?)?;
-                if crit_len > MAXIMUM_ENTRIES {
+                if crit_len > r.remaining().len() / 2 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut criteria = Vec::with_capacity(crit_len);
+                let mut criteria = frame_list(crit_len);
                 for _ in 0..crit_len {
                     let crit_id = read_string(&mut r, 32_767, 32_767)?;
                     let obtained = if read_bool(&mut r)? {
@@ -13167,10 +13233,10 @@ pub fn decode_clientbound_with_geometry(
                 }
                 let base = read_f64_be(&mut r)?;
                 let mod_len = nonneg(r.varint()?)?;
-                if mod_len > MAXIMUM_ENTRIES {
+                if mod_len > r.remaining().len() / 10 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut modifiers = Vec::with_capacity(mod_len);
+                let mut modifiers = frame_list(mod_len);
                 for _ in 0..mod_len {
                     let id = decode_identifier_field(&mut r)?;
                     let amount = read_f64_be(&mut r)?;
@@ -13197,20 +13263,20 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_UPDATE_TAGS_ID => {
             let reg_len = nonneg(r.varint()?)?;
-            if reg_len > MAXIMUM_ENTRIES {
+            if reg_len > r.remaining().len() / 2 {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut registries = Vec::with_capacity(reg_len);
+            let mut registries = frame_list(reg_len);
             for _ in 0..reg_len {
                 let reg_id = decode_identifier_field(&mut r)?;
                 let tag_len = nonneg(r.varint()?)?;
-                if tag_len > MAXIMUM_ENTRIES * 8 {
+                if tag_len > r.remaining().len() / 2 {
                     return Err(MultiplayerPacketError::CollectionLimit);
                 }
-                let mut tags = Vec::with_capacity(tag_len);
+                let mut tags = frame_list(tag_len);
                 for _ in 0..tag_len {
                     let tag_id = decode_identifier_field(&mut r)?;
-                    let ids = decode_varint_array(&mut r, MAXIMUM_ENTRIES * 16, true)?;
+                    let ids = decode_varint_array(&mut r, MAXIMUM_LARGE_PLAY_PAYLOAD_BYTES, true)?;
                     tags.push((tag_id, ids));
                 }
                 registries.push((reg_id, tags));
@@ -13236,10 +13302,10 @@ pub fn decode_clientbound_with_geometry(
         }
         CLIENTBOUND_SERVER_LINKS_ID => {
             let len = nonneg(r.varint()?)?;
-            if len > MAXIMUM_ENTRIES {
+            if len > r.remaining().len() {
                 return Err(MultiplayerPacketError::CollectionLimit);
             }
-            let mut links = Vec::with_capacity(len);
+            let mut links = frame_list(len);
             for _ in 0..len {
                 let kind = if read_bool(&mut r)? {
                     let id = r.varint()?;

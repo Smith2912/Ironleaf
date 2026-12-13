@@ -10,11 +10,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+mod component_rules;
+mod container_components;
+mod crafting_components;
+pub use component_rules::melee_guard;
 use ironleaf_java::gameplay_inventory::{
-    ArmorTrimData, DATA_COMPONENT_BUNDLE_CONTENTS, DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
-    DATA_COMPONENT_WRITTEN_BOOK_CONTENT, InventoryLimits, ItemDataComponent, PotionContentsData,
-    RegistryOrDirect, TextComponentNbt, TrimMaterialDirect, TrimPatternDirect, VanillaItemStack,
-    decode_vanilla_optional_stack, encode_vanilla_optional_stack,
+    self as c, ArmorTrimData, DATA_COMPONENT_BUNDLE_CONTENTS, DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
+    DATA_COMPONENT_WRITTEN_BOOK_CONTENT, Filterable, InventoryLimits, ItemDataComponent,
+    PotionContentsData, RegistryOrDirect, TextComponentNbt, TrimMaterialDirect, TrimPatternDirect,
+    VanillaItemStack, WrittenBookData, decode_vanilla_optional_stack,
+    encode_vanilla_optional_stack,
 };
 use ironleaf_java::multiplayer_packets::{
     AttributeModifierWire, AttributeSnapshotWire, ContainerClickMode,
@@ -35,7 +40,7 @@ use ironleaf_sim::{
         DamageKind, DefenderState, EFFECTS, ENCHANTMENT_COUNT, EffectId, EffectSet, EnchantOption,
         EnchantmentId, JavaLcg, PotionId, SHIELD_AXE_DISABLE_TICKS, TargetKind, ThornsPieceOutcome,
         damage_after_armor, damage_after_magic_absorb, effect_from_name, is_shield_warmed_up,
-        melee_attack_with_shield_delay, should_consume_durability, thorns_retaliation_per_piece,
+        melee_attack_with_stats, should_consume_durability, thorns_retaliation_per_piece,
         total_xp_for_level, try_totem_rescue,
     },
     ender_dragon::{
@@ -99,7 +104,7 @@ use ironleaf_storage::{
         StoredWeatherV3, decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
     },
 };
-use ironleaf_wire::primitive::encode_varint;
+
 use ironleaf_world::{
     block_updates::propagate_neighbor_updates,
     chunk_light::ChunkLightData,
@@ -586,14 +591,17 @@ impl RuntimeItemStack {
         {
             decoded.count = self.count;
             decoded.item_id = self.item.0 as i32;
-            if self.damage > 0 {
+            if !decoded
+                .removed_components
+                .contains(&c::DATA_COMPONENT_DAMAGE)
+            {
                 if let Some(ItemDataComponent::Damage(d)) = decoded
                     .added_components
                     .iter_mut()
                     .find(|c| matches!(c, ItemDataComponent::Damage(_)))
                 {
                     *d = u32::from(self.damage);
-                } else {
+                } else if self.damage > 0 {
                     decoded
                         .added_components
                         .push(ItemDataComponent::Damage(u32::from(self.damage)));
@@ -627,13 +635,13 @@ impl RuntimeItemStack {
                 damage = u16::try_from(*d).unwrap_or(u16::MAX);
             }
         }
-        let components_nbt =
-            if !stack.added_components.is_empty() || !stack.removed_components.is_empty() {
-                encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+        let components_nbt = if !stack.added_components.is_empty()
+            || !stack.removed_components.is_empty()
+        {
+            encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended()).ok()?
+        } else {
+            Vec::new()
+        };
         Some(Self {
             item,
             count: stack.count.min(99),
@@ -705,17 +713,30 @@ impl RuntimeItemStack {
     }
 
     fn apply_java_components(&mut self, stack: &VanillaItemStack) {
-        self.components_nbt =
-            if !stack.added_components.is_empty() || !stack.removed_components.is_empty() {
-                encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+        if stack.added_components.is_empty() && stack.removed_components.is_empty() {
+            self.components_nbt.clear();
+        } else if let Ok(encoded) =
+            encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
+        {
+            self.components_nbt = encoded;
+        }
     }
 
-    #[inline]
     pub fn max_stack_size(&self) -> u8 {
+        if !self.components_nbt.is_empty() {
+            let stack = self.to_java_stack();
+            if let Some(ItemDataComponent::MaxStackSize(n)) =
+                stack.component(c::DATA_COMPONENT_MAX_STACK_SIZE)
+            {
+                return (*n).clamp(1, 99) as u8;
+            }
+            if stack
+                .removed_components
+                .contains(&c::DATA_COMPONENT_MAX_STACK_SIZE)
+            {
+                return 1;
+            }
+        }
         items::max_stack_size(self.item).clamp(1, 99)
     }
 
@@ -723,7 +744,14 @@ impl RuntimeItemStack {
     pub fn can_stack_with(&self, other: &Self) -> bool {
         self.item == other.item
             && self.damage == other.damage
-            && self.components_nbt == other.components_nbt
+            && (self.components_nbt == other.components_nbt || {
+                // Stored patches include the historical stack count, which
+                // changes when items are split, consumed or merged.
+                let mut left = self.to_java_stack();
+                let right = other.to_java_stack();
+                left.count = right.count;
+                left == right
+            })
     }
 
     pub fn with_enchantments(&mut self, enchants: &[(EnchantmentId, u8)], stored: bool) {
@@ -912,100 +940,29 @@ impl RuntimeItemStack {
     }
 
     pub fn bundle_items(&self) -> Option<Vec<Self>> {
-        if self.components_nbt.is_empty() {
+        let stack = self.to_java_stack();
+        let ItemDataComponent::BundleContents(items) =
+            stack.component(DATA_COMPONENT_BUNDLE_CONTENTS)?
+        else {
             return None;
-        }
-        let decoded = decode_vanilla_optional_stack(
-            &self.components_nbt,
-            InventoryLimits::vanilla_extended(),
-        )
-        .ok()??;
-        decoded.added_components.iter().find_map(|c| match c {
-            ItemDataComponent::Raw { component_id, data }
-                if *component_id == DATA_COMPONENT_BUNDLE_CONTENTS =>
-            {
-                let mut slice = data.as_slice();
-                let (cnt, used) = decode_varint_slice(slice)?;
-                slice = &slice[used..];
-                let len = usize::try_from(cnt).ok()?;
-                let mut out = Vec::with_capacity(len.min(256));
-                for idx in 0..len {
-                    let (item_id, u1) = decode_varint_slice(slice)?;
-                    let (count, u2) = decode_varint_slice(&slice[u1..])?;
-                    let header_len = u1 + u2;
-                    let patch_slice = &slice[header_len..];
-                    let (added_len, pa1) = decode_varint_slice(patch_slice)?;
-                    let (removed_len, pa2) = decode_varint_slice(&patch_slice[pa1..])?;
-                    let mut prefix = Vec::with_capacity(16);
-                    push_varint_bytes(&mut prefix, count);
-                    push_varint_bytes(&mut prefix, item_id);
-                    let rest_end = if added_len == 0 && removed_len == 0 {
-                        header_len + pa1 + pa2
-                    } else if idx + 1 == len {
-                        slice.len()
-                    } else {
-                        let start_off = header_len + pa1 + pa2;
-                        let mut matched_end = None;
-                        for end_off in start_off..=slice.len() {
-                            let mut cand =
-                                Vec::with_capacity(prefix.len() + (end_off - header_len));
-                            cand.extend_from_slice(&prefix);
-                            cand.extend_from_slice(&slice[header_len..end_off]);
-                            if let Ok(Some(tmpl)) = decode_vanilla_optional_stack(
-                                &cand,
-                                InventoryLimits::vanilla_extended(),
-                            ) {
-                                if let Some(st) = Self::from_java_stack(&tmpl) {
-                                    out.push(st);
-                                }
-                                matched_end = Some(end_off);
-                                break;
-                            }
-                        }
-                        slice = &slice[matched_end?..];
-                        continue;
-                    };
-                    let mut full = Vec::with_capacity(prefix.len() + (rest_end - header_len));
-                    full.extend_from_slice(&prefix);
-                    full.extend_from_slice(&slice[header_len..rest_end]);
-                    let tmpl =
-                        decode_vanilla_optional_stack(&full, InventoryLimits::vanilla_extended())
-                            .ok()??;
-                    slice = &slice[rest_end..];
-                    if let Some(st) = Self::from_java_stack(&tmpl) {
-                        out.push(st);
-                    }
-                }
-                Some(out)
-            }
-            _ => None,
-        })
+        };
+        items.iter().map(Self::from_java_stack).collect()
     }
 
-    pub fn with_bundle_items(&mut self, items_in: &[Self]) {
+    pub fn with_bundle_items(&mut self, items: &[Self]) {
         let mut stack = self.to_java_stack();
         stack
             .added_components
             .retain(|c| c.component_id() != DATA_COMPONENT_BUNDLE_CONTENTS);
-        if !items_in.is_empty() {
-            let mut payload = Vec::new();
-            push_varint_bytes(&mut payload, items_in.len() as i32);
-            for item in items_in {
-                if let Ok(encoded) = encode_vanilla_optional_stack(
-                    Some(&item.to_java_stack()),
-                    InventoryLimits::vanilla_extended(),
-                ) && let Some((cnt, u1)) = decode_varint_slice(&encoded)
-                    && let Some((item_id, u2)) = decode_varint_slice(&encoded[u1..])
-                {
-                    push_varint_bytes(&mut payload, item_id);
-                    push_varint_bytes(&mut payload, cnt);
-                    payload.extend_from_slice(&encoded[u1 + u2..]);
-                }
-            }
-            stack.added_components.push(ItemDataComponent::Raw {
-                component_id: DATA_COMPONENT_BUNDLE_CONTENTS,
-                data: payload,
-            });
+        stack
+            .removed_components
+            .retain(|id| *id != DATA_COMPONENT_BUNDLE_CONTENTS);
+        if !items.is_empty() {
+            stack
+                .added_components
+                .push(ItemDataComponent::BundleContents(
+                    items.iter().map(Self::to_java_stack).collect(),
+                ));
         }
         self.apply_java_components(&stack);
     }
@@ -1016,6 +973,7 @@ impl RuntimeItemStack {
         slot.damage = self.damage;
         slot.potion = self.potion_id();
         slot.dyed_color = self.dyed_color();
+        self.copy_recipe_inputs(&mut slot);
         slot
     }
 
@@ -1027,13 +985,14 @@ impl RuntimeItemStack {
         if out.dyed_color.is_some() {
             stack.with_dyed_color(out.dyed_color);
         }
+        stack.copy_recipe_output(&out.dynamic_data);
         stack
     }
 
     pub fn to_stored_v3(&self) -> StoredStackV3 {
         let wear = (self.damage > 0).then(|| StoredToolWear {
             damage: u32::from(self.damage),
-            maximum: u32::from(items::max_damage(self.item)),
+            maximum: u32::from(self.max_damage()),
         });
         StoredStackV3 {
             item: self.item.0,
@@ -1225,6 +1184,7 @@ pub struct RuntimePlayer {
     pub shoulder_right: Option<u32>,
     pub creative: bool,
     pub spectator: bool,
+    pub adventure: bool,
     pub allow_flight: bool,
     pub fall_flying: bool,
     pub sleeping: bool,
@@ -1301,6 +1261,7 @@ impl RuntimePlayer {
             shoulder_right: None,
             creative: false,
             spectator: false,
+            adventure: false,
             allow_flight: false,
             fall_flying: false,
             sleeping: false,
@@ -1535,6 +1496,7 @@ impl RuntimePlayer {
             shoulder_right: None,
             creative: false,
             spectator: false,
+            adventure: false,
             allow_flight: false,
             fall_flying: false,
             sleeping: false,
@@ -2992,6 +2954,67 @@ impl WorldRuntime {
         Ok(eid)
     }
 
+    /// Resolve the entity family from the server-held egg. Component patches
+    /// can specialize that family, but cannot select an unrelated entity ID.
+    pub fn use_spawn_egg(
+        &mut self,
+        uuid: [u8; 16],
+        slot: usize,
+        clicked: BlockPos,
+        target: BlockPos,
+    ) -> Result<Option<i32>, WorldRuntimeError> {
+        let player = self
+            .players
+            .get(&uuid)
+            .ok_or(WorldRuntimeError::PlayerNotFound)?;
+        if player.spectator
+            || player.health <= 0.
+            || (slot != 40 && slot != usize::from(player.selected_slot.min(8)))
+        {
+            return Ok(None);
+        }
+        let Some(stack) = player.slots[slot].clone() else {
+            return Ok(None);
+        };
+        let Some(ty) = items::item_name(stack.item)
+            .and_then(|s| s.strip_suffix("_spawn_egg"))
+            .and_then(entity_from_name)
+            .filter(|ty| ty.meta().is_some_and(|m| m.mob))
+        else {
+            return Ok(None);
+        };
+        let (dim, creative, adventure) = (player.dimension, player.creative, player.adventure);
+        if adventure
+            && !stack.permits_block_with_data(
+                self.get_block(dim, clicked)?,
+                true,
+                self.dim_runtime(dim).block_entities.get(&clicked),
+            )
+        {
+            return Ok(None);
+        }
+        let state = self.get_block(dim, target)?;
+        if !blocks::is_air(state) && !blocks::is_replaceable(state) && fluid_at(state).is_none() {
+            return Ok(None);
+        }
+        let id = self.spawn_mob(
+            dim,
+            ty,
+            [
+                f64::from(target.x) + 0.5,
+                f64::from(target.y),
+                f64::from(target.z) + 0.5,
+            ],
+        )?;
+        if let Some(entity) = self.dim_runtime_mut(dim).entities.get_mut(id) {
+            stack.apply_entity_components(entity);
+        }
+        if !creative {
+            self.consume_player_slot_one(uuid, slot);
+        }
+        Ok(Some(id))
+    }
+
     /// Breaks a block as `player_uuid`, checks harvestability, evaluates vanilla loot tables
     /// (with Fortune/Silk Touch), drops container contents (preserving ShulkerBox container
     /// component), damages held tool (respecting Unbreaking), and clears with 3x3 relighting.
@@ -3014,7 +3037,7 @@ impl WorldRuntime {
             (player.dimension, held.map(|s| s.item), enchants, unbreaking)
         };
         let state = self.get_block(dim, pos)?;
-        if blocks::is_air(state) {
+        if blocks::is_air(state) || !self.permits_break_at(player_uuid, pos, state) {
             return Ok(Vec::new());
         }
         if blocks::hardness(state) < 0.0 {
@@ -3085,7 +3108,15 @@ impl WorldRuntime {
             }
         }
 
-        let can_harvest = combat_effects::can_harvest_state(state, held_item);
+        let can_harvest = self
+            .players
+            .get(&player_uuid)
+            .and_then(RuntimePlayer::held_item)
+            .and_then(|s| s.mining_properties(state))
+            .map_or_else(
+                || combat_effects::can_harvest_state(state, held_item),
+                |(_, correct)| correct,
+            );
         if !is_shulker && can_harvest && !bname.is_empty() {
             let table_name = format!("blocks/{bname}");
             self.rng_seed =
@@ -3121,9 +3152,15 @@ impl WorldRuntime {
         {
             let slot_idx = usize::from(player.selected_slot.min(8));
             if let Some(stack) = player.slots[slot_idx].as_mut() {
-                let max_dmg = items::max_damage(stack.item);
+                let max_dmg = stack.max_damage();
                 if max_dmg > 0 {
-                    stack.damage = stack.damage.saturating_add(1);
+                    let cost = match stack.to_java_stack().component(c::DATA_COMPONENT_TOOL) {
+                        Some(ItemDataComponent::Tool(tool)) => {
+                            u16::try_from(tool.damage_per_block).unwrap_or(u16::MAX)
+                        }
+                        _ => 1,
+                    };
+                    stack.damage = stack.damage.saturating_add(cost);
                     if u32::from(stack.damage) >= u32::from(max_dmg) {
                         player.slots[slot_idx] = None;
                         player.ledger.broken_tools = player.ledger.broken_tools.saturating_add(1);
@@ -3191,6 +3228,17 @@ impl WorldRuntime {
             return Ok(None);
         };
         let clicked_existing = self.get_block(dim, clicked_pos)?;
+        if self.players.get(&player_uuid).is_some_and(|p| {
+            p.spectator
+                || p.adventure
+                    && !stack.permits_block_with_data(
+                        clicked_existing,
+                        true,
+                        self.dim_runtime(dim).block_entities.get(&clicked_pos),
+                    )
+        }) {
+            return Ok(None);
+        }
         let replacing = !blocks::is_air(clicked_existing)
             && fluid_at(clicked_existing).is_none()
             && blocks::is_replaceable(clicked_existing);
@@ -3222,6 +3270,17 @@ impl WorldRuntime {
 
         let bname = block_name(base_state).unwrap_or("");
         let mut final_state = orient_block_state(bname, base_state, face, yaw, pitch, cursor_y);
+
+        if let Some(ItemDataComponent::BlockState(properties)) = stack
+            .to_java_stack()
+            .component(c::DATA_COMPONENT_BLOCK_STATE)
+        {
+            for prop in properties {
+                if let Some(next) = with_property(final_state, &prop.name, &prop.value) {
+                    final_state = next;
+                }
+            }
+        }
 
         // Slab double-slab merge check when clicking an existing slab.
         if bname.ends_with("_slab")
@@ -3262,19 +3321,49 @@ impl WorldRuntime {
             final_state = wl;
         }
 
-        let _ = self.set_block(dim, target_pos, final_state)?;
-
-        // Restore ShulkerBox contents from placed item's Container component.
-        if (bname == "shulker_box" || bname.ends_with("_shulker_box"))
-            && let Some(items) = stack.container_items()
-        {
-            let mut chest = std::array::from_fn(|_| None);
-            for (i, slot) in items.into_iter().take(27).enumerate() {
-                chest[i] = slot;
+        let storage = matches!(bname, "chest" | "trapped_chest" | "barrel" | "shulker_box")
+            || bname.ends_with("_shulker_box");
+        let payload = if bname.ends_with("_sign") {
+            let Ok(sign) = stack.to_java_stack().sign_block_entity() else {
+                return Ok(None);
+            };
+            sign.map(|tag| tag.as_bytes().to_vec())
+        } else if storage {
+            stack.container_lock_data()
+        } else {
+            None
+        };
+        // Reject unsupported data before consuming the item or changing the
+        // block. Chunk serialization must never silently discard a lock.
+        let record = if let Some(nbt_payload) = payload {
+            let Some(be_type) = vanilla_block_entity_type(final_state) else {
+                return Ok(None);
+            };
+            if !crate::loading_chunk::is_valid_unnamed_compound(&nbt_payload) {
+                return Ok(None);
             }
+            Some(BlockEntityRecord {
+                pos: target_pos,
+                be_type,
+                nbt_payload,
+            })
+        } else {
+            None
+        };
+        let _ = self.set_block(dim, target_pos, final_state)?;
+        if let Some(record) = record {
+            let rt = self.dim_runtime_mut(dim);
+            if let Some(adapter) = rt.adapter.as_mut() {
+                let _ = adapter.editor_mut().set_block_entity(record.clone());
+            }
+            rt.block_entities.insert(target_pos, record);
+            self.emit_block_entity_changed(dim, target_pos);
+        }
+        if storage && let Some(slots) = stack.placed_container_contents(self.rng_seed) {
+            self.rng_seed = mob_behaviors::splitmix64(self.rng_seed);
             self.dim_runtime_mut(dim)
                 .chest_slots
-                .insert(target_pos, chest);
+                .insert(target_pos, slots);
         }
 
         self.consume_player_slot_one(player_uuid, slot_idx);
@@ -3849,7 +3938,7 @@ impl WorldRuntime {
         target_id: i32,
         item: Option<VanillaItemId>,
     ) -> Result<bool, WorldRuntimeError> {
-        let (dim, held, player_eid, player_effects) = {
+        let (dim, held, player_eid, player_effects, dye) = {
             let p = self
                 .players
                 .get(&player_uuid)
@@ -3859,6 +3948,10 @@ impl WorldRuntime {
                 item.or_else(|| p.held_item_id()),
                 p.entity_id,
                 p.effects.clone(),
+                match p.held_item() {
+                    Some(stack) if item.is_none_or(|id| stack.item == id) => stack.dye_color(),
+                    _ => item.and_then(dye_color_from_item),
+                },
             )
         };
         let seed = mob_behaviors::splitmix64(self.rng_seed ^ self.world_tick ^ (target_id as u64));
@@ -3998,7 +4091,7 @@ impl WorldRuntime {
                                 consume_held = true;
                                 dirty_entity_id = Some(target_id);
                                 handled = true;
-                            } else if let Some(dye_idx) = dye_color_from_item(it)
+                            } else if let Some(dye_idx) = dye
                                 && dye_wolf_collar(ent, player_uuid, dye_idx)
                             {
                                 consume_held = true;
@@ -4161,6 +4254,7 @@ impl WorldRuntime {
             player_eid,
             attacker_pos,
             held_item,
+            melee_stats,
             weapon_enchants,
             ticks_since_attack,
             attacker_effects,
@@ -4188,6 +4282,7 @@ impl WorldRuntime {
                 p.entity_id,
                 p.position,
                 held_id,
+                p.melee_stats(),
                 enchants,
                 ticks_since,
                 p.effects.clone(),
@@ -4308,14 +4403,24 @@ impl WorldRuntime {
                     .iter()
                     .map(|(_, list)| list.as_slice())
                     .collect();
-                melee_attack_with_shield_delay(
+                melee_attack_with_stats(
                     &attacker_state,
                     def,
                     &ench_refs,
-                    held_item,
+                    melee_stats,
                     &weapon_enchants,
                     ticks_since_attack,
-                    *shield_use_ticks,
+                    melee_guard(
+                        defender_player_uuid
+                            .and_then(|uuid| self.players.get(&uuid))
+                            .and_then(RuntimePlayer::blocking_item),
+                        *shield_use_ticks,
+                        self.players
+                            .get(&player_uuid)
+                            .and_then(RuntimePlayer::held_item)
+                            .and_then(RuntimeItemStack::attack_damage_type),
+                        melee_stats.disable_ticks,
+                    ),
                 )
             });
 
@@ -4354,9 +4459,21 @@ impl WorldRuntime {
                 }
                 self.sync_player_entity_metadata(def_uuid);
             }
-            return Ok(true);
+            if out.final_damage <= 0. {
+                return Ok(true);
+            }
         }
 
+        if damage_override.is_none()
+            && outcome.is_some_and(|o| o.final_damage > 0.)
+            && self
+                .players
+                .get_mut(&player_uuid)
+                .is_some_and(RuntimePlayer::damage_held_weapon)
+        {
+            self.pending_events
+                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+        }
         let final_dmg = damage_override
             .or_else(|| outcome.map(|o| o.final_damage))
             .unwrap_or(1.0);
@@ -4796,9 +4913,10 @@ impl WorldRuntime {
                 .players
                 .get_mut(&uuid)
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
-            let has_elytra = p.slots[38]
-                .as_ref()
-                .is_some_and(|s| items::item_name(s.item) == Some("elytra"));
+            let has_elytra = p.slots[36..40]
+                .iter()
+                .flatten()
+                .any(RuntimeItemStack::can_glide);
             let next = fall_flying && !p.on_ground && has_elytra;
             p.fall_flying = next;
             p.pose = resolve_player_pose(p.sleeping, p.fall_flying, p.crouching, false);
@@ -5328,6 +5446,7 @@ impl WorldRuntime {
         ];
         for (slot_idx, mod_id) in armor_slot_names {
             if let Some(stack) = p.slots.get(slot_idx).and_then(|s| s.as_ref())
+                && !stack.replaces_attributes()
                 && let Some(meta) = items::item_meta(stack.item)
             {
                 if meta.armor > 0.0 {
@@ -5452,7 +5571,7 @@ impl WorldRuntime {
             });
         }
 
-        Ok(vec![
+        let mut snapshots = vec![
             AttributeSnapshotWire {
                 attribute_id: ATTR_ARMOR,
                 base: 0.0,
@@ -5548,7 +5667,9 @@ impl WorldRuntime {
                 base: 0.6,
                 modifiers: Vec::new(),
             },
-        ])
+        ];
+        p.apply_equipment_modifiers(&mut snapshots);
+        Ok(snapshots)
     }
 
     /// Teleports a player through a Nether or End portal (or `DATA_KEPT_ALL = 0x03` Respawn).
@@ -5658,46 +5779,63 @@ impl WorldRuntime {
                 return false;
             };
             let main_idx = usize::from(p.selected_slot.min(8));
-            let mut main_id = p.slots[main_idx].as_ref().map(|s| s.item);
-            let mut off_id = p.slots[40].as_ref().map(|s| s.item);
-            let mut vitals = SurvivalVitals {
-                health: p.health,
-                food: p.food,
-                saturation: p.saturation,
-                exhaustion: p.exhaustion,
-                air_ticks: u16::try_from(p.air_ticks.max(0)).unwrap_or(0),
-                regen_timer: 0,
-                starve_timer: 0,
-                drown_timer: 0,
-            };
-            let out = try_totem_rescue(
-                &mut vitals,
-                &mut p.effects,
-                &mut main_id,
-                &mut off_id,
-                bypasses_invulnerability,
-            );
-            if !out.rescued {
+            if p.health > 0. || bypasses_invulnerability {
                 return false;
             }
-            if out.consumed_offhand {
-                if let Some(st) = p.slots[40].as_mut() {
-                    if st.count > 1 {
-                        st.count -= 1;
-                    } else {
-                        p.slots[40] = None;
-                    }
+            let selected = [40, main_idx].into_iter().find_map(|slot| {
+                let stack = p.slots[slot].as_ref()?;
+                let java = stack.to_java_stack();
+                if java
+                    .removed_components
+                    .contains(&c::DATA_COMPONENT_DEATH_PROTECTION)
+                {
+                    return None;
                 }
-            } else if out.consumed_mainhand
-                && let Some(st) = p.slots[main_idx].as_mut()
-            {
-                if st.count > 1 {
-                    st.count -= 1;
+                if let Some(ItemDataComponent::DeathProtection(effects)) =
+                    java.component(c::DATA_COMPONENT_DEATH_PROTECTION)
+                {
+                    return Some((slot, Some(effects.clone())));
+                }
+                (items::item_name(stack.item) == Some("totem_of_undying")).then_some((slot, None))
+            });
+            let Some((slot, custom)) = selected else {
+                return false;
+            };
+            if let Some(effects) = custom {
+                p.health = 1.;
+                p.consume_effects(&effects, self.world_tick as i64);
+            } else {
+                let mut main_id = p.slots[slot].as_ref().map(|s| s.item);
+                let mut off_id = None;
+                let mut vitals = SurvivalVitals {
+                    health: p.health,
+                    food: p.food,
+                    saturation: p.saturation,
+                    exhaustion: p.exhaustion,
+                    air_ticks: u16::try_from(p.air_ticks.max(0)).unwrap_or(0),
+                    regen_timer: 0,
+                    starve_timer: 0,
+                    drown_timer: 0,
+                };
+                let out = try_totem_rescue(
+                    &mut vitals,
+                    &mut p.effects,
+                    &mut main_id,
+                    &mut off_id,
+                    bypasses_invulnerability,
+                );
+                if !out.rescued {
+                    return false;
+                }
+                p.health = vitals.health.max(1.);
+            }
+            if let Some(stack) = p.slots[slot].as_mut() {
+                if stack.count > 1 {
+                    stack.count -= 1;
                 } else {
-                    p.slots[main_idx] = None;
+                    p.slots[slot] = None;
                 }
             }
-            p.health = vitals.health.max(1.0);
             p.absorption = p.absorption.max(p.effects.absorption_amount());
             (true, p.dimension, p.entity_id)
         };
@@ -6911,6 +7049,7 @@ impl WorldRuntime {
                             entity_id: ent.id,
                         });
                     }
+                    ent.sync_kind_metadata();
                     if ent.data.has_dirty() {
                         let encoded = if ent.type_id == EntityTypeId::ITEM {
                             encode_item_entity_metadata(ent, rt.dropped_stacks.get(&ent.id), true)
@@ -6991,7 +7130,7 @@ impl WorldRuntime {
         if f.burn_time == 0
             && let Some(fuel) = f.fuel.as_mut()
         {
-            let ticks = vanilla_fuel_burn_ticks(fuel.item);
+            let ticks = fuel.cooking_fuel_ticks();
             if ticks > 0 {
                 f.burn_time = ticks;
                 f.burn_duration = ticks;
@@ -7555,6 +7694,11 @@ impl WorldRuntime {
             _ => return Ok(None),
         };
 
+        if !self.can_open_lock(dim, pos, player_uuid)
+            || matches!(&kind, RuntimeContainerKind::DoubleChest {partner_pos} if !self.can_open_lock(dim, *partner_pos,player_uuid))
+        {
+            return Ok(None);
+        }
         let _ = self.close_container(player_uuid);
 
         // Ensure persistent container storage entry exists in DimensionRuntime.
@@ -8457,9 +8601,7 @@ impl WorldRuntime {
                             {
                                 target_ranges.push(armor_slot..(armor_slot + 1));
                             }
-                            if items::item_meta(st.item).and_then(|m| m.equip_slot)
-                                == Some(EquipSlot::Offhand)
-                                && working[45].is_none()
+                            if st.equip_slot() == Some(EquipSlot::Offhand) && working[45].is_none()
                             {
                                 target_ranges.push(45..46);
                             }
@@ -8697,8 +8839,7 @@ impl WorldRuntime {
                     if let Some(mut item_stack) = target_opt
                         && lapis_cnt >= lapis_cost
                     {
-                        let opts =
-                            combat_effects::enchant_table_options(eseed, shelves, item_stack.item);
+                        let opts = item_stack.enchant_options(eseed, shelves);
                         let opt = &opts[btn];
                         if opt.cost > 0 && xp_lvl >= opt.cost && !opt.enchantments.is_empty() {
                             if items::item_name(item_stack.item) == Some("book")
@@ -9119,10 +9260,12 @@ impl WorldRuntime {
                         .map(RuntimeItemStack::to_crafting_slot_item)
                 }),
             ]);
-            out.push(
-                self.evaluate_crafting(&grid)
-                    .map(|o| RuntimeItemStack::from_crafting_output(&o)),
-            );
+            out.push(self.evaluate_crafting(&grid).map(|o| {
+                RuntimeItemStack::crafted_with_inputs(
+                    &o,
+                    sess.map_or(&[][..], |s| &s.craft_slots[..]),
+                )
+            }));
             for i in 0..4 {
                 out.push(sess.and_then(|s| s.craft_slots[i].clone()));
             }
@@ -9173,10 +9316,12 @@ impl WorldRuntime {
                             .map(RuntimeItemStack::to_crafting_slot_item)
                     })
                 }));
-                out.push(
-                    self.evaluate_crafting(&grid)
-                        .map(|o| RuntimeItemStack::from_crafting_output(&o)),
-                );
+                out.push(self.evaluate_crafting(&grid).map(|o| {
+                    RuntimeItemStack::crafted_with_inputs(
+                        &o,
+                        sess.map_or(&[][..], |s| &s.craft_slots[..]),
+                    )
+                }));
                 for i in 0..9 {
                     out.push(sess.and_then(|s| s.craft_slots[i].clone()));
                 }
@@ -9368,9 +9513,9 @@ impl WorldRuntime {
                     b.reagent = working.get(3).cloned().flatten().map(|s| s.item);
                     if b.fuel_points == 0
                         && let Some(ref fstack) = working.get(4).cloned().flatten()
-                        && items::item_name(fstack.item) == Some("blaze_powder")
+                        && let Some(points) = fstack.brewing_fuel_points()
                     {
-                        let _ = b.add_blaze_powder();
+                        b.fuel_points = points;
                         if fstack.count > 1 {
                             let mut rem = fstack.clone();
                             rem.count -= 1;
@@ -9504,25 +9649,9 @@ impl WorldRuntime {
             RuntimeContainerKind::Anvil => {
                 let out = self.player_menus.get(&player_uuid).and_then(|sess| {
                     sess.temp_slots[0].as_ref().and_then(|left| {
-                        let anvil_l = AnvilItem {
-                            item: left.item,
-                            count: left.count,
-                            damage: left.damage,
-                            repair_cost: left.repair_cost(),
-                            custom_name: left.custom_name_text(),
-                            enchantments: left.enchantments(),
-                        };
-                        let anvil_r = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                            item: right.item,
-                            count: right.count,
-                            damage: right.damage,
-                            repair_cost: right.repair_cost(),
-                            custom_name: right.custom_name_text(),
-                            enchantments: right.enchantments(),
-                        });
                         let rename =
                             (!sess.rename_text.is_empty()).then_some(sess.rename_text.as_str());
-                        self.combine_anvil(&anvil_l, anvil_r.as_ref(), rename, false)
+                        left.anvil_result(sess.temp_slots[1].as_ref(), rename, false)
                             .ok()
                             .map(|res| {
                                 let mut stack = left.clone();
@@ -9715,32 +9844,19 @@ impl WorldRuntime {
                 true
             }
             RuntimeContainerKind::Anvil => {
-                let Some((l_item, r_item, rename_str, xp_lvl)) = (|| {
-                    let sess = self.player_menus.get(&player_uuid)?;
-                    let p = self.players.get(&player_uuid)?;
-                    let left = sess.temp_slots[0].as_ref()?;
-                    let l_anvil = AnvilItem {
-                        item: left.item,
-                        count: left.count,
-                        damage: left.damage,
-                        repair_cost: left.repair_cost(),
-                        custom_name: left.custom_name_text(),
-                        enchantments: left.enchantments(),
-                    };
-                    let r_anvil = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                        item: right.item,
-                        count: right.count,
-                        damage: right.damage,
-                        repair_cost: right.repair_cost(),
-                        custom_name: right.custom_name_text(),
-                        enchantments: right.enchantments(),
-                    });
-                    Some((l_anvil, r_anvil, sess.rename_text.clone(), p.xp_level))
-                })() else {
+                let Some(sess) = self.player_menus.get(&player_uuid) else {
                     return false;
                 };
-                let rename = (!rename_str.is_empty()).then_some(rename_str.as_str());
-                let Ok(res) = self.combine_anvil(&l_item, r_item.as_ref(), rename, creative) else {
+                let Some(player) = self.players.get(&player_uuid) else {
+                    return false;
+                };
+                let xp_lvl = player.xp_level;
+                let Some(left) = sess.temp_slots[0].as_ref() else {
+                    return false;
+                };
+                let rename = (!sess.rename_text.is_empty()).then_some(sess.rename_text.as_str());
+                let Ok(res) = left.anvil_result(sess.temp_slots[1].as_ref(), rename, creative)
+                else {
                     return false;
                 };
                 if !creative && xp_lvl < res.level_cost {
@@ -9907,13 +10023,9 @@ impl WorldRuntime {
             }
             RuntimeContainerKind::EnchantingTable => {
                 if let Some(sess) = self.player_menus.get(&player_uuid) {
-                    let opts = sess.temp_slots[0].as_ref().map(|s| {
-                        combat_effects::enchant_table_options(
-                            sess.enchant_seed,
-                            sess.bookshelf_count,
-                            s.item,
-                        )
-                    });
+                    let opts = sess.temp_slots[0]
+                        .as_ref()
+                        .map(|s| s.enchant_options(sess.enchant_seed, sess.bookshelf_count));
                     if let Some(o) = opts {
                         vec![
                             (0, o[0].cost as i16),
@@ -9959,25 +10071,9 @@ impl WorldRuntime {
                     .get(&player_uuid)
                     .and_then(|sess| {
                         let left = sess.temp_slots[0].as_ref()?;
-                        let anvil_l = AnvilItem {
-                            item: left.item,
-                            count: left.count,
-                            damage: left.damage,
-                            repair_cost: left.repair_cost(),
-                            custom_name: left.custom_name_text(),
-                            enchantments: left.enchantments(),
-                        };
-                        let anvil_r = sess.temp_slots[1].as_ref().map(|right| AnvilItem {
-                            item: right.item,
-                            count: right.count,
-                            damage: right.damage,
-                            repair_cost: right.repair_cost(),
-                            custom_name: right.custom_name_text(),
-                            enchantments: right.enchantments(),
-                        });
                         let rename =
                             (!sess.rename_text.is_empty()).then_some(sess.rename_text.as_str());
-                        self.combine_anvil(&anvil_l, anvil_r.as_ref(), rename, false)
+                        left.anvil_result(sess.temp_slots[1].as_ref(), rename, false)
                             .ok()
                             .map(|res| res.level_cost as i16)
                     })
@@ -11253,21 +11349,36 @@ impl WorldRuntime {
                     .chars()
                     .take(32)
                     .collect();
-                let payload = encode_written_book_component(&book_title, &author, &clamped_pages);
-                stack.item = written_id;
                 java.item_id = written_id.0 as i32;
-                java.added_components.push(ItemDataComponent::Raw {
-                    component_id: DATA_COMPONENT_WRITTEN_BOOK_CONTENT,
-                    data: payload,
-                });
+                java.added_components
+                    .push(ItemDataComponent::WrittenBookContent(Box::new(
+                        WrittenBookData {
+                            title: Filterable::plain(book_title),
+                            author,
+                            generation: 0,
+                            pages: clamped_pages
+                                .into_iter()
+                                .map(|page| Filterable::plain(TextComponentNbt::Plain(page)))
+                                .collect(),
+                            resolved: true,
+                        },
+                    )));
             } else {
-                let payload = encode_writable_book_component(&clamped_pages);
-                java.added_components.push(ItemDataComponent::Raw {
-                    component_id: DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
-                    data: payload,
-                });
+                java.added_components
+                    .push(ItemDataComponent::WritableBookContent(
+                        clamped_pages.into_iter().map(Filterable::plain).collect(),
+                    ));
             }
-            stack.apply_java_components(&java);
+            java.removed_components.retain(|id| {
+                !matches!(
+                    *id,
+                    DATA_COMPONENT_WRITABLE_BOOK_CONTENT | DATA_COMPONENT_WRITTEN_BOOK_CONTENT
+                )
+            });
+            let Some(updated) = RuntimeItemStack::from_java_stack(&java) else {
+                return Ok(false);
+            };
+            *stack = updated;
             true
         };
         if ok {
@@ -11739,6 +11850,31 @@ impl WorldRuntime {
                 sidx,
             )
         };
+        let rocket = self
+            .players
+            .get(&player_uuid)
+            .and_then(|p| p.slots[slot_idx].as_ref())
+            .map(RuntimeItemStack::to_java_stack);
+        let (flight, stars) = match rocket
+            .as_ref()
+            .and_then(|s| s.component(c::DATA_COMPONENT_FIREWORKS))
+        {
+            Some(ItemDataComponent::Fireworks(f)) => (
+                f.flight_duration.min(255) as u8,
+                f.explosions.len().min(255) as u8,
+            ),
+            _ => (1, 0),
+        };
+        let seed = self.rng_seed.wrapping_add(self.world_tick) as i64;
+        let mut data = ironleaf_sim::entities::FireworkRocketData::new(flight, stars, seed);
+        data.owner_id = Some(peid);
+        data.attached_entity_id = fall_flying.then_some(peid);
+        let eid = self.dim_runtime_mut(dim).entities.spawn_firework_rocket(
+            dim,
+            [ppos[0], ppos[1] + 1., ppos[2]],
+            data,
+            seed,
+        )?;
         if !creative
             && let Some(p) = self.players.get_mut(&player_uuid)
             && let Some(st) = p.slots[slot_idx].as_mut()
@@ -11774,29 +11910,8 @@ impl WorldRuntime {
                 ent.vel = vel;
             }
         }
-        let eid = self.dim_runtime_mut(dim).entities.spawn_entity(
-            EntityTypeId::FIREWORK_ROCKET,
-            dim,
-            [ppos[0], ppos[1] + 1.0, ppos[2]],
-        )?;
         if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
             ent.vel = [look[0] * 0.5, 0.5, look[2] * 0.5];
-            ent.kind = EntityKindState::Projectile(ProjectileState {
-                kind: ProjectileKind::FireworkRocket,
-                owner_id: Some(peid),
-                target_id: if fall_flying { Some(peid) } else { None },
-                base_damage: 0.0,
-                pierce_level: 0,
-                loyalty: 0,
-                in_ground: false,
-                pickup_allowed: false,
-                crit: false,
-                potion_effect_id: None,
-                effect_duration_ticks: 0,
-                effect_amplifier: 0,
-                explosion_power: 0.0,
-                shake_ticks: 0,
-            });
         }
         self.pending_events.push(RuntimeEvent::EntitySpawned {
             dimension: dim,
@@ -12320,17 +12435,10 @@ type ArmorPieceEnchants = (usize, Vec<(EnchantmentId, u8)>);
 type PlayerArmorStats = (f32, f32, f32, Vec<ArmorPieceEnchants>);
 
 fn player_armor_defense(p: &RuntimePlayer) -> PlayerArmorStats {
-    let mut armor = 0.0_f32;
-    let mut toughness = 0.0_f32;
-    let mut kb_res = 0.0_f32;
+    let (armor, toughness, kb_res) = p.equipment_defense();
     let mut enchants = Vec::with_capacity(4);
     for slot_idx in 36..=39_usize {
-        if let Some(stack) = p.slots.get(slot_idx).and_then(|s| s.as_ref()) {
-            if let Some(meta) = items::item_meta(stack.item) {
-                armor += meta.armor;
-                toughness += meta.armor_toughness;
-                kb_res += meta.knockback_resistance;
-            }
+        if let Some(stack) = p.slots[slot_idx].as_ref() {
             enchants.push((slot_idx - 36, stack.enchantments()));
         } else {
             enchants.push((slot_idx - 36, Vec::new()));
@@ -12340,41 +12448,29 @@ fn player_armor_defense(p: &RuntimePlayer) -> PlayerArmorStats {
 }
 
 fn player_has_shield(p: &RuntimePlayer) -> bool {
-    let Some(shield_id) = items::item_from_name("shield") else {
-        return false;
-    };
-    let main_idx = usize::from(p.selected_slot.min(8));
-    p.slots[40].as_ref().is_some_and(|s| s.item == shield_id)
-        || p.slots[main_idx]
-            .as_ref()
-            .is_some_and(|s| s.item == shield_id)
+    p.blocking_item().is_some()
 }
 
-fn damage_player_shield(p: &mut RuntimePlayer, damage: u32) -> bool {
-    if damage == 0 {
+pub fn damage_player_shield(p: &mut RuntimePlayer, damage: u32) -> bool {
+    if damage == 0 || p.creative {
         return false;
     }
-    let Some(shield_id) = items::item_from_name("shield") else {
+    let Some(idx) = [40, usize::from(p.selected_slot.min(8))]
+        .into_iter()
+        .find(|&i| {
+            p.slots[i]
+                .as_ref()
+                .is_some_and(RuntimeItemStack::blocks_attacks)
+        })
+    else {
         return false;
     };
-    let main_idx = usize::from(p.selected_slot.min(8));
-    let target_idx = if p.slots[40].as_ref().is_some_and(|s| s.item == shield_id) {
-        Some(40)
-    } else if p.slots[main_idx]
-        .as_ref()
-        .is_some_and(|s| s.item == shield_id)
+    if let Some(st) = p.slots[idx].as_mut()
+        && st.max_damage() > 0
     {
-        Some(main_idx)
-    } else {
-        None
-    };
-    let Some(idx) = target_idx else {
-        return false;
-    };
-    if let Some(st) = p.slots[idx].as_mut() {
         let dmg_u16 = u16::try_from(damage).unwrap_or(u16::MAX);
         st.damage = st.damage.saturating_add(dmg_u16);
-        let max_dmg = items::max_damage(st.item);
+        let max_dmg = st.max_damage();
         if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
             p.slots[idx] = None;
             p.shield_blocking = false;
@@ -12392,10 +12488,12 @@ fn damage_player_armor_pieces(p: &mut RuntimePlayer, outcomes: &[ThornsPieceOutc
             continue;
         }
         let slot_idx = 36 + outcome.piece_index;
-        if let Some(st) = p.slots[slot_idx].as_mut() {
+        if let Some(st) = p.slots[slot_idx].as_mut()
+            && st.max_damage() > 0
+        {
             let cost = u16::try_from(outcome.durability_cost).unwrap_or(u16::MAX);
             st.damage = st.damage.saturating_add(cost);
-            let max_dmg = items::max_damage(st.item);
+            let max_dmg = st.max_damage();
             if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
                 p.slots[slot_idx] = None;
             }
@@ -13115,7 +13213,7 @@ fn evaluate_grindstone(
             if a.item != b.item {
                 return None;
             }
-            let max_d = items::max_damage(a.item);
+            let max_d = a.max_damage();
             if max_d == 0 {
                 return None;
             }
@@ -13246,7 +13344,7 @@ const fn is_furnace_output_slot(kind: &RuntimeContainerKind, slot_idx: usize) ->
 }
 
 fn armor_menu_slot_for_item(stack: &RuntimeItemStack) -> Option<usize> {
-    match items::item_meta(stack.item).and_then(|m| m.equip_slot)? {
+    match stack.equip_slot()? {
         EquipSlot::Head => Some(5),
         EquipSlot::Chest => Some(6),
         EquipSlot::Legs => Some(7),
@@ -13273,15 +13371,14 @@ fn can_place_in_menu_slot(
         | RuntimeContainerKind::Smoker
             if slot_idx == 1 =>
         {
-            vanilla_fuel_burn_ticks(stack.item) > 0
-                || items::item_name(stack.item) == Some("bucket")
+            stack.cooking_fuel_ticks() > 0 || items::item_name(stack.item) == Some("bucket")
         }
         RuntimeContainerKind::BrewingStand => match slot_idx {
             0..=2 => matches!(
                 items::item_name(stack.item),
                 Some("glass_bottle" | "potion" | "splash_potion" | "lingering_potion")
             ),
-            4 => items::item_name(stack.item) == Some("blaze_powder"),
+            4 => stack.brewing_fuel_points().is_some(),
             _ => true,
         },
         RuntimeContainerKind::EnchantingTable if slot_idx == 1 => {
@@ -14495,57 +14592,6 @@ fn is_valid_beacon_primary(levels: u8, effect: EffectId) -> bool {
         }
         _ => false,
     }
-}
-
-fn push_varint_bytes(out: &mut Vec<u8>, value: i32) {
-    let (bytes, len) = encode_varint(value);
-    out.extend_from_slice(&bytes[..len]);
-}
-
-fn decode_varint_slice(input: &[u8]) -> Option<(i32, usize)> {
-    let mut val = 0_u32;
-    let mut shift = 0_u32;
-    for (idx, &b) in input.iter().enumerate().take(5) {
-        val |= u32::from(b & 0x7F) << shift;
-        if (b & 0x80) == 0 {
-            return Some((val as i32, idx + 1));
-        }
-        shift += 7;
-    }
-    None
-}
-
-fn push_utf8_field(out: &mut Vec<u8>, s: &str) {
-    push_varint_bytes(out, i32::try_from(s.len()).unwrap_or(i32::MAX));
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn encode_writable_book_component(pages: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_varint_bytes(&mut out, i32::try_from(pages.len()).unwrap_or(100));
-    for page in pages {
-        push_utf8_field(&mut out, page);
-        out.push(0); // filtered = None
-    }
-    out
-}
-
-fn encode_written_book_component(title: &str, author: &str, pages: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_utf8_field(&mut out, title);
-    out.push(0); // filtered title = None
-    push_utf8_field(&mut out, author);
-    push_varint_bytes(&mut out, 0); // generation = 0
-    push_varint_bytes(&mut out, i32::try_from(pages.len()).unwrap_or(100));
-    for page in pages {
-        out.push(0x08); // TAG_String
-        let len_u16 = u16::try_from(page.len()).unwrap_or(u16::MAX);
-        out.extend_from_slice(&len_u16.to_be_bytes());
-        out.extend_from_slice(&page.as_bytes()[..usize::from(len_u16)]);
-        out.push(0); // filtered page = None
-    }
-    out.push(1); // resolved = true
-    out
 }
 
 #[cfg(test)]
@@ -16968,6 +17014,62 @@ mod tests {
         rt.set_block(dim, chest_pos, chest_st)
             .map_err(|e| format!("{e:?}"))?;
         rt.update_player_movement(puuid, [2.5, 65.0, 3.5], 0.0, 0.0, true, None, None);
+
+        // A placed lock rejects an empty hand. The same named key can
+        // reopen the chest without regenerating its inventory.
+        let base = BlockPos { x: 5, y: 80, z: 2 };
+        let top = BlockPos { y: 81, ..base };
+        rt.set_block(
+            dim,
+            base,
+            blocks::default_state_by_name("stone").ok_or("stone")?,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(dim, top, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut chest = RuntimeItemStack::new(items::item_from_name("chest").ok_or("chest")?, 1)
+            .to_java_stack();
+        let lock = c::ComponentTag::from_bytes(vec![8, 0, 3, b'k', b'e', b'y'])
+            .map_err(|e| format!("{e:?}"))?;
+        chest.added_components.push(ItemDataComponent::Lock(lock));
+        let mut content = RuntimeItemStack::new(items::item_from_name("stick").ok_or("stick")?, 1);
+        content.with_custom_name(Some("key"));
+        chest
+            .added_components
+            .push(ItemDataComponent::Container(vec![Some(
+                content.to_java_stack(),
+            )]));
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] =
+            RuntimeItemStack::from_java_stack(&chest);
+        assert!(
+            rt.place_block_oriented_by_player(puuid, base, 1, 0.5, false)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        assert!(
+            rt.open_block_container(puuid, top)
+                .map_err(|e| format!("{e:?}"))?
+                .is_none()
+        );
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] = Some(content);
+        for _ in 0..2 {
+            assert!(
+                rt.open_block_container(puuid, top)
+                    .map_err(|e| format!("{e:?}"))?
+                    .is_some()
+            );
+            assert_eq!(
+                rt.dim_runtime(dim)
+                    .chest_slots
+                    .get(&top)
+                    .and_then(|s| s[0].as_ref())
+                    .and_then(RuntimeItemStack::custom_name_text)
+                    .as_deref(),
+                Some("key")
+            );
+            let _ = rt.close_container(puuid);
+        }
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] = None;
 
         let opened = rt
             .open_block_container(puuid, chest_pos)
