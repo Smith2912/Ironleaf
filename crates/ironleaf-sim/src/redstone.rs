@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use ironleaf_model::{
-    BlockId, BlockPos, DimensionId, EntityWorldAccess, VanillaBlockState, VanillaItemId,
-    WorldAccess, WorldError,
+    BlockId, BlockPos, EntityWorldAccess, VanillaBlockState, VanillaItemId, WorldAccess,
+    WorldError,
     blocks::{
         self, FLAG_SOLID_BLOCKING, Instrument, PistonBehavior, block_from_name, block_meta,
         default_state, get_property, hardness, is_air, is_replaceable, side_flags, state_flags,
@@ -311,6 +311,7 @@ pub struct PrimedTntState {
 /// Projectile entity spawned by a dispenser (`DispenserBlock.dispenseFrom`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DispensedProjectile {
+    pub origin: StackOrigin,
     pub id: u64,
     pub item: VanillaItemId,
     pub pos: [f64; 3],
@@ -556,8 +557,18 @@ impl NeighborQueue {
     }
 }
 
+/// Origin of a component-bearing stack in the host's pre-tick snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackOrigin {
+    Slot(BlockPos, usize),
+    Ground(i32),
+    Recipe(usize),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct GroundItem {
+    components: bool,
+    id: Option<i32>,
     pos: BlockPos,
     item: VanillaItemId,
     count: u8,
@@ -619,7 +630,6 @@ struct RedstoneBlockIds {
     calibrated_sculk_sensor: BlockId,
     fire: BlockId,
     soul_fire: BlockId,
-    water: BlockId,
     lava: BlockId,
     obsidian: BlockId,
     stone_button: BlockId,
@@ -699,7 +709,6 @@ fn block_ids() -> &'static RedstoneBlockIds {
             calibrated_sculk_sensor: lookup("calibrated_sculk_sensor"),
             fire: lookup("fire"),
             soul_fire: lookup("soul_fire"),
-            water: lookup("water"),
             lava: lookup("lava"),
             obsidian: lookup("obsidian"),
             stone_button: lookup("stone_button"),
@@ -721,9 +730,6 @@ fn block_ids() -> &'static RedstoneBlockIds {
 }
 
 struct RedstoneItemIds {
-    water_bucket: Option<VanillaItemId>,
-    lava_bucket: Option<VanillaItemId>,
-    bucket: Option<VanillaItemId>,
     tnt: Option<VanillaItemId>,
     flint_and_steel: Option<VanillaItemId>,
     bone_meal: Option<VanillaItemId>,
@@ -746,9 +752,6 @@ static ITEM_IDS: OnceLock<RedstoneItemIds> = OnceLock::new();
 
 fn item_ids() -> &'static RedstoneItemIds {
     ITEM_IDS.get_or_init(|| RedstoneItemIds {
-        water_bucket: items::item_from_name("water_bucket"),
-        lava_bucket: items::item_from_name("lava_bucket"),
-        bucket: items::item_from_name("bucket"),
         tnt: items::item_from_name("tnt"),
         flint_and_steel: items::item_from_name("flint_and_steel"),
         bone_meal: items::item_from_name("bone_meal"),
@@ -894,6 +897,7 @@ fn is_container_block_id(bid: BlockId) -> bool {
     let name = block_name(bid);
     bid == ids.chest
         || bid == ids.trapped_chest
+        || name == "brewing_stand"
         || bid == ids.barrel
         || bid == ids.hopper
         || bid == ids.dispenser
@@ -1378,8 +1382,21 @@ impl CryingObsidianExt for RedstoneBlockIds {
     }
 }
 
+mod automation;
+pub mod sculk;
+
 /// Bounded MC 26.3 redstone simulation engine.
 pub struct RedstoneEngine {
+    sculk: sculk::Listeners,
+    disabled: HashMap<BlockPos, u16>,
+    crafting_until: HashMap<BlockPos, u64>,
+    tool_damage: HashMap<(BlockPos, usize), u16>,
+    pickups: Vec<(i32, u8)>,
+    protected: HashSet<(BlockPos, usize)>,
+    automation: automation::Components,
+    moved_stacks: HashMap<(BlockPos, usize), StackOrigin>,
+    experimental_wire: bool,
+    defer_events: bool,
     current_tick: u64,
     next_seq: u64,
     next_entity_id: u64,
@@ -1418,6 +1435,16 @@ impl RedstoneEngine {
 
     pub fn with_seed(seed: u64) -> Self {
         Self {
+            sculk: Default::default(),
+            disabled: Default::default(),
+            crafting_until: Default::default(),
+            tool_damage: Default::default(),
+            pickups: Vec::new(),
+            automation: automation::Components::default(),
+            moved_stacks: HashMap::new(),
+            protected: HashSet::new(),
+            experimental_wire: false,
+            defer_events: false,
             current_tick: 0,
             next_seq: 0,
             next_entity_id: 1,
@@ -1495,6 +1522,20 @@ impl RedstoneEngine {
         std::mem::take(&mut self.dispenser_actions)
     }
 
+    pub fn set_experimental_wire(&mut self, enabled: bool) {
+        self.experimental_wire = enabled;
+    }
+    pub fn set_defer_block_events(&mut self, enabled: bool) {
+        self.defer_events = enabled;
+    }
+    fn queue_piston_event(&mut self, ev: PendingBlockEvent) {
+        if self.pending_block_events.len() < MAX_NEIGHBOR_UPDATES
+            && !self.pending_block_events.contains(&ev)
+        {
+            self.pending_block_events.push_back(ev);
+        }
+    }
+
     pub fn set_container(&mut self, pos: BlockPos, container: ContainerState) {
         self.containers.insert(pos, container);
     }
@@ -1508,6 +1549,13 @@ impl RedstoneEngine {
     }
 
     pub fn remove_container(&mut self, pos: BlockPos) -> Option<ContainerState> {
+        self.automation.inputs.retain(|&(p, _), _| p != pos);
+        self.disabled.remove(&pos);
+        self.crafting_until.remove(&pos);
+        self.tool_damage.retain(|&(p, _), _| p != pos);
+        self.protected.retain(|&(p, _)| p != pos);
+        self.moved_stacks.retain(|&(p, _), _| p != pos);
+        self.hopper_cooldowns.remove(&pos);
         self.containers.remove(&pos)
     }
 
@@ -1546,7 +1594,13 @@ impl RedstoneEngine {
 
     pub fn add_ground_item(&mut self, pos: BlockPos, item: VanillaItemId, count: u8) {
         if count > 0 {
-            self.ground_items.push(GroundItem { pos, item, count });
+            self.ground_items.push(GroundItem {
+                components: false,
+                id: None,
+                pos,
+                item,
+                count,
+            });
         }
     }
 
@@ -1581,7 +1635,9 @@ impl RedstoneEngine {
         priority: RedstoneTickPriority,
     ) {
         let key = (pos, block);
-        if self.scheduled_keys.contains(&key) {
+        if self.scheduled_keys.len() >= MAX_REDSTONE_TICKS_PER_TICK
+            || self.scheduled_keys.contains(&key)
+        {
             return;
         }
         let target_tick = self.current_tick.saturating_add(u64::from(delay.max(1)));
@@ -1626,6 +1682,13 @@ impl RedstoneEngine {
             return 0;
         };
         let ids = block_ids();
+        if bid == ids.sculk_sensor || bid == ids.calibrated_sculk_sensor {
+            return if dir == Direction::Up {
+                get_u8_prop(state, "power")
+            } else {
+                0
+            };
+        }
 
         if bid == ids.redstone_wire {
             return if suppress_wire {
@@ -1777,6 +1840,15 @@ impl RedstoneEngine {
             return 0;
         };
         let ids = block_ids();
+        if bid == ids.sculk_sensor || bid == ids.calibrated_sculk_sensor {
+            return if bid == ids.calibrated_sculk_sensor
+                && state_facing(state) == Some(dir.opposite())
+            {
+                0
+            } else {
+                get_u8_prop(state, "power")
+            };
+        }
 
         if bid == ids.redstone_wire {
             if suppress_wire || dir == Direction::Down {
@@ -2102,6 +2174,65 @@ impl RedstoneEngine {
         updated
     }
 
+    /// Stage both waves before notifying neighbors. Wires losing their old
+    /// source discharge in discovery order. Each external source then starts
+    /// a FIFO wave, revisiting a wire only when a stronger path reaches it.
+    fn evaluate_wire_waves(
+        &self,
+        world: &dyn WorldAccess,
+        network: &HashSet<BlockPos>,
+        wires: &mut [(BlockPos, VanillaBlockState)],
+    ) -> HashMap<BlockPos, u8> {
+        let mut pending = VecDeque::new();
+        let mut levels = HashMap::with_capacity(wires.len());
+        for &(p, _) in wires.iter() {
+            let direct = self.get_best_neighbor_signal_inner(world, p, true).min(15);
+            levels.insert(p, direct);
+            if direct > 0 {
+                pending.push_back(p);
+            }
+        }
+        let mut order = HashMap::with_capacity(wires.len());
+        // A wire can gain at most fifteen levels, bounding work at 15 * network.len().
+        while let Some(p) = pending.pop_front() {
+            let rank = order.len();
+            order.entry(p).or_insert(rank);
+            let next = levels.get(&p).copied().unwrap_or(0).saturating_sub(1);
+            if next == 0 {
+                continue;
+            }
+            let conductor = |q| world.get_block(q).is_ok_and(is_redstone_conductor);
+            let up = !conductor(Direction::Up.offset(p));
+            let down = conductor(Direction::Down.offset(p));
+            for dir in Direction::HORIZONTAL {
+                let side = dir.offset(p);
+                for (q, connected) in [
+                    (side, true),
+                    (Direction::Up.offset(side), up),
+                    (Direction::Down.offset(side), down && !conductor(side)),
+                ] {
+                    if connected
+                        && network.contains(&q)
+                        && let Some(level) = levels.get_mut(&q)
+                        && next > *level
+                    {
+                        *level = next;
+                        pending.push_back(q);
+                    }
+                }
+            }
+        }
+        wires.sort_by_key(|&(p, state)| {
+            let level = levels.get(&p).copied().unwrap_or(0);
+            if get_u8_prop(state, "power") > level {
+                (false, 0)
+            } else {
+                (true, order.get(&p).copied().unwrap_or(usize::MAX))
+            }
+        });
+        levels
+    }
+
     fn update_wire_power_strength(
         &self,
         world: &mut dyn WorldAccess,
@@ -2154,71 +2285,76 @@ impl RedstoneEngine {
             return Ok(());
         }
 
-        let mut powers: HashMap<BlockPos, u8> = HashMap::with_capacity(wires.len());
-        let mut buckets: [Vec<BlockPos>; 16] = Default::default();
-        for &(w, _) in &wires {
-            let sig = self.get_best_neighbor_signal_inner(world, w, true).min(15);
-            powers.insert(w, sig);
-            if sig > 0 {
-                buckets[usize::from(sig)].push(w);
-            }
-        }
-
-        for lvl in (2_u8..=15_u8).rev() {
-            let mut idx = 0;
-            while idx < buckets[usize::from(lvl)].len() {
-                let u = buckets[usize::from(lvl)][idx];
-                idx += 1;
-                if powers.get(&u).copied().unwrap_or(0) > lvl {
-                    continue;
+        let powers = if self.experimental_wire {
+            self.evaluate_wire_waves(world, &wire_set, &mut wires)
+        } else {
+            let mut powers: HashMap<BlockPos, u8> = HashMap::with_capacity(wires.len());
+            let mut buckets: [Vec<BlockPos>; 16] = Default::default();
+            for &(w, _) in &wires {
+                let sig = self.get_best_neighbor_signal_inner(world, w, true).min(15);
+                powers.insert(w, sig);
+                if sig > 0 {
+                    buckets[usize::from(sig)].push(w);
                 }
-                let next_lvl = lvl - 1;
-                let above_u_conductor = is_redstone_conductor(
-                    world
-                        .get_block(Direction::Up.offset(u))
-                        .unwrap_or(VanillaBlockState::AIR),
-                );
+            }
 
-                for dir in Direction::HORIZONTAL {
-                    let side = dir.offset(u);
-                    let side_state = world.get_block(side).unwrap_or(VanillaBlockState::AIR);
-                    let side_conductor = is_redstone_conductor(side_state);
-
-                    if wire_set.contains(&side)
-                        && powers.get(&side).copied().unwrap_or(0) < next_lvl
-                    {
-                        powers.insert(side, next_lvl);
-                        buckets[usize::from(next_lvl)].push(side);
+            for lvl in (2_u8..=15_u8).rev() {
+                let mut idx = 0;
+                while idx < buckets[usize::from(lvl)].len() {
+                    let u = buckets[usize::from(lvl)][idx];
+                    idx += 1;
+                    if powers.get(&u).copied().unwrap_or(0) > lvl {
+                        continue;
                     }
+                    let next_lvl = lvl - 1;
+                    let above_u_conductor = is_redstone_conductor(
+                        world
+                            .get_block(Direction::Up.offset(u))
+                            .unwrap_or(VanillaBlockState::AIR),
+                    );
 
-                    if !above_u_conductor {
-                        let up_pos = Direction::Up.offset(side);
-                        if wire_set.contains(&up_pos)
-                            && powers.get(&up_pos).copied().unwrap_or(0) < next_lvl
+                    for dir in Direction::HORIZONTAL {
+                        let side = dir.offset(u);
+                        let side_state = world.get_block(side).unwrap_or(VanillaBlockState::AIR);
+                        let side_conductor = is_redstone_conductor(side_state);
+
+                        if wire_set.contains(&side)
+                            && powers.get(&side).copied().unwrap_or(0) < next_lvl
                         {
-                            powers.insert(up_pos, next_lvl);
-                            buckets[usize::from(next_lvl)].push(up_pos);
+                            powers.insert(side, next_lvl);
+                            buckets[usize::from(next_lvl)].push(side);
                         }
-                    }
 
-                    if !side_conductor {
-                        let down_pos = Direction::Down.offset(side);
-                        if wire_set.contains(&down_pos)
-                            && powers.get(&down_pos).copied().unwrap_or(0) < next_lvl
-                        {
-                            let down_u = world
-                                .get_block(Direction::Down.offset(u))
-                                .unwrap_or(VanillaBlockState::AIR);
-                            if is_redstone_conductor(down_u) {
-                                powers.insert(down_pos, next_lvl);
-                                buckets[usize::from(next_lvl)].push(down_pos);
+                        if !above_u_conductor {
+                            let up_pos = Direction::Up.offset(side);
+                            if wire_set.contains(&up_pos)
+                                && powers.get(&up_pos).copied().unwrap_or(0) < next_lvl
+                            {
+                                powers.insert(up_pos, next_lvl);
+                                buckets[usize::from(next_lvl)].push(up_pos);
+                            }
+                        }
+
+                        if !side_conductor {
+                            let down_pos = Direction::Down.offset(side);
+                            if wire_set.contains(&down_pos)
+                                && powers.get(&down_pos).copied().unwrap_or(0) < next_lvl
+                            {
+                                let down_u = world
+                                    .get_block(Direction::Down.offset(u))
+                                    .unwrap_or(VanillaBlockState::AIR);
+                                if is_redstone_conductor(down_u) {
+                                    powers.insert(down_pos, next_lvl);
+                                    buckets[usize::from(next_lvl)].push(down_pos);
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
+            powers
+        };
         for (w, old_state) in wires {
             let target_strength = powers.get(&w).copied().unwrap_or(0);
             let shaped = self.compute_wire_connection_state(world, w, old_state);
@@ -2229,7 +2365,9 @@ impl RedstoneEngine {
                 world.set_block(w, new_state)?;
             }
 
-            if power_changed {
+            if power_changed && self.experimental_wire {
+                Self::notify_wire_outputs(world, queue, w, shaped, &wire_set);
+            } else if power_changed {
                 Self::enqueue_neighbors_skip_set(queue, w, &wire_set);
                 for dir in Direction::ALL {
                     Self::enqueue_neighbors_skip_set(queue, dir.offset(w), &wire_set);
@@ -2237,6 +2375,38 @@ impl RedstoneEngine {
             }
         }
         Ok(())
+    }
+
+    // Experimental wires notify their outputs in wave order. Only a
+    // conductor can relay the update to a second ring of neighbors.
+    fn notify_wire_outputs(
+        world: &dyn WorldAccess,
+        queue: &mut NeighborQueue,
+        pos: BlockPos,
+        state: VanillaBlockState,
+        network: &HashSet<BlockPos>,
+    ) {
+        for dir in Direction::HORIZONTAL.into_iter().chain([Direction::Down]) {
+            if dir != Direction::Down && get_property(state, dir.as_str()) == Some("none") {
+                continue;
+            }
+            let target = dir.offset(pos);
+            if network.contains(&target) {
+                continue;
+            }
+            queue.push_back((target, Some(dir.opposite())));
+            if world.get_block(target).is_ok_and(is_redstone_conductor) {
+                for out in Direction::HORIZONTAL
+                    .into_iter()
+                    .chain([Direction::Down, Direction::Up])
+                {
+                    let next = out.offset(target);
+                    if !network.contains(&next) {
+                        queue.push_back((next, Some(out.opposite())));
+                    }
+                }
+            }
+        }
     }
 
     fn enqueue_neighbors_of_neighboring_wires(
@@ -2290,6 +2460,13 @@ impl RedstoneEngine {
             return 0;
         };
         let ids = block_ids();
+        if bid == ids.sculk_sensor || bid == ids.calibrated_sculk_sensor {
+            return if get_property(state, "sculk_sensor_phase") == Some("active") {
+                self.get_comparator_signal(pos)
+            } else {
+                0
+            };
+        }
 
         if bid == ids.composter {
             return get_u8_prop(state, "level").min(8);
@@ -2354,7 +2531,14 @@ impl RedstoneEngine {
         }
         if bid == ids.crafter {
             if let Some(c) = self.containers.get(&pos) {
-                return c.slots.iter().filter(|s| s.is_some()).count().min(9) as u8;
+                let disabled = self.disabled.get(&pos).copied().unwrap_or(0);
+                return c
+                    .slots
+                    .iter()
+                    .take(9)
+                    .enumerate()
+                    .filter(|(i, s)| s.is_some() || disabled & (1 << i) != 0)
+                    .count() as u8;
             }
             return 0;
         }
@@ -2363,6 +2547,14 @@ impl RedstoneEngine {
         }
         if is_container_block_id(bid) || bid == ids.decorated_pot {
             if let Some(container) = self.containers.get(&pos) {
+                let (first, second) = automation::container_parts(world, pos);
+                if let Some(other) = second
+                    && let (Some(a), Some(b)) =
+                        (self.containers.get(&first), self.containers.get(&other))
+                {
+                    let slots: Vec<_> = a.slots.iter().chain(&b.slots).take(54).copied().collect();
+                    return container_comparator_signal(&slots);
+                }
                 return container.comparator_signal();
             }
             if let Some(be) = world.get_block_entity(pos) {
@@ -2381,7 +2573,9 @@ impl RedstoneEngine {
             return false;
         };
         let ids = block_ids();
-        bid == ids.composter
+        bid == ids.sculk_sensor
+            || bid == ids.calibrated_sculk_sensor
+            || bid == ids.composter
             || bid == ids.cauldron
             || bid == ids.water_cauldron
             || bid == ids.lava_cauldron
@@ -2704,6 +2898,15 @@ impl RedstoneEngine {
         let ids = block_ids();
 
         if state_to_block(old_state) != Some(bid) {
+            self.track_sculk(pos, state);
+            if is_container_block_id(bid) && world.get_block_entity(pos).is_none() {
+                self.containers
+                    .entry(pos)
+                    .or_insert_with(|| ContainerState::with_size(container_slot_count(bid)));
+            }
+            if bid == ids.crafter || bid == ids.dispenser || bid == ids.dropper {
+                self.handle_neighbor_update(world, entities, pos, None, &mut queue)?;
+            }
             if bid == ids.redstone_wire {
                 self.update_wire_power_strength(world, pos, state, &mut queue)?;
                 for dir in [Direction::Down, Direction::Up] {
@@ -2789,7 +2992,9 @@ impl RedstoneEngine {
 
         Self::enqueue_neighbors(&mut queue, pos, None);
         self.drain_neighbor_updates(world, entities, &mut queue, &mut stats)?;
-        self.drain_block_events(world, entities, &mut stats)?;
+        if !self.defer_events {
+            self.drain_block_events(world, entities, &mut stats)?;
+        }
         Ok(stats)
     }
 
@@ -2800,6 +3005,12 @@ impl RedstoneEngine {
         pos: BlockPos,
         old_state: VanillaBlockState,
     ) -> Result<RedstoneStepStats, WorldError> {
+        self.track_sculk(pos, VanillaBlockState::AIR);
+        if state_to_block(old_state).is_some_and(is_container_block_id)
+            && world.get_block(pos).ok().and_then(state_to_block) != state_to_block(old_state)
+        {
+            self.remove_container(pos);
+        }
         let before_keys = self.scheduled_keys.len();
         self.scheduled_keys.retain(|&(p, _)| p != pos);
         if self.scheduled_keys.len() != before_keys {
@@ -2893,7 +3104,9 @@ impl RedstoneEngine {
 
         Self::enqueue_neighbors(&mut queue, pos, None);
         self.drain_neighbor_updates(world, entities, &mut queue, &mut stats)?;
-        self.drain_block_events(world, entities, &mut stats)?;
+        if !self.defer_events {
+            self.drain_block_events(world, entities, &mut stats)?;
+        }
         Ok(stats)
     }
 
@@ -2907,7 +3120,9 @@ impl RedstoneEngine {
         let mut queue = NeighborQueue::new();
         Self::enqueue_neighbors(&mut queue, pos, None);
         self.drain_neighbor_updates(world, entities, &mut queue, &mut stats)?;
-        self.drain_block_events(world, entities, &mut stats)?;
+        if !self.defer_events {
+            self.drain_block_events(world, entities, &mut stats)?;
+        }
         Ok(stats)
     }
 
@@ -2922,7 +3137,9 @@ impl RedstoneEngine {
         let mut queue = NeighborQueue::new();
         queue.push_back((pos, Some(from_dir)));
         self.drain_neighbor_updates(world, entities, &mut queue, &mut stats)?;
-        self.drain_block_events(world, entities, &mut stats)?;
+        if !self.defer_events {
+            self.drain_block_events(world, entities, &mut stats)?;
+        }
         Ok(stats)
     }
 
@@ -3084,8 +3301,12 @@ impl RedstoneEngine {
             return Ok(());
         }
 
-        if bid == ids.dispenser || bid == ids.dropper {
-            let should_trigger = self.has_quasi_connectivity_signal(world, pos);
+        if bid == ids.dispenser || bid == ids.dropper || bid == ids.crafter {
+            let should_trigger = if bid == ids.crafter {
+                self.has_neighbor_signal(world, pos)
+            } else {
+                self.has_quasi_connectivity_signal(world, pos)
+            };
             let is_triggered = get_bool_prop(state, "triggered");
             if should_trigger && !is_triggered {
                 self.schedule_tick(pos, bid, 4, RedstoneTickPriority::Normal);
@@ -3281,6 +3502,22 @@ impl RedstoneEngine {
         let mut stats = RedstoneStepStats::default();
         let mut neighbor_queue = NeighborQueue::new();
 
+        self.drain_block_events(world, entities, &mut stats)?;
+        let done: Vec<_> = self
+            .crafting_until
+            .iter()
+            .filter(|&(_, &t)| t <= self.current_tick)
+            .map(|(&p, _)| p)
+            .collect();
+        for p in done {
+            self.crafting_until.remove(&p);
+            if let Ok(st) = world.get_block(p)
+                && get_bool_prop(st, "crafting")
+            {
+                world.set_block(p, set_bool_prop(st, "crafting", false))?;
+            }
+        }
+        self.tick_sculk(world, entities, &mut neighbor_queue)?;
         // 1. Advance active moving pistons (2-tick stroke -> final_tick on progress >= 1.0).
         self.tick_moving_pistons(world, &mut neighbor_queue)?;
 
@@ -3334,6 +3571,15 @@ impl RedstoneEngine {
         };
         if bid != tick.block {
             return Ok(());
+        }
+        if bid == block_ids().crafter {
+            return self.craft(world, entities, tick.pos, state, queue);
+        }
+        if matches!(
+            block_name(bid),
+            "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_catalyst" | "sculk_shrieker"
+        ) {
+            return self.finish_sculk(world, tick.pos, state, bid, queue);
         }
         let ids = block_ids();
 
@@ -3488,7 +3734,7 @@ impl RedstoneEngine {
     fn piston_check_if_extend(
         &mut self,
         world: &dyn WorldAccess,
-        entities: &mut dyn EntityWorldAccess,
+        _entities: &mut dyn EntityWorldAccess,
         pos: BlockPos,
         state: VanillaBlockState,
         bid: BlockId,
@@ -3502,13 +3748,12 @@ impl RedstoneEngine {
         if extend && !is_extended {
             if PistonStructureResolver::resolve(world, pos, direction, true).is_some() {
                 let param = direction.to_3d_data_value();
-                self.pending_block_events.push_back(PendingBlockEvent {
+                self.queue_piston_event(PendingBlockEvent {
                     pos,
                     block: bid,
                     event_id: 0,
                     param,
                 });
-                entities.emit_block_event(pos, 0, param);
             }
         } else if !extend && is_extended {
             let two_pos = direction.offset_by(pos, 2);
@@ -3518,18 +3763,17 @@ impl RedstoneEngine {
                 && state_facing(pushed_state) == Some(direction)
                 && let Some(moving) = self.moving_pistons.get(&two_pos)
                 && moving.extending
-                && moving.progress < 0.5
+                && moving.progress <= 0.5
             {
                 event_id = 2;
             }
             let param = direction.to_3d_data_value();
-            self.pending_block_events.push_back(PendingBlockEvent {
+            self.queue_piston_event(PendingBlockEvent {
                 pos,
                 block: bid,
                 event_id,
                 param,
             });
-            entities.emit_block_event(pos, event_id, param);
         }
     }
 
@@ -3540,10 +3784,9 @@ impl RedstoneEngine {
         stats: &mut RedstoneStepStats,
     ) -> Result<(), WorldError> {
         let mut queue = NeighborQueue::new();
-        while let Some(ev) = self.pending_block_events.pop_front() {
-            if stats.block_events_run >= MAX_NEIGHBOR_UPDATES {
-                break;
-            }
+        while stats.block_events_run < MAX_NEIGHBOR_UPDATES
+            && let Some(ev) = self.pending_block_events.pop_front()
+        {
             stats.block_events_run += 1;
             let Ok(state) = world.get_block(ev.pos) else {
                 continue;
@@ -3602,6 +3845,7 @@ impl RedstoneEngine {
                 self.move_blocks(world, entities, pos, direction, true, is_sticky, queue)?
             {
                 world.set_block(pos, set_bool_prop(state, "extended", true))?;
+                entities.emit_block_event(pos, event_id, param);
                 self.events.push(RedstoneEvent::PistonExtended {
                     pos,
                     direction,
@@ -3649,6 +3893,7 @@ impl RedstoneEngine {
                 {
                     self.moving_pistons.remove(&two_pos);
                     self.finish_moving_piston(world, moving, queue)?;
+                    world.set_block(arm_pos, VanillaBlockState::AIR)?;
                     piston_piece = true;
                 }
                 if !piston_piece {
@@ -3682,6 +3927,7 @@ impl RedstoneEngine {
                 world.set_block(arm_pos, VanillaBlockState::AIR)?;
             }
 
+            entities.emit_block_event(pos, event_id, param);
             self.events.push(RedstoneEvent::PistonRetracted {
                 pos,
                 direction,
@@ -3870,7 +4116,12 @@ impl RedstoneEngine {
             };
             let mut non_empty = Vec::new();
             for (idx, slot) in container.slots.iter().enumerate() {
-                if matches!(slot, Some((_, c)) if *c > 0) {
+                if matches!(slot,Some((_, c)) if *c>0)
+                    && (!self.protected.contains(&(pos, idx))
+                        || self.automation.inputs.contains_key(&(pos, idx))
+                        || self.moved_stacks.contains_key(&(pos, idx))
+                        || (!is_dropper && self.tool_damage.contains_key(&(pos, idx))))
+                {
                     non_empty.push(idx);
                 }
             }
@@ -3898,13 +4149,18 @@ impl RedstoneEngine {
         };
 
         let target = facing.offset(pos);
+        let origin = self
+            .moved_stacks
+            .get(&(pos, slot))
+            .copied()
+            .unwrap_or(StackOrigin::Slot(pos, slot));
 
         if is_dropper {
             if let Ok(target_state) = world.get_block(target)
                 && state_to_block(target_state).is_some_and(is_container_block_id)
                 && self.containers.contains_key(&target)
             {
-                if self.try_insert_into_container(target, item_id, 1, facing.opposite(), world) {
+                if self.move_one(world, (pos, slot), target, item_id, facing.opposite()) {
                     self.shrink_container_slot(pos, slot, 1);
                     self.dispenser_actions
                         .push(DispenserAction::ItemTransferred {
@@ -3916,7 +4172,7 @@ impl RedstoneEngine {
                 return Ok(());
             }
             self.shrink_container_slot(pos, slot, 1);
-            let _ = entities.spawn_item(
+            let eid = entities.spawn_item(
                 [
                     f64::from(target.x) + 0.5,
                     f64::from(target.y) + 0.5,
@@ -3924,7 +4180,8 @@ impl RedstoneEngine {
                 ],
                 item_id,
                 1,
-            );
+            )?;
+            self.record_ejection(eid, origin);
             entities.emit_level_event(pos, 1000, 0);
             self.dispenser_actions.push(DispenserAction::ItemDropped {
                 pos,
@@ -3938,58 +4195,164 @@ impl RedstoneEngine {
         let items_ref = item_ids();
         let ids = block_ids();
 
-        if Some(item_id) == items_ref.water_bucket || Some(item_id) == items_ref.lava_bucket {
-            let target_state = world.get_block(target).unwrap_or(VanillaBlockState::AIR);
-            if is_air(target_state) || is_replaceable(target_state) {
-                if Some(item_id) == items_ref.water_bucket
-                    && world.dimension() == DimensionId::Nether
+        let name = items::item_name(item_id).unwrap_or("");
+        let at = [
+            f64::from(target.x) + 0.5,
+            f64::from(target.y),
+            f64::from(target.z) + 0.5,
+        ];
+        if let Some(armor) = items::item_meta(item_id).and_then(|m| m.equip_slot)
+            && let Some(player) = self.automation.empty_armor.remove(&(target, armor))
+        {
+            self.automation
+                .empty_armor
+                .retain(|&(_, slot), id| *id != player || slot != armor);
+            self.automation.equipped.push((player, armor, origin));
+            self.shrink_container_slot(pos, slot, 1);
+            self.player_event(target, "equip", player);
+            return Ok(());
+        }
+        if name == "potion"
+            && facing != Direction::Down
+            && self
+                .automation
+                .inputs
+                .get(&(pos, slot))
+                .and_then(|s| s.potion)
+                == Some(crate::combat_effects::PotionId::WATER)
+            && ironleaf_model::tags::has_block_tag(world.get_block(target)?, "convertible_to_mud")
+            && let Some(mud) = blocks::default_state_by_name("mud")
+            && let Some(bottle) = items::item_from_name("glass_bottle")
+        {
+            world.set_block(target, mud)?;
+            self.replace_or_consume_slot(pos, slot, count, bottle, entities, at);
+            Self::enqueue_neighbors(queue, target, None);
+            self.game_event(target, "fluid_place", false);
+            return Ok(());
+        }
+        if name == "bucket" || name.ends_with("_bucket") {
+            use crate::fluids::{CardinalDirection as Face, FluidTickQueue, use_bucket};
+            let face = match facing {
+                Direction::Down => Face::Down,
+                Direction::Up => Face::Up,
+                Direction::West => Face::West,
+                Direction::East => Face::East,
+                Direction::North => Face::North,
+                Direction::South => Face::South,
+            };
+            // use_bucket also forwards fluid deadlines through WorldAccess.
+            let result = use_bucket(
+                world,
+                entities,
+                &mut FluidTickQueue::new(),
+                item_id,
+                if name == "bucket" { target } else { pos },
+                face,
+                false,
+                self.current_tick,
+            )?;
+            if result.success {
+                self.replace_or_consume_slot(pos, slot, count, result.result_item, entities, at);
+                if result.spawned_mob.is_some()
+                    && let Some(mob) = name.strip_suffix("_bucket")
                 {
-                    entities.emit_level_event(target, LEVEL_EVENT_WATER_EVAPORATING, 0);
-                    if let Some(empty_bucket) = items_ref.bucket {
-                        self.replace_or_consume_slot(pos, slot, count, empty_bucket);
-                    }
-                    return Ok(());
+                    entities.spawn_dispensed_entity(at, mob);
                 }
-                let fluid_state = if Some(item_id) == items_ref.water_bucket {
-                    default_state(ids.water).unwrap_or(VanillaBlockState(89))
-                } else {
-                    default_state(ids.lava).unwrap_or(VanillaBlockState(105))
-                };
-                world.set_block(target, fluid_state)?;
-                Self::enqueue_neighbors(queue, target, None);
-                if let Some(empty_bucket) = items_ref.bucket {
-                    self.replace_or_consume_slot(pos, slot, count, empty_bucket);
-                }
-                self.dispenser_actions.push(DispenserAction::FluidPlaced {
-                    target,
-                    state: fluid_state,
-                });
-                return Ok(());
-            }
-        } else if Some(item_id) == items_ref.bucket {
-            let target_state = world.get_block(target).unwrap_or(VanillaBlockState::AIR);
-            if let Some((fid, level, falling)) = blocks::fluid_at(target_state)
-                && level == 8
-                && !falling
-            {
-                let filled = if fid.is_water() {
-                    items_ref.water_bucket
-                } else if fid.is_lava() {
-                    items_ref.lava_bucket
-                } else {
-                    None
-                };
-                if let Some(filled_item) = filled {
-                    world.set_block(target, VanillaBlockState::AIR)?;
-                    Self::enqueue_neighbors(queue, target, None);
-                    self.replace_or_consume_slot(pos, slot, count, filled_item);
+                if name == "bucket" {
                     self.dispenser_actions.push(DispenserAction::FluidPickedUp {
                         target,
-                        filled_bucket: filled_item,
+                        filled_bucket: result.result_item,
                     });
-                    return Ok(());
+                } else if let Some(&(_, state)) = result.changed_blocks.first() {
+                    self.dispenser_actions
+                        .push(DispenserAction::FluidPlaced { target, state });
                 }
+                Self::enqueue_neighbors(queue, target, None);
+                return Ok(());
             }
+        } else if let Some(mob) = name
+            .strip_suffix("_spawn_egg")
+            .or_else(|| (name == "armor_stand").then_some(name))
+        {
+            if entities.spawn_dispensed_entity(at, mob) {
+                self.shrink_container_slot(pos, slot, 1);
+            } else {
+                entities.emit_level_event(pos, 1001, 0);
+            }
+            return Ok(());
+        } else if name.ends_with("minecart") || name.ends_with("_boat") || name.ends_with("_raft") {
+            let valid = |s| {
+                if name.ends_with("minecart") {
+                    ironleaf_model::tags::has_block_tag(s, "rails")
+                } else {
+                    blocks::fluid_at(s).is_some_and(|(f, _, _)| f.is_water())
+                }
+            };
+            let state = world.get_block(target)?;
+            if (valid(state)
+                || (is_air(state)
+                    && world
+                        .get_block(Direction::Down.offset(target))
+                        .is_ok_and(valid)))
+                && entities.spawn_dispensed_entity(at, name)
+            {
+                self.shrink_container_slot(pos, slot, 1);
+                return Ok(());
+            }
+        } else if name == "glass_bottle" || name == "shears" {
+            let s = world.get_block(target)?;
+            if get_property(s, "honey_level") == Some("5")
+                && let Some(empty) = with_property(s, "honey_level", "0")
+            {
+                world.set_block(target, empty)?;
+                if name == "shears"
+                    && let Some(comb) = items::item_from_name("honeycomb")
+                {
+                    entities.spawn_item(at, comb, 3)?;
+                    self.wear_tool(pos, slot, item_id);
+                } else if let Some(bottle) = items::item_from_name("honey_bottle") {
+                    self.replace_or_consume_slot(pos, slot, count, bottle, entities, at);
+                }
+                Self::enqueue_neighbors(queue, target, None);
+                return Ok(());
+            }
+            if name == "glass_bottle"
+                && blocks::fluid_at(s).is_some_and(|(f, _, _)| f.is_water())
+                && let Some(water) = items::item_from_name("potion")
+            {
+                self.replace_or_consume_slot(pos, slot, count, water, entities, at);
+                return Ok(());
+            }
+            if name == "shears" {
+                if entities.shear_at(target, self.next_rand_u64()) {
+                    self.wear_tool(pos, slot, item_id);
+                    self.game_event(target, "shear", false);
+                } else {
+                    entities.emit_level_event(pos, 1001, 0);
+                }
+                return Ok(());
+            }
+        } else if name.ends_with("shulker_box")
+            || matches!(name, "carved_pumpkin" | "wither_skeleton_skull")
+        {
+            if let Some(block) = items::placed_block(item_id).and_then(default_state)
+                && is_replaceable(world.get_block(target)?)
+            {
+                world.set_block(
+                    target,
+                    with_property(block, "facing", facing.as_str()).unwrap_or(block),
+                )?;
+                if name.ends_with("shulker_box")
+                    && self.automation.placed.len() < MAX_REDSTONE_TICKS_PER_TICK
+                {
+                    self.automation.placed.push((target, origin));
+                }
+                self.shrink_container_slot(pos, slot, 1);
+                Self::enqueue_neighbors(queue, target, None);
+            } else {
+                entities.emit_level_event(pos, 1001, 0);
+            }
+            return Ok(());
         } else if Some(item_id) == items_ref.tnt {
             self.shrink_container_slot(pos, slot, 1);
             self.spawn_primed_tnt(entities, target, TNT_FUSE_TICKS);
@@ -3998,10 +4361,24 @@ impl RedstoneEngine {
             return Ok(());
         } else if Some(item_id) == items_ref.flint_and_steel {
             let target_state = world.get_block(target).unwrap_or(VanillaBlockState::AIR);
+            if get_property(target_state, "lit") == Some("false")
+                && !blocks::is_waterlogged(target_state)
+                && (ironleaf_model::tags::has_block_tag(target_state, "candles")
+                    || ironleaf_model::tags::has_block_tag(target_state, "campfires")
+                    || ironleaf_model::tags::has_block_tag(target_state, "candle_cakes"))
+            {
+                world.set_block(target, set_bool_prop(target_state, "lit", true))?;
+                Self::enqueue_neighbors(queue, target, None);
+                self.dispenser_actions
+                    .push(DispenserAction::FireStarted { target });
+                self.wear_tool(pos, slot, item_id);
+                return Ok(());
+            }
             if state_to_block(target_state) == Some(ids.tnt) {
                 self.ignite_tnt_internal(world, entities, target, false, queue)?;
                 self.dispenser_actions
                     .push(DispenserAction::FireStarted { target });
+                self.wear_tool(pos, slot, item_id);
                 return Ok(());
             } else if is_air(target_state) {
                 let below = world
@@ -4013,9 +4390,12 @@ impl RedstoneEngine {
                     Self::enqueue_neighbors(queue, target, None);
                     self.dispenser_actions
                         .push(DispenserAction::FireStarted { target });
+                    self.wear_tool(pos, slot, item_id);
                     return Ok(());
                 }
             }
+            entities.emit_level_event(pos, 1001, 0);
+            return Ok(());
         } else if Some(item_id) == items_ref.bone_meal {
             let target_state = world.get_block(target).unwrap_or(VanillaBlockState::AIR);
             if let Some(grown) = self.try_grow_crop_with_bonemeal(target_state) {
@@ -4026,6 +4406,8 @@ impl RedstoneEngine {
                     .push(DispenserAction::BoneMealApplied { target });
                 return Ok(());
             }
+            entities.emit_level_event(pos, 1001, 0);
+            return Ok(());
         } else if Some(item_id) == items_ref.arrow
             || Some(item_id) == items_ref.tipped_arrow
             || Some(item_id) == items_ref.spectral_arrow
@@ -4074,6 +4456,7 @@ impl RedstoneEngine {
             let proj_id = self.next_entity_id;
             self.next_entity_id = self.next_entity_id.saturating_add(1);
             self.dispensed_projectiles.push(DispensedProjectile {
+                origin,
                 id: proj_id,
                 item: item_id,
                 pos: spawn_pos,
@@ -4095,7 +4478,7 @@ impl RedstoneEngine {
 
         // Default: drop 1 item in front.
         self.shrink_container_slot(pos, slot, 1);
-        let _ = entities.spawn_item(
+        let eid = entities.spawn_item(
             [
                 f64::from(target.x) + 0.5,
                 f64::from(target.y) + 0.5,
@@ -4103,7 +4486,8 @@ impl RedstoneEngine {
             ],
             item_id,
             1,
-        );
+        )?;
+        self.record_ejection(eid, origin);
         entities.emit_level_event(pos, 1000, 0);
         self.dispenser_actions.push(DispenserAction::ItemDropped {
             pos,
@@ -4120,6 +4504,9 @@ impl RedstoneEngine {
         {
             if count <= amount {
                 *entry = None;
+                self.moved_stacks.remove(&(pos, slot));
+                self.protected.remove(&(pos, slot));
+                self.automation.inputs.remove(&(pos, slot));
             } else {
                 *entry = Some((id, count - amount));
             }
@@ -4132,6 +4519,8 @@ impl RedstoneEngine {
         slot: usize,
         count: u8,
         replacement: VanillaItemId,
+        entities: &mut dyn EntityWorldAccess,
+        at: [f64; 3],
     ) {
         if count <= 1 {
             if let Some(container) = self.containers.get_mut(&pos)
@@ -4149,6 +4538,7 @@ impl RedstoneEngine {
                     }
                 }
             }
+            let _ = entities.spawn_item(at, replacement, 1);
         }
     }
 
@@ -4231,13 +4621,7 @@ impl RedstoneEngine {
                         .containers
                         .get(&pos)
                         .and_then(|c| c.slots.get(slot).copied().flatten())
-                        && self.try_insert_into_container(
-                            out_pos,
-                            item_id,
-                            1,
-                            facing.opposite(),
-                            world,
-                        )
+                        && self.move_one(world, (pos, slot), out_pos, item_id, facing.opposite())
                     {
                         self.shrink_container_slot(pos, slot, 1);
                         if out_was_empty
@@ -4262,42 +4646,80 @@ impl RedstoneEngine {
             if !is_full {
                 let above_pos = Direction::Up.offset(pos);
                 if self.containers.contains_key(&above_pos) {
-                    let above_slots = self.containers.get(&above_pos).map_or(0, |c| c.slots.len());
-                    let allowed_slots = Self::extractable_slots(world, above_pos, above_slots);
-                    for slot in allowed_slots {
-                        if let Some((item_id, _)) = self
-                            .containers
-                            .get(&above_pos)
-                            .and_then(|c| c.slots.get(slot).copied().flatten())
-                            && self.try_insert_into_container(pos, item_id, 1, Direction::Up, world)
-                        {
-                            self.shrink_container_slot(above_pos, slot, 1);
-                            pulled = true;
-                            break;
+                    let (first, second) = automation::container_parts(world, above_pos);
+                    'pull: for above_pos in std::iter::once(first).chain(second) {
+                        let above_slots =
+                            self.containers.get(&above_pos).map_or(0, |c| c.slots.len());
+                        let allowed_slots = self.extractable_slots(world, above_pos, above_slots);
+                        for slot in allowed_slots {
+                            if let Some((item_id, _)) = self
+                                .containers
+                                .get(&above_pos)
+                                .and_then(|c| c.slots.get(slot).copied().flatten())
+                                && self.move_one(
+                                    world,
+                                    (above_pos, slot),
+                                    pos,
+                                    item_id,
+                                    Direction::Up,
+                                )
+                            {
+                                self.shrink_container_slot(above_pos, slot, 1);
+                                pulled = true;
+                                Self::enqueue_neighbors(queue, above_pos, None);
+                                break 'pull;
+                            }
                         }
                     }
                 } else {
                     let above_state = world.get_block(above_pos).unwrap_or(VanillaBlockState::AIR);
                     let blocked = is_redstone_conductor(above_state);
                     if !blocked {
-                        let mut picked_idx = None;
-                        for (idx, gi) in self.ground_items.iter().enumerate() {
-                            if gi.pos == above_pos && gi.count > 0 {
-                                picked_idx = Some((idx, gi.item, gi.count));
-                                break;
+                        for idx in 0..self.ground_items.len() {
+                            let gi = self.ground_items[idx];
+                            if gi.pos != above_pos && gi.pos != pos {
+                                continue;
                             }
-                        }
-                        if let Some((idx, item_id, count)) = picked_idx
-                            && self.try_insert_into_container(
-                                pos,
-                                item_id,
-                                count,
-                                Direction::Up,
-                                world,
-                            )
-                        {
-                            self.ground_items.remove(idx);
+                            let mut left = gi.count;
+                            if gi.components {
+                                if let Some(id) = gi.id
+                                    && self.insert_distinct(
+                                        world,
+                                        pos,
+                                        gi.item,
+                                        gi.count,
+                                        Direction::Up,
+                                        StackOrigin::Ground(id),
+                                    )
+                                {
+                                    left = 0;
+                                }
+                            } else {
+                                while left > 0
+                                    && self.try_insert_into_container(
+                                        pos,
+                                        gi.item,
+                                        1,
+                                        Direction::Up,
+                                        world,
+                                    )
+                                {
+                                    left -= 1;
+                                }
+                            }
+                            if left == gi.count {
+                                continue;
+                            }
+                            if let Some(id) = gi.id {
+                                self.pickups.push((id, gi.count - left));
+                            }
+                            if left == 0 {
+                                self.ground_items.remove(idx);
+                            } else {
+                                self.ground_items[idx].count = left;
+                            }
                             pulled = true;
+                            break;
                         }
                     }
                 }
@@ -4317,18 +4739,40 @@ impl RedstoneEngine {
         Ok(())
     }
 
-    fn extractable_slots(world: &dyn WorldAccess, pos: BlockPos, slot_count: usize) -> Vec<usize> {
-        let bid = world
+    fn extractable_slots(
+        &self,
+        world: &dyn WorldAccess,
+        pos: BlockPos,
+        slot_count: usize,
+    ) -> Vec<usize> {
+        let name = world
             .get_block(pos)
             .ok()
             .and_then(state_to_block)
-            .unwrap_or(BlockId::AIR);
-        let ids = block_ids();
-        if bid == ids.furnace || bid == ids.blast_furnace || bid == ids.smoker {
-            // Only extract output slot (2) from bottom face.
-            if slot_count > 2 { vec![2] } else { Vec::new() }
-        } else {
-            (0..slot_count).collect()
+            .map(block_name);
+        let at = |i: usize| {
+            self.containers
+                .get(&pos)?
+                .slots
+                .get(i)?
+                .and_then(|(item, _)| items::item_name(item))
+        };
+        match name {
+            Some("furnace" | "blast_furnace" | "smoker") => {
+                if matches!(at(1), Some("bucket" | "water_bucket")) {
+                    vec![2, 1]
+                } else {
+                    vec![2]
+                }
+            }
+            Some("brewing_stand") => {
+                if at(3) == Some("glass_bottle") {
+                    vec![0, 1, 2, 3]
+                } else {
+                    vec![0, 1, 2]
+                }
+            }
+            _ => (0..slot_count).collect(),
         }
     }
 
@@ -4345,42 +4789,34 @@ impl RedstoneEngine {
             .ok()
             .and_then(state_to_block)
             .unwrap_or(BlockId::AIR);
-        let ids = block_ids();
-        let Some(container) = self.containers.get_mut(&target) else {
-            return false;
-        };
-
-        let candidate_slots: Vec<usize> = if target_bid == ids.furnace
-            || target_bid == ids.blast_furnace
-            || target_bid == ids.smoker
-        {
-            if into_face == Direction::Up {
-                vec![0]
-            } else if into_face.is_horizontal() {
-                vec![1]
+        let (first, second) = automation::container_parts(world, target);
+        for target in std::iter::once(first).chain(second) {
+            let candidate_slots = self.insert_slots(target, target_bid, item, into_face);
+            let Some(container) = self.containers.get_mut(&target) else {
+                continue;
+            };
+            let max_stack = if block_name(target_bid) == "brewing_stand" {
+                1
             } else {
-                Vec::new()
-            }
-        } else {
-            (0..container.slots.len()).collect()
-        };
-
-        let max_stack = items::max_stack_size(item).max(1);
-        for &slot in &candidate_slots {
-            if let Some(Some((existing_id, existing_count))) = container.slots.get_mut(slot)
-                && *existing_id == item
-                && existing_count.saturating_add(amount) <= max_stack
-            {
-                *existing_count += amount;
-                return true;
-            }
-        }
-        for &slot in &candidate_slots {
-            if let Some(entry) = container.slots.get_mut(slot)
-                && entry.is_none()
-            {
-                *entry = Some((item, amount.min(max_stack)));
-                return true;
+                items::max_stack_size(item).max(1)
+            };
+            for slot in candidate_slots {
+                let Some(entry) = container.slots.get_mut(slot) else {
+                    continue;
+                };
+                match entry {
+                    Some((other, n))
+                        if *other == item && max_stack.saturating_sub(*n) >= amount =>
+                    {
+                        *n += amount;
+                        return true;
+                    }
+                    None if amount <= max_stack => {
+                        *entry = Some((item, amount));
+                        return true;
+                    }
+                    _ => {}
+                }
             }
         }
         false
@@ -5743,6 +6179,7 @@ pub fn is_rail(state: VanillaBlockState) -> bool {
 mod tests {
     use super::*;
     use ironleaf_model::BlockEntityRecord;
+    use ironleaf_model::DimensionId;
 
     struct MemWorld {
         dimension: DimensionId,
@@ -5825,6 +6262,7 @@ mod tests {
 
     #[derive(Default)]
     struct MockEntities {
+        spawned: Vec<String>,
         dropped_items: Vec<(VanillaItemId, u8, [f64; 3])>,
         explosions: Vec<([f64; 3], f32, bool, bool)>,
         block_events: Vec<(BlockPos, u8, u8)>,
@@ -5833,6 +6271,10 @@ mod tests {
     }
 
     impl EntityWorldAccess for MockEntities {
+        fn spawn_dispensed_entity(&mut self, _: [f64; 3], name: &str) -> bool {
+            self.spawned.push(name.to_owned());
+            true
+        }
         fn spawn_item(
             &mut self,
             pos: [f64; 3],
@@ -5973,9 +6415,33 @@ mod tests {
     }
 
     #[test]
+    fn experimental_notifications_follow_connections_and_conductors() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut q = NeighborQueue::new();
+        let pos = p(0, 64, 0);
+        let wire = with_property(block_state("redstone_wire")?, "east", "side").ok_or("east")?;
+        let east = Direction::East.offset(pos);
+        let below = Direction::Down.offset(pos);
+        werr(world.set_block(below, block_state("stone")?))?;
+        RedstoneEngine::notify_wire_outputs(&world, &mut q, pos, wire, &HashSet::from([pos]));
+        assert_eq!(q.pop_front(), Some((east, Some(Direction::West))));
+        assert_eq!(q.pop_front(), Some((below, Some(Direction::Up))));
+        assert_eq!(q.queue.len(), 5);
+        assert!(q.queue.iter().all(|(p, _)| p.y < pos.y));
+        Ok(())
+    }
+
+    #[test]
     fn wire_16_block_line_on_and_off() -> Result<(), String> {
+        for experimental in [false, true] {
+            check_wire_line(experimental)?;
+        }
+        Ok(())
+    }
+    fn check_wire_line(experimental: bool) -> Result<(), String> {
         let mut world = MemWorld::new();
         let mut engine = RedstoneEngine::new();
+        engine.set_experimental_wire(experimental);
         let mut entities = MockEntities::default();
 
         let stone = block_state("stone")?;
@@ -6478,7 +6944,7 @@ mod tests {
         }
         assert_eq!(
             state_to_block(werr(world.get_block(p(6, 64, 0)))?),
-            Some(block_ids().water)
+            block_from_name("water")
         );
         assert_eq!(
             engine.get_container(p(5, 64, 0)).and_then(|c| c.slots[0]),
@@ -7010,6 +7476,473 @@ mod tests {
             0
         );
         assert_eq!(engine.get_comparator_signal(bulb_comp), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn vibration_travel_calibration_cooldown_and_wool() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        for (i, event) in [
+            "step",
+            "splash",
+            "projectile_shoot",
+            "elytra_glide",
+            "equip",
+            "shear",
+            "entity_damage",
+            "eat",
+            "block_close",
+            "block_open",
+            "block_change",
+            "block_destroy",
+            "block_place",
+            "teleport",
+            "explode",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(sculk::frequency(event), Some((i + 1) as u8));
+        }
+        assert_eq!(sculk::frequency("resonate_16"), None);
+        let sensor = p(0, 64, 0);
+        let source = p(4, 64, 0);
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            sensor,
+            block_state("sculk_sensor")?,
+        )?;
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            p(0, 64, 2),
+            block_state("sculk_shrieker")?,
+        )?;
+        werr(world.set_block(p(2, 64, 0), block_state("white_wool")?))?;
+        rs.game_event(source, "step", true);
+        for _ in 0..5 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(rs.get_signal(&world, sensor, Direction::West), 0);
+        werr(world.set_block(p(2, 64, 0), VanillaBlockState::AIR))?;
+        rs.game_event(source, "step", true);
+        rs.player_event(source, "block_place", [42; 16]);
+        for _ in 0..3 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(rs.get_signal(&world, sensor, Direction::West), 0);
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(rs.get_signal(&world, sensor, Direction::West), 8);
+        assert_eq!(
+            rs.get_analog_output_signal(&world, sensor, Direction::West),
+            13
+        );
+        let shrieker = p(0, 64, 2);
+        assert_eq!(rs.sculk_snapshot().pending[&shrieker].owner, Some([42; 16]));
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert!(!get_bool_prop(
+            werr(world.get_block(shrieker))?,
+            "shrieking"
+        ));
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(rs.sculk_snapshot().active.get(&shrieker), Some(&[42; 16]));
+        assert!(get_bool_prop(
+            werr(world.get_block(p(0, 64, 2)))?,
+            "shrieking"
+        ));
+        for _ in 0..28 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(
+            get_property(werr(world.get_block(sensor))?, "sculk_sensor_phase"),
+            Some("cooldown")
+        );
+        for _ in 0..10 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(
+            get_property(werr(world.get_block(sensor))?, "sculk_sensor_phase"),
+            Some("inactive")
+        );
+        let calibrated = block_state("calibrated_sculk_sensor")?;
+        set_and_place(&mut world, &mut rs, &mut ev, sensor, calibrated)?;
+        let back = state_facing(calibrated).ok_or("facing")?.opposite();
+        werr(world.set_block(back.offset(sensor), block_state("redstone_block")?))?;
+        rs.game_event(source, "step", false);
+        for _ in 0..4 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(
+            rs.get_analog_output_signal(&world, sensor, Direction::West),
+            0
+        );
+        rs.game_event(source, "explode", false);
+        for _ in 0..4 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(
+            rs.get_analog_output_signal(&world, sensor, Direction::West),
+            15
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn crafter_transmutation_keeps_source_and_dropped_output() -> Result<(), String> {
+        use crate::vanilla_recipes::{ContainerSlotData, CraftingSlotItem};
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let pos = p(0, 64, 0);
+        let crafter = block_state("crafter")?;
+        set_and_place(&mut world, &mut rs, &mut ev, pos, crafter)?;
+        let item = |name: &str| items::item_from_name(name).ok_or_else(|| name.to_owned());
+        let box_item = item("shulker_box")?;
+        let slots = &mut rs.get_container_mut(pos).ok_or("crafter")?.slots;
+        slots[2] = Some((box_item, 1));
+        slots[3] = Some((item("cyan_dye")?, 1));
+        let contents = vec![ContainerSlotData {
+            slot: 4,
+            item: item("apple")?,
+            count: 3,
+            damage: 0,
+        }];
+        rs.set_slot_protected(pos, 2, true);
+        rs.set_automation_input(
+            pos,
+            2,
+            Some(CraftingSlotItem::with_container(box_item, contents.clone())),
+        );
+        werr(rs.craft(&mut world, &mut ev, pos, crafter, &mut NeighborQueue::new()))?;
+        let outputs = rs.take_recipe_outputs();
+        let (out, source) = outputs.first().ok_or("recipe")?;
+        assert_eq!(*source, Some(StackOrigin::Slot(pos, 2)));
+        assert_eq!(out.item, item("cyan_shulker_box")?);
+        assert_eq!(out.dynamic_data.container_contents, contents);
+        assert_eq!(
+            rs.take_ejected_stacks().first().map(|x| x.1),
+            Some(StackOrigin::Recipe(0))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn crafter_pulse_and_hopper_partial_pickup() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let pos = p(0, 64, 0);
+        let log = items::item_from_name("oak_log").ok_or("log")?;
+        let planks = items::item_from_name("oak_planks").ok_or("planks")?;
+        set_and_place(&mut world, &mut rs, &mut ev, pos, block_state("crafter")?)?;
+        rs.get_container_mut(pos).ok_or("crafter")?.slots[0] = Some((log, 2));
+        rs.set_crafter_disabled(pos, 0b110);
+        assert_eq!(rs.get_analog_output_signal(&world, pos, Direction::East), 3);
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            p(1, 64, 0),
+            block_state("redstone_block")?,
+        )?;
+        for _ in 0..3 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert!(ev.dropped_items.is_empty());
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(
+            ev.dropped_items.first().map(|&(i, n, _)| (i, n)),
+            Some((planks, 4))
+        );
+        assert!(get_bool_prop(werr(world.get_block(pos))?, "crafting"));
+        for _ in 0..6 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert!(!get_bool_prop(werr(world.get_block(pos))?, "crafting"));
+        assert_eq!(
+            rs.get_container(pos).ok_or("container")?.slots[0],
+            Some((log, 1))
+        );
+        let hopper = p(5, 64, 0);
+        set_and_place(&mut world, &mut rs, &mut ev, hopper, block_state("hopper")?)?;
+        let slots = &mut rs.get_container_mut(hopper).ok_or("hopper")?.slots;
+        slots.fill(Some((log, 64)));
+        slots[3] = Some((log, 62));
+        rs.track_ground_stack(17, p(5, 65, 0), log, 10);
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(rs.take_pickups(), [(17, 2)]);
+        assert_eq!(rs.hopper_cooldown(hopper), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn sticky_short_pulse_spits_and_clears_head() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        rs.set_defer_block_events(true);
+        let mut ev = MockEntities::default();
+        let piston = p(0, 64, 0);
+        let power = p(-1, 64, 0);
+        let stone = block_state("stone")?;
+        werr(world.set_block(p(1, 64, 0), stone))?;
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            piston,
+            with_property(block_state("sticky_piston")?, "facing", "east").ok_or("facing")?,
+        )?;
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            power,
+            block_state("redstone_block")?,
+        )?;
+        assert_eq!(rs.pending_events().count(), 1);
+        werr(rs.tick(&mut world, &mut ev))?;
+        let old = werr(world.set_block(power, VanillaBlockState::AIR))?;
+        werr(rs.on_block_removed(&mut world, &mut ev, power, old))?;
+        assert!(rs.pending_events().any(|(_, _, event, _)| event == 2));
+        for _ in 0..3 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert_eq!(werr(world.get_block(p(1, 64, 0)))?, VanillaBlockState::AIR);
+        assert_eq!(werr(world.get_block(p(2, 64, 0)))?, stone);
+        assert!(ev.block_events.iter().any(|&(_, event, _)| event == 2));
+        Ok(())
+    }
+
+    #[test]
+    fn dispenser_waterlogs_collects_and_preserves_overflow() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let pos = p(0, 64, 0);
+        let target = Direction::East.offset(pos);
+        let disp = with_property(block_state("dispenser")?, "facing", "east").ok_or("facing")?;
+        werr(world.set_block(pos, disp))?;
+        werr(world.set_block(target, block_state("oak_slab")?))?;
+        for (name, count, wet, remaining) in [
+            ("cod_bucket", 1, "true", "bucket"),
+            ("bucket", 2, "false", "bucket"),
+            ("cow_spawn_egg", 2, "false", "cow_spawn_egg"),
+        ] {
+            let mut inv = ContainerState::with_size(1);
+            inv.slots[0] = Some((items::item_from_name(name).ok_or("item")?, count));
+            rs.set_container(pos, inv);
+            werr(rs.dispense_from(
+                &mut world,
+                &mut ev,
+                pos,
+                disp,
+                false,
+                &mut NeighborQueue::new(),
+            ))?;
+            assert_eq!(
+                get_property(werr(world.get_block(target))?, "waterlogged"),
+                Some(wet)
+            );
+            assert_eq!(
+                rs.get_container(pos).ok_or("inventory")?.slots[0],
+                Some((items::item_from_name(remaining).ok_or("item")?, 1))
+            );
+        }
+        assert_eq!(ev.spawned, ["cod", "cow"]);
+        assert_eq!(
+            ev.dropped_items.first().map(|e| e.0),
+            items::item_from_name("water_bucket")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn catalyst_spends_xp_and_summoning_shrieker_warns_once() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let catalyst = p(0, 64, 0);
+        let stone = p(1, 64, 0);
+        let shrieker = p(5, 64, 0);
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            catalyst,
+            block_state("sculk_catalyst")?,
+        )?;
+        set_and_place(
+            &mut world,
+            &mut rs,
+            &mut ev,
+            shrieker,
+            set_bool_prop(block_state("sculk_shrieker")?, "can_summon", true),
+        )?;
+        werr(world.set_block(stone, block_state("stone")?))?;
+        assert!(!rs.absorb_experience(p(9, 64, 0), 1));
+        assert!(rs.absorb_experience(stone, 1));
+        rs.player_event(shrieker, "step", [77; 16]);
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(werr(world.get_block(stone))?, block_state("sculk")?);
+        assert!(get_bool_prop(werr(world.get_block(catalyst))?, "bloom"));
+        for _ in 0..89 {
+            werr(rs.tick(&mut world, &mut ev))?;
+        }
+        assert!(!get_bool_prop(werr(world.get_block(catalyst))?, "bloom"));
+        assert!(rs.take_shrieker_warnings().is_empty());
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(rs.take_attributed_warnings(), [(shrieker, Some([77; 16]))]);
+        assert!(rs.take_shrieker_warnings().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn dispenser_uses_water_contents_and_reserves_one_armor_slot() -> Result<(), String> {
+        use crate::vanilla_recipes::CraftingSlotItem;
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let pos = p(0, 64, 0);
+        let target = Direction::East.offset(pos);
+        let disp = with_property(block_state("dispenser")?, "facing", "east").ok_or("facing")?;
+        set_and_place(&mut world, &mut rs, &mut ev, pos, disp)?;
+        werr(world.set_block(target, block_state("dirt")?))?;
+        let potion = items::item_from_name("potion").ok_or("potion")?;
+        let mut input = CraftingSlotItem::simple(potion);
+        input.potion = Some(crate::combat_effects::PotionId::WATER);
+        rs.set_automation_input(pos, 0, Some(input));
+        rs.set_slot_protected(pos, 0, true);
+        rs.get_container_mut(pos).ok_or("dispenser")?.slots[0] = Some((potion, 1));
+        werr(rs.dispense_from(
+            &mut world,
+            &mut ev,
+            pos,
+            disp,
+            false,
+            &mut NeighborQueue::new(),
+        ))?;
+        assert_eq!(werr(world.get_block(target))?, block_state("mud")?);
+        assert_eq!(
+            rs.get_container(pos).ok_or("inventory")?.slots[0].map(|v| v.0),
+            items::item_from_name("glass_bottle")
+        );
+        werr(world.set_block(target, VanillaBlockState::AIR))?;
+        let helmet = items::item_from_name("iron_helmet").ok_or("helmet")?;
+        rs.get_container_mut(pos).ok_or("inventory")?.slots[0] = Some((helmet, 1));
+        rs.set_automation_input(pos, 0, Some(CraftingSlotItem::simple(helmet)));
+        rs.offer_armor_slot(target, items::EquipSlot::Head, [9; 16]);
+        werr(rs.dispense_from(
+            &mut world,
+            &mut ev,
+            pos,
+            disp,
+            false,
+            &mut NeighborQueue::new(),
+        ))?;
+        assert_eq!(
+            rs.take_equipped_stacks(),
+            [([9; 16], items::EquipSlot::Head, StackOrigin::Slot(pos, 0))]
+        );
+        assert!(rs.get_container(pos).ok_or("inventory")?.slots[0].is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn catalyst_splits_rewards_without_losing_xp_or_overrunning_budget() -> Result<(), String> {
+        let mut rs = RedstoneEngine::new();
+        let pos = p(0, 64, 0);
+        rs.track_sculk(pos, block_state("sculk_catalyst")?);
+        let source = p(1, 64, 0);
+        assert!(rs.absorb_experience(source, 900));
+        assert!(rs.absorb_experience(source, 1123));
+        let snapshot = rs.sculk_snapshot();
+        assert_eq!(
+            snapshot
+                .charges
+                .iter()
+                .map(|c| c.remaining)
+                .collect::<Vec<_>>(),
+            [1000, 1000, 23]
+        );
+        assert!(!rs.absorb_experience(source, 32000));
+        assert_eq!(snapshot, rs.sculk_snapshot());
+        Ok(())
+    }
+
+    #[test]
+    fn dispenser_tool_wear_only_on_success() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let pos = p(0, 64, 0);
+        let target = Direction::East.offset(pos);
+        let disp = with_property(block_state("dispenser")?, "facing", "east").ok_or("facing")?;
+        let tool = items::item_from_name("flint_and_steel").ok_or("tool")?;
+        let mut inv = ContainerState::with_size(9);
+        inv.slots[0] = Some((tool, 1));
+        rs.set_container(pos, inv);
+        rs.set_tool_damage(pos, 0, Some(items::max_damage(tool) - 1));
+        werr(rs.dispense_from(
+            &mut world,
+            &mut ev,
+            pos,
+            disp,
+            false,
+            &mut NeighborQueue::new(),
+        ))?;
+        assert_eq!(
+            rs.get_container(pos).ok_or("inventory")?.slots[0],
+            Some((tool, 1))
+        );
+        werr(world.set_block(target, block_state("candle")?))?;
+        werr(rs.dispense_from(
+            &mut world,
+            &mut ev,
+            pos,
+            disp,
+            false,
+            &mut NeighborQueue::new(),
+        ))?;
+        assert_eq!(rs.get_container(pos).ok_or("inventory")?.slots[0], None);
+        assert!(get_bool_prop(werr(world.get_block(target))?, "lit"));
+        Ok(())
+    }
+
+    #[test]
+    fn hopper_can_reach_other_chest_half() -> Result<(), String> {
+        let mut world = MemWorld::new();
+        let mut rs = RedstoneEngine::new();
+        let mut ev = MockEntities::default();
+        let left = p(0, 65, 0);
+        let right = p(1, 65, 0);
+        let hopper = p(0, 64, 0);
+        let chest = with_property(block_state("chest")?, "facing", "north").ok_or("facing")?;
+        for (pos, side) in [(left, "left"), (right, "right")] {
+            werr(world.set_block(pos, with_property(chest, "type", side).ok_or("type")?))?;
+            rs.set_container(pos, ContainerState::with_size(27));
+        }
+        let stone = items::item_from_name("stone").ok_or("item")?;
+        assert!(rs.try_insert_into_container(left, stone, 1, Direction::Up, &world));
+        assert_eq!(
+            rs.get_container(right).ok_or("right")?.slots[0],
+            Some((stone, 1))
+        );
+        assert_eq!(
+            rs.get_analog_output_signal(&world, left, Direction::Down),
+            1
+        );
+        set_and_place(&mut world, &mut rs, &mut ev, hopper, block_state("hopper")?)?;
+        werr(rs.tick(&mut world, &mut ev))?;
+        assert_eq!(
+            rs.get_container(hopper).ok_or("hopper")?.slots[0],
+            Some((stone, 1))
+        );
+        assert!(rs.get_container(right).ok_or("right")?.is_empty());
         Ok(())
     }
 }

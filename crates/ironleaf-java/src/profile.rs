@@ -1,6 +1,6 @@
 use ironleaf_wire::{frame::FrameLimits, primitive::StringLimits, profile::Target};
 
-/// Caller-supplied experimental schema values, never inferred release support.
+/// Handshake and status schema for a resolved target or an experimental session.
 #[derive(Debug, Clone, Copy)]
 pub struct ExperimentalSchema {
     pub protocol_number: i32,
@@ -63,5 +63,29 @@ impl ExperimentalSchema {
 }
 
 pub fn schema_for_target(target: Target) -> Result<ExperimentalSchema, SchemaError> {
-    Err(SchemaError::EvidenceRequired(target))
+    let profile = ironleaf_wire::profile::resolve(target)
+        .map_err(|_| SchemaError::EvidenceRequired(target))?;
+    let schema = match target {
+        Target::Java26_3 => ExperimentalSchema {
+            protocol_number: profile.protocol_number(),
+            handshake_id: 0,
+            status_request_id: 0,
+            status_ping_id: 1,
+            status_response_id: 0,
+            status_pong_id: 1,
+            status_next_state: 1,
+            login_next_state: 2,
+            frame_limits: profile.frame_limits(),
+            address_limits: StringLimits {
+                maximum_bytes: 765,
+                maximum_utf16_units: 255,
+            },
+            status_json_limits: StringLimits {
+                maximum_bytes: 98_301,
+                maximum_utf16_units: 32_767,
+            },
+        },
+    };
+    schema.validate()?;
+    Ok(schema)
 }

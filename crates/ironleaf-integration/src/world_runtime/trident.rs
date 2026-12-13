@@ -95,8 +95,12 @@ impl WorldRuntime {
             })
     }
 
+    pub fn release_trident(&mut self, uuid: [u8; 16], slot: usize, ticks: u32) -> bool {
+        self.try_release_trident(uuid, slot, ticks).unwrap_or(false)
+    }
+
     /// Transfer a single stack only once a projectile can be allocated.
-    pub fn release_trident(
+    fn try_release_trident(
         &mut self,
         uuid: [u8; 16],
         slot: usize,
@@ -118,7 +122,7 @@ impl WorldRuntime {
         };
         if items::item_name(stack.item) != Some("trident")
             || stack.count != 1
-            || stack.damage.saturating_add(1) >= items::max_damage(stack.item)
+            || stack.damage.saturating_add(1) >= stack.max_damage()
         {
             return Ok(false);
         }
@@ -180,11 +184,12 @@ impl WorldRuntime {
                 });
             }
             TridentOutcome::Throw { base_damage, .. } => {
+                let eye_height = player.eye_height;
                 let rt = self.dim_runtime_mut(dim);
                 let id = rt.entities.spawn_entity(
                     EntityTypeId::TRIDENT,
                     dim,
-                    [pos[0], pos[1] + 1.52, pos[2]],
+                    [pos[0], pos[1] + f64::from(eye_height) - 0.1, pos[2]],
                 )?;
                 if let Some(ent) = rt.entities.get_mut(id)
                     && let EntityKindState::Projectile(proj) = &mut ent.kind
@@ -233,15 +238,8 @@ pub(super) fn recover_landed(
             {
                 return None;
             }
-            let owner = if p.loyalty > 0 {
-                p.owner_id
-                    .and_then(|id| entities.get(id))
-                    .filter(|o| o.is_alive())
-                    .map(|o| o.pos)
-            } else {
-                None
-            };
-            Some((e.id, e.dimension, owner.unwrap_or(e.pos), p.pickup_allowed))
+            // The simulation flies Loyalty tridents home and queues their return.
+            (p.loyalty == 0).then_some((e.id, e.dimension, e.pos, p.pickup_allowed))
         })
         .collect();
     for (id, dim, pos, pickup) in landed {

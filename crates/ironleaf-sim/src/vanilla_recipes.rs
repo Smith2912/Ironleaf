@@ -94,8 +94,6 @@ pub struct ContainerSlotData {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DynamicCraftingData {
-    /// Input whose entire component patch is inherited before applying recipe changes.
-    pub source_slot: Option<usize>,
     pub fireworks: Option<FireworksData>,
     pub firework_explosion: Option<FireworkExplosionData>,
     pub pot_decorations: Option<PotDecorationsData>,
@@ -239,6 +237,8 @@ impl CraftingGrid {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftingOutput {
+    /// Source slot for component inheritance when crafting a derived stack.
+    pub copy_from: Option<usize>,
     pub recipe_name: &'static str,
     pub recipe_type: RecipeType,
     pub item: VanillaItemId,
@@ -264,6 +264,7 @@ impl CraftingOutput {
         count: u8,
     ) -> Self {
         Self {
+            copy_from: None,
             recipe_name,
             recipe_type,
             item,
@@ -612,7 +613,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     res_item,
                     res_count,
                 );
-                out.dynamic_data.source_slot = Some(occ[inp_i].0);
+                out.copy_from = Some(occ[inp_i].0);
                 out.damage = inp_slot.damage;
                 out.potion = inp_slot.potion;
                 out.dyed_color = inp_slot.dyed_color;
@@ -661,7 +662,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                         VanillaItemId(u32::from(recipe.result_item)),
                         1,
                     );
-                    out.dynamic_data.source_slot = Some(occ[tgt_i].0);
+                    out.copy_from = Some(occ[tgt_i].0);
                     out.damage = tgt_slot.damage;
                     out.dyed_color = Some(mix_dye_colors(tgt_slot.dyed_color, &dyes_buf[..d_len]));
                     out.dynamic_data.max_damage = tgt_slot.max_damage;
@@ -689,6 +690,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
             .all(|(i, s)| i == 4 || s.as_ref().is_some_and(|x| x.item == arrow))
     {
         let mut out = CraftingOutput::base("tipped_arrow", RecipeType::CraftingImbue, tipped, 8);
+        out.copy_from = Some(4);
         out.potion = grid.slots[4].as_ref().and_then(|s| s.potion);
         return Some(out);
     }
@@ -795,7 +797,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 shield,
                 1,
             );
-            out.dynamic_data.source_slot = Some(occ[s_idx].0);
+            out.copy_from = Some(occ[s_idx].0);
             out.damage = occ[s_idx].1.damage;
             out.shield_banner_color = Some(base_color);
             out.dynamic_data.base_color = Some(base_color);
@@ -831,7 +833,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 occ[0].1.item,
                 1,
             );
-            out.dynamic_data.source_slot = Some(pat_grid_idx);
+            out.copy_from = Some(pat_grid_idx);
             out.remainders[pat_grid_idx] = Some(pat_slot.item);
             out.dynamic_data.banner_patterns = pat_slot.banner_patterns.clone();
             out.dynamic_data.base_color = pat_slot
@@ -872,7 +874,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                 writable_count,
             );
             let next_gen = book_gen + 1;
-            out.dynamic_data.source_slot = Some(s_slot);
+            out.copy_from = Some(s_slot);
             out.book_generation = next_gen;
             out.dynamic_data.book_generation = Some(next_gen);
             out.remainders[s_slot] = Some(written);
@@ -899,7 +901,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
     {
         let mut out =
             CraftingOutput::base("map_extending", RecipeType::SpecialMapExtending, fmap, 1);
-        out.dynamic_data.source_slot = Some(4);
+        out.copy_from = Some(4);
         out.map_scale = center.map_scale + 1;
         out.dynamic_data.map_id = center.map_id;
         out.dynamic_data.map_post_processing = Some(MapPostProcessing::Scale);
@@ -988,7 +990,7 @@ fn match_transmute_dye_special(grid: &CraftingGrid) -> Option<CraftingOutput> {
                     star,
                     1,
                 );
-                out.dynamic_data.source_slot = occ
+                out.copy_from = occ
                     .iter()
                     .find(|(_, s)| s.item == star)
                     .map(|(idx, _)| *idx);

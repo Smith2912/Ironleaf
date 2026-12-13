@@ -7,17 +7,21 @@
 //! `EntityShardManager` + `mob_behaviors`, `portals`, `EndDragonFight`, and `ILRG v3`
 //! checkpoint round-tripping with lossless legacy `v1`/`v2` upgrades.
 
-mod crafting;
 mod trident;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+mod component_rules;
+mod container_components;
+mod crafting_components;
+pub use component_rules::melee_guard;
 use ironleaf_java::gameplay_inventory::{
-    ArmorTrimData, DATA_COMPONENT_BUNDLE_CONTENTS, DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
-    DATA_COMPONENT_WRITTEN_BOOK_CONTENT, InventoryLimits, ItemDataComponent, PotionContentsData,
-    RegistryOrDirect, TextComponentNbt, TrimMaterialDirect, TrimPatternDirect, VanillaItemStack,
-    decode_vanilla_optional_stack, encode_vanilla_optional_stack,
+    self as c, ArmorTrimData, DATA_COMPONENT_BUNDLE_CONTENTS, DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
+    DATA_COMPONENT_WRITTEN_BOOK_CONTENT, Filterable, InventoryLimits, ItemDataComponent,
+    PotionContentsData, RegistryOrDirect, TextComponentNbt, TrimMaterialDirect, TrimPatternDirect,
+    VanillaItemStack, WrittenBookData, decode_vanilla_optional_stack,
+    encode_vanilla_optional_stack,
 };
 use ironleaf_java::multiplayer_packets::{
     AttributeModifierWire, AttributeSnapshotWire, ContainerClickMode,
@@ -37,9 +41,8 @@ use ironleaf_sim::{
         self, ActiveEffect, AnvilError, AnvilItem, AnvilOutcome, AttackerState, BedUseOutcome,
         DamageKind, DefenderState, EFFECTS, ENCHANTMENT_COUNT, EffectId, EffectSet, EnchantOption,
         EnchantmentId, JavaLcg, PotionId, SHIELD_AXE_DISABLE_TICKS, TargetKind, ThornsPieceOutcome,
-        effect_from_name, is_shield_warmed_up, melee_attack_with_shield_delay,
-        should_consume_durability, thorns_retaliation_per_piece, total_xp_for_level,
-        try_totem_rescue,
+        effect_from_name, is_shield_warmed_up, melee_attack_with_stats, should_consume_durability,
+        thorns_retaliation_per_piece, total_xp_for_level, try_totem_rescue,
     },
     ender_dragon::{
         CRYSTAL_BEAM_BREAK_DAMAGE, DragonPhase, DragonRespawnStage, DragonRespawnState,
@@ -60,11 +63,9 @@ use ironleaf_sim::{
     inventory::ItemId as LegacyItemId,
     loot_tables::{LootContext, LootDrop, SplitMixLootRng, evaluate_loot_table_by_name},
     mob_behaviors::{
-        self, RiderVehicleInput, TradeError, TradeResult, apply_paddle_boat, barter_piglin_gold,
-        claim_workstation, dye_wolf_collar, execute_villager_trade, interact_mount,
-        profession_for_workstation, record_gossip, restock_villager, shear_sheep,
-        step_mount_control, tame_cat, tame_wolf, tick_shard_entities, toggle_pet_sitting,
-        try_spawn_iron_golem,
+        self, RiderVehicleInput, TradeError, TradeResult, barter_piglin_gold, dye_wolf_collar,
+        execute_villager_trade, interact_mount, record_gossip, shear_sheep, step_mount_control,
+        tame_cat, tame_wolf, tick_shard_entities, toggle_pet_sitting,
     },
     portals::{
         DATA_KEPT_ALL, END_SPAWN_POS, EndGatewayState, EndPortalInsertOutcome, PlayerPortalTracker,
@@ -102,7 +103,7 @@ use ironleaf_storage::{
         StoredWeatherV3, decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
     },
 };
-use ironleaf_wire::primitive::encode_varint;
+
 use ironleaf_world::{
     block_updates::propagate_neighbor_updates,
     chunk_light::ChunkLightData,
@@ -593,14 +594,17 @@ impl RuntimeItemStack {
                 decoded
                     .added_components
                     .retain(|c| !matches!(c, ItemDataComponent::Damage(_)));
-            } else {
+            } else if !decoded
+                .removed_components
+                .contains(&c::DATA_COMPONENT_DAMAGE)
+            {
                 if let Some(ItemDataComponent::Damage(d)) = decoded
                     .added_components
                     .iter_mut()
                     .find(|c| matches!(c, ItemDataComponent::Damage(_)))
                 {
                     *d = u32::from(self.damage);
-                } else {
+                } else if self.damage > 0 {
                     decoded
                         .added_components
                         .push(ItemDataComponent::Damage(u32::from(self.damage)));
@@ -634,13 +638,13 @@ impl RuntimeItemStack {
                 damage = u16::try_from(*d).unwrap_or(u16::MAX);
             }
         }
-        let components_nbt =
-            if !stack.added_components.is_empty() || !stack.removed_components.is_empty() {
-                encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+        let components_nbt = if !stack.added_components.is_empty()
+            || !stack.removed_components.is_empty()
+        {
+            encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended()).ok()?
+        } else {
+            Vec::new()
+        };
         Some(Self {
             item,
             count: stack.count.min(99),
@@ -712,17 +716,30 @@ impl RuntimeItemStack {
     }
 
     fn apply_java_components(&mut self, stack: &VanillaItemStack) {
-        self.components_nbt =
-            if !stack.added_components.is_empty() || !stack.removed_components.is_empty() {
-                encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+        if stack.added_components.is_empty() && stack.removed_components.is_empty() {
+            self.components_nbt.clear();
+        } else if let Ok(encoded) =
+            encode_vanilla_optional_stack(Some(stack), InventoryLimits::vanilla_extended())
+        {
+            self.components_nbt = encoded;
+        }
     }
 
-    #[inline]
     pub fn max_stack_size(&self) -> u8 {
+        if !self.components_nbt.is_empty() {
+            let stack = self.to_java_stack();
+            if let Some(ItemDataComponent::MaxStackSize(n)) =
+                stack.component(c::DATA_COMPONENT_MAX_STACK_SIZE)
+            {
+                return (*n).clamp(1, 99) as u8;
+            }
+            if stack
+                .removed_components
+                .contains(&c::DATA_COMPONENT_MAX_STACK_SIZE)
+            {
+                return 1;
+            }
+        }
         items::max_stack_size(self.item).clamp(1, 99)
     }
 
@@ -945,108 +962,59 @@ impl RuntimeItemStack {
     }
 
     pub fn bundle_items(&self) -> Option<Vec<Self>> {
-        if self.components_nbt.is_empty() {
+        let stack = self.to_java_stack();
+        let ItemDataComponent::BundleContents(items) =
+            stack.component(DATA_COMPONENT_BUNDLE_CONTENTS)?
+        else {
             return None;
-        }
-        let decoded = decode_vanilla_optional_stack(
-            &self.components_nbt,
-            InventoryLimits::vanilla_extended(),
-        )
-        .ok()??;
-        decoded.added_components.iter().find_map(|c| match c {
-            ItemDataComponent::Raw { component_id, data }
-                if *component_id == DATA_COMPONENT_BUNDLE_CONTENTS =>
-            {
-                let mut slice = data.as_slice();
-                let (cnt, used) = decode_varint_slice(slice)?;
-                slice = &slice[used..];
-                let len = usize::try_from(cnt).ok()?;
-                let mut out = Vec::with_capacity(len.min(256));
-                for idx in 0..len {
-                    let (item_id, u1) = decode_varint_slice(slice)?;
-                    let (count, u2) = decode_varint_slice(&slice[u1..])?;
-                    let header_len = u1 + u2;
-                    let patch_slice = &slice[header_len..];
-                    let (added_len, pa1) = decode_varint_slice(patch_slice)?;
-                    let (removed_len, pa2) = decode_varint_slice(&patch_slice[pa1..])?;
-                    let mut prefix = Vec::with_capacity(16);
-                    push_varint_bytes(&mut prefix, count);
-                    push_varint_bytes(&mut prefix, item_id);
-                    let rest_end = if added_len == 0 && removed_len == 0 {
-                        header_len + pa1 + pa2
-                    } else if idx + 1 == len {
-                        slice.len()
-                    } else {
-                        let start_off = header_len + pa1 + pa2;
-                        let mut matched_end = None;
-                        for end_off in start_off..=slice.len() {
-                            let mut cand =
-                                Vec::with_capacity(prefix.len() + (end_off - header_len));
-                            cand.extend_from_slice(&prefix);
-                            cand.extend_from_slice(&slice[header_len..end_off]);
-                            if let Ok(Some(tmpl)) = decode_vanilla_optional_stack(
-                                &cand,
-                                InventoryLimits::vanilla_extended(),
-                            ) {
-                                if let Some(st) = Self::from_java_stack(&tmpl) {
-                                    out.push(st);
-                                }
-                                matched_end = Some(end_off);
-                                break;
-                            }
-                        }
-                        slice = &slice[matched_end?..];
-                        continue;
-                    };
-                    let mut full = Vec::with_capacity(prefix.len() + (rest_end - header_len));
-                    full.extend_from_slice(&prefix);
-                    full.extend_from_slice(&slice[header_len..rest_end]);
-                    let tmpl =
-                        decode_vanilla_optional_stack(&full, InventoryLimits::vanilla_extended())
-                            .ok()??;
-                    slice = &slice[rest_end..];
-                    if let Some(st) = Self::from_java_stack(&tmpl) {
-                        out.push(st);
-                    }
-                }
-                Some(out)
-            }
-            _ => None,
-        })
+        };
+        items.iter().map(Self::from_java_stack).collect()
     }
 
-    pub fn with_bundle_items(&mut self, items_in: &[Self]) {
+    pub fn with_bundle_items(&mut self, items: &[Self]) {
         let mut stack = self.to_java_stack();
         stack
             .added_components
             .retain(|c| c.component_id() != DATA_COMPONENT_BUNDLE_CONTENTS);
-        if !items_in.is_empty() {
-            let mut payload = Vec::new();
-            push_varint_bytes(&mut payload, items_in.len() as i32);
-            for item in items_in {
-                if let Ok(encoded) = encode_vanilla_optional_stack(
-                    Some(&item.to_java_stack()),
-                    InventoryLimits::vanilla_extended(),
-                ) && let Some((cnt, u1)) = decode_varint_slice(&encoded)
-                    && let Some((item_id, u2)) = decode_varint_slice(&encoded[u1..])
-                {
-                    push_varint_bytes(&mut payload, item_id);
-                    push_varint_bytes(&mut payload, cnt);
-                    payload.extend_from_slice(&encoded[u1 + u2..]);
-                }
-            }
-            stack.added_components.push(ItemDataComponent::Raw {
-                component_id: DATA_COMPONENT_BUNDLE_CONTENTS,
-                data: payload,
-            });
+        stack
+            .removed_components
+            .retain(|id| *id != DATA_COMPONENT_BUNDLE_CONTENTS);
+        if !items.is_empty() {
+            stack
+                .added_components
+                .push(ItemDataComponent::BundleContents(
+                    items.iter().map(Self::to_java_stack).collect(),
+                ));
         }
         self.apply_java_components(&stack);
+    }
+
+    pub fn to_crafting_slot_item(&self) -> CraftingSlotItem {
+        let mut slot = CraftingSlotItem::simple(self.item);
+        slot.count = self.count;
+        slot.damage = self.damage;
+        slot.potion = self.potion_id();
+        slot.dyed_color = self.dyed_color();
+        self.copy_recipe_inputs(&mut slot);
+        slot
+    }
+
+    pub fn from_crafting_output(out: &CraftingOutput) -> Self {
+        let mut stack = Self::with_damage(out.item, out.count, out.damage);
+        if out.potion.is_some() {
+            stack.with_potion_id(out.potion);
+        }
+        if out.dyed_color.is_some() {
+            stack.with_dyed_color(out.dyed_color);
+        }
+        stack.copy_recipe_output(&out.dynamic_data);
+        stack
     }
 
     pub fn to_stored_v3(&self) -> StoredStackV3 {
         let wear = (self.damage > 0).then(|| StoredToolWear {
             damage: u32::from(self.damage),
-            maximum: u32::from(items::max_damage(self.item)),
+            maximum: u32::from(self.max_damage()),
         });
         StoredStackV3 {
             item: self.item.0,
@@ -1092,6 +1060,7 @@ pub enum RuntimeContainerKind {
     Dispenser,
     Dropper,
     Merchant { villager_entity_id: i32 },
+    StorageCart { id: i32, hopper: bool },
 }
 
 impl RuntimeContainerKind {
@@ -1110,6 +1079,7 @@ impl RuntimeContainerKind {
             Self::EnchantingTable => Some(13),
             Self::Furnace => Some(14),
             Self::Grindstone => Some(15),
+            Self::StorageCart { hopper, .. } => Some(if *hopper { 16 } else { 2 }),
             Self::Hopper => Some(16),
             Self::Merchant { .. } => Some(19),
             Self::ShulkerBox => Some(20),
@@ -1132,6 +1102,13 @@ impl RuntimeContainerKind {
             Self::Stonecutter => 2,
             Self::SmithingTable => 4,
             Self::Grindstone => 3,
+            Self::StorageCart { hopper, .. } => {
+                if *hopper {
+                    5
+                } else {
+                    27
+                }
+            }
             Self::Hopper => 5,
             Self::Dispenser | Self::Dropper => 9,
             Self::Merchant { .. } => 3,
@@ -1156,6 +1133,13 @@ impl RuntimeContainerKind {
             Self::Stonecutter => "Stonecutter",
             Self::SmithingTable => "Upgrade Gear",
             Self::Grindstone => "Repair & Disenchant",
+            Self::StorageCart { hopper, .. } => {
+                if *hopper {
+                    "Minecart with Hopper"
+                } else {
+                    "Minecart with Chest"
+                }
+            }
             Self::Hopper => "Item Hopper",
             Self::Dispenser => "Dispenser",
             Self::Dropper => "Dropper",
@@ -1240,6 +1224,7 @@ pub struct RuntimePlayer {
     pub shoulder_right: Option<u32>,
     pub creative: bool,
     pub spectator: bool,
+    pub adventure: bool,
     pub allow_flight: bool,
     pub fall_flying: bool,
     pub sleeping: bool,
@@ -1318,6 +1303,7 @@ impl RuntimePlayer {
             shoulder_right: None,
             creative: false,
             spectator: false,
+            adventure: false,
             allow_flight: false,
             fall_flying: false,
             sleeping: false,
@@ -1554,6 +1540,7 @@ impl RuntimePlayer {
             shoulder_right: None,
             creative: false,
             spectator: false,
+            adventure: false,
             allow_flight: false,
             fall_flying: false,
             sleeping: false,
@@ -1585,6 +1572,15 @@ impl RuntimePlayer {
 /// Rich runtime events emitted for Play packet broadcasting in `multiplayer_host` / `multiplayer_server`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeEvent {
+    CommandMinecartActivated {
+        dimension: DimensionId,
+        entity_id: i32,
+        rail: BlockPos,
+    },
+    PearlTeleport {
+        player_uuid: [u8; 16],
+        pos: [f64; 3],
+    },
     BlockChanged {
         dimension: DimensionId,
         pos: BlockPos,
@@ -1783,23 +1779,14 @@ struct PlayerMenuSession {
 
 impl PlayerMenuSession {
     fn anvil_result(&self, creative: bool) -> Result<AnvilOutcome, AnvilError> {
-        let input = |s: &RuntimeItemStack| AnvilItem {
-            item: s.item,
-            count: s.count,
-            damage: s.damage,
-            repair_cost: s.repair_cost(),
-            custom_name: s.custom_name_text(),
-            enchantments: s.enchantments(),
-        };
-        let left = self.temp_slots[0]
+        self.temp_slots[0]
             .as_ref()
-            .ok_or(AnvilError::InvalidInput)?;
-        combat_effects::anvil_combine(
-            &input(left),
-            self.temp_slots[1].as_ref().map(input).as_ref(),
-            self.rename_text.as_deref(),
-            creative,
-        )
+            .ok_or(AnvilError::InvalidInput)?
+            .anvil_result(
+                self.temp_slots[1].as_ref(),
+                self.rename_text.as_deref(),
+                creative,
+            )
     }
 
     fn new(container_id: u8, enchant_seed: i32) -> Self {
@@ -1842,56 +1829,70 @@ pub struct DimensionRuntime {
     pub center: ChunkPos,
     pub fluid_queue: FluidTickQueue,
     pub scheduled_ticks: ScheduledTickQueue,
+    tick_rng: TickRng,
     pub falling_blocks: FallingBlockManager,
     pub redstone: RedstoneEngine,
     pub block_deltas: BTreeMap<BlockPos, VanillaBlockState>,
     pub block_entities: BTreeMap<BlockPos, BlockEntityRecord>,
     pub furnaces: BTreeMap<BlockPos, RuntimeFurnaceState>,
+    bottle_stacks: BTreeMap<(BlockPos, usize), RuntimeItemStack>,
     pub brewing_stands: BTreeMap<BlockPos, BrewingStandState>,
     pub chest_slots: BTreeMap<BlockPos, [Option<RuntimeItemStack>; 27]>,
     pub small_containers: BTreeMap<BlockPos, Vec<Option<RuntimeItemStack>>>,
     pub dropped_stacks: BTreeMap<i32, RuntimeItemStack>,
+    cart_stacks: BTreeMap<i32, Vec<Option<RuntimeItemStack>>>,
     pub end_gateways: BTreeMap<BlockPos, EndGatewayState>,
     pub entities: EntityShardManager,
     pub crafter_disabled_slots: BTreeMap<BlockPos, u16>,
     pub beacons: BTreeMap<BlockPos, RuntimeBeaconState>,
     scheduled_ticks_shadow: BTreeMap<(BlockPos, TickKind, u64), StoredScheduledTickV3>,
-    redstone_ticks_shadow: Vec<StoredRedstoneTickV3>,
-    redstone_block_events_shadow: Vec<StoredRedstoneBlockEventV3>,
     redstone_torch_toggles_shadow: Vec<StoredTorchToggleV3>,
-    redstone_base_tick: u64,
     next_scheduled_seq: u64,
-    next_redstone_seq: u64,
 }
 
 impl DimensionRuntime {
-    fn new(dimension: DimensionId, center: ChunkPos) -> Self {
+    fn set_cart_stacks(&mut self, id: i32, slots: Vec<Option<RuntimeItemStack>>) {
+        // Refresh the simulation's slot mask on both menu writes and save restoration.
+        let protected = std::array::from_fn(|i| {
+            slots
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|s| s.damage != 0 || !s.components_nbt.is_empty())
+        });
+        self.entities.set_hopper_protected_slots(id, protected);
+        self.cart_stacks.insert(id, slots);
+    }
+
+    fn new(dimension: DimensionId, center: ChunkPos, seed: u64) -> Self {
         Self {
             dimension,
             adapter: None,
             center,
             fluid_queue: FluidTickQueue::new(),
             scheduled_ticks: ScheduledTickQueue::new(),
+            tick_rng: TickRng::new(seed),
             falling_blocks: FallingBlockManager::new(),
-            redstone: RedstoneEngine::new(),
+            redstone: {
+                let mut engine = RedstoneEngine::new();
+                engine.set_defer_block_events(true);
+                engine
+            },
             block_deltas: BTreeMap::new(),
             block_entities: BTreeMap::new(),
             furnaces: BTreeMap::new(),
+            bottle_stacks: BTreeMap::new(),
             brewing_stands: BTreeMap::new(),
             chest_slots: BTreeMap::new(),
             small_containers: BTreeMap::new(),
             dropped_stacks: BTreeMap::new(),
+            cart_stacks: BTreeMap::new(),
             end_gateways: BTreeMap::new(),
             entities: EntityShardManager::new(),
             crafter_disabled_slots: BTreeMap::new(),
             beacons: BTreeMap::new(),
             scheduled_ticks_shadow: BTreeMap::new(),
-            redstone_ticks_shadow: Vec::new(),
-            redstone_block_events_shadow: Vec::new(),
             redstone_torch_toggles_shadow: Vec::new(),
-            redstone_base_tick: 0,
             next_scheduled_seq: 0,
-            next_redstone_seq: 0,
         }
     }
 }
@@ -1907,6 +1908,48 @@ struct RuntimeEntityEvents<'a> {
 }
 
 impl EntityWorldAccess for RuntimeEntityEvents<'_> {
+    fn shear_at(&mut self, pos: BlockPos, seed: u64) -> bool {
+        let Some(tool) = items::item_from_name("shears") else {
+            return false;
+        };
+        let Some(mut sheep) = self
+            .entities
+            .entities()
+            .iter()
+            .find(|e| {
+                !e.removed
+                    && e.type_id == EntityTypeId::SHEEP
+                    && matches!(&e.kind,EntityKindState::Mob(b) if !b.sheared && !b.is_baby)
+                    && e.pos[0].floor() as i32 == pos.x
+                    && e.pos[1].floor() as i32 == pos.y
+                    && e.pos[2].floor() as i32 == pos.z
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        if !shear_sheep(&mut sheep, tool, self, seed) {
+            return false;
+        }
+        if let Some(ent) = self.entities.get_mut(sheep.id) {
+            *ent = sheep;
+        }
+        true
+    }
+    fn spawn_dispensed_entity(&mut self, pos: [f64; 3], name: &str) -> bool {
+        let Some(kind) = ironleaf_sim::entities::entity_from_name(name) else {
+            return false;
+        };
+        let Ok(id) = self.entities.spawn_entity(kind, self.dimension, pos) else {
+            return false;
+        };
+        self.events.push(RuntimeEvent::EntitySpawned {
+            dimension: self.dimension,
+            entity_id: id,
+        });
+        true
+    }
+
     fn spawn_item(
         &mut self,
         pos: [f64; 3],
@@ -2100,6 +2143,7 @@ struct DimWorldBridge<'a> {
     block_entities: &'a mut BTreeMap<BlockPos, BlockEntityRecord>,
     edited_positions: Vec<(BlockPos, VanillaBlockState)>,
     edited_block_entities: Vec<BlockEntityRecord>,
+    fire_spread_enabled: bool,
     queued_block_ticks: Vec<(BlockPos, u32, i8)>,
     queued_fluid_ticks: Vec<(BlockPos, u32, i8)>,
     world_tick: u64,
@@ -2129,6 +2173,7 @@ impl<'a> DimWorldBridge<'a> {
             block_entities,
             edited_positions: Vec::new(),
             edited_block_entities: Vec::new(),
+            fire_spread_enabled: true,
             queued_block_ticks: Vec::new(),
             queued_fluid_ticks: Vec::new(),
             world_tick,
@@ -2197,6 +2242,14 @@ impl<'a> DimWorldBridge<'a> {
 }
 
 impl WorldAccess for DimWorldBridge<'_> {
+    fn is_position_loaded(&self, pos: BlockPos) -> bool {
+        self.geometry().contains_y(pos.y)
+            && self.dim_state.store().is_loaded(ChunkPos {
+                x: pos.x.div_euclid(16),
+                z: pos.z.div_euclid(16),
+            })
+    }
+
     fn dimension(&self) -> DimensionId {
         self.dimension
     }
@@ -2302,6 +2355,35 @@ impl WorldAccess for DimWorldBridge<'_> {
         self.queued_fluid_ticks.push((pos, delay, priority));
     }
 
+    fn visit_portal_pois(
+        &self,
+        center: BlockPos,
+        radius: i32,
+        visit: &mut dyn FnMut(BlockPos),
+    ) -> bool {
+        // Active portals are created by edits. The ordered delta map also
+        // covers saved portals outside the currently loaded chunk window.
+        let lo = BlockPos {
+            x: center.x.saturating_sub(radius),
+            y: i32::MIN,
+            z: i32::MIN,
+        };
+        let hi = BlockPos {
+            x: center.x.saturating_add(radius),
+            y: i32::MAX,
+            z: i32::MAX,
+        };
+        for (&p, &state) in self.block_deltas.range(lo..=hi) {
+            if center.z.abs_diff(p.z) <= radius as u32 && block_name(state) == Some("nether_portal")
+            {
+                visit(p);
+            }
+        }
+        true
+    }
+    fn fire_spread_enabled(&self) -> bool {
+        self.fire_spread_enabled
+    }
     fn world_tick(&self) -> u64 {
         self.world_tick
     }
@@ -2329,6 +2411,8 @@ impl WorldAccess for DimWorldBridge<'_> {
 
 /// Complete Phases A–E multi-dimension gameplay runtime.
 pub struct WorldRuntime {
+    warnings: BTreeMap<[u8; 16], (u64, u8)>,
+    pub timers: ironleaf_sim::timer_queue::TimerQueue,
     pub config: WorldRuntimeConfig,
     pub dimensions: DimensionManager,
     pub overworld: DimensionRuntime,
@@ -2351,6 +2435,7 @@ pub struct WorldRuntime {
     pub pending_cooldown_notifications: Vec<CooldownNotification>,
     player_menus: BTreeMap<[u8; 16], PlayerMenuSession>,
     rng_seed: u64,
+    weather_rng: TickRng,
     explosions_this_tick: usize,
     deferred_explosions: VecDeque<(DimensionId, [f64; 3], f32, bool, bool)>,
     prev_raining: bool,
@@ -2361,6 +2446,20 @@ pub struct WorldRuntime {
 }
 
 impl WorldRuntime {
+    /// Use the two-wave wire evaluator consistently in all dimensions.
+    pub fn set_experimental_wire(&mut self, enabled: bool) {
+        for rt in [&mut self.overworld, &mut self.nether, &mut self.end] {
+            rt.redstone.set_experimental_wire(enabled);
+        }
+    }
+
+    /// Host dispatch consumes these in deadline order.
+    pub fn take_due_functions(&mut self) -> VecDeque<String> {
+        self.timers
+            .drain_due(self.world_tick, ironleaf_sim::timer_queue::MAX_TIMERS)
+            .into()
+    }
+
     pub fn new(config: WorldRuntimeConfig) -> Result<Self, WorldRuntimeError> {
         const MIN_SAFE_CHUNKS_PER_DIMENSION: usize = 1024;
         let min_chunks = usize::try_from((config.overworld_radius * 2 + 1).pow(2)).unwrap_or(81);
@@ -2377,12 +2476,24 @@ impl WorldRuntime {
             origin,
             config.overworld_radius.max(1),
         )?;
-        let mut overworld = DimensionRuntime::new(DimensionId::Overworld, origin);
+        let mut overworld = DimensionRuntime::new(
+            DimensionId::Overworld,
+            origin,
+            (config.seed as u64).wrapping_add(1),
+        );
         overworld.adapter = Some(overworld_adapter);
 
         let spawn = dimensions.dimension(DimensionId::Overworld).spawn_pos();
-        let nether = DimensionRuntime::new(DimensionId::Nether, origin);
-        let end = DimensionRuntime::new(DimensionId::End, origin);
+        let nether = DimensionRuntime::new(
+            DimensionId::Nether,
+            origin,
+            (config.seed as u64).wrapping_add(2),
+        );
+        let end = DimensionRuntime::new(
+            DimensionId::End,
+            origin,
+            (config.seed as u64).wrapping_add(3),
+        );
         let weather = WeatherState::new();
         let dragon_fight = EndDragonFight::new(config.seed);
 
@@ -2407,6 +2518,8 @@ impl WorldRuntime {
             nether,
             end,
             weather,
+            warnings: Default::default(),
+            timers: Default::default(),
             portal_forcer: PortalForcer,
             dragon_fight,
             dragon_arena_initialized: false,
@@ -2422,6 +2535,7 @@ impl WorldRuntime {
             pending_events: Vec::new(),
             pending_cooldown_notifications: Vec::new(),
             player_menus: BTreeMap::new(),
+            weather_rng: TickRng::new(config.seed as u64),
             rng_seed: (config.seed as u64) ^ 0x5EED_CAFE_BABE_1234,
             explosions_this_tick: 0,
             deferred_explosions: VecDeque::new(),
@@ -2598,6 +2712,18 @@ impl WorldRuntime {
                 }
                 dim_state.recompute_light_with_neighbors(chunk);
             }
+            let dimension = self.dimensions.dimension(dim);
+            let listeners: Vec<_> = dimension
+                .chunk_block_entities(chunk)
+                .into_iter()
+                .filter_map(|record| {
+                    let state = VanillaBlockState(dimension.store().block(record.pos).ok()?.0);
+                    Some((record.pos, state))
+                })
+                .collect();
+            for (pos, state) in listeners {
+                self.dim_runtime_mut(dim).redstone.track_sculk(pos, state);
+            }
         }
         Ok(())
     }
@@ -2713,6 +2839,16 @@ impl WorldRuntime {
         pos: BlockPos,
         new_state: VanillaBlockState,
     ) -> Result<Vec<ChunkPos>, WorldRuntimeError> {
+        self.set_block_from(dim, pos, new_state, None)
+    }
+
+    fn set_block_from(
+        &mut self,
+        dim: DimensionId,
+        pos: BlockPos,
+        new_state: VanillaBlockState,
+        owner: Option<[u8; 16]>,
+    ) -> Result<Vec<ChunkPos>, WorldRuntimeError> {
         let chunk = ChunkPos {
             x: pos.x.div_euclid(16),
             z: pos.z.div_euclid(16),
@@ -2766,6 +2902,60 @@ impl WorldRuntime {
                 DimensionId::End => &mut self.end,
             };
 
+            if state_to_block(old_state) != state_to_block(new_state) {
+                // A delayed support check for the old block must never execute
+                // as a different callback (for example, priming newly placed TNT).
+                let stale: Vec<_> = rt
+                    .scheduled_ticks_shadow
+                    .range((pos, TickKind::Block, 0)..=(pos, TickKind::Block, u64::MAX))
+                    .map(|(&key, _)| key)
+                    .collect();
+                for key in stale {
+                    rt.scheduled_ticks_shadow.remove(&key);
+                    rt.scheduled_ticks.cancel(pos, key.1, key.2);
+                }
+                rt.crafter_disabled_slots.remove(&pos);
+                rt.small_containers.remove(&pos);
+                rt.chest_slots.remove(&pos);
+                rt.furnaces.remove(&pos);
+                rt.brewing_stands.remove(&pos);
+                for i in 0..3 {
+                    rt.bottle_stacks.remove(&(pos, i));
+                }
+                match block_name(new_state) {
+                    Some("hopper") => {
+                        rt.small_containers.insert(pos, vec![None; 5]);
+                    }
+                    Some("dispenser" | "dropper" | "crafter") => {
+                        rt.small_containers.insert(pos, vec![None; 9]);
+                    }
+                    Some("chest" | "trapped_chest" | "barrel") => {
+                        rt.chest_slots.insert(pos, Default::default());
+                    }
+                    Some("brewing_stand") => {
+                        rt.brewing_stands.insert(pos, Default::default());
+                    }
+                    Some(name @ ("furnace" | "smoker" | "blast_furnace")) => {
+                        let mode = match name {
+                            "smoker" => 2,
+                            "blast_furnace" => 1,
+                            _ => 0,
+                        };
+                        rt.furnaces.insert(
+                            pos,
+                            RuntimeFurnaceState {
+                                blast_or_smoker: mode,
+                                cook_total: if mode == 0 { 200 } else { 100 },
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    Some(n) if n.ends_with("shulker_box") || n.ends_with("copper_chest") => {
+                        rt.chest_slots.insert(pos, Default::default());
+                    }
+                    _ => {}
+                }
+            }
             let mut bridge = DimWorldBridge::new(
                 dim,
                 dim_state,
@@ -2807,9 +2997,8 @@ impl WorldRuntime {
                     let _ = bridge.set_block(partner_pos, VanillaBlockState::AIR);
                 }
             }
-            let _ = propagate_neighbor_updates(&mut bridge, pos, true);
+            let updates = propagate_neighbor_updates(&mut bridge, pos, true);
 
-            let rs_before = rt.redstone.pending_ticks_len();
             let edited_start = bridge.edited_positions.len();
             {
                 let mut ev = RuntimeEntityEvents {
@@ -2820,13 +3009,31 @@ impl WorldRuntime {
                     pending_falling: &mut pending_falling,
                     explosions_this_tick: &mut self.explosions_this_tick,
                 };
+                for (p, old) in updates.dropped {
+                    ironleaf_sim::fluids::drop_block_loot(&bridge, &mut ev, p, old);
+                }
                 if old_state != new_state {
+                    rt.redstone.queue_event(
+                        pos,
+                        if blocks::is_air(new_state) {
+                            "block_destroy"
+                        } else if blocks::is_air(old_state) {
+                            "block_place"
+                        } else {
+                            "block_change"
+                        },
+                        owner.is_some(),
+                        owner,
+                    );
                     if !blocks::is_air(old_state) {
                         if vanilla_block_entity_type(new_state).is_none() {
                             rt.chest_slots.remove(&pos);
                             rt.small_containers.remove(&pos);
                             rt.furnaces.remove(&pos);
                             rt.brewing_stands.remove(&pos);
+                            for i in 0..3 {
+                                rt.bottle_stacks.remove(&(pos, i));
+                            }
                             rt.redstone.remove_container(pos);
                         }
                         if matches!(
@@ -2960,7 +3167,7 @@ impl WorldRuntime {
             }
 
             let affected = bridge.flush_to_adapter_and_relight(&mut self.pending_events);
-            sync_redstone_shadows_after_call(rt, rs_before, &watch_states);
+            sync_redstone_shadows_after_call(rt, &watch_states);
             flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
             if let Some((fpos, fdelay)) = pending_fire_tick {
                 schedule_tick_tracked(rt, fpos, TickKind::Fire, fdelay, world_tick, 0);
@@ -3020,6 +3227,62 @@ impl WorldRuntime {
         self.spawn_item_stack_entity(dim, pos, RuntimeItemStack::new(item, count))
     }
 
+    pub fn launch_eye(&mut self, uuid: [u8; 16], slot: usize) -> bool {
+        let Some(p) = self.players.get(&uuid) else {
+            return false;
+        };
+        let dim = p.dimension;
+        if p.spectator
+            || dim != DimensionId::Overworld
+            || p.slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .and_then(|s| items::item_name(s.item))
+                != Some("ender_eye")
+        {
+            return false;
+        }
+        let mut pos = p.position;
+        pos[1] += 1.4;
+        let Some(target) = self
+            .dimensions
+            .dimension(dim)
+            .generator()
+            .structure_planner()
+            .stronghold_rings
+            .iter()
+            .map(|c| BlockPos {
+                x: c.x * 16 + 8,
+                y: 32,
+                z: c.z * 16 + 8,
+            })
+            .min_by_key(|b| {
+                let dx = i64::from(b.x) - pos[0] as i64;
+                let dz = i64::from(b.z) - pos[2] as i64;
+                dx * dx + dz * dz
+            })
+        else {
+            return false;
+        };
+        let Ok(id) = self.spawn_mob(dim, EntityTypeId::EYE_OF_ENDER, pos) else {
+            return false;
+        };
+        let seed = self.rng_seed ^ id as u64;
+        self.dim_runtime_mut(dim)
+            .entities
+            .signal_eye(id, target, seed);
+        if let Some(p) = self.players.get_mut(&uuid)
+            && !p.creative
+            && let Some(s) = &mut p.slots[slot]
+        {
+            s.count = s.count.saturating_sub(1);
+            if s.count == 0 {
+                p.slots[slot] = None;
+            }
+        }
+        true
+    }
+
     pub fn spawn_mob(
         &mut self,
         dim: DimensionId,
@@ -3033,6 +3296,67 @@ impl WorldRuntime {
             entity_id: eid,
         });
         Ok(eid)
+    }
+
+    /// Resolve the entity family from the server-held egg. Component patches
+    /// can specialize that family, but cannot select an unrelated entity ID.
+    pub fn use_spawn_egg(
+        &mut self,
+        uuid: [u8; 16],
+        slot: usize,
+        clicked: BlockPos,
+        target: BlockPos,
+    ) -> Result<Option<i32>, WorldRuntimeError> {
+        let player = self
+            .players
+            .get(&uuid)
+            .ok_or(WorldRuntimeError::PlayerNotFound)?;
+        if player.spectator
+            || player.health <= 0.
+            || (slot != 40 && slot != usize::from(player.selected_slot.min(8)))
+        {
+            return Ok(None);
+        }
+        let Some(stack) = player.slots[slot].clone() else {
+            return Ok(None);
+        };
+        let Some(ty) = items::item_name(stack.item)
+            .and_then(|s| s.strip_suffix("_spawn_egg"))
+            .and_then(entity_from_name)
+            .filter(|ty| ty.meta().is_some_and(|m| m.mob))
+        else {
+            return Ok(None);
+        };
+        let (dim, creative, adventure) = (player.dimension, player.creative, player.adventure);
+        if adventure
+            && !stack.permits_block_with_data(
+                self.get_block(dim, clicked)?,
+                true,
+                self.dim_runtime(dim).block_entities.get(&clicked),
+            )
+        {
+            return Ok(None);
+        }
+        let state = self.get_block(dim, target)?;
+        if !blocks::is_air(state) && !blocks::is_replaceable(state) && fluid_at(state).is_none() {
+            return Ok(None);
+        }
+        let id = self.spawn_mob(
+            dim,
+            ty,
+            [
+                f64::from(target.x) + 0.5,
+                f64::from(target.y),
+                f64::from(target.z) + 0.5,
+            ],
+        )?;
+        if let Some(entity) = self.dim_runtime_mut(dim).entities.get_mut(id) {
+            stack.apply_entity_components(entity);
+        }
+        if !creative {
+            self.consume_player_slot_one(uuid, slot);
+        }
+        Ok(Some(id))
     }
 
     /// Breaks a block as `player_uuid`, checks harvestability, evaluates vanilla loot tables
@@ -3057,7 +3381,7 @@ impl WorldRuntime {
             (player.dimension, held.map(|s| s.item), enchants, unbreaking)
         };
         let state = self.get_block(dim, pos)?;
-        if blocks::is_air(state) {
+        if blocks::is_air(state) || !self.permits_break_at(player_uuid, pos, state) {
             return Ok(Vec::new());
         }
         if blocks::hardness(state) < 0.0 {
@@ -3106,12 +3430,13 @@ impl WorldRuntime {
                         extra_drops.push(s);
                     }
                 }
-                if let Some(b) = rt.brewing_stands.remove(&pos) {
-                    for bslot in b.bottles.into_iter().flatten() {
-                        let mut st = RuntimeItemStack::new(bslot.item, 1);
-                        st.with_potion_id(Some(bslot.potion));
-                        extra_drops.push(st);
+                for i in 0..3 {
+                    if let Some(stack) = bottle_stack(rt, pos, i) {
+                        extra_drops.push(stack);
                     }
+                    rt.bottle_stacks.remove(&(pos, i));
+                }
+                if let Some(b) = rt.brewing_stands.remove(&pos) {
                     if let Some(r) = b.reagent {
                         extra_drops.push(RuntimeItemStack::new(r, 1));
                     }
@@ -3128,7 +3453,15 @@ impl WorldRuntime {
             }
         }
 
-        let can_harvest = combat_effects::can_harvest_state(state, held_item);
+        let can_harvest = self
+            .players
+            .get(&player_uuid)
+            .and_then(RuntimePlayer::held_item)
+            .and_then(|s| s.mining_properties(state))
+            .map_or_else(
+                || combat_effects::can_harvest_state(state, held_item),
+                |(_, correct)| correct,
+            );
         if !is_shulker && can_harvest && !bname.is_empty() {
             let table_name = format!("blocks/{bname}");
             self.rng_seed =
@@ -3188,9 +3521,15 @@ impl WorldRuntime {
         {
             let slot_idx = usize::from(player.selected_slot.min(8));
             if let Some(stack) = player.slots[slot_idx].as_mut() {
-                let max_dmg = items::max_damage(stack.item);
+                let max_dmg = stack.max_damage();
                 if max_dmg > 0 {
-                    stack.damage = stack.damage.saturating_add(1);
+                    let cost = match stack.to_java_stack().component(c::DATA_COMPONENT_TOOL) {
+                        Some(ItemDataComponent::Tool(tool)) => {
+                            u16::try_from(tool.damage_per_block).unwrap_or(u16::MAX)
+                        }
+                        _ => 1,
+                    };
+                    stack.damage = stack.damage.saturating_add(cost);
                     if u32::from(stack.damage) >= u32::from(max_dmg) {
                         player.slots[slot_idx] = None;
                         player.ledger.broken_tools = player.ledger.broken_tools.saturating_add(1);
@@ -3201,7 +3540,7 @@ impl WorldRuntime {
             }
         }
 
-        self.set_block(dim, pos, VanillaBlockState::AIR)
+        self.set_block_from(dim, pos, VanillaBlockState::AIR, Some(player_uuid))
     }
 
     pub fn place_block_by_player(
@@ -3222,7 +3561,7 @@ impl WorldRuntime {
         {
             return Ok(Vec::new());
         }
-        self.set_block(dim, pos, state)
+        self.set_block_from(dim, pos, state, Some(player_uuid))
     }
 
     /// Places a block from player's main or offhand with MC 26.3 orientation
@@ -3258,6 +3597,17 @@ impl WorldRuntime {
             return Ok(None);
         };
         let clicked_existing = self.get_block(dim, clicked_pos)?;
+        if self.players.get(&player_uuid).is_some_and(|p| {
+            p.spectator
+                || p.adventure
+                    && !stack.permits_block_with_data(
+                        clicked_existing,
+                        true,
+                        self.dim_runtime(dim).block_entities.get(&clicked_pos),
+                    )
+        }) {
+            return Ok(None);
+        }
         let replacing = !blocks::is_air(clicked_existing)
             && fluid_at(clicked_existing).is_none()
             && blocks::is_replaceable(clicked_existing);
@@ -3290,6 +3640,17 @@ impl WorldRuntime {
         let bname = block_name(base_state).unwrap_or("");
         let mut final_state = orient_block_state(bname, base_state, face, yaw, pitch, cursor_y);
 
+        if let Some(ItemDataComponent::BlockState(properties)) = stack
+            .to_java_stack()
+            .component(c::DATA_COMPONENT_BLOCK_STATE)
+        {
+            for prop in properties {
+                if let Some(next) = with_property(final_state, &prop.name, &prop.value) {
+                    final_state = next;
+                }
+            }
+        }
+
         // Slab double-slab merge check when clicking an existing slab.
         if bname.ends_with("_slab")
             && block_name(clicked_existing) == Some(bname)
@@ -3298,7 +3659,7 @@ impl WorldRuntime {
         {
             let double_state =
                 with_property(clicked_existing, "type", "double").unwrap_or(clicked_existing);
-            let _ = self.set_block(dim, clicked_pos, double_state)?;
+            let _ = self.set_block_from(dim, clicked_pos, double_state, Some(player_uuid))?;
             self.consume_player_slot_one(player_uuid, slot_idx);
             return Ok(Some((clicked_pos, double_state)));
         }
@@ -3316,8 +3677,8 @@ impl WorldRuntime {
             }
             let lower = with_property(final_state, "half", "lower").unwrap_or(final_state);
             let upper = with_property(final_state, "half", "upper").unwrap_or(lower);
-            let _ = self.set_block(dim, target_pos, lower)?;
-            let _ = self.set_block(dim, above, upper)?;
+            let _ = self.set_block_from(dim, target_pos, lower, Some(player_uuid))?;
+            let _ = self.set_block_from(dim, above, upper, Some(player_uuid))?;
             self.consume_player_slot_one(player_uuid, slot_idx);
             return Ok(Some((target_pos, lower)));
         }
@@ -3329,19 +3690,49 @@ impl WorldRuntime {
             final_state = wl;
         }
 
-        let _ = self.set_block(dim, target_pos, final_state)?;
-
-        // Restore ShulkerBox contents from placed item's Container component.
-        if (bname == "shulker_box" || bname.ends_with("_shulker_box"))
-            && let Some(items) = stack.container_items()
-        {
-            let mut chest = std::array::from_fn(|_| None);
-            for (i, slot) in items.into_iter().take(27).enumerate() {
-                chest[i] = slot;
+        let storage = matches!(bname, "chest" | "trapped_chest" | "barrel" | "shulker_box")
+            || bname.ends_with("_shulker_box");
+        let payload = if bname.ends_with("_sign") {
+            let Ok(sign) = stack.to_java_stack().sign_block_entity() else {
+                return Ok(None);
+            };
+            sign.map(|tag| tag.as_bytes().to_vec())
+        } else if storage {
+            stack.container_lock_data()
+        } else {
+            None
+        };
+        // Reject unsupported data before consuming the item or changing the
+        // block. Chunk serialization must never silently discard a lock.
+        let record = if let Some(nbt_payload) = payload {
+            let Some(be_type) = vanilla_block_entity_type(final_state) else {
+                return Ok(None);
+            };
+            if !crate::loading_chunk::is_valid_unnamed_compound(&nbt_payload) {
+                return Ok(None);
             }
+            Some(BlockEntityRecord {
+                pos: target_pos,
+                be_type,
+                nbt_payload,
+            })
+        } else {
+            None
+        };
+        let _ = self.set_block_from(dim, target_pos, final_state, Some(player_uuid))?;
+        if let Some(record) = record {
+            let rt = self.dim_runtime_mut(dim);
+            if let Some(adapter) = rt.adapter.as_mut() {
+                let _ = adapter.editor_mut().set_block_entity(record.clone());
+            }
+            rt.block_entities.insert(target_pos, record);
+            self.emit_block_entity_changed(dim, target_pos);
+        }
+        if storage && let Some(slots) = stack.placed_container_contents(self.rng_seed) {
+            self.rng_seed = mob_behaviors::splitmix64(self.rng_seed);
             self.dim_runtime_mut(dim)
                 .chest_slots
-                .insert(target_pos, chest);
+                .insert(target_pos, slots);
         }
 
         self.consume_player_slot_one(player_uuid, slot_idx);
@@ -3395,6 +3786,61 @@ impl WorldRuntime {
         let current = self.get_block(dim, pos)?;
         let name = block_name(current).unwrap_or("");
         let sky_darkness = weather_sky_darkness(&self.weather);
+
+        if matches!(name, "obsidian" | "bedrock")
+            && held.and_then(items::item_name) == Some("end_crystal")
+        {
+            let player = self
+                .players
+                .get(&player_uuid)
+                .ok_or(WorldRuntimeError::PlayerNotFound)?;
+            let creative = player.creative;
+            let Some(slot) = [usize::from(player.selected_slot.min(8)), 40]
+                .into_iter()
+                .find(|&slot| {
+                    player.slots[slot]
+                        .as_ref()
+                        .is_some_and(|s| Some(s.item) == held && s.count > 0)
+                })
+            else {
+                return Ok(false);
+            };
+            let above = BlockPos {
+                y: pos.y.saturating_add(1),
+                ..pos
+            };
+            let at = [
+                f64::from(pos.x) + 0.5,
+                f64::from(above.y),
+                f64::from(pos.z) + 0.5,
+            ];
+            let space = ironleaf_sim::entities::EntityAabb::from_pos_size(at, 1.0, 2.0);
+            if player.spectator
+                || !blocks::is_air(self.get_block(dim, above)?)
+                || self
+                    .dim_runtime(dim)
+                    .entities
+                    .entities()
+                    .iter()
+                    .any(|e| !e.removed && e.aabb().intersects(&space))
+            {
+                return Ok(false);
+            }
+            let id = self.spawn_mob(dim, EntityTypeId::END_CRYSTAL, at)?;
+            if let Some(e) = self.dim_runtime_mut(dim).entities.get_mut(id)
+                && let EntityKindState::EndCrystal(c) = &mut e.kind
+            {
+                c.show_bottom = false;
+                e.data.set(
+                    data_idx::CRYSTAL_SHOW_BOTTOM,
+                    EntityDataValue::Boolean(false),
+                );
+            }
+            if !creative {
+                self.consume_player_slot_one(player_uuid, slot);
+            }
+            return Ok(true);
+        }
 
         // 1. Eye of Ender into End Portal Frame
         if name == "end_portal_frame" && held.and_then(items::item_name) == Some("ender_eye") {
@@ -3537,8 +3983,23 @@ impl WorldRuntime {
                     self.world_tick,
                 )?
             };
+            for &(changed, _) in &outcome.changed_blocks {
+                propagate_neighbor_updates(&mut bridge, changed, true);
+            }
+            let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
+            let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
+            flush_bridge_ticks(dim_state, rt, self.world_tick, queued_bt, queued_ft);
             if outcome.success {
+                rt.redstone.player_event(
+                    outcome.target_pos,
+                    if items::item_name(held_id) == Some("bucket") {
+                        "fluid_pickup"
+                    } else {
+                        "fluid_place"
+                    },
+                    player_uuid,
+                );
                 if let Some(p) = self.players.get_mut(&player_uuid) {
                     let slot = usize::from(p.selected_slot.min(8));
                     if let Some(ref mut cur) = p.slots[slot] {
@@ -3587,7 +4048,8 @@ impl WorldRuntime {
             );
             match outcome {
                 BedUseOutcome::Explode { fire, power, .. } => {
-                    let _ = self.set_block(dim, pos, VanillaBlockState::AIR);
+                    let _ =
+                        self.set_block_from(dim, pos, VanillaBlockState::AIR, Some(player_uuid));
                     let _ = self.apply_explosion(dim, [bx, by, bz], power, fire, true);
                     return Ok(true);
                 }
@@ -3653,7 +4115,6 @@ impl WorldRuntime {
         .with_weather(is_raining, is_thundering);
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
-        let rs_before = rt.redstone.pending_ticks_len();
         let edited_start = bridge.edited_positions.len();
         let handled = {
             let mut ev = RuntimeEntityEvents {
@@ -3698,6 +4159,26 @@ impl WorldRuntime {
                 false
             }
         };
+        if handled {
+            let event = if name == "note_block" {
+                "note_block_play"
+            } else if let Some(open) = get_property(current, "open") {
+                if open == "true" {
+                    "block_close"
+                } else {
+                    "block_open"
+                }
+            } else if name == "lever" || name.ends_with("_button") {
+                if get_property(current, "powered") == Some("true") {
+                    "block_deactivate"
+                } else {
+                    "block_activate"
+                }
+            } else {
+                "block_change"
+            };
+            rt.redstone.player_event(pos, event, player_uuid);
+        }
         let edited_end = bridge.edited_positions.len();
         let mut watch_positions = vec![pos];
         for &(ep, _) in &bridge.edited_positions[edited_start..edited_end] {
@@ -3707,7 +4188,7 @@ impl WorldRuntime {
         let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
         let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
         bridge.flush_to_adapter_and_relight(&mut self.pending_events);
-        sync_redstone_shadows_after_call(rt, rs_before, &watch_states);
+        sync_redstone_shadows_after_call(rt, &watch_states);
         flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
         Ok(handled)
     }
@@ -3726,6 +4207,15 @@ impl WorldRuntime {
             return Ok(Vec::new());
         }
         self.explosions_this_tick += 1;
+        self.dim_runtime_mut(dim).redstone.game_event(
+            BlockPos {
+                x: center[0].floor() as i32,
+                y: center[1].floor() as i32,
+                z: center[2].floor() as i32,
+            },
+            "explode",
+            false,
+        );
 
         let mut broken = Vec::new();
         let mut tnt_positions = Vec::new();
@@ -3916,7 +4406,7 @@ impl WorldRuntime {
         target_id: i32,
         item: Option<VanillaItemId>,
     ) -> Result<bool, WorldRuntimeError> {
-        let (dim, held, player_eid, player_effects) = {
+        let (dim, held, player_eid, player_effects, dye) = {
             let p = self
                 .players
                 .get(&player_uuid)
@@ -3926,8 +4416,46 @@ impl WorldRuntime {
                 item.or_else(|| p.held_item_id()),
                 p.entity_id,
                 p.effects.clone(),
+                match p.held_item() {
+                    Some(stack) if item.is_none_or(|id| stack.item == id) => stack.dye_color(),
+                    _ => item.and_then(dye_color_from_item),
+                },
             )
         };
+        if let Some(e) = self.dim_runtime(dim).entities.get(target_id)
+            && matches!(
+                e.type_id,
+                EntityTypeId::CHEST_MINECART | EntityTypeId::HOPPER_MINECART
+            )
+        {
+            if !self
+                .players
+                .get(&player_uuid)
+                .is_some_and(|p| !p.spectator && distance_sq_points(p.position, e.pos) <= 36.0)
+            {
+                return Ok(false);
+            }
+            let kind = RuntimeContainerKind::StorageCart {
+                id: target_id,
+                hopper: e.type_id == EntityTypeId::HOPPER_MINECART,
+            };
+            self.close_container(player_uuid);
+            let cid = self.allocate_player_container_id(player_uuid);
+            if let Some(p) = self.players.get_mut(&player_uuid) {
+                p.open_container = Some((cid, kind.clone(), None));
+            }
+            self.player_menus.insert(
+                player_uuid,
+                PlayerMenuSession::new(cid, self.config.seed as i32),
+            );
+            self.pending_events.push(RuntimeEvent::ContainerOpened {
+                player_uuid,
+                container_id: cid,
+                kind,
+                pos: None,
+            });
+            return Ok(true);
+        }
         let seed = mob_behaviors::splitmix64(self.rng_seed ^ self.world_tick ^ (target_id as u64));
         self.rng_seed = seed;
 
@@ -4017,6 +4545,29 @@ impl WorldRuntime {
                             handled = true;
                         }
                     }
+                } else if type_id == EntityTypeId::ZOMBIE_VILLAGER
+                    && let Some(it) = held
+                    && self.players.get(&player_uuid).is_some_and(|p| {
+                        !p.spectator
+                            && (p.held_item_id() == Some(it)
+                                || p.slots[40].as_ref().is_some_and(|s| s.item == it))
+                            && p.position
+                                .iter()
+                                .zip(rt.entities.entities()[idx].pos)
+                                .map(|(a, b)| (a - b).powi(2))
+                                .sum::<f64>()
+                                <= 36.0
+                    })
+                    && mob_behaviors::start_cure(&mut rt.entities, target_id, player_uuid, it, seed)
+                {
+                    consume_held = self.players.get(&player_uuid).is_some_and(|p| !p.creative);
+                    dirty_entity_id = Some(target_id);
+                    handled = true;
+                    self.pending_events.push(RuntimeEvent::EntityEvent {
+                        dimension: dim,
+                        entity_id: target_id,
+                        status: 16,
+                    });
                 } else if type_id == EntityTypeId::SHEEP
                     && let Some(it) = held
                     && items::item_name(it) == Some("shears")
@@ -4065,7 +4616,7 @@ impl WorldRuntime {
                                 consume_held = true;
                                 dirty_entity_id = Some(target_id);
                                 handled = true;
-                            } else if let Some(dye_idx) = dye_color_from_item(it)
+                            } else if let Some(dye_idx) = dye
                                 && dye_wolf_collar(ent, player_uuid, dye_idx)
                             {
                                 consume_held = true;
@@ -4092,6 +4643,24 @@ impl WorldRuntime {
                                 dirty_entity_id = Some(target_id);
                             }
                         }
+                    } else if let EntityKindState::Minecart(mc) = &mut ent.kind
+                        && mc.kind == MinecartKind::Furnace
+                        && held
+                            .and_then(items::item_name)
+                            .is_some_and(|name| matches!(name, "coal" | "charcoal"))
+                        && mc.fuel_ticks <= 28_400
+                        && let Some(p) = self.players.get(&player_uuid)
+                        && (p.held_item_id() == held
+                            || p.slots[40].as_ref().is_some_and(|s| Some(s.item) == held))
+                        && distance_sq_points(p.position, ent.pos) <= 36.0
+                        && !p.spectator
+                    {
+                        mc.fuel_ticks += 3600;
+                        ent.yaw = (-(ent.pos[0] - p.position[0]))
+                            .atan2(ent.pos[2] - p.position[2])
+                            .to_degrees() as f32;
+                        consume_held = !p.creative;
+                        handled = true;
                     } else if interact_mount(ent, player_uuid, held, seed) {
                         dirty_entity_id = Some(target_id);
                         handled = true;
@@ -4156,13 +4725,30 @@ impl WorldRuntime {
 
         if consume_held
             && let Some(it) = held
-            && let Some(p) = self.players.get_mut(&player_uuid)
+            && let Some(p) = self.players.get(&player_uuid)
+            && let Some(slot) = [usize::from(p.selected_slot.min(8)), 40]
+                .into_iter()
+                .find(|&i| p.slots[i].as_ref().is_some_and(|s| s.item == it))
         {
-            let _ = p.consume_item(it, 1);
-            self.pending_events
-                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+            self.consume_player_slot_one(player_uuid, slot);
         }
 
+        if (handled || mount_target)
+            && let Some(pos) = self.dim_runtime(dim).entities.get(target_id).map(|e| e.pos)
+        {
+            let event = if mount_target {
+                "entity_mount"
+            } else if held.and_then(items::item_name) == Some("shears") {
+                "shear"
+            } else {
+                "entity_interact"
+            };
+            self.dim_runtime_mut(dim).redstone.player_event(
+                event_position(pos),
+                event,
+                player_uuid,
+            );
+        }
         if mount_target
             && player_eid > 0
             && self
@@ -4204,14 +4790,15 @@ impl WorldRuntime {
         let Some(vid) = vehicle_id else {
             return false;
         };
-        let Some(vehicle) = rt.entities.get_mut(vid) else {
-            return false;
-        };
-        if let (Some(l), Some(r)) = (paddle_left, paddle_right)
-            && apply_paddle_boat(vehicle, l, r)
+        if rt
+            .entities
+            .boat_input(vid, player_eid, input, paddle_left.zip(paddle_right))
         {
             return true;
         }
+        let Some(vehicle) = rt.entities.get_mut(vid) else {
+            return false;
+        };
         step_mount_control(vehicle, input)
     }
 
@@ -4227,6 +4814,53 @@ impl WorldRuntime {
                 velocity: p.velocity,
             });
         }
+    }
+
+    /// Spill storage carts while both the simulation counts and the runtime
+    /// components are still available. Refuse removal if the entire inventory
+    /// cannot be spawned, so a retry never duplicates a partial spill.
+    fn mark_defeated_entity_removed(
+        &mut self,
+        dim: DimensionId,
+        id: i32,
+    ) -> Result<bool, WorldRuntimeError> {
+        let rt = self.dim_runtime(dim);
+        let Some(entity) = rt.entities.get(id) else {
+            return Ok(false);
+        };
+        if let EntityKindState::Minecart(cart) = &entity.kind
+            && let Some(slots) = &cart.chest_slots
+        {
+            let pos = entity.pos;
+            let size = if cart.kind == MinecartKind::Hopper {
+                5
+            } else {
+                27
+            };
+            let stacks = cart_inventory(rt, id, slots, size);
+            let available = ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD
+                .saturating_sub(rt.entities.non_player_count());
+            if stacks.iter().flatten().count() > available {
+                return Ok(false);
+            }
+            if stacks
+                .iter()
+                .flatten()
+                .any(|s| !s.item.is_valid() || s.count == 0 || s.count > s.max_stack_size())
+            {
+                return Err(WorldRuntimeError::World(WorldError::Unavailable));
+            }
+            for stack in stacks.into_iter().flatten() {
+                self.spawn_item_stack_entity(dim, pos, stack)?;
+            }
+            self.dim_runtime_mut(dim).cart_stacks.remove(&id);
+        }
+        let Some(entity) = self.dim_runtime_mut(dim).entities.get_mut(id) else {
+            return Ok(false);
+        };
+        entity.health = 0.0;
+        entity.removed = true;
+        Ok(true)
     }
 
     /// Attacks an entity (including `EnderDragon` parts, `EndCrystal`s, or players)
@@ -4252,6 +4886,8 @@ impl WorldRuntime {
             player_eid,
             attacker_pos,
             held_item,
+            melee_stats,
+            attack_damage_type,
             weapon_enchants,
             ticks_since_attack,
             attacker_effects,
@@ -4283,6 +4919,8 @@ impl WorldRuntime {
                 p.entity_id,
                 p.position,
                 held_id,
+                p.melee_stats_for(held_stack),
+                held_stack.and_then(RuntimeItemStack::attack_damage_type),
                 enchants,
                 if spin { 100 } else { ticks_since },
                 p.effects.clone(),
@@ -4407,14 +5045,21 @@ impl WorldRuntime {
                     .iter()
                     .map(|(_, list)| list.as_slice())
                     .collect();
-                melee_attack_with_shield_delay(
+                melee_attack_with_stats(
                     &attacker_state,
                     def,
                     &ench_refs,
-                    held_item,
+                    melee_stats,
                     &weapon_enchants,
                     ticks_since_attack,
-                    *shield_use_ticks,
+                    melee_guard(
+                        defender_player_uuid
+                            .and_then(|uuid| self.players.get(&uuid))
+                            .and_then(RuntimePlayer::blocking_item),
+                        *shield_use_ticks,
+                        attack_damage_type,
+                        melee_stats.disable_ticks,
+                    ),
                 )
             });
 
@@ -4453,9 +5098,23 @@ impl WorldRuntime {
                 }
                 self.sync_player_entity_metadata(def_uuid);
             }
-            return Ok(true);
+            if out.final_damage <= 0. {
+                return Ok(true);
+            }
         }
 
+        // Riptide already spent durability on launch, possibly from the offhand.
+        if !spin
+            && damage_override.is_none()
+            && outcome.is_some_and(|o| o.final_damage > 0.)
+            && self
+                .players
+                .get_mut(&player_uuid)
+                .is_some_and(RuntimePlayer::damage_held_weapon)
+        {
+            self.pending_events
+                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+        }
         let final_dmg = damage_override
             .or_else(|| outcome.map(|o| o.final_damage))
             .unwrap_or(1.0);
@@ -4673,7 +5332,6 @@ impl WorldRuntime {
                         };
                         mob_loot.cube_mob_size = brain.slime_size;
                     }
-                    ent.removed = true;
                 }
                 if let Some(out) = outcome
                     && out.sweep
@@ -4683,6 +5341,12 @@ impl WorldRuntime {
                 }
                 hit_info = Some((died, ent_type, ent_pos, ent_in_water));
             }
+            if matches!(hit_info, Some((true, ..)))
+                && !self.mark_defeated_entity_removed(dim, target_id)?
+            {
+                return Ok(false);
+            }
+            let rt = self.dim_runtime_mut(dim);
             let mut sweep_deaths = Vec::new();
             for (center_pos, sweep_dmg) in sweep_hits {
                 for other in rt.entities.entities_mut() {
@@ -4702,13 +5366,15 @@ impl WorldRuntime {
                         other.health = (other.health - sweep_dmg).max(0.0);
                         other.data.set_health(other.health);
                         if other.health <= 0.0 {
-                            other.removed = true;
                             sweep_deaths.push(other.id);
                         }
                     }
                 }
             }
             for dead_id in sweep_deaths {
+                if !self.mark_defeated_entity_removed(dim, dead_id)? {
+                    continue;
+                }
                 self.pending_events.push(RuntimeEvent::EntityRemoved {
                     dimension: dim,
                     entity_id: dead_id,
@@ -4735,6 +5401,16 @@ impl WorldRuntime {
                 entity_id: target_id,
                 status: 2,
             });
+            let source = BlockPos {
+                x: ent_pos[0].floor() as i32,
+                y: ent_pos[1].floor() as i32,
+                z: ent_pos[2].floor() as i32,
+            };
+            self.dim_runtime_mut(dim).redstone.player_event(
+                source,
+                if died { "entity_die" } else { "entity_damage" },
+                player_uuid,
+            );
             if died {
                 self.pending_events.push(RuntimeEvent::EntityRemoved {
                     dimension: dim,
@@ -4773,9 +5449,15 @@ impl WorldRuntime {
                     }
                     if !matches!(meta.category, EntityCategory::Misc) {
                         let rt = self.dim_runtime_mut(dim);
-                        if let Ok(xp_id) =
-                            rt.entities
-                                .spawn_entity(EntityTypeId::EXPERIENCE_ORB, dim, ent_pos)
+                        let reward = if meta.category == EntityCategory::Monster {
+                            5
+                        } else {
+                            2
+                        };
+                        if !rt.redstone.absorb_experience(source, reward)
+                            && let Ok(xp_id) =
+                                rt.entities
+                                    .spawn_entity(EntityTypeId::EXPERIENCE_ORB, dim, ent_pos)
                         {
                             if let Some(orb_ent) = rt.entities.get_mut(xp_id)
                                 && let EntityKindState::XpOrb(ref mut orb) = orb_ent.kind
@@ -4861,6 +5543,15 @@ impl WorldRuntime {
                 self.default_spawn_pos,
             )
         })
+    }
+
+    pub fn player_game_event(&mut self, uuid: [u8; 16], name: &str) {
+        if let Some(p) = self.players.get(&uuid).filter(|p| !p.spectator) {
+            let (dim, pos) = (p.dimension, event_position(p.position));
+            self.dim_runtime_mut(dim)
+                .redstone
+                .player_event(pos, name, uuid);
+        }
     }
 
     pub fn remove_player(&mut self, uuid: [u8; 16]) -> Option<StoredPlayerV3> {
@@ -4950,9 +5641,10 @@ impl WorldRuntime {
                 .players
                 .get_mut(&uuid)
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
-            let has_elytra = p.slots[38]
-                .as_ref()
-                .is_some_and(|s| items::item_name(s.item) == Some("elytra"));
+            let has_elytra = p.slots[36..40]
+                .iter()
+                .flatten()
+                .any(RuntimeItemStack::can_glide);
             let next = fall_flying && !p.on_ground && has_elytra;
             p.fall_flying = next;
             p.pose = resolve_player_pose(p.sleeping, p.fall_flying, p.crouching, false);
@@ -5271,6 +5963,38 @@ impl WorldRuntime {
         if spinning {
             self.check_spin_impact(uuid, old_pos);
         }
+        if !spectator
+            && !self.players.get(&uuid).is_some_and(|p| p.crouching)
+            && (dx * dx + dz * dz > 0.01 || (on_ground && !old_on_ground))
+        {
+            let pos = BlockPos {
+                x: target_x.floor() as i32,
+                y: target_y.floor() as i32,
+                z: target_z.floor() as i32,
+            };
+            if !self
+                .get_block(
+                    dim,
+                    BlockPos {
+                        y: pos.y - 1,
+                        ..pos
+                    },
+                )
+                .is_ok_and(|state| ironleaf_model::tags::has_block_tag(state, "dampens_vibrations"))
+            {
+                self.dim_runtime_mut(dim).redstone.player_event(
+                    pos,
+                    if in_water {
+                        "swim"
+                    } else if !old_on_ground {
+                        "hit_ground"
+                    } else {
+                        "step"
+                    },
+                    uuid,
+                );
+            }
+        }
         if fall_dmg_to_apply > 0.0 {
             let _ = self.apply_player_damage(uuid, fall_dmg_to_apply, DamageKind::Fall, None);
         }
@@ -5307,6 +6031,21 @@ impl WorldRuntime {
             new_pos[1] + height - eps,
             new_pos[2] + half - eps,
         ];
+        let bounds = |b: [f64; 6]| ironleaf_sim::entities::EntityAabb {
+            min: [b[0], b[1], b[2]],
+            max: [b[3], b[4], b[5]],
+        };
+        if [0, 2]
+            .into_iter()
+            .any(|i| new_box[i] < -29_999_984.0 || new_box[i + 3] > 29_999_984.0)
+            || self.dim_runtime(dim).entities.entities().iter().any(|e| {
+                e.is_hard_collider()
+                    && e.aabb().intersects(&bounds(new_box))
+                    && !e.aabb().intersects(&bounds(old_box))
+            })
+        {
+            return true;
+        }
         let min_bx = new_box[0].floor() as i32;
         let max_bx = new_box[3].floor() as i32;
         let min_by = new_box[1].floor() as i32;
@@ -5490,6 +6229,7 @@ impl WorldRuntime {
         ];
         for (slot_idx, mod_id) in armor_slot_names {
             if let Some(stack) = p.slots.get(slot_idx).and_then(|s| s.as_ref())
+                && !stack.replaces_attributes()
                 && let Some(meta) = items::item_meta(stack.item)
             {
                 if meta.armor > 0.0 {
@@ -5614,7 +6354,7 @@ impl WorldRuntime {
             });
         }
 
-        Ok(vec![
+        let mut snapshots = vec![
             AttributeSnapshotWire {
                 attribute_id: ATTR_ARMOR,
                 base: 0.0,
@@ -5710,7 +6450,9 @@ impl WorldRuntime {
                 base: 0.6,
                 modifiers: Vec::new(),
             },
-        ])
+        ];
+        p.apply_equipment_modifiers(&mut snapshots);
+        Ok(snapshots)
     }
 
     /// Teleports a player through a Nether or End portal (or `DATA_KEPT_ALL = 0x03` Respawn).
@@ -5732,6 +6474,11 @@ impl WorldRuntime {
             z: (dest_pos[2].floor() as i32).div_euclid(16),
         };
         self.ensure_chunk(to_dim, dest_chunk)?;
+        self.dim_runtime_mut(to_dim).redstone.player_event(
+            event_position(dest_pos),
+            "teleport",
+            player_uuid,
+        );
         if from_dim != to_dim {
             let _ = self.close_container(player_uuid);
             self.dim_runtime_mut(from_dim)
@@ -5820,46 +6567,63 @@ impl WorldRuntime {
                 return false;
             };
             let main_idx = usize::from(p.selected_slot.min(8));
-            let mut main_id = p.slots[main_idx].as_ref().map(|s| s.item);
-            let mut off_id = p.slots[40].as_ref().map(|s| s.item);
-            let mut vitals = SurvivalVitals {
-                health: p.health,
-                food: p.food,
-                saturation: p.saturation,
-                exhaustion: p.exhaustion,
-                air_ticks: u16::try_from(p.air_ticks.max(0)).unwrap_or(0),
-                regen_timer: 0,
-                starve_timer: 0,
-                drown_timer: 0,
-            };
-            let out = try_totem_rescue(
-                &mut vitals,
-                &mut p.effects,
-                &mut main_id,
-                &mut off_id,
-                bypasses_invulnerability,
-            );
-            if !out.rescued {
+            if p.health > 0. || bypasses_invulnerability {
                 return false;
             }
-            if out.consumed_offhand {
-                if let Some(st) = p.slots[40].as_mut() {
-                    if st.count > 1 {
-                        st.count -= 1;
-                    } else {
-                        p.slots[40] = None;
-                    }
+            let selected = [40, main_idx].into_iter().find_map(|slot| {
+                let stack = p.slots[slot].as_ref()?;
+                let java = stack.to_java_stack();
+                if java
+                    .removed_components
+                    .contains(&c::DATA_COMPONENT_DEATH_PROTECTION)
+                {
+                    return None;
                 }
-            } else if out.consumed_mainhand
-                && let Some(st) = p.slots[main_idx].as_mut()
-            {
-                if st.count > 1 {
-                    st.count -= 1;
+                if let Some(ItemDataComponent::DeathProtection(effects)) =
+                    java.component(c::DATA_COMPONENT_DEATH_PROTECTION)
+                {
+                    return Some((slot, Some(effects.clone())));
+                }
+                (items::item_name(stack.item) == Some("totem_of_undying")).then_some((slot, None))
+            });
+            let Some((slot, custom)) = selected else {
+                return false;
+            };
+            if let Some(effects) = custom {
+                p.health = 1.;
+                p.consume_effects(&effects, self.world_tick as i64);
+            } else {
+                let mut main_id = p.slots[slot].as_ref().map(|s| s.item);
+                let mut off_id = None;
+                let mut vitals = SurvivalVitals {
+                    health: p.health,
+                    food: p.food,
+                    saturation: p.saturation,
+                    exhaustion: p.exhaustion,
+                    air_ticks: u16::try_from(p.air_ticks.max(0)).unwrap_or(0),
+                    regen_timer: 0,
+                    starve_timer: 0,
+                    drown_timer: 0,
+                };
+                let out = try_totem_rescue(
+                    &mut vitals,
+                    &mut p.effects,
+                    &mut main_id,
+                    &mut off_id,
+                    bypasses_invulnerability,
+                );
+                if !out.rescued {
+                    return false;
+                }
+                p.health = vitals.health.max(1.);
+            }
+            if let Some(stack) = p.slots[slot].as_mut() {
+                if stack.count > 1 {
+                    stack.count -= 1;
                 } else {
-                    p.slots[main_idx] = None;
+                    p.slots[slot] = None;
                 }
             }
-            p.health = vitals.health.max(1.0);
             p.absorption = p.absorption.max(p.effects.absorption_amount());
             (true, p.dimension, p.entity_id)
         };
@@ -5976,6 +6740,19 @@ impl WorldRuntime {
                 Some(&armor_enchants),
             );
             let _ = dim;
+        }
+        if final_dmg > 0.
+            && let Some(pos) = self.players.get(&player_uuid).map(|p| p.position)
+        {
+            self.dim_runtime_mut(dim).redstone.player_event(
+                event_position(pos),
+                if died && !rescued {
+                    "entity_die"
+                } else {
+                    "entity_damage"
+                },
+                player_uuid,
+            );
         }
         Ok(final_dmg)
     }
@@ -6193,10 +6970,10 @@ impl WorldRuntime {
         }
 
         // 1. Weather (`WeatherState::tick_weather`, gated by `advance_weather` / `do_weather_cycle`)
-        self.rng_seed = mob_behaviors::splitmix64(self.rng_seed ^ self.world_tick);
-        let mut rng = TickRng::new(self.rng_seed);
         let advance_weather = self.gamerules.rule_bool("advance_weather");
-        let _weather_events = self.weather.tick_weather(&mut rng, advance_weather);
+        let _weather_events = self
+            .weather
+            .tick_weather(&mut self.weather_rng, advance_weather);
         let is_raining = self.weather.is_raining();
         let is_thundering = self.weather.is_thundering();
         let sky_dark = weather_sky_darkness(&self.weather);
@@ -6562,9 +7339,32 @@ impl WorldRuntime {
                     sky_dark,
                 );
                 let mut ev = BufferedEntityEvents::new(DimensionId::End);
-                let _ = self
-                    .dragon_fight
-                    .tick(&mut bridge, &mut self.end.entities, &mut ev);
+                // The fight mutates the shard directly after the regular entity pass.
+                // Diff before flushing deferred drops, which emit their own events.
+                let live_ids = |shard: &EntityShardManager| {
+                    shard
+                        .entities()
+                        .iter()
+                        .filter(|e| !e.removed)
+                        .map(|e| e.id)
+                        .collect::<BTreeSet<_>>()
+                };
+                let before = live_ids(&self.end.entities);
+                self.dragon_fight
+                    .tick(&mut bridge, &mut self.end.entities, &mut ev)?;
+                let after = live_ids(&self.end.entities);
+                for &entity_id in before.difference(&after) {
+                    self.pending_events.push(RuntimeEvent::EntityRemoved {
+                        dimension: DimensionId::End,
+                        entity_id,
+                    });
+                }
+                for &entity_id in after.difference(&before) {
+                    self.pending_events.push(RuntimeEvent::EntitySpawned {
+                        dimension: DimensionId::End,
+                        entity_id,
+                    });
+                }
                 ev.flush_into(
                     &mut self.end.entities,
                     &mut self.pending_events,
@@ -6603,9 +7403,10 @@ impl WorldRuntime {
         let random_tick_speed = self.config.random_tick_speed.min(MAX_RANDOM_TICK_SPEED);
         let world_tick = self.world_tick;
         let day_time = self.day_time;
-        self.rng_seed = mob_behaviors::splitmix64(self.rng_seed ^ world_tick);
-        let mut rng = TickRng::new(self.rng_seed);
+        let mut rng = self.dim_runtime(dim).tick_rng;
 
+        let fire_spread_enabled = self.rule_i32("fire_spread_radius_around_player") != 0;
+        let mut hatchlings = Vec::new();
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
 
@@ -6643,6 +7444,27 @@ impl WorldRuntime {
                 let _ = stand.tick();
             }
             let changed_containers = sync_containers_to_redstone(rt);
+            let mut collected_items = Vec::new();
+            for player in self
+                .players
+                .values()
+                .filter(|p| p.dimension == dim && !p.spectator && p.health > 0.)
+            {
+                let feet = event_position(player.position);
+                for (index, slot) in ARMOR_SLOTS {
+                    if player.slots[index].is_none() {
+                        rt.redstone.offer_armor_slot(feet, slot, player.uuid);
+                        rt.redstone.offer_armor_slot(
+                            BlockPos {
+                                y: feet.y.saturating_add(1),
+                                ..feet
+                            },
+                            slot,
+                            player.uuid,
+                        );
+                    }
+                }
+            }
             let fluid_cfg = FluidRuleConfig::default();
             let mut bridge = DimWorldBridge::new(
                 dim,
@@ -6658,10 +7480,10 @@ impl WorldRuntime {
                 weather_snapshot.is_raining(),
                 weather_snapshot.is_thundering(),
             );
+            bridge.fire_spread_enabled = fire_spread_enabled;
             let mut scheduled_tnt_positions: Vec<BlockPos> = Vec::new();
             let mut sponge_check_positions: Vec<BlockPos> = Vec::new();
             let edited_rs_start = bridge.edited_positions.len();
-            let rs_before_tick = rt.redstone.pending_ticks_len();
             {
                 let mut ev = RuntimeEntityEvents {
                     dimension: dim,
@@ -6715,6 +7537,74 @@ impl WorldRuntime {
                     report.redstone_ticks += rs.scheduled_ticks_run;
                 }
 
+                for (id, n) in rt.redstone.take_pickups() {
+                    if let Some(ent) = ev.entities.get_mut(id)
+                        && !ent.removed
+                        && let EntityKindState::Item(it) = &mut ent.kind
+                    {
+                        it.count = it.count.saturating_sub(n);
+                        if it.count == 0 {
+                            // The entity tick snapshots only live IDs, so it won't report this removal.
+                            ent.removed = true;
+                            ev.events.push(RuntimeEvent::EntityRemoved {
+                                dimension: dim,
+                                entity_id: id,
+                            });
+                            collected_items.push(id);
+                            continue;
+                        }
+                        if let Some(stack) = rt.dropped_stacks.get_mut(&id) {
+                            stack.count = it.count;
+                        }
+                        ent.data.set(
+                            data_idx::ITEM_STACK,
+                            EntityDataValue::ItemStack {
+                                item: Some(it.item),
+                                count: it.count,
+                            },
+                        );
+                    }
+                }
+                for proj in rt.redstone.take_dispensed_projectiles() {
+                    let name = match items::item_name(proj.item) {
+                        Some("blue_egg" | "brown_egg") => "egg",
+                        Some("tipped_arrow") => "arrow",
+                        Some("fire_charge") => "small_fireball",
+                        Some(name) => name,
+                        None => continue,
+                    };
+                    if let Some(kind) = ironleaf_sim::entities::entity_from_name(name)
+                        && let Ok(id) = ev.entities.spawn_entity(kind, dim, proj.pos)
+                        && let Some(ent) = ev.entities.get_mut(id)
+                    {
+                        ent.vel = proj.velocity;
+                        rt.redstone
+                            .game_event(event_position(proj.pos), "projectile_shoot", false);
+                        if let EntityKindState::Projectile(ps) = &mut ent.kind
+                            && let ironleaf_sim::redstone::StackOrigin::Slot(p, i) = proj.origin
+                            && let Some(Some(stack)) =
+                                rt.small_containers.get(&p).and_then(|v| v.get(i))
+                        {
+                            apply_projectile_contents(ps, stack);
+                        }
+                        ev.events.push(RuntimeEvent::EntitySpawned {
+                            dimension: dim,
+                            entity_id: id,
+                        });
+                    }
+                }
+                for action in rt.redstone.take_dispenser_actions() {
+                    use ironleaf_sim::redstone::DispenserAction as A;
+                    let (p, event) = match action {
+                        A::FluidPickedUp { target, .. } => (target, "fluid_pickup"),
+                        A::FluidPlaced { target, .. } => (target, "fluid_place"),
+                        A::FireStarted { target } => (target, "block_place"),
+                        A::BoneMealApplied { target } => (target, "block_change"),
+                        A::TntDispensed { target } => (target, "prime_fuse"),
+                        _ => continue,
+                    };
+                    rt.redstone.game_event(p, event, false);
+                }
                 let landed = rt.falling_blocks.tick_all(&mut bridge, &mut ev, &mut rng);
                 report.falling_blocks_ticked += landed.len();
 
@@ -6728,6 +7618,19 @@ impl WorldRuntime {
                     match tick.kind {
                         TickKind::Block => {
                             let mut local_q = ScheduledTickQueue::new();
+                            let before = bridge.get_block(tick.pos)?;
+                            if let Some(old) =
+                                ironleaf_world::block_updates::tick_support(&mut bridge, tick.pos)?
+                            {
+                                ironleaf_sim::fluids::drop_block_loot(
+                                    &bridge, &mut ev, tick.pos, old,
+                                );
+                            }
+                            if bridge.get_block(tick.pos)? != before
+                                || get_property(before, "distance").is_some()
+                            {
+                                continue;
+                            }
                             let step = local_q.execute_block_tick(
                                 &mut bridge,
                                 &mut ev,
@@ -6736,6 +7639,7 @@ impl WorldRuntime {
                                 world_tick,
                                 &mut rng,
                             );
+                            hatchlings.extend(step.hatchlings);
                             scheduled_tnt_positions.extend(step.primed_tnt_positions);
                             if let Ok(st) = bridge.get_block(tick.pos)
                                 && block_name(st) == Some("sponge")
@@ -6868,7 +7772,7 @@ impl WorldRuntime {
                         if section_ticks > 0 {
                             remaining_random_ticks -= section_ticks;
                             let sec_y = (geom.min_y >> 4) + (sec_idx as i32);
-                            let _ = RandomTickEngine::tick_section(
+                            let summary = RandomTickEngine::tick_section(
                                 &mut bridge,
                                 env,
                                 &mut ev,
@@ -6877,6 +7781,16 @@ impl WorldRuntime {
                                 section_ticks,
                                 &mut rng,
                             );
+                            hatchlings.extend(summary.hatchlings);
+                            scheduled_tnt_positions.extend(summary.primed_tnt_positions);
+                            for tree in summary.tree_growths {
+                                ironleaf_world::vanilla_features::grow_sapling(
+                                    &mut bridge,
+                                    tree.pos,
+                                    tree.sapling,
+                                    rng.next_u64() as i64,
+                                )?;
+                            }
                         }
                     }
                     if dim == DimensionId::Overworld
@@ -6907,90 +7821,50 @@ impl WorldRuntime {
                     }
                 }
 
-                // Villager workstation/bed claims & Iron Golem village spawning
-                let mut claimed_workstations = BTreeSet::new();
-                let mut claimed_beds = BTreeSet::new();
-                let mut villager_ids = Vec::new();
-                for e in rt.entities.entities() {
-                    if !e.removed
-                        && e.type_id == EntityTypeId::VILLAGER
-                        && let EntityKindState::Mob(ref b) = e.kind
-                        && let Some(ref v) = b.villager
-                    {
-                        if let Some(wp) = v.workstation_pos {
-                            claimed_workstations.insert(wp);
-                        }
-                        if let Some(bp) = v.bed_pos {
-                            claimed_beds.insert(bp);
-                        }
-                        if !b.is_baby && !v.is_wandering_trader {
-                            villager_ids.push(e.id);
-                        }
+                // Tick-driven edits need the same neighbor and fluid notifications as player edits.
+                let mut budget = MAX_WORLD_TICKS_PER_STEP;
+                let changed: BTreeSet<_> = bridge
+                    .edited_positions
+                    .iter()
+                    .map(|&(pos, _)| pos)
+                    .collect();
+                for pos in changed {
+                    if budget == 0 {
+                        break;
+                    }
+                    let summary =
+                        ironleaf_world::block_updates::propagate_neighbor_updates_with_limit(
+                            &mut bridge,
+                            pos,
+                            true,
+                            Some(budget),
+                        );
+                    budget = budget.saturating_sub(summary.processed.max(1));
+                    for (p, old) in summary.dropped {
+                        ironleaf_sim::fluids::drop_block_loot(&bridge, &mut ev, p, old);
                     }
                 }
-                for &vid in &villager_ids {
-                    let Some((vpos, needs_ws, needs_bed)) = rt.entities.get(vid).and_then(|e| {
-                        let EntityKindState::Mob(ref b) = e.kind else {
-                            return None;
-                        };
-                        let v = b.villager.as_ref()?;
-                        Some((e.pos, v.workstation_pos.is_none(), v.bed_pos.is_none()))
-                    }) else {
-                        continue;
-                    };
-                    if !needs_ws && !needs_bed {
-                        continue;
-                    }
-                    let vx = vpos[0].floor() as i32;
-                    let vy = vpos[1].floor() as i32;
-                    let vz = vpos[2].floor() as i32;
-                    let mut found_ws = None;
-                    let mut found_bed = None;
-                    for dy in -1..=2_i32 {
-                        for dz in -4..=4_i32 {
-                            for dx in -4..=4_i32 {
-                                let bpos = BlockPos {
-                                    x: vx + dx,
-                                    y: vy + dy,
-                                    z: vz + dz,
-                                };
-                                let Ok(bst) = bridge.get_block(bpos) else {
-                                    continue;
-                                };
-                                if needs_ws
-                                    && found_ws.is_none()
-                                    && !claimed_workstations.contains(&bpos)
-                                    && profession_for_workstation(bst).is_some()
-                                {
-                                    found_ws = Some((bpos, bst));
-                                }
-                                if needs_bed
-                                    && found_bed.is_none()
-                                    && !claimed_beds.contains(&bpos)
-                                    && block_name(bst).is_some_and(|n| n.ends_with("_bed"))
-                                {
-                                    found_bed = Some(bpos);
-                                }
+                for (p, kind, count) in hatchlings {
+                    for idx in 0..count {
+                        let at = [
+                            f64::from(p.x) + 0.3 + f64::from(idx) * 0.15,
+                            f64::from(p.y) + 0.1,
+                            f64::from(p.z) + 0.5,
+                        ];
+                        if let Ok(id) = ev.entities.spawn_entity(kind, dim, at) {
+                            if let Some(ent) = ev.entities.get_mut(id)
+                                && let EntityKindState::Mob(ref mut baby) = ent.kind
+                            {
+                                baby.is_baby = true;
+                                baby.age_ticks = -24000;
                             }
-                        }
-                    }
-                    if let Some(ent) = rt.entities.get_mut(vid) {
-                        if let Some((bpos, bst)) = found_ws
-                            && claim_workstation(ent, bpos, bst, world_tick ^ (vid as u64))
-                                .is_some()
-                        {
-                            claimed_workstations.insert(bpos);
-                        }
-                        if let Some(bed_bp) = found_bed
-                            && let EntityKindState::Mob(ref mut b) = ent.kind
-                            && let Some(ref mut v) = b.villager
-                        {
-                            v.bed_pos = Some(bed_bp);
-                            claimed_beds.insert(bed_bp);
+                            ev.events.push(RuntimeEvent::EntitySpawned {
+                                dimension: dim,
+                                entity_id: id,
+                            });
                         }
                     }
                 }
-
                 let pre_entity_events = self.pending_events.len();
                 let before_ids: BTreeSet<i32> = rt
                     .entities
@@ -7001,9 +7875,110 @@ impl WorldRuntime {
                     .collect();
 
                 let mut entity_ev = BufferedEntityEvents::new(dim);
-                // tick_shard_entities also advances projectiles and other non-mobs.
+                if self.gamerules.rule_bool("spawn_mobs") {
+                    let state = &*bridge.dim_state;
+                    let chunks = state.store().loaded_chunks();
+                    mob_behaviors::NaturalSpawner::spawn_around_players(
+                        &mut rt.entities,
+                        &bridge,
+                        Some(state),
+                        Some(state),
+                        chunks,
+                        self.rng_seed ^ world_tick,
+                    );
+                }
+                rt.entities.protected_items = rt
+                    .dropped_stacks
+                    .iter()
+                    .filter(|(_, s)| s.damage > 0 || !s.components_nbt.is_empty())
+                    .map(|(&id, _)| id)
+                    .collect();
+                rt.entities.max_minecart_speed =
+                    self.gamerules.rule_i32("max_minecart_speed").clamp(1, 1000) as u16;
+                rt.entities.max_entity_cramming =
+                    self.gamerules.rule_i32("max_entity_cramming").max(0) as usize;
+                let occupied: Vec<_> = rt
+                    .entities
+                    .entities()
+                    .iter()
+                    .filter(|e| !e.removed && !e.passenger_ids.is_empty())
+                    .map(|e| (e.id, e.passenger_ids.clone()))
+                    .collect();
                 let reports = tick_shard_entities(&mut rt.entities, &mut bridge, &mut entity_ev);
+                for &(pos, owner) in &entity_ev.impacts {
+                    let player = owner
+                        .and_then(|id| rt.entities.get(id))
+                        .filter(|e| e.type_id == EntityTypeId::PLAYER)
+                        .map(|e| e.uuid);
+                    rt.redstone
+                        .queue_event(pos, "projectile_land", player.is_some(), player);
+                }
+                for (vehicle_id, previous) in occupied {
+                    if let Some(vehicle) = rt.entities.get(vehicle_id)
+                        && vehicle.passenger_ids != previous
+                    {
+                        self.pending_events.push(RuntimeEvent::PassengersChanged {
+                            dimension: dim,
+                            vehicle_id,
+                            passengers: vehicle.passenger_ids.clone(),
+                        });
+                    }
+                }
+                for player in self.players.values_mut().filter(|p| p.dimension == dim) {
+                    if let Some(rider) = rt.entities.get(player.entity_id)
+                        && rider.riding_entity_id.is_some()
+                    {
+                        player.position = rider.pos;
+                        player.velocity = [0.0; 3];
+                        player.fall_distance = 0.0;
+                    }
+                }
                 report.mobs_ticked += reports.len();
+                for (owner, pos) in rt.entities.take_pearl_teleports() {
+                    if let Some(p) = self
+                        .players
+                        .values_mut()
+                        .find(|p| p.dimension == dim && p.entity_id == owner)
+                    {
+                        p.position = pos;
+                        p.fall_distance = 0.0;
+                        p.velocity = [0.0; 3];
+                        self.pending_events.push(RuntimeEvent::PearlTeleport {
+                            player_uuid: p.uuid,
+                            pos,
+                        });
+                    }
+                }
+                for (projectile, owner, pos) in rt.entities.take_returned_tridents() {
+                    let Some(stack) = rt.dropped_stacks.remove(&projectile) else {
+                        continue;
+                    };
+                    let leftover = if let Some(p) = self
+                        .players
+                        .values_mut()
+                        .find(|p| p.dimension == dim && p.entity_id == owner)
+                    {
+                        self.pending_events
+                            .push(RuntimeEvent::PlayerInventoryChanged {
+                                player_uuid: p.uuid,
+                            });
+                        p.give_stack(stack)
+                    } else {
+                        Some(stack)
+                    };
+                    if let Some(stack) = leftover
+                        && let Ok(item_id) = rt.entities.spawn_entity(EntityTypeId::ITEM, dim, pos)
+                        && let Some(item) = rt.entities.get_mut(item_id)
+                    {
+                        item.kind =
+                            EntityKindState::Item(ironleaf_sim::entities::ItemEntityState {
+                                item: stack.item,
+                                count: stack.count,
+                                pickup_delay: 10,
+                            });
+                        rt.dropped_stacks.insert(item_id, stack);
+                    }
+                }
                 trident::recover_landed(&mut rt.entities, &mut rt.dropped_stacks);
                 entity_ev.flush_into(
                     &mut rt.entities,
@@ -7011,17 +7986,6 @@ impl WorldRuntime {
                     &mut pending_explosions,
                     &mut pending_falling,
                 );
-
-                for vid in villager_ids {
-                    if let Ok(Some(golem_id)) =
-                        try_spawn_iron_golem(&mut rt.entities, vid, world_tick)
-                    {
-                        self.pending_events.push(RuntimeEvent::EntitySpawned {
-                            dimension: dim,
-                            entity_id: golem_id,
-                        });
-                    }
-                }
 
                 let mut spawned_already = BTreeSet::new();
                 let mut removed_already = BTreeSet::new();
@@ -7075,6 +8039,11 @@ impl WorldRuntime {
                     if ent.removed || ent.type_id == EntityTypeId::PLAYER {
                         continue;
                     }
+                    if let EntityKindState::Item(item) = ent.kind
+                        && let Some(stack) = rt.dropped_stacks.get_mut(&ent.id)
+                    {
+                        stack.count = item.count;
+                    }
                     live_ids_after.insert(ent.id);
                     if !before_ids.contains(&ent.id) && !spawned_already.contains(&ent.id) {
                         self.pending_events.push(RuntimeEvent::EntitySpawned {
@@ -7082,6 +8051,7 @@ impl WorldRuntime {
                             entity_id: ent.id,
                         });
                     }
+                    ent.sync_kind_metadata();
                     if ent.data.has_dirty() {
                         let encoded = if ent.type_id == EntityTypeId::ITEM {
                             encode_item_entity_metadata(ent, rt.dropped_stacks.get(&ent.id), true)
@@ -7100,6 +8070,7 @@ impl WorldRuntime {
                 for old_id in before_ids {
                     if !live_ids_after.contains(&old_id) {
                         rt.dropped_stacks.remove(&old_id);
+                        rt.cart_stacks.remove(&old_id);
                         if !removed_already.contains(&old_id) {
                             self.pending_events.push(RuntimeEvent::EntityRemoved {
                                 dimension: dim,
@@ -7123,27 +8094,123 @@ impl WorldRuntime {
             let queued_bt = std::mem::take(&mut bridge.queued_block_ticks);
             let queued_ft = std::mem::take(&mut bridge.queued_fluid_ticks);
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
-            sync_redstone_shadows_after_call(rt, rs_before_tick, &watch_states);
+            sync_containers_from_redstone(rt, &mut self.players, &mut self.pending_events);
+            // Ground origins need their original components until all transfers are resolved.
+            for id in collected_items {
+                rt.dropped_stacks.remove(&id);
+            }
+            sync_redstone_shadows_after_call(rt, &watch_states);
             flush_bridge_ticks(dim_state, rt, world_tick, queued_bt, queued_ft);
 
-            if day_time % 24_000 == 2_000 {
-                let day = day_time / 24_000;
-                for ent in rt.entities.entities_mut() {
-                    if let EntityKindState::Mob(ref mut brain) = ent.kind
-                        && let Some(ref mut v) = brain.villager
-                    {
-                        let _ = restock_villager(v, day);
-                    }
-                }
-            }
+            rt.tick_rng = rng;
             rt.entities.purge_removed();
         }
 
+        for (pos, owner) in self
+            .dim_runtime_mut(dim)
+            .redstone
+            .take_attributed_warnings()
+        {
+            self.respond_to_shrieker(dim, pos, owner);
+        }
         report.explosions_triggered += pending_explosions.len();
         for (edim, epos, power, fire, brk) in pending_explosions {
             let _ = self.apply_explosion(edim, epos, power, fire, brk);
         }
         Ok(())
+    }
+
+    fn respond_to_shrieker(&mut self, dim: DimensionId, pos: BlockPos, owner: Option<[u8; 16]>) {
+        if owner.is_some_and(|id| {
+            self.players
+                .get(&id)
+                .is_none_or(|p| p.spectator || p.dimension != dim || p.health <= 0.)
+        }) {
+            return;
+        }
+        if self.difficulty == 0 || !self.rule_bool("spawn_wardens") {
+            return;
+        }
+        if self.dim_runtime(dim).entities.entities().iter().any(|e| {
+            !e.removed
+                && e.type_id == EntityTypeId::WARDEN
+                && distance_sq_to_block(e.pos, pos) <= 48. * 48.
+        }) {
+            return;
+        }
+        let now = self.world_tick;
+        let mut affected = Vec::new();
+        let mut level = 0;
+        for p in self.players.values() {
+            if p.dimension != dim
+                || p.spectator
+                || p.health <= 0.
+                || (Some(p.uuid) != owner && distance_sq_to_block(p.position, pos) > 16. * 16.)
+            {
+                continue;
+            }
+            if let Some(&(last, old)) = self.warnings.get(&p.uuid) {
+                let elapsed = now.saturating_sub(last);
+                if elapsed < 200 {
+                    return;
+                }
+                level = level.max(old.saturating_sub((elapsed / 12000).min(4) as u8));
+            }
+            affected.push(p.uuid);
+        }
+        if affected.is_empty() {
+            return;
+        }
+        level = (level + 1).min(4);
+        self.warnings
+            .retain(|_, (last, level)| now.saturating_sub(*last) < 12000 * u64::from(*level));
+        for id in affected {
+            if self.warnings.len() >= ironleaf_storage::region_checkpoint::MAX_REGION_V2_PLAYERS
+                && !self.warnings.contains_key(&id)
+                && let Some((&oldest, _)) = self.warnings.iter().min_by_key(|(_, w)| w.0)
+            {
+                self.warnings.remove(&oldest);
+            }
+            self.warnings.insert(id, (now, level));
+        }
+        let nearby: Vec<_> = self
+            .players
+            .values()
+            .filter(|p| {
+                p.dimension == dim
+                    && !p.spectator
+                    && distance_sq_to_block(p.position, pos) <= 40. * 40.
+            })
+            .map(|p| p.uuid)
+            .collect();
+        for id in nearby {
+            let _ = self.apply_status_effect_by_name(id, "darkness", 260, 0, false, false);
+        }
+        if level < 4 {
+            return;
+        }
+        for _ in 0..20 {
+            let rng = &mut self.dim_runtime_mut(dim).tick_rng;
+            let x = pos.x + rng.next_int_inclusive(-5, 5);
+            let z = pos.z + rng.next_int_inclusive(-5, 5);
+            for y in (pos.y - 6..=pos.y + 6).rev() {
+                if self
+                    .get_block(dim, BlockPos { x, y: y - 1, z })
+                    .is_ok_and(blocks::is_solid)
+                    && (0..3).all(|dy| {
+                        self.get_block(dim, BlockPos { x, y: y + dy, z })
+                            .is_ok_and(blocks::is_air)
+                    })
+                {
+                    let _ = self.spawn_mob(
+                        dim,
+                        EntityTypeId::WARDEN,
+                        [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     fn tick_furnace(f: &mut RuntimeFurnaceState) {
@@ -7171,7 +8238,7 @@ impl WorldRuntime {
         if f.burn_time == 0
             && let Some(fuel) = f.fuel.as_mut()
         {
-            let ticks = vanilla_fuel_burn_ticks(fuel.item) >> u32::from(f.blast_or_smoker != 0);
+            let ticks = fuel.cooking_fuel_ticks() >> u32::from(f.blast_or_smoker != 0);
             if ticks > 0 && fuel.count > 0 {
                 f.burn_time = ticks;
                 f.burn_duration = ticks;
@@ -7266,8 +8333,10 @@ impl WorldRuntime {
                     self.day_time,
                     sky_dark,
                 );
-                let outcome =
-                    travel_nether_portal(dim, pos, &mut bridge, PortalAxis::X, yaw, pitch)?;
+                let axis = get_property(block, "axis")
+                    .and_then(PortalAxis::from_axis_str)
+                    .unwrap_or(PortalAxis::X);
+                let outcome = travel_nether_portal(dim, pos, &mut bridge, axis, yaw, pitch)?;
                 bridge.flush_to_adapter_and_relight(&mut self.pending_events);
                 self.travel_player_dimension(uuid, outcome.to_dimension, outcome.position)?;
             }
@@ -7741,6 +8810,11 @@ impl WorldRuntime {
             _ => return Ok(None),
         };
 
+        if !self.can_open_lock(dim, pos, player_uuid)
+            || matches!(&kind, RuntimeContainerKind::DoubleChest {partner_pos} if !self.can_open_lock(dim, *partner_pos,player_uuid))
+        {
+            return Ok(None);
+        }
         let _ = self.close_container(player_uuid);
 
         // Ensure persistent container storage entry exists in DimensionRuntime.
@@ -7829,6 +8903,9 @@ impl WorldRuntime {
         }
         self.player_menus.insert(player_uuid, session);
 
+        self.dim_runtime_mut(dim)
+            .redstone
+            .player_event(pos, "container_open", player_uuid);
         let slots = self.build_menu_slot_snapshot(player_uuid, &kind, Some(pos));
         let container_data = self.build_container_data(player_uuid, &kind, Some(pos));
         self.pending_events.push(RuntimeEvent::ContainerOpened {
@@ -7849,6 +8926,15 @@ impl WorldRuntime {
     }
 
     pub fn close_container(&mut self, player_uuid: [u8; 16]) -> Option<u8> {
+        if let Some((dim, pos)) = self
+            .players
+            .get(&player_uuid)
+            .and_then(|p| Some((p.dimension, p.open_container.as_ref()?.2?)))
+        {
+            self.dim_runtime_mut(dim)
+                .redstone
+                .player_event(pos, "container_close", player_uuid);
+        }
         let open_kind = self
             .players
             .get(&player_uuid)
@@ -7927,7 +9013,11 @@ impl WorldRuntime {
         };
         match kind {
             RuntimeContainerKind::Inventory => true,
-            RuntimeContainerKind::Merchant { villager_entity_id } => self
+            RuntimeContainerKind::StorageCart {
+                id: villager_entity_id,
+                ..
+            }
+            | RuntimeContainerKind::Merchant { villager_entity_id } => self
                 .dim_runtime(p.dimension)
                 .entities
                 .get(*villager_entity_id)
@@ -7982,7 +9072,9 @@ impl WorldRuntime {
         }
         if matches!(
             kind,
-            RuntimeContainerKind::Merchant { .. } | RuntimeContainerKind::DoubleChest { .. }
+            RuntimeContainerKind::StorageCart { .. }
+                | RuntimeContainerKind::Merchant { .. }
+                | RuntimeContainerKind::DoubleChest { .. }
         ) {
             return !self.is_open_container_still_valid(player_uuid);
         }
@@ -8666,9 +9758,7 @@ impl WorldRuntime {
                             {
                                 target_ranges.push(armor_slot..(armor_slot + 1));
                             }
-                            if items::item_meta(st.item).and_then(|m| m.equip_slot)
-                                == Some(EquipSlot::Offhand)
-                                && working[45].is_none()
+                            if st.equip_slot() == Some(EquipSlot::Offhand) && working[45].is_none()
                             {
                                 target_ranges.push(45..46);
                             }
@@ -8906,8 +9996,7 @@ impl WorldRuntime {
                     if let Some(mut item_stack) = target_opt
                         && lapis_cnt >= lapis_cost
                     {
-                        let opts =
-                            combat_effects::enchant_table_options(eseed, shelves, item_stack.item);
+                        let opts = item_stack.enchant_options(eseed, shelves);
                         let opt = &opts[btn];
                         if opt.cost > 0 && xp_lvl >= opt.cost && !opt.enchantments.is_empty() {
                             if items::item_name(item_stack.item) == Some("book")
@@ -9316,6 +10405,12 @@ impl WorldRuntime {
         (i32::from(*active) == id).then(|| self.build_menu_slot_snapshot(uuid, kind, *pos))
     }
 
+    pub fn open_cart_slots(&self, uuid: [u8; 16]) -> Option<Vec<Option<RuntimeItemStack>>> {
+        let (_, kind, _) = self.players.get(&uuid)?.open_container.as_ref()?;
+        matches!(kind, RuntimeContainerKind::StorageCart { .. })
+            .then(|| self.build_menu_slot_snapshot(uuid, kind, None))
+    }
+
     fn build_menu_slot_snapshot(
         &self,
         player_uuid: [u8; 16],
@@ -9351,9 +10446,9 @@ impl WorldRuntime {
                 }),
             ]);
             out.push(self.evaluate_crafting(&grid).map(|o| {
-                RuntimeItemStack::craft_result(
+                RuntimeItemStack::crafted_with_inputs(
                     &o,
-                    sess.map_or(&[], |s| &s.craft_slots[..grid.width * grid.height]),
+                    sess.map_or(&[][..], |s| &s.craft_slots[..]),
                 )
             }));
             for i in 0..4 {
@@ -9374,6 +10469,16 @@ impl WorldRuntime {
         let mut out = Vec::with_capacity(kind.container_slot_count() + 36);
         let rt = self.dim_runtime(p.dimension);
         match kind {
+            RuntimeContainerKind::StorageCart { id, .. } => {
+                if let Some(e) = rt.entities.get(*id)
+                    && let EntityKindState::Minecart(mc) = &e.kind
+                    && let Some(slots) = &mc.chest_slots
+                {
+                    out.extend(cart_inventory(rt, *id, slots, kind.container_slot_count()));
+                } else {
+                    out.resize(kind.container_slot_count(), None);
+                }
+            }
             RuntimeContainerKind::Chest
             | RuntimeContainerKind::Barrel
             | RuntimeContainerKind::ShulkerBox => {
@@ -9407,9 +10512,9 @@ impl WorldRuntime {
                     })
                 }));
                 out.push(self.evaluate_crafting(&grid).map(|o| {
-                    RuntimeItemStack::craft_result(
+                    RuntimeItemStack::crafted_with_inputs(
                         &o,
-                        sess.map_or(&[], |s| &s.craft_slots[..grid.width * grid.height]),
+                        sess.map_or(&[][..], |s| &s.craft_slots[..]),
                     )
                 }));
                 for i in 0..9 {
@@ -9428,14 +10533,10 @@ impl WorldRuntime {
                 }
             }
             RuntimeContainerKind::BrewingStand => {
-                if let Some(b) = pos.and_then(|bp| rt.brewing_stands.get(&bp)) {
-                    for bslot in b.bottles {
-                        out.push(bslot.map(|bt| {
-                            let mut s = RuntimeItemStack::new(bt.item, 1);
-                            s.with_potion_id(Some(bt.potion));
-                            s
-                        }));
-                    }
+                if let Some(bp) = pos
+                    && let Some(b) = rt.brewing_stands.get(&bp)
+                {
+                    out.extend((0..3).map(|i| bottle_stack(rt, bp, i)));
                     out.push(b.reagent.map(|r| RuntimeItemStack::new(r, 1)));
                     let fuel_cnt = if b.fuel_points > 0 { 1 } else { 0 };
                     out.push(
@@ -9526,6 +10627,18 @@ impl WorldRuntime {
 
         let clen = kind.container_slot_count();
         match kind {
+            RuntimeContainerKind::StorageCart { id, .. } => {
+                let rt = self.dim_runtime_mut(dim);
+                if let Some(e) = rt.entities.get_mut(*id)
+                    && let EntityKindState::Minecart(mc) = &mut e.kind
+                    && let Some(slots) = &mut mc.chest_slots
+                {
+                    for (slot, src) in slots.iter_mut().zip(working).take(clen) {
+                        *slot = src.as_ref().map(|s| (s.item, s.count));
+                    }
+                    rt.set_cart_stacks(*id, working[..clen].to_vec());
+                }
+            }
             RuntimeContainerKind::Chest
             | RuntimeContainerKind::Barrel
             | RuntimeContainerKind::ShulkerBox => {
@@ -9589,11 +10702,14 @@ impl WorldRuntime {
             }
             RuntimeContainerKind::BrewingStand => {
                 if let Some(bp) = pos {
-                    let b = self
-                        .dim_runtime_mut(dim)
-                        .brewing_stands
-                        .entry(bp)
-                        .or_default();
+                    let rt = self.dim_runtime_mut(dim);
+                    for i in 0..3 {
+                        rt.bottle_stacks.remove(&(bp, i));
+                        if let Some(Some(stack)) = working.get(i) {
+                            rt.bottle_stacks.insert((bp, i), stack.clone());
+                        }
+                    }
+                    let b = rt.brewing_stands.entry(bp).or_default();
                     for i in 0..3 {
                         b.bottles[i] = working.get(i).cloned().flatten().map(|s| BrewingBottle {
                             item: s.item,
@@ -9603,9 +10719,9 @@ impl WorldRuntime {
                     b.reagent = working.get(3).cloned().flatten().map(|s| s.item);
                     if b.fuel_points == 0
                         && let Some(ref fstack) = working.get(4).cloned().flatten()
-                        && items::item_name(fstack.item) == Some("blaze_powder")
+                        && let Some(points) = fstack.brewing_fuel_points()
                     {
-                        let _ = b.add_blaze_powder();
+                        b.fuel_points = points;
                         if fstack.count > 1 {
                             let mut rem = fstack.clone();
                             rem.count -= 1;
@@ -10119,13 +11235,9 @@ impl WorldRuntime {
             }
             RuntimeContainerKind::EnchantingTable => {
                 if let Some(sess) = self.player_menus.get(&player_uuid) {
-                    let opts = sess.temp_slots[0].as_ref().map(|s| {
-                        combat_effects::enchant_table_options(
-                            sess.enchant_seed,
-                            sess.bookshelf_count,
-                            s.item,
-                        )
-                    });
+                    let opts = sess.temp_slots[0]
+                        .as_ref()
+                        .map(|s| s.enchant_options(sess.enchant_seed, sess.bookshelf_count));
                     if let Some(o) = opts {
                         vec![
                             (0, o[0].cost as i16),
@@ -10283,7 +11395,14 @@ impl WorldRuntime {
                 nbt_payload: be.nbt_payload.clone(),
             })
             .collect();
-        for (&pos, slots) in &rt.small_containers {
+        // Store full bottle components beside the compact brewing state.
+        let bottles: BTreeMap<_, Vec<_>> = rt
+            .brewing_stands
+            .keys()
+            .filter(|&&p| (0..3).any(|i| rt.bottle_stacks.contains_key(&(p, i))))
+            .map(|&p| (p, (0..3).map(|i| bottle_stack(rt, p, i)).collect()))
+            .collect();
+        for (&pos, slots) in rt.small_containers.iter().chain(&bottles) {
             if slots.is_empty() {
                 continue;
             }
@@ -10292,7 +11411,15 @@ impl WorldRuntime {
                 .ok()
                 .and_then(vanilla_block_entity_type)
                 .map_or(5, |t| t.0);
-            let payload = encode_small_container_v3(slots);
+            let mut payload = encode_small_container_v3(slots);
+            let remaining = rt.redstone.crafting_remaining(pos);
+            if remaining > 0 || rt.crafter_disabled_slots.contains_key(&pos) {
+                let mask = rt.crafter_disabled_slots.get(&pos).copied().unwrap_or(0) & 0x1ff;
+                // The mask uses nine bits. Store the pulse countdown above it.
+                let mask = mask | (u16::from(remaining) << 9);
+                payload.extend_from_slice(b"ILCM");
+                payload.extend_from_slice(&mask.to_le_bytes());
+            }
             if let Some(existing) = block_entities.iter_mut().find(|r| r.pos == pos) {
                 existing.be_type = be_type;
                 existing.nbt_payload = payload;
@@ -10406,12 +11533,30 @@ impl WorldRuntime {
         let redstone = StoredRedstoneStateV3 {
             current_tick: rs_tick,
             pending_ticks: rt
-                .redstone_ticks_shadow
-                .iter()
-                .filter(|t| t.target_tick > rs_tick)
-                .copied()
+                .redstone
+                .pending_ticks()
+                .filter_map(|(pos, id, target_tick, priority, seq)| {
+                    Some(StoredRedstoneTickV3 {
+                        pos,
+                        block_id: default_state(id)?.0,
+                        target_tick,
+                        priority,
+                        seq,
+                    })
+                })
                 .collect(),
-            pending_block_events: rt.redstone_block_events_shadow.clone(),
+            pending_block_events: rt
+                .redstone
+                .pending_events()
+                .filter_map(|(pos, id, event_id, param)| {
+                    Some(StoredRedstoneBlockEventV3 {
+                        pos,
+                        block_id: default_state(id)?.0,
+                        event_id,
+                        param,
+                    })
+                })
+                .collect(),
             torch_toggles: rt
                 .redstone_torch_toggles_shadow
                 .iter()
@@ -10429,7 +11574,28 @@ impl WorldRuntime {
                 continue;
             }
             let dropped = rt.dropped_stacks.get(&ent.id);
-            entities.push(entity_instance_to_stored_v3_with_stack(ent, dropped));
+            let mut record = entity_instance_to_stored_v3_with_stack(ent, dropped);
+            if let EntityKindState::Minecart(mc) = &ent.kind
+                && let Some(slots) = &mc.chest_slots
+                && rt.cart_stacks.contains_key(&ent.id)
+            {
+                let size = if mc.kind == MinecartKind::Hopper {
+                    5
+                } else {
+                    27
+                };
+                record.payload =
+                    encode_small_container_v3(&cart_inventory(rt, ent.id, slots, size));
+            } else if ent.type_id == EntityTypeId::TRIDENT
+                && let Some(stack) = dropped
+            {
+                record.payload = encode_small_container_v3(&[Some(stack.clone())]);
+            } else if let Some((ticks, player)) = rt.entities.cure_progress(ent.id) {
+                record.payload = b"ILCU".to_vec();
+                record.payload.extend_from_slice(&ticks.to_le_bytes());
+                record.payload.extend_from_slice(&player);
+            }
+            entities.push(record);
             if let EntityKindState::Item(it) = &ent.kind {
                 let stack_v3 = if let Some(ds) = dropped {
                     ds.to_stored_v3()
@@ -10500,6 +11666,24 @@ impl WorldRuntime {
             .collect();
 
         Ok(RegionCheckpointV3 {
+            tick_snapshot: Some(Box::new(
+                ironleaf_storage::region_checkpoint::TickSnapshot {
+                    warnings: self.warnings.clone(),
+                    streams: [
+                        self.weather_rng.state(),
+                        self.overworld.tick_rng.state(),
+                        self.nether.tick_rng.state(),
+                        self.end.tick_rng.state(),
+                    ],
+                    sculk: [&self.overworld, &self.nether, &self.end]
+                        .map(|rt| rt.redstone.sculk_snapshot()),
+                },
+            )),
+            timers: self
+                .timers
+                .entries()
+                .map(|(t, n)| (t, n.to_owned()))
+                .collect(),
             generation,
             world_revision: generation,
             seed: self.config.seed,
@@ -10633,10 +11817,29 @@ impl WorldRuntime {
         }
 
         for be in &stored_dim.block_entities {
-            if let Some(small_slots) = decode_small_container_v3(&be.nbt_payload) {
-                self.dim_runtime_mut(dim)
-                    .small_containers
-                    .insert(be.pos, small_slots);
+            if let Some((small_slots, mask)) = decode_small_container_v3(&be.nbt_payload) {
+                let remaining = (mask >> 9) as u8;
+                self.dim_runtime_mut(dim).redstone.restore_crafting(
+                    be.pos,
+                    remaining,
+                    stored_dim.redstone.current_tick,
+                );
+                let mask = mask & 0x1ff;
+                if mask != 0 {
+                    self.dim_runtime_mut(dim)
+                        .crafter_disabled_slots
+                        .insert(be.pos, mask);
+                }
+                let rt = self.dim_runtime_mut(dim);
+                if rt.brewing_stands.contains_key(&be.pos) {
+                    for (i, slot) in small_slots.into_iter().take(3).enumerate() {
+                        if let Some(stack) = slot {
+                            rt.bottle_stacks.insert((be.pos, i), stack);
+                        }
+                    }
+                } else {
+                    rt.small_containers.insert(be.pos, small_slots);
+                }
                 let nbt = build_vanilla_block_entity_nbt(
                     be.pos,
                     ironleaf_model::BlockEntityTypeId(be.be_type),
@@ -10708,9 +11911,9 @@ impl WorldRuntime {
         {
             let cur_tick = self.world_tick;
             let rt = self.dim_runtime_mut(dim);
-            rt.redstone_base_tick = stored_dim.redstone.current_tick;
-            rt.redstone_ticks_shadow = stored_dim.redstone.pending_ticks.clone();
-            rt.redstone_block_events_shadow = stored_dim.redstone.pending_block_events.clone();
+            for (&p, &state) in &rt.block_deltas {
+                rt.redstone.track_sculk(p, state);
+            }
             rt.redstone_torch_toggles_shadow = stored_dim.redstone.torch_toggles.clone();
             for st in &stored_dim.scheduled_ticks {
                 let delay = u32::try_from(st.trigger_tick.saturating_sub(cur_tick).max(1))
@@ -10724,22 +11927,30 @@ impl WorldRuntime {
                 };
                 schedule_tick_tracked(rt, st.pos, kind, delay, cur_tick, st.priority);
             }
-            for rt_tick in &stored_dim.redstone.pending_ticks {
-                let delay = u32::try_from(
-                    rt_tick
-                        .target_tick
-                        .saturating_sub(stored_dim.redstone.current_tick)
-                        .max(1),
-                )
-                .unwrap_or(u32::MAX);
-                schedule_tick_tracked(
-                    rt,
-                    rt_tick.pos,
-                    TickKind::Redstone,
-                    delay,
-                    cur_tick,
-                    rt_tick.priority,
-                );
+            rt.redstone.restore_clock(stored_dim.redstone.current_tick);
+            for t in &stored_dim.redstone.pending_ticks {
+                if let Some(id) = state_to_block(VanillaBlockState(t.block_id)) {
+                    rt.redstone
+                        .restore_tick(t.pos, id, t.target_tick, t.priority, t.seq);
+                }
+            }
+            for e in &stored_dim.redstone.pending_block_events {
+                if let Some(id) = state_to_block(VanillaBlockState(e.block_id)) {
+                    rt.redstone.restore_event(e.pos, id, e.event_id, e.param);
+                }
+            }
+            for m in &stored_dim.redstone.moving_pistons {
+                rt.redstone
+                    .restore_motion(ironleaf_sim::redstone::MovingPistonState {
+                        pos: m.pos,
+                        moved_state: VanillaBlockState(m.moved_state),
+                        direction: ironleaf_sim::redstone::Direction::from_3d_data_value(
+                            m.direction,
+                        ),
+                        extending: m.extending,
+                        is_source_piston: m.is_source_piston,
+                        progress: m.progress,
+                    });
             }
             for ft in &stored_dim.fluid_ticks {
                 let delay = u32::try_from(ft.trigger_tick.saturating_sub(cur_tick).max(1))
@@ -10758,15 +11969,6 @@ impl WorldRuntime {
             for &(pos, cd) in &stored_dim.redstone.hopper_cooldowns {
                 rt.redstone.set_hopper_cooldown(pos, cd);
             }
-        }
-
-        for be in &stored_dim.redstone.pending_block_events {
-            self.pending_events.push(RuntimeEvent::BlockEvent {
-                dimension: dim,
-                pos: be.pos,
-                event_id: be.event_id,
-                param: be.param,
-            });
         }
 
         let mut restored_item_signatures: Vec<(BlockPos, u32, u8)> = Vec::new();
@@ -10798,7 +12000,6 @@ impl WorldRuntime {
                             damage,
                             components_nbt,
                         };
-                        trident::set_enchantments(proj, &stack);
                         dropped_restore = Some(stack);
                     }
                     if let EntityKindState::Item(ref it) = inst.kind {
@@ -10821,7 +12022,45 @@ impl WorldRuntime {
                         }
                     }
                 }
+                if tid == EntityTypeId::ZOMBIE_VILLAGER
+                    && ent.payload.len() == 24
+                    && ent.payload.starts_with(b"ILCU")
+                {
+                    let mut player = [0; 16];
+                    player.copy_from_slice(&ent.payload[8..]);
+                    let mut ticks = [0; 4];
+                    ticks.copy_from_slice(&ent.payload[4..8]);
+                    self.dim_runtime_mut(dim).entities.restore_cure(
+                        eid,
+                        u32::from_le_bytes(ticks),
+                        player,
+                    );
+                } else if matches!(
+                    tid,
+                    EntityTypeId::TRIDENT
+                        | EntityTypeId::CHEST_MINECART
+                        | EntityTypeId::HOPPER_MINECART
+                ) && let Some((mut slots, 0)) = decode_small_container_v3(&ent.payload)
+                {
+                    if tid == EntityTypeId::TRIDENT && slots.len() == 1 {
+                        dropped_restore = slots.pop().flatten().filter(|s| {
+                            items::item_name(s.item) == Some("trident") && s.count == 1
+                        });
+                    } else if matches!(
+                        tid,
+                        EntityTypeId::CHEST_MINECART | EntityTypeId::HOPPER_MINECART
+                    ) && slots.len() <= 27
+                    {
+                        self.dim_runtime_mut(dim).set_cart_stacks(eid, slots);
+                    }
+                }
                 if let Some(ds) = dropped_restore {
+                    if tid == EntityTypeId::TRIDENT
+                        && let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid)
+                        && let EntityKindState::Projectile(proj) = &mut ent.kind
+                    {
+                        trident::set_enchantments(proj, &ds);
+                    }
                     self.dim_runtime_mut(dim).dropped_stacks.insert(eid, ds);
                 }
             }
@@ -10881,6 +12120,11 @@ impl WorldRuntime {
         config.seed = checkpoint.seed;
         let mut runtime = Box::new(Self::new(config)?);
         runtime.world_tick = u64::try_from(checkpoint.world_time.max(0)).unwrap_or(0);
+        for (tick, name) in &checkpoint.timers {
+            if !runtime.timers.schedule(name, *tick, false) {
+                return Err(WorldError::Capacity.into());
+            }
+        }
         runtime.day_time = u64::try_from(checkpoint.day_time.max(0)).unwrap_or(0);
         runtime.weather.clear_weather_time = checkpoint.weather.clear_weather_time;
         runtime.weather.rain_time = checkpoint.weather.rain_time;
@@ -10929,7 +12173,24 @@ impl WorldRuntime {
                 .any(|p| p.dimension_key == stored_dim.dimension_key);
             runtime.restore_dimension_from_v3(stored_dim, has_player)?;
         }
+        if let Some(snapshot) = &checkpoint.tick_snapshot {
+            runtime.weather_rng = TickRng::from_state(snapshot.streams[0]);
+            for (idx, rt) in [
+                &mut runtime.overworld,
+                &mut runtime.nether,
+                &mut runtime.end,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rt.tick_rng = TickRng::from_state(snapshot.streams[idx + 1]);
+                rt.redstone.restore_sculk(&snapshot.sculk[idx])?;
+            }
+        }
         runtime.restore_players_from_v3(&checkpoint.players);
+        if let Some(snapshot) = &checkpoint.tick_snapshot {
+            runtime.warnings.clone_from(&snapshot.warnings);
+        }
         runtime.pending_events.clear();
         Ok(*runtime)
     }
@@ -11167,16 +12428,7 @@ impl WorldRuntime {
             self.handle_player_death(uuid)?;
             return Ok(true);
         }
-        let removed = {
-            let rt = self.dim_runtime_mut(dim);
-            if let Some(ent) = rt.entities.get_mut(target_entity_id) {
-                ent.health = 0.0;
-                ent.removed = true;
-                true
-            } else {
-                false
-            }
-        };
+        let removed = self.mark_defeated_entity_removed(dim, target_entity_id)?;
         if removed {
             self.pending_events.push(RuntimeEvent::EntityRemoved {
                 dimension: dim,
@@ -11460,21 +12712,36 @@ impl WorldRuntime {
                     .chars()
                     .take(32)
                     .collect();
-                let payload = encode_written_book_component(&book_title, &author, &clamped_pages);
-                stack.item = written_id;
                 java.item_id = written_id.0 as i32;
-                java.added_components.push(ItemDataComponent::Raw {
-                    component_id: DATA_COMPONENT_WRITTEN_BOOK_CONTENT,
-                    data: payload,
-                });
+                java.added_components
+                    .push(ItemDataComponent::WrittenBookContent(Box::new(
+                        WrittenBookData {
+                            title: Filterable::plain(book_title),
+                            author,
+                            generation: 0,
+                            pages: clamped_pages
+                                .into_iter()
+                                .map(|page| Filterable::plain(TextComponentNbt::Plain(page)))
+                                .collect(),
+                            resolved: true,
+                        },
+                    )));
             } else {
-                let payload = encode_writable_book_component(&clamped_pages);
-                java.added_components.push(ItemDataComponent::Raw {
-                    component_id: DATA_COMPONENT_WRITABLE_BOOK_CONTENT,
-                    data: payload,
-                });
+                java.added_components
+                    .push(ItemDataComponent::WritableBookContent(
+                        clamped_pages.into_iter().map(Filterable::plain).collect(),
+                    ));
             }
-            stack.apply_java_components(&java);
+            java.removed_components.retain(|id| {
+                !matches!(
+                    *id,
+                    DATA_COMPONENT_WRITABLE_BOOK_CONTENT | DATA_COMPONENT_WRITTEN_BOOK_CONTENT
+                )
+            });
+            let Some(updated) = RuntimeItemStack::from_java_stack(&java) else {
+                return Ok(false);
+            };
+            *stack = updated;
             true
         };
         if ok {
@@ -11706,6 +12973,16 @@ impl WorldRuntime {
             return Ok(false);
         }
         if self.get_block(dim, pos).ok().and_then(block_name) != Some("crafter") {
+            return Ok(false);
+        }
+        if disabled
+            && self
+                .dim_runtime(dim)
+                .small_containers
+                .get(&pos)
+                .and_then(|c| c.get(slot_idx))
+                .is_some_and(Option::is_some)
+        {
             return Ok(false);
         }
         let mask = self
@@ -11965,23 +13242,29 @@ impl WorldRuntime {
                 sidx,
             )
         };
-        let payload = self
+        let rocket = self
             .players
             .get(&player_uuid)
             .and_then(|p| p.slots[slot_idx].as_ref())
-            .map(RuntimeItemStack::to_crafting_slot_item);
-        let seed = (self.world_tick ^ self.rng_seed) as i64;
-        let mut firework = ironleaf_sim::entities::FireworkRocketData::new(
-            payload.as_ref().map_or(1, |s| s.firework_flight),
-            payload.as_ref().map_or(0, |s| s.firework_explosions),
-            seed,
-        );
-        firework.owner_id = Some(peid);
-        firework.attached_entity_id = fall_flying.then_some(peid);
+            .map(RuntimeItemStack::to_java_stack);
+        let (flight, stars) = match rocket
+            .as_ref()
+            .and_then(|s| s.component(c::DATA_COMPONENT_FIREWORKS))
+        {
+            Some(ItemDataComponent::Fireworks(f)) => (
+                f.flight_duration.min(255) as u8,
+                f.explosions.len().min(255) as u8,
+            ),
+            _ => (1, 0),
+        };
+        let seed = self.rng_seed.wrapping_add(self.world_tick) as i64;
+        let mut data = ironleaf_sim::entities::FireworkRocketData::new(flight, stars, seed);
+        data.owner_id = Some(peid);
+        data.attached_entity_id = fall_flying.then_some(peid);
         let eid = self.dim_runtime_mut(dim).entities.spawn_firework_rocket(
             dim,
-            [ppos[0], ppos[1] + 1.0, ppos[2]],
-            firework,
+            [ppos[0], ppos[1] + 1., ppos[2]],
+            data,
             seed,
         )?;
         if !creative
@@ -12019,11 +13302,12 @@ impl WorldRuntime {
                 ent.vel = vel;
             }
         }
-        if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid)
-            && let EntityKindState::Projectile(p) = &mut ent.kind
-        {
-            p.owner_id = Some(peid);
-            p.target_id = fall_flying.then_some(peid);
+        if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(eid) {
+            ent.vel = [look[0] * 0.5, 0.5, look[2] * 0.5];
+            if let EntityKindState::Projectile(p) = &mut ent.kind {
+                p.owner_id = Some(peid);
+                p.target_id = fall_flying.then_some(peid);
+            }
         }
         self.pending_events.push(RuntimeEvent::EntitySpawned {
             dimension: dim,
@@ -12212,6 +13496,7 @@ impl WorldRuntime {
 }
 
 struct BufferedEntityEvents {
+    impacts: Vec<(BlockPos, Option<i32>)>,
     dimension: DimensionId,
     events: Vec<RuntimeEvent>,
     items: Vec<([f64; 3], VanillaItemId, u8)>,
@@ -12223,6 +13508,7 @@ struct BufferedEntityEvents {
 impl BufferedEntityEvents {
     fn new(dimension: DimensionId) -> Self {
         Self {
+            impacts: Vec::new(),
             dimension,
             events: Vec::new(),
             items: Vec::new(),
@@ -12276,6 +13562,19 @@ impl BufferedEntityEvents {
 }
 
 impl EntityWorldAccess for BufferedEntityEvents {
+    fn projectile_landed(&mut self, pos: [f64; 3], owner: Option<i32>) {
+        if self.impacts.len() < 256 {
+            self.impacts.push((event_position(pos), owner));
+        }
+    }
+
+    fn activate_command_minecart(&mut self, entity_id: i32, rail: BlockPos) {
+        self.events.push(RuntimeEvent::CommandMinecartActivated {
+            dimension: self.dimension,
+            entity_id,
+            rail,
+        });
+    }
     fn spawn_item(
         &mut self,
         pos: [f64; 3],
@@ -12406,9 +13705,81 @@ fn dye_color_from_item(item: VanillaItemId) -> Option<u8> {
     }
 }
 
+// The v3 projectile and cloud records already contain the primary effect.
+// Keep additional effects in the optional entity payload for old save compatibility.
+const EXTRA_EFFECT_LIMIT: usize = 63;
+fn restore_extra_effects(data: &[u8]) -> Vec<ActiveEffect> {
+    let Some(bytes) = data.strip_prefix(b"ILPE") else {
+        return Vec::new();
+    };
+    if bytes.len() > EXTRA_EFFECT_LIMIT * 6 || bytes.len() % 6 != 0 {
+        return Vec::new();
+    }
+    bytes
+        .chunks_exact(6)
+        .filter_map(|chunk| {
+            let id = EffectId(chunk[0]);
+            let duration = i32::from_le_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);
+            (id.is_valid() && duration >= -1).then(|| ActiveEffect::new(id, duration, chunk[1]))
+        })
+        .collect()
+}
+
+fn apply_projectile_contents(ps: &mut ProjectileState, stack: &RuntimeItemStack) {
+    let base = stack
+        .potion_id()
+        .and_then(|p| p.meta())
+        .into_iter()
+        .flat_map(|meta| meta.effects)
+        .map(|spec| ActiveEffect::new(spec.effect, spec.duration, spec.amplifier));
+    let custom = stack
+        .to_java_stack()
+        .added_components
+        .into_iter()
+        .find_map(|c| match c {
+            ItemDataComponent::PotionContents(data) => Some(data.custom_effects),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut effects = base
+        .chain(custom.into_iter().filter_map(|raw| {
+            let id = EffectId(u8::try_from(raw.effect_id).ok()?);
+            id.is_valid().then(|| {
+                ActiveEffect::new(
+                    id,
+                    raw.details.duration.max(-1),
+                    raw.details.amplifier.clamp(0, 255) as u8,
+                )
+            })
+        }))
+        .map(|mut effect| {
+            if ps.kind == ProjectileKind::Arrow && effect.duration > 0 {
+                effect.duration = (effect.duration / 8).max(1);
+            }
+            effect
+        });
+    if let Some(first) = effects.next() {
+        ps.potion_effect_id = Some(u16::from(first.id.0));
+        ps.effect_duration_ticks = first.duration.max(0) as u32;
+        ps.effect_amplifier = first.amplifier;
+        ps.extra_effects = effects.take(EXTRA_EFFECT_LIMIT).collect();
+    }
+}
+
 fn serialize_entity_kind_payload(ent: &EntityInstance) -> Vec<u8> {
     let mut out = Vec::new();
     match &ent.kind {
+        EntityKindState::Projectile(ProjectileState { extra_effects, .. })
+        | EntityKindState::AreaEffectCloud(ironleaf_sim::entities::AreaEffectCloudState {
+            extra_effects,
+            ..
+        }) if !extra_effects.is_empty() => {
+            out.extend_from_slice(b"ILPE");
+            for effect in extra_effects.iter().take(EXTRA_EFFECT_LIMIT) {
+                out.extend_from_slice(&[effect.id.0, effect.amplifier]);
+                out.extend_from_slice(&effect.duration.to_le_bytes());
+            }
+        }
         EntityKindState::Mob(brain) => {
             out.push(1);
             out.push(u8::from(brain.sitting));
@@ -12544,17 +13915,10 @@ type ArmorPieceEnchants = (usize, Vec<(EnchantmentId, u8)>);
 type PlayerArmorStats = (f32, f32, f32, Vec<ArmorPieceEnchants>);
 
 fn player_armor_defense(p: &RuntimePlayer) -> PlayerArmorStats {
-    let mut armor = 0.0_f32;
-    let mut toughness = 0.0_f32;
-    let mut kb_res = 0.0_f32;
+    let (armor, toughness, kb_res) = p.equipment_defense();
     let mut enchants = Vec::with_capacity(4);
     for slot_idx in 36..=39_usize {
-        if let Some(stack) = p.slots.get(slot_idx).and_then(|s| s.as_ref()) {
-            if let Some(meta) = items::item_meta(stack.item) {
-                armor += meta.armor;
-                toughness += meta.armor_toughness;
-                kb_res += meta.knockback_resistance;
-            }
+        if let Some(stack) = p.slots[slot_idx].as_ref() {
             enchants.push((slot_idx - 36, stack.enchantments()));
         } else {
             enchants.push((slot_idx - 36, Vec::new()));
@@ -12564,41 +13928,29 @@ fn player_armor_defense(p: &RuntimePlayer) -> PlayerArmorStats {
 }
 
 fn player_has_shield(p: &RuntimePlayer) -> bool {
-    let Some(shield_id) = items::item_from_name("shield") else {
-        return false;
-    };
-    let main_idx = usize::from(p.selected_slot.min(8));
-    p.slots[40].as_ref().is_some_and(|s| s.item == shield_id)
-        || p.slots[main_idx]
-            .as_ref()
-            .is_some_and(|s| s.item == shield_id)
+    p.blocking_item().is_some()
 }
 
-fn damage_player_shield(p: &mut RuntimePlayer, damage: u32) -> bool {
-    if damage == 0 {
+pub fn damage_player_shield(p: &mut RuntimePlayer, damage: u32) -> bool {
+    if damage == 0 || p.creative {
         return false;
     }
-    let Some(shield_id) = items::item_from_name("shield") else {
+    let Some(idx) = [40, usize::from(p.selected_slot.min(8))]
+        .into_iter()
+        .find(|&i| {
+            p.slots[i]
+                .as_ref()
+                .is_some_and(RuntimeItemStack::blocks_attacks)
+        })
+    else {
         return false;
     };
-    let main_idx = usize::from(p.selected_slot.min(8));
-    let target_idx = if p.slots[40].as_ref().is_some_and(|s| s.item == shield_id) {
-        Some(40)
-    } else if p.slots[main_idx]
-        .as_ref()
-        .is_some_and(|s| s.item == shield_id)
+    if let Some(st) = p.slots[idx].as_mut()
+        && st.max_damage() > 0
     {
-        Some(main_idx)
-    } else {
-        None
-    };
-    let Some(idx) = target_idx else {
-        return false;
-    };
-    if let Some(st) = p.slots[idx].as_mut() {
         let dmg_u16 = u16::try_from(damage).unwrap_or(u16::MAX);
         st.damage = st.damage.saturating_add(dmg_u16);
-        let max_dmg = items::max_damage(st.item);
+        let max_dmg = st.max_damage();
         if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
             p.slots[idx] = None;
             p.shield_blocking = false;
@@ -12616,10 +13968,12 @@ fn damage_player_armor_pieces(p: &mut RuntimePlayer, outcomes: &[ThornsPieceOutc
             continue;
         }
         let slot_idx = 36 + outcome.piece_index;
-        if let Some(st) = p.slots[slot_idx].as_mut() {
+        if let Some(st) = p.slots[slot_idx].as_mut()
+            && st.max_damage() > 0
+        {
             let cost = u16::try_from(outcome.durability_cost).unwrap_or(u16::MAX);
             st.damage = st.damage.saturating_add(cost);
-            let max_dmg = items::max_damage(st.item);
+            let max_dmg = st.max_damage();
             if max_dmg > 0 && u32::from(st.damage) >= u32::from(max_dmg) {
                 p.slots[slot_idx] = None;
             }
@@ -12650,33 +14004,30 @@ pub fn runtime_stack_from_loot_drop(drop: &LootDrop) -> RuntimeItemStack {
     if let Some((pat, mat)) = drop.trim {
         stack.with_armor_trim(pat, mat);
     }
-    use ironleaf_java::gameplay_inventory as inv;
     let mut java = stack.to_java_stack();
-    if let Some(effect) = drop.stew_effect {
-        java.added_components.push(ItemDataComponent::Raw {
-            component_id: inv::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS,
-            data: crafting::write_stew(&[effect]),
-        });
+    if let Some((id, duration)) = drop.stew_effect {
+        java.added_components
+            .push(ItemDataComponent::SuspiciousStewEffects(vec![
+                c::StewEffect {
+                    effect_id: i32::from(id.0),
+                    duration: i32::from(duration),
+                },
+            ]));
     }
-    if let Some(amp) = drop.ominous_amplifier
-        && let Ok(c) = ItemDataComponent::raw_varint(
-            inv::DATA_COMPONENT_OMINOUS_BOTTLE_AMPLIFIER,
-            i32::from(amp),
-        )
-    {
-        java.added_components.push(c);
+    if let Some(amp) = drop.ominous_amplifier {
+        java.added_components
+            .push(ItemDataComponent::OminousBottleAmplifier(i32::from(amp)));
     }
     if !drop.block_state_properties.is_empty() {
-        let mut data = Vec::new();
-        push_varint_bytes(&mut data, drop.block_state_properties.len() as i32);
-        for (key, value) in &drop.block_state_properties {
-            push_utf8_field(&mut data, key);
-            push_utf8_field(&mut data, value);
-        }
-        java.added_components.push(ItemDataComponent::Raw {
-            component_id: inv::DATA_COMPONENT_BLOCK_STATE,
-            data,
-        });
+        java.added_components.push(ItemDataComponent::BlockState(
+            drop.block_state_properties
+                .iter()
+                .map(|&(k, v)| c::BlockStateProperty {
+                    name: k.into(),
+                    value: v.into(),
+                })
+                .collect(),
+        ));
     }
     stack.apply_java_components(&java);
     if let Some(name) = drop.custom_name {
@@ -12803,7 +14154,15 @@ fn flush_bridge_ticks(
         } else {
             TickKind::Block
         };
-        schedule_tick_tracked(rt, pos, kind, delay.max(1), world_tick, priority);
+        // Repeated neighbor notifications must not shorten a hydration stage.
+        if rt
+            .scheduled_ticks_shadow
+            .range((pos, kind, 0)..=(pos, kind, u64::MAX))
+            .next()
+            .is_none()
+        {
+            schedule_tick_tracked(rt, pos, kind, delay.max(1), world_tick, priority);
+        }
     }
     for (pos, delay, priority) in queued_fluid {
         let state =
@@ -12854,136 +14213,36 @@ fn collect_redstone_watch_states(
     states
 }
 
-fn redstone_tick_delay_for_state(state: VanillaBlockState) -> Option<u32> {
-    let name = block_name(state)?;
-    match name {
-        "repeater" => {
-            let delay = get_property(state, "delay")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(1)
-                .clamp(1, 4);
-            Some(delay * 2)
-        }
-        "comparator" | "redstone_torch" | "redstone_wall_torch" | "observer" => Some(2),
-        "redstone_lamp" => Some(4),
-        "stone_button" | "polished_blackstone_button" => Some(20),
-        _ if name.ends_with("_button") => Some(30),
-        "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Some(10),
-        _ if name.ends_with("_pressure_plate") => Some(20),
-        _ if name.ends_with("_bulb") || name.contains("copper_bulb") => Some(1),
-        _ => None,
-    }
-}
-
 fn sync_redstone_shadows_after_call(
     rt: &mut DimensionRuntime,
-    rs_before: usize,
     watch_states: &[(BlockPos, VanillaBlockState)],
 ) {
-    let rs_tick = rt.redstone.current_tick();
-    rt.redstone_base_tick = rs_tick;
-    rt.redstone_ticks_shadow.retain(|t| t.target_tick > rs_tick);
+    let now = rt.redstone.current_tick();
     rt.redstone_torch_toggles_shadow
-        .retain(|t| rs_tick.saturating_sub(t.when) <= 60);
-
-    let state_for = |pos: BlockPos| -> u32 {
-        watch_states
-            .iter()
-            .find(|&&(p, _)| p == pos)
-            .map_or(0, |&(_, s)| s.0)
-    };
-
-    for ev in rt.redstone.take_events() {
-        match ev {
-            ironleaf_sim::redstone::RedstoneEvent::TorchBurnout { pos } => {
-                rt.redstone_torch_toggles_shadow
-                    .push(StoredTorchToggleV3 { pos, when: rs_tick });
-            }
-            ironleaf_sim::redstone::RedstoneEvent::PistonExtended { pos, direction, .. } => {
-                rt.redstone_block_events_shadow
-                    .push(StoredRedstoneBlockEventV3 {
-                        pos,
-                        block_id: state_for(pos),
-                        event_id: 0,
-                        param: direction.to_3d_data_value(),
-                    });
-            }
-            ironleaf_sim::redstone::RedstoneEvent::PistonRetracted { pos, direction, .. } => {
-                rt.redstone_block_events_shadow
-                    .push(StoredRedstoneBlockEventV3 {
-                        pos,
-                        block_id: state_for(pos),
-                        event_id: 1,
-                        param: direction.to_3d_data_value(),
-                    });
-            }
-            ironleaf_sim::redstone::RedstoneEvent::NotePlayed { pos, note, .. } => {
-                rt.redstone_block_events_shadow
-                    .push(StoredRedstoneBlockEventV3 {
-                        pos,
-                        block_id: state_for(pos),
-                        event_id: 0,
-                        param: note,
-                    });
-            }
-            _ => {}
-        }
+        .retain(|t| now.saturating_sub(t.when) <= 60);
+    for event in rt.redstone.take_events() {
+        use ironleaf_sim::redstone::RedstoneEvent as E;
+        let (pos, name) = match event {
+            E::PistonExtended { pos, .. } => (pos, "block_activate"),
+            E::PistonRetracted { pos, .. } => (pos, "block_deactivate"),
+            E::NotePlayed { pos, .. } => (pos, "note_block_play"),
+            E::BellRung { pos, .. } => (pos, "block_change"),
+            E::TntPrimed { pos, .. } => (pos, "prime_fuse"),
+            _ => continue,
+        };
+        rt.redstone.game_event(pos, name, false);
     }
-
-    for &(pos, st) in watch_states {
+    for &(pos, state) in watch_states {
         if matches!(
-            block_name(st),
+            block_name(state),
             Some("redstone_torch" | "redstone_wall_torch")
         ) && !rt
             .redstone_torch_toggles_shadow
             .iter()
-            .any(|t| t.pos == pos && t.when == rs_tick)
+            .any(|t| t.pos == pos && t.when == now)
         {
             rt.redstone_torch_toggles_shadow
-                .push(StoredTorchToggleV3 { pos, when: rs_tick });
-        }
-        if matches!(block_name(st), Some("piston" | "sticky_piston"))
-            && get_property(st, "extended") == Some("true")
-            && !rt.redstone_block_events_shadow.iter().any(|e| e.pos == pos)
-        {
-            rt.redstone_block_events_shadow
-                .push(StoredRedstoneBlockEventV3 {
-                    pos,
-                    block_id: st.0,
-                    event_id: 0,
-                    param: 0,
-                });
-        }
-    }
-
-    let pending_len = rt.redstone.pending_ticks_len();
-    if pending_len == 0 {
-        rt.redstone_ticks_shadow.clear();
-        return;
-    }
-
-    if pending_len <= rs_before && rt.redstone_ticks_shadow.len() >= pending_len {
-        return;
-    }
-
-    for &(pos, st) in watch_states {
-        if let Some(delay) = redstone_tick_delay_for_state(st) {
-            let target_tick = rs_tick.saturating_add(u64::from(delay));
-            if !rt
-                .redstone_ticks_shadow
-                .iter()
-                .any(|t| t.pos == pos && t.target_tick == target_tick)
-            {
-                let seq = rt.next_redstone_seq;
-                rt.next_redstone_seq = rt.next_redstone_seq.wrapping_add(1);
-                rt.redstone_ticks_shadow.push(StoredRedstoneTickV3 {
-                    target_tick,
-                    priority: -1,
-                    seq,
-                    pos,
-                    block_id: st.0,
-                });
-            }
+                .push(StoredTorchToggleV3 { pos, when: now });
         }
     }
 }
@@ -13061,9 +14320,270 @@ fn extract_fluid_ticks_v3(queue: &FluidTickQueue, world_tick: u64) -> Vec<Stored
     out
 }
 
+fn protect_components(
+    engine: &mut RedstoneEngine,
+    pos: BlockPos,
+    slots: &[Option<RuntimeItemStack>],
+) {
+    for (i, slot) in slots.iter().enumerate() {
+        engine.set_automation_input(
+            pos,
+            i,
+            slot.as_ref()
+                .filter(|s| s.damage != 0 || !s.components_nbt.is_empty())
+                .map(RuntimeItemStack::to_crafting_slot_item),
+        );
+        engine.set_slot_protected(
+            pos,
+            i,
+            slot.as_ref()
+                .is_some_and(|s| s.damage != 0 || !s.components_nbt.is_empty()),
+        );
+    }
+}
+
+fn bottle_stack(rt: &DimensionRuntime, p: BlockPos, i: usize) -> Option<RuntimeItemStack> {
+    let bt = rt
+        .brewing_stands
+        .get(&p)?
+        .bottles
+        .get(i)
+        .copied()
+        .flatten()?;
+    let mut stack = rt
+        .bottle_stacks
+        .get(&(p, i))
+        .cloned()
+        .unwrap_or_else(|| RuntimeItemStack::new(bt.item, 1));
+    stack.item = bt.item;
+    stack.count = 1;
+    if items::item_name(bt.item) != Some("glass_bottle") && stack.potion_id() != Some(bt.potion) {
+        let mut java = stack.to_java_stack();
+        if let Some(ItemDataComponent::PotionContents(data)) = java
+            .added_components
+            .iter_mut()
+            .find(|c| matches!(c, ItemDataComponent::PotionContents(_)))
+        {
+            data.potion_id = Some(i32::from(bt.potion.0));
+            stack.apply_java_components(&java);
+        } else {
+            stack.with_potion_id(Some(bt.potion));
+        }
+    }
+    Some(stack)
+}
+
+fn automation_stack(
+    rt: &DimensionRuntime,
+    origin: ironleaf_sim::redstone::StackOrigin,
+    results: &[RuntimeItemStack],
+) -> Option<RuntimeItemStack> {
+    use ironleaf_sim::redstone::StackOrigin;
+    match origin {
+        StackOrigin::Recipe(index) => results.get(index).cloned(),
+        StackOrigin::Ground(id) => rt.dropped_stacks.get(&id).cloned(),
+        StackOrigin::Slot(p, i) => rt
+            .chest_slots
+            .get(&p)
+            .and_then(|slots| slots.get(i))
+            .or_else(|| rt.small_containers.get(&p)?.get(i))
+            .or_else(|| {
+                let f = rt.furnaces.get(&p)?;
+                match i {
+                    0 => Some(&f.input),
+                    1 => Some(&f.fuel),
+                    2 => Some(&f.output),
+                    _ => None,
+                }
+            })
+            .and_then(Option::as_ref)
+            .cloned()
+            .or_else(|| bottle_stack(rt, p, i)),
+    }
+}
+
+const ARMOR_SLOTS: [(usize, EquipSlot); 4] = [
+    (39, EquipSlot::Head),
+    (38, EquipSlot::Chest),
+    (37, EquipSlot::Legs),
+    (36, EquipSlot::Feet),
+];
+
+fn sync_containers_from_redstone(
+    rt: &mut DimensionRuntime,
+    players: &mut BTreeMap<[u8; 16], RuntimePlayer>,
+    events: &mut Vec<RuntimeEvent>,
+) {
+    let mut results = Vec::new();
+    for (output, source) in rt.redstone.take_recipe_outputs() {
+        // Resolve in recipe order so another machine may consume an earlier output.
+        let input = source.and_then(|src| automation_stack(rt, src, &results));
+        let stack = RuntimeItemStack::crafted_with_source(&output, input.as_ref());
+        results.push(stack);
+    }
+    for (&pos, slots) in &mut rt.small_containers {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            if let Some(stack) = slot
+                && let Some(damage) = rt.redstone.tool_damage(pos, i)
+            {
+                stack.damage = damage;
+            }
+        }
+    }
+    // Resolve every origin against the same pre-transfer snapshot. This also
+    // covers a component-bearing item crossing multiple hoppers in one tick.
+    let mut moved: BTreeMap<_, _> = rt
+        .redstone
+        .take_stack_origins()
+        .into_iter()
+        .filter_map(|(dest, origin)| Some((dest, automation_stack(rt, origin, &results)?)))
+        .collect();
+    for (player_uuid, slot, origin) in rt.redstone.take_equipped_stacks() {
+        if let Some(player) = players.get_mut(&player_uuid)
+            && let Some((index, _)) = ARMOR_SLOTS.into_iter().find(|(_, s)| *s == slot)
+            && let Some(mut stack) = automation_stack(rt, origin, &results)
+        {
+            stack.count = 1;
+            player.slots[index] = Some(stack);
+            events.push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+        }
+    }
+    for (id, origin) in rt.redstone.take_ejected_stacks() {
+        if let Some(mut stack) = automation_stack(rt, origin, &results)
+            && let Some(EntityKindState::Item(item)) = rt.entities.get(id).map(|e| &e.kind)
+            && stack.item == item.item
+        {
+            stack.count = item.count;
+            rt.dropped_stacks.insert(id, stack);
+        }
+    }
+    for (pos, origin) in rt.redstone.take_placed_containers() {
+        let mut contents = automation_stack(rt, origin, &results)
+            .and_then(|s| s.container_items())
+            .unwrap_or_default()
+            .into_iter();
+        rt.chest_slots
+            .insert(pos, std::array::from_fn(|_| contents.next().flatten()));
+    }
+    let mut copy_slot = |key, dst: &mut Option<RuntimeItemStack>, src: ContainerSlot| {
+        if let Some((item, n)) = src {
+            if let Some(stack) = moved.remove(&key) {
+                *dst = Some(stack);
+            }
+            if let Some(stack) = dst.as_mut().filter(|s| s.item == item) {
+                stack.count = n;
+            } else {
+                *dst = Some(RuntimeItemStack::new(item, n));
+            }
+        } else {
+            *dst = None;
+        }
+    };
+    for (p, slots) in rt
+        .chest_slots
+        .iter_mut()
+        .map(|(p, v)| (p, v.as_mut_slice()))
+        .chain(
+            rt.small_containers
+                .iter_mut()
+                .map(|(p, v)| (p, v.as_mut_slice())),
+        )
+    {
+        if let Some(inv) = rt.redstone.get_container(*p) {
+            for (i, (slot, &src)) in slots.iter_mut().zip(&inv.slots).enumerate() {
+                copy_slot((*p, i), slot, src);
+            }
+        }
+    }
+    for (&p, f) in &mut rt.furnaces {
+        if let Some(inv) = rt.redstone.get_container(p) {
+            for (i, (slot, &src)) in [&mut f.input, &mut f.fuel, &mut f.output]
+                .into_iter()
+                .zip(&inv.slots)
+                .enumerate()
+            {
+                copy_slot((p, i), slot, src);
+            }
+        }
+    }
+    for (&p, b) in &mut rt.brewing_stands {
+        if let Some(inv) = rt.redstone.get_container(p)
+            && let [a, c, d, reagent, fuel] = inv.slots.as_slice()
+        {
+            for (i, (bottle, src)) in b.bottles.iter_mut().zip([a, c, d]).enumerate() {
+                if let Some(stack) = moved.remove(&(p, i))
+                    && src.is_some_and(|(id, _)| stack.item == id)
+                {
+                    *bottle = Some(BrewingBottle {
+                        item: stack.item,
+                        potion: stack.potion_id().unwrap_or(PotionId::WATER),
+                    });
+                    rt.bottle_stacks.insert((p, i), stack);
+                } else if bottle.map(|v| v.item) != src.map(|v| v.0) {
+                    rt.bottle_stacks.remove(&(p, i));
+                    *bottle = src.map(|(item, _)| BrewingBottle {
+                        item,
+                        potion: PotionId::WATER,
+                    });
+                }
+            }
+            b.reagent = reagent.map(|r| r.0);
+            if b.fuel_points == 0 && fuel.is_some() {
+                b.fuel_points = BLAZE_POWDER_FUEL_POINTS;
+            }
+        }
+    }
+}
+
 fn sync_containers_to_redstone(rt: &mut DimensionRuntime) -> Vec<BlockPos> {
     let mut changed = Vec::new();
+    for ent in rt.entities.entities() {
+        if !ent.removed
+            && let EntityKindState::Item(it) = &ent.kind
+        {
+            let pos = BlockPos {
+                x: ent.pos[0].floor() as i32,
+                y: ent.pos[1].floor() as i32,
+                z: ent.pos[2].floor() as i32,
+            };
+            rt.redstone.track_item_entity(
+                ent.id,
+                pos,
+                it.item,
+                it.count,
+                rt.dropped_stacks
+                    .get(&ent.id)
+                    .is_some_and(|s| s.damage > 0 || !s.components_nbt.is_empty()),
+            );
+        }
+    }
+    for (&pos, slots) in &rt.small_containers {
+        protect_components(&mut rt.redstone, pos, slots);
+        for (i, slot) in slots.iter().enumerate() {
+            let damage = slot
+                .as_ref()
+                .filter(|s| matches!(items::item_name(s.item), Some("flint_and_steel" | "shears")))
+                .map(|s| s.damage);
+            rt.redstone.set_tool_damage(pos, i, damage);
+        }
+        rt.redstone.set_crafter_disabled(
+            pos,
+            rt.crafter_disabled_slots.get(&pos).copied().unwrap_or(0),
+        );
+        let next = ContainerState {
+            slots: slots
+                .iter()
+                .map(|s| s.as_ref().map(|i| (i.item, i.count)))
+                .collect(),
+        };
+        if rt.redstone.get_container(pos) != Some(&next) {
+            rt.redstone.set_container(pos, next);
+            changed.push(pos);
+        }
+    }
     for (&pos, slots) in &rt.chest_slots {
+        protect_components(&mut rt.redstone, pos, slots);
+
         let converted: Vec<ContainerSlot> = slots
             .iter()
             .map(|s| s.as_ref().map(|it| (it.item, it.count)))
@@ -13075,6 +14595,14 @@ fn sync_containers_to_redstone(rt: &mut DimensionRuntime) -> Vec<BlockPos> {
         }
     }
     for (&pos, f) in &rt.furnaces {
+        for (i, slot) in [&f.input, &f.fuel, &f.output].into_iter().enumerate() {
+            rt.redstone.set_slot_protected(
+                pos,
+                i,
+                slot.as_ref()
+                    .is_some_and(|s| s.damage > 0 || !s.components_nbt.is_empty()),
+            );
+        }
         let slots = vec![
             f.input.as_ref().map(|it| (it.item, it.count)),
             f.fuel.as_ref().map(|it| (it.item, it.count)),
@@ -13088,6 +14616,14 @@ fn sync_containers_to_redstone(rt: &mut DimensionRuntime) -> Vec<BlockPos> {
     }
     let blaze_powder = items::item_from_name("blaze_powder");
     for (&pos, b) in &rt.brewing_stands {
+        for (i, bottle) in b.bottles.iter().enumerate() {
+            rt.redstone.set_slot_protected(
+                pos,
+                i,
+                rt.bottle_stacks.contains_key(&(pos, i))
+                    || bottle.is_some_and(|v| v.potion != PotionId::WATER),
+            );
+        }
         let slots = vec![
             b.bottles[0].map(|bt| (bt.item, 1)),
             b.bottles[1].map(|bt| (bt.item, 1)),
@@ -13354,7 +14890,7 @@ fn evaluate_grindstone(
         if a.item != b.item {
             return None;
         }
-        let max = items::max_damage(a.item);
+        let max = a.max_damage();
         if max == 0 {
             if !a.can_stack_with(b) || a.enchantments().is_empty() {
                 return None;
@@ -13483,7 +15019,7 @@ const fn is_furnace_output_slot(kind: &RuntimeContainerKind, slot_idx: usize) ->
 }
 
 fn armor_menu_slot_for_item(stack: &RuntimeItemStack) -> Option<usize> {
-    match items::item_meta(stack.item).and_then(|m| m.equip_slot)? {
+    match stack.equip_slot()? {
         EquipSlot::Head => Some(5),
         EquipSlot::Chest => Some(6),
         EquipSlot::Legs => Some(7),
@@ -13510,15 +15046,14 @@ fn can_place_in_menu_slot(
         | RuntimeContainerKind::Smoker
             if slot_idx == 1 =>
         {
-            vanilla_fuel_burn_ticks(stack.item) > 0
-                || items::item_name(stack.item) == Some("bucket")
+            stack.cooking_fuel_ticks() > 0 || items::item_name(stack.item) == Some("bucket")
         }
         RuntimeContainerKind::BrewingStand => match slot_idx {
             0..=2 => matches!(
                 items::item_name(stack.item),
                 Some("glass_bottle" | "potion" | "splash_potion" | "lingering_potion")
             ),
-            4 => items::item_name(stack.item) == Some("blaze_powder"),
+            4 => stack.brewing_fuel_points().is_some(),
             _ => true,
         },
         RuntimeContainerKind::SmithingTable if slot_idx < 3 => {
@@ -13572,6 +15107,32 @@ const fn swap_target_menu_index(
     }
 }
 
+fn cart_inventory(
+    rt: &DimensionRuntime,
+    id: i32,
+    slots: &ironleaf_sim::entities::ChestSlots,
+    size: usize,
+) -> Vec<Option<RuntimeItemStack>> {
+    slots
+        .iter()
+        .take(size)
+        .enumerate()
+        .map(|(i, slot)| {
+            let (item, count) = (*slot)?;
+            let mut stack = rt
+                .cart_stacks
+                .get(&id)
+                .and_then(|v| v.get(i))
+                .and_then(Option::as_ref)
+                .filter(|s| s.item == item)
+                .cloned()
+                .unwrap_or_else(|| RuntimeItemStack::new(item, count));
+            stack.count = count;
+            Some(stack)
+        })
+        .collect()
+}
+
 fn encode_small_container_v3(slots: &[Option<RuntimeItemStack>]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"ILC3");
@@ -13594,7 +15155,7 @@ fn encode_small_container_v3(slots: &[Option<RuntimeItemStack>]) -> Vec<u8> {
     out
 }
 
-fn decode_small_container_v3(payload: &[u8]) -> Option<Vec<Option<RuntimeItemStack>>> {
+fn decode_small_container_v3(payload: &[u8]) -> Option<(Vec<Option<RuntimeItemStack>>, u16)> {
     if !payload.starts_with(b"ILC3") || payload.len() < 5 {
         return None;
     }
@@ -13641,7 +15202,12 @@ fn decode_small_container_v3(payload: &[u8]) -> Option<Vec<Option<RuntimeItemSta
             }));
         }
     }
-    Some(slots)
+    let mask = match &payload[off..] {
+        [] => 0,
+        [b'I', b'L', b'C', b'M', lo, hi] => u16::from_le_bytes([*lo, *hi]),
+        _ => return None,
+    };
+    Some((slots, mask))
 }
 
 fn decode_legacy_ilc2_furnace(payload: &[u8]) -> RuntimeFurnaceState {
@@ -13945,14 +15511,7 @@ fn serialize_entity_kind_payload_with_stack(
     dropped_stack: Option<&RuntimeItemStack>,
 ) -> Vec<u8> {
     let mut out = serialize_entity_kind_payload(ent);
-    if ent.type_id == EntityTypeId::TRIDENT
-        && let Some(stack) = dropped_stack
-    {
-        out = vec![5];
-        out.extend_from_slice(&stack.item.0.to_le_bytes());
-        out.push(1);
-    }
-    if matches!(ent.type_id, EntityTypeId::ITEM | EntityTypeId::TRIDENT)
+    if matches!(ent.kind, EntityKindState::Item(_))
         && let Some(st) = dropped_stack
         && (st.damage > 0 || !st.components_nbt.is_empty())
     {
@@ -14450,6 +16009,7 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
         }
         StoredEntityKindV3::Projectile(sp) => {
             ent.kind = EntityKindState::Projectile(ProjectileState {
+                extra_effects: restore_extra_effects(&rec.payload),
                 kind: projectile_kind_from_u8(sp.kind),
                 owner_id: sp.owner_id,
                 target_id: sp.target_id,
@@ -14565,6 +16125,7 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
         } => {
             ent.kind =
                 EntityKindState::AreaEffectCloud(ironleaf_sim::entities::AreaEffectCloudState {
+                    extra_effects: restore_extra_effects(&rec.payload),
                     radius: *radius,
                     duration: *duration,
                     wait_time: *wait_time,
@@ -14665,6 +16226,14 @@ fn player_has_leather_armor(p: &RuntimePlayer) -> bool {
 }
 
 #[inline]
+fn event_position([x, y, z]: [f64; 3]) -> BlockPos {
+    BlockPos {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+        z: z.floor() as i32,
+    }
+}
+
 fn distance_sq_to_block(pos: [f64; 3], bp: BlockPos) -> f64 {
     let dx = pos[0] - (f64::from(bp.x) + 0.5);
     let dy = pos[1] - (f64::from(bp.y) + 0.5);
@@ -14703,7 +16272,9 @@ fn block_matches_container_kind(bname: &str, kind: &RuntimeContainerKind) -> boo
         RuntimeContainerKind::Hopper => bname == "hopper",
         RuntimeContainerKind::Dispenser => bname == "dispenser",
         RuntimeContainerKind::Dropper => bname == "dropper",
-        RuntimeContainerKind::Inventory | RuntimeContainerKind::Merchant { .. } => true,
+        RuntimeContainerKind::StorageCart { .. }
+        | RuntimeContainerKind::Inventory
+        | RuntimeContainerKind::Merchant { .. } => true,
     }
 }
 
@@ -14749,57 +16320,6 @@ fn is_valid_beacon_primary(levels: u8, effect: EffectId) -> bool {
     }
 }
 
-fn push_varint_bytes(out: &mut Vec<u8>, value: i32) {
-    let (bytes, len) = encode_varint(value);
-    out.extend_from_slice(&bytes[..len]);
-}
-
-fn decode_varint_slice(input: &[u8]) -> Option<(i32, usize)> {
-    let mut val = 0_u32;
-    let mut shift = 0_u32;
-    for (idx, &b) in input.iter().enumerate().take(5) {
-        val |= u32::from(b & 0x7F) << shift;
-        if (b & 0x80) == 0 {
-            return Some((val as i32, idx + 1));
-        }
-        shift += 7;
-    }
-    None
-}
-
-fn push_utf8_field(out: &mut Vec<u8>, s: &str) {
-    push_varint_bytes(out, i32::try_from(s.len()).unwrap_or(i32::MAX));
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn encode_writable_book_component(pages: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_varint_bytes(&mut out, i32::try_from(pages.len()).unwrap_or(100));
-    for page in pages {
-        push_utf8_field(&mut out, page);
-        out.push(0); // filtered = None
-    }
-    out
-}
-
-fn encode_written_book_component(title: &str, author: &str, pages: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_utf8_field(&mut out, title);
-    out.push(0); // filtered title = None
-    push_utf8_field(&mut out, author);
-    push_varint_bytes(&mut out, 0); // generation = 0
-    push_varint_bytes(&mut out, i32::try_from(pages.len()).unwrap_or(100));
-    for page in pages {
-        out.push(0x08); // TAG_String
-        let len_u16 = u16::try_from(page.len()).unwrap_or(u16::MAX);
-        out.extend_from_slice(&len_u16.to_be_bytes());
-        out.extend_from_slice(&page.as_bytes()[..usize::from(len_u16)]);
-        out.push(0); // filtered page = None
-    }
-    out.push(1); // resolved = true
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14823,7 +16343,7 @@ mod tests {
                     .map(RuntimeItemStack::to_crafting_slot_item)
             }));
             let out = find_crafting_recipe(&grid).ok_or("no recipe")?;
-            let result = RuntimeItemStack::craft_result(&out, &inputs);
+            let result = RuntimeItemStack::crafted_with_inputs(&out, &inputs);
             let wire = result.to_java_stack();
             let decoded = RuntimeItemStack::from_java_stack(&wire).ok_or("decode")?;
             assert_eq!(decoded.to_java_stack(), wire);
@@ -14853,7 +16373,7 @@ mod tests {
         ])?;
         assert_eq!(rocket.count, 3);
         assert!(
-            matches!(rocket.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_FIREWORKS,data}) if data.starts_with(&[1,1]))
+            matches!(rocket.to_java_stack().added_components.first(),Some(ItemDataComponent::Fireworks(data)) if data.flight_duration==1 && data.explosions.len()==1)
         );
         let mut inner = stack("diamond")?;
         inner.with_custom_name(Some("Nested"));
@@ -14862,10 +16382,18 @@ mod tests {
         let colored = craft([Some(stack("cyan_dye")?), Some(box_item), None, None])?;
         assert_eq!(colored.container_items(), Some(vec![None, Some(inner)]));
         let mut book = stack("written_book")?.to_java_stack();
-        book.added_components.push(ItemDataComponent::Raw {
-            component_id: DATA_COMPONENT_WRITTEN_BOOK_CONTENT,
-            data: encode_written_book_component("Title", "Author", &["First page".into()]),
-        });
+        book.added_components
+            .push(ItemDataComponent::WrittenBookContent(Box::new(
+                WrittenBookData {
+                    title: Filterable::plain("Title".into()),
+                    author: "Author".into(),
+                    generation: 0,
+                    pages: vec![Filterable::plain(TextComponentNbt::Plain(
+                        "First page".into(),
+                    ))],
+                    resolved: true,
+                },
+            )));
         let source = RuntimeItemStack::from_java_stack(&book).ok_or("written")?;
         let copy = craft([
             Some(stack("writable_book")?),
@@ -14876,7 +16404,7 @@ mod tests {
         assert_eq!(source.to_crafting_slot_item().book_generation, 0);
         assert_eq!(copy.to_crafting_slot_item().book_generation, 1);
         assert!(
-            matches!(copy.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{data,..}) if data.ends_with(b"First page\x00\x01"))
+            matches!(copy.to_java_stack().added_components.first(),Some(ItemDataComponent::WrittenBookContent(data)) if data.pages[0].raw==TextComponentNbt::Plain("First page".into()) && data.resolved)
         );
         let stew = craft([
             Some(stack("bowl")?),
@@ -14885,7 +16413,7 @@ mod tests {
             Some(stack("brown_mushroom")?),
         ])?;
         assert!(
-            matches!(stew.to_java_stack().added_components.first(),Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS,data}) if data==&[1,EffectId::NIGHT_VISION.0,100])
+            matches!(stew.to_java_stack().added_components.first(),Some(ItemDataComponent::SuspiciousStewEffects(data)) if data==&[inv::StewEffect{effect_id:i32::from(EffectId::NIGHT_VISION.0),duration:100}])
         );
         let craft_table =
             |inputs: [Option<RuntimeItemStack>; 9]| -> Result<RuntimeItemStack, String> {
@@ -14895,17 +16423,14 @@ mod tests {
                         .map(RuntimeItemStack::to_crafting_slot_item)
                 }));
                 let out = find_crafting_recipe(&grid).ok_or("no 3x3 recipe")?;
-                let result = RuntimeItemStack::craft_result(&out, &inputs);
+                let result = RuntimeItemStack::crafted_with_inputs(&out, &inputs);
                 let java = result.to_java_stack();
                 let decoded = RuntimeItemStack::from_java_stack(&java).ok_or("decode")?;
                 assert_eq!(decoded.to_java_stack(), java);
                 Ok(decoded)
             };
         let mut map = stack("filled_map")?.to_java_stack();
-        map.added_components.push(ItemDataComponent::Raw {
-            component_id: inv::DATA_COMPONENT_MAP_ID,
-            data: vec![42],
-        });
+        map.added_components.push(ItemDataComponent::MapId(42));
         let map = RuntimeItemStack::from_java_stack(&map).ok_or("map")?;
         let cloned = craft([Some(stack("map")?), None, Some(map.clone()), None])?;
         assert_eq!(
@@ -14917,8 +16442,13 @@ mod tests {
         grid[4] = Some(map);
         let extended = craft_table(grid)?;
         assert_eq!(extended.to_crafting_slot_item().map_id, Some(42));
-        assert!(extended.to_java_stack().added_components.iter().any(|c|matches!(c,
-            ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_MAP_POST_PROCESSING,data} if data==&[1])));
+        assert!(
+            extended
+                .to_java_stack()
+                .added_components
+                .iter()
+                .any(|c| matches!(c, ItemDataComponent::MapPostProcessing(1)))
+        );
         let arrow = stack("arrow")?;
         let mut grid = std::array::from_fn(|_| Some(arrow.clone()));
         let mut potion = stack("lingering_potion")?;
@@ -14939,7 +16469,7 @@ mod tests {
         }
         let pot = craft_table(grid)?;
         assert!(matches!(pot.to_java_stack().added_components.first(),
-            Some(ItemDataComponent::Raw{component_id:inv::DATA_COMPONENT_POT_DECORATIONS,data}) if data.starts_with(&[0,1]) && data.ends_with(&[1,0,0,0,0])));
+            Some(ItemDataComponent::PotDecorations(sides)) if **sides == [None, Some(stack("blade_pottery_sherd")?.to_java_stack()), None, None]));
         let mut banner = stack("blue_banner")?.to_java_stack();
         let pattern = ItemDataComponent::BannerPatterns(vec![inv::BannerPatternLayerData {
             pattern: RegistryOrDirect::Reference(5),
@@ -15071,14 +16601,14 @@ mod tests {
         p.slots[0] = Some(stack);
         p.creative = false;
         let owner = p.entity_id;
-        assert!(!rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        assert!(!rt.release_trident(id, 0, 10));
         rt.dim_runtime_mut(dim)
             .entities
             .get_mut(owner)
             .ok_or("owner")?
             .in_water = true;
-        assert!(!rt.release_trident(id, 0, 9).map_err(|e| e.to_string())?);
-        assert!(rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        assert!(!rt.release_trident(id, 0, 9));
+        assert!(rt.release_trident(id, 0, 10));
         let p = rt.players.get_mut(&id).ok_or("player")?;
         assert_eq!(p.riptide_ticks, 20);
         assert_eq!(p.velocity, [0.0, 0.0, 3.0]);
@@ -15105,7 +16635,7 @@ mod tests {
         let held = p.slots[0].as_mut().ok_or("held")?;
         assert_eq!(held.damage, 1);
         held.with_enchantments(&[(E::CHANNELING, 1), (E::IMPALING, 4)], false);
-        assert!(rt.release_trident(id, 0, 10).map_err(|e| e.to_string())?);
+        assert!(rt.release_trident(id, 0, 10));
         assert!(rt.players[&id].slots[0].is_none());
         let state = rt.dim_runtime_mut(dim);
         let thrown = state
@@ -15125,6 +16655,238 @@ mod tests {
                 .dropped_stacks
                 .values()
                 .any(|s| s.damage == 2 && s.enchantments().contains(&(E::IMPALING, 4)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn storage_cart_pickup_and_destruction_preserve_full_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 42,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let uuid = [7; 16];
+        rt.admit_or_get_player(uuid, "Rider".to_string());
+        let mut pos = rt.players.get(&uuid).ok_or("player")?.position;
+        pos[0] += 2.0;
+        let diamond = items::item_from_name("diamond").ok_or("diamond")?;
+        let mut named = RuntimeItemStack::new(diamond, 2);
+        named.with_custom_name(Some("Named"));
+        let plain = RuntimeItemStack::new(diamond, 3);
+        let trident = items::item_from_name("trident").ok_or("trident")?;
+        let mut damaged = RuntimeItemStack::with_damage(trident, 1, 5);
+        damaged.with_enchantments(&[(EnchantmentId::LOYALTY, 3)], false);
+
+        for (ty, hopper, last) in [
+            (EntityTypeId::HOPPER_MINECART, true, 4),
+            (EntityTypeId::CHEST_MINECART, false, 26),
+        ] {
+            let id = rt.spawn_mob(dim, ty, pos).map_err(|e| e.to_string())?;
+            assert!(
+                rt.interact_with_entity(uuid, id, None)
+                    .map_err(|e| e.to_string())?
+            );
+            let kind = RuntimeContainerKind::StorageCart { id, hopper };
+            let mut slots = rt.open_cart_slots(uuid).ok_or("cart menu")?;
+            slots[0] = Some(named.clone());
+            slots[last] = Some(damaged.clone());
+            rt.write_back_menu_slots(uuid, dim, &kind, None, &slots, None);
+            if hopper {
+                let item = rt
+                    .spawn_item_entity(dim, pos, diamond, 3)
+                    .map_err(|e| e.to_string())?;
+                rt.step_tick().map_err(|e| e.to_string())?;
+                assert!(rt.overworld.entities.get(item).is_none());
+                let updated = rt.open_cart_slots(uuid).ok_or("hopper menu")?;
+                assert_eq!(updated[0].as_ref(), Some(&named));
+                assert_eq!(updated[1].as_ref(), Some(&plain));
+            }
+            if !hopper {
+                // One free entity slot cannot hold both stacks. A later retry
+                // must still drop the original contents exactly once.
+                let limit = ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD;
+                let mut fillers = Vec::new();
+                let entities = &mut rt.overworld.entities;
+                for _ in entities.non_player_count()..limit - 1 {
+                    fillers.push(
+                        entities
+                            .spawn_entity(EntityTypeId::PIG, dim, pos)
+                            .map_err(|e| format!("{e:?}"))?,
+                    );
+                }
+                assert!(
+                    !rt.kill_player_or_entity(dim, id)
+                        .map_err(|e| e.to_string())?
+                );
+                assert_eq!(rt.overworld.entities.non_player_count(), limit - 1);
+                assert_eq!(rt.open_cart_slots(uuid).ok_or("retained cart")?, slots);
+                for filler in fillers {
+                    rt.overworld.entities.remove_entity(filler);
+                }
+            }
+            rt.close_container(uuid);
+            let before = rt
+                .overworld
+                .entities
+                .entities()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>();
+            assert!(
+                rt.attack_entity(uuid, id, Some(100.0))
+                    .map_err(|e| e.to_string())?
+            );
+            assert!(rt.overworld.entities.get(id).is_none());
+            assert!(!rt.overworld.cart_stacks.contains_key(&id));
+            let drops = rt
+                .overworld
+                .entities
+                .entities()
+                .iter()
+                .filter_map(|e| {
+                    if let EntityKindState::Item(item) = e.kind
+                        && !before.contains(&e.id)
+                    {
+                        Some(
+                            rt.overworld
+                                .dropped_stacks
+                                .get(&e.id)
+                                .cloned()
+                                .unwrap_or_else(|| RuntimeItemStack::new(item.item, item.count)),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(drops.len(), if hopper { 3 } else { 2 });
+            assert!(drops.contains(&named));
+            assert!(drops.contains(&damaged));
+            assert_eq!(drops.contains(&plain), hopper);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn section_seven_cart_inventory_cure_and_projectiles() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 42,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let uuid = [7; 16];
+        rt.admit_or_get_player(uuid, "Rider".to_string());
+        let pos = rt.players.get(&uuid).ok_or("player")?.position;
+        let cart = rt
+            .spawn_mob(dim, EntityTypeId::CHEST_MINECART, pos)
+            .map_err(|e| e.to_string())?;
+        assert!(
+            rt.interact_with_entity(uuid, cart, None)
+                .map_err(|e| e.to_string())?
+        );
+        let mut slots = rt.open_cart_slots(uuid).ok_or("menu")?;
+        assert_eq!(slots.len(), 63);
+        let kind = RuntimeContainerKind::StorageCart {
+            id: cart,
+            hopper: false,
+        };
+        let trident = items::item_from_name("trident").ok_or("trident")?;
+        let mut weapon = RuntimeItemStack::with_damage(trident, 1, 5);
+        weapon.with_enchantments(&[(EnchantmentId::LOYALTY, 3)], false);
+        slots[0] = Some(weapon.clone());
+        rt.write_back_menu_slots(uuid, dim, &kind, None, &slots, None);
+        assert_eq!(rt.open_cart_slots(uuid).ok_or("readback")?[0], slots[0]);
+        rt.close_container(uuid);
+        let zombie = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE_VILLAGER, pos)
+            .map_err(|e| e.to_string())?;
+        let apple = items::item_from_name("golden_apple").ok_or("apple")?;
+        let p = rt.players.get_mut(&uuid).ok_or("player")?;
+        p.slots[0] = Some(RuntimeItemStack::new(apple, 1));
+        p.slots[1] = Some(weapon);
+        p.slots[2] = Some(RuntimeItemStack::new(
+            items::item_from_name("ender_eye").ok_or("eye")?,
+            1,
+        ));
+        rt.overworld
+            .entities
+            .apply_effect(zombie, ActiveEffect::new(EffectId::WEAKNESS, 100, 0));
+        assert!(
+            rt.interact_with_entity(uuid, zombie, None)
+                .map_err(|e| e.to_string())?
+        );
+        assert!(rt.overworld.entities.cure_progress(zombie).is_some());
+        rt.players.get_mut(&uuid).ok_or("player")?.selected_slot = 1;
+        assert!(!rt.release_trident(uuid, 1, 9));
+        assert!(rt.release_trident(uuid, 1, 10));
+        assert!(rt.launch_eye(uuid, 2));
+        let id = rt
+            .overworld
+            .entities
+            .entities()
+            .iter()
+            .find(|e| e.type_id == EntityTypeId::TRIDENT)
+            .ok_or("thrown")?
+            .id;
+        let e = rt.overworld.entities.get_mut(id).ok_or("thrown")?;
+        if let EntityKindState::Projectile(proj) = &mut e.kind {
+            assert_eq!(proj.loyalty, 3);
+            proj.in_ground = true;
+        }
+        let arrow = rt
+            .spawn_mob(dim, EntityTypeId::ARROW, [0.5, 220.0, 0.5])
+            .map_err(|e| e.to_string())?;
+        rt.step_tick().map_err(|e| e.to_string())?;
+        assert_eq!(
+            rt.overworld.entities.get(arrow).ok_or("arrow")?.age_ticks,
+            1
+        );
+        assert!(rt.overworld.entities.get(id).is_none());
+        let p = rt.players.get(&uuid).ok_or("player")?;
+        assert!(
+            p.slots
+                .iter()
+                .flatten()
+                .any(|s| s.item == trident && s.damage == 6)
+        );
+        assert!(!p.slots.iter().flatten().any(|s| s.item == apple));
+        let base = BlockPos { x: 3, y: 220, z: 3 };
+        rt.set_block_by_name(dim, base, "obsidian")
+            .map_err(|e| e.to_string())?;
+        let crystal = items::item_from_name("end_crystal").ok_or("crystal")?;
+        let p = rt.players.get_mut(&uuid).ok_or("player")?;
+        p.selected_slot = 0;
+        p.slots[0] = Some(RuntimeItemStack::new(crystal, 2));
+        assert!(
+            rt.interact_block(uuid, base, Some(crystal))
+                .map_err(|e| e.to_string())?
+        );
+        assert!(
+            !rt.interact_block(uuid, base, Some(crystal))
+                .map_err(|e| e.to_string())?
+        );
+        assert_eq!(
+            rt.players
+                .get(&uuid)
+                .and_then(|p| p.held_item())
+                .map(|s| s.count),
+            Some(1)
+        );
+        assert!(
+            rt.overworld
+                .entities
+                .entities()
+                .iter()
+                .any(|e| matches!(&e.kind,EntityKindState::EndCrystal(c) if !c.show_bottom))
         );
         Ok(())
     }
@@ -16174,8 +17936,13 @@ mod tests {
         for _ in 0..15 {
             rt.step_tick().map_err(|e| format!("{e:?}"))?;
         }
+        // Neighbor updates remove a ladder without a sturdy backing block.
+        rt.set_block_by_name(dim, BlockPos { x: 4, y: 64, z: 5 }, "stone")
+            .map_err(|e| format!("{e:?}"))?;
+        let ladder = with_property(ladder, "facing", "east").ok_or("ladder facing")?;
         rt.set_block(dim, BlockPos { x: 5, y: 64, z: 5 }, ladder)
             .map_err(|e| format!("{e:?}"))?;
+        assert!(rt.is_climbing_at(dim, rt.players[&att_uuid].position));
         if let Some(att) = rt.players.get_mut(&att_uuid) {
             att.on_ground = false;
             att.fall_distance = 1.5;
@@ -16578,6 +18345,9 @@ mod tests {
             .map_err(|e| format!("{e:?}"))?;
         rt.set_block(ow, BlockPos { x: 6, y: 70, z: 5 }, rs_block)
             .map_err(|e| format!("{e:?}"))?;
+        // An unsupported repeater breaks and creates a second ground item.
+        rt.set_block(ow, BlockPos { x: 6, y: 69, z: 6 }, stone)
+            .map_err(|e| format!("{e:?}"))?;
         rt.set_block(ow, BlockPos { x: 6, y: 70, z: 6 }, repeater)
             .map_err(|e| format!("{e:?}"))?;
         rt.set_block(ow, BlockPos { x: 7, y: 69, z: 7 }, stone)
@@ -16639,7 +18409,11 @@ mod tests {
             !ow_data.redstone.torch_toggles.is_empty(),
             "redstone.torch_toggles empty"
         );
-        assert!(!ow_data.ground.entries.is_empty(), "ground.entries empty");
+        assert_eq!(
+            ow_data.ground.entries.len(),
+            1,
+            "only the relic should be on the ground before saving"
+        );
 
         let bytes = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
         let restored = WorldRuntime::upgrade_and_restore(
@@ -17542,6 +19316,62 @@ mod tests {
             .map_err(|e| format!("{e:?}"))?;
         rt.update_player_movement(puuid, [2.5, 65.0, 3.5], 0.0, 0.0, true, None, None);
 
+        // A placed lock rejects an empty hand. The same named key can
+        // reopen the chest without regenerating its inventory.
+        let base = BlockPos { x: 5, y: 80, z: 2 };
+        let top = BlockPos { y: 81, ..base };
+        rt.set_block(
+            dim,
+            base,
+            blocks::default_state_by_name("stone").ok_or("stone")?,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        rt.set_block(dim, top, VanillaBlockState::AIR)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut chest = RuntimeItemStack::new(items::item_from_name("chest").ok_or("chest")?, 1)
+            .to_java_stack();
+        let lock = c::ComponentTag::from_bytes(vec![8, 0, 3, b'k', b'e', b'y'])
+            .map_err(|e| format!("{e:?}"))?;
+        chest.added_components.push(ItemDataComponent::Lock(lock));
+        let mut content = RuntimeItemStack::new(items::item_from_name("stick").ok_or("stick")?, 1);
+        content.with_custom_name(Some("key"));
+        chest
+            .added_components
+            .push(ItemDataComponent::Container(vec![Some(
+                content.to_java_stack(),
+            )]));
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] =
+            RuntimeItemStack::from_java_stack(&chest);
+        assert!(
+            rt.place_block_oriented_by_player(puuid, base, 1, 0.5, false)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        assert!(
+            rt.open_block_container(puuid, top)
+                .map_err(|e| format!("{e:?}"))?
+                .is_none()
+        );
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] = Some(content);
+        for _ in 0..2 {
+            assert!(
+                rt.open_block_container(puuid, top)
+                    .map_err(|e| format!("{e:?}"))?
+                    .is_some()
+            );
+            assert_eq!(
+                rt.dim_runtime(dim)
+                    .chest_slots
+                    .get(&top)
+                    .and_then(|s| s[0].as_ref())
+                    .and_then(RuntimeItemStack::custom_name_text)
+                    .as_deref(),
+                Some("key")
+            );
+            let _ = rt.close_container(puuid);
+        }
+        rt.players.get_mut(&puuid).ok_or("player")?.slots[0] = None;
+
         let opened = rt
             .open_block_container(puuid, chest_pos)
             .map_err(|e| format!("{e:?}"))?
@@ -18129,6 +19959,393 @@ mod tests {
                 .ok_or("missing player")?
                 .effects
                 .has(EffectId::HASTE)
+        );
+        Ok(())
+    }
+    #[test]
+    fn dispensed_potion_keeps_both_effects_after_restore() -> Result<(), String> {
+        let mut stack =
+            RuntimeItemStack::new(items::item_from_name("splash_potion").ok_or("item")?, 1);
+        stack.with_potion_id(Some(PotionId::TURTLE_MASTER));
+        let mut ent = EntityInstance::new(
+            5,
+            [8; 16],
+            EntityTypeId::SPLASH_POTION,
+            DimensionId::Overworld,
+            [1., 70., 1.],
+        );
+        let mut restored = ent.clone();
+        let EntityKindState::Projectile(proj) = &mut ent.kind else {
+            return Err("projectile".into());
+        };
+        apply_projectile_contents(proj, &stack);
+        assert!(proj.potion_effect_id.is_some());
+        assert_eq!(proj.extra_effects.len(), 1);
+        let stored = entity_instance_to_stored_v3_with_stack(&ent, None);
+        restore_entity_from_stored_v3(&mut restored, &stored);
+        assert_eq!(restored.kind, ent.kind);
+        Ok(())
+    }
+
+    #[test]
+    fn hopper_pickups_reconcile_removed_and_partial_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let empty = BlockPos { x: 3, y: 180, z: 5 };
+        let almost_full = BlockPos { x: 8, ..empty };
+        let hopper = blocks::default_state_by_name("hopper").ok_or("hopper")?;
+        for pos in [empty, almost_full] {
+            rt.set_block(dim, pos, hopper).map_err(|e| e.to_string())?;
+        }
+        let item = items::item_from_name("stone").ok_or("stone")?;
+        let slots = rt
+            .overworld
+            .small_containers
+            .get_mut(&almost_full)
+            .ok_or("hopper slots")?;
+        slots.fill(Some(RuntimeItemStack::new(item, 64)));
+        slots[0] = Some(RuntimeItemStack::new(item, 62));
+        let mut named = RuntimeItemStack::new(item, 3);
+        named.with_custom_name(Some("Sample"));
+        let full_id = rt
+            .spawn_item_stack_entity(dim, [3.5, 181.0, 5.5], named.clone())
+            .map_err(|e| e.to_string())?;
+        let partial_id = rt
+            .spawn_item_stack_entity(dim, [8.5, 181.0, 5.5], RuntimeItemStack::new(item, 5))
+            .map_err(|e| e.to_string())?;
+        rt.drain_events();
+        rt.step_tick().map_err(|e| e.to_string())?;
+        let events = rt.drain_events();
+        let removals = |id| {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e, RuntimeEvent::EntityRemoved { dimension, entity_id }
+                        if *dimension == dim && *entity_id == id
+                    )
+                })
+                .count()
+        };
+        assert_eq!(rt.overworld.small_containers[&empty][0], Some(named));
+        assert_eq!(removals(full_id), 1);
+        assert!(rt.entity_snapshot(dim, full_id).is_none());
+        assert!(!rt.overworld.dropped_stacks.contains_key(&full_id));
+        assert_eq!(
+            rt.overworld.small_containers[&almost_full][0],
+            Some(RuntimeItemStack::new(item, 64))
+        );
+        assert_eq!(removals(partial_id), 0);
+        let remaining = rt
+            .overworld
+            .entities
+            .get(partial_id)
+            .ok_or("remaining drop")?;
+        assert!(matches!(&remaining.kind, EntityKindState::Item(it) if it.count == 3));
+        assert!(events.iter().any(|e| matches!(
+            e, RuntimeEvent::EntityMetadataUpdated { entity_id, .. } if *entity_id == partial_id
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn crafter_preserves_special_components_in_chests_and_ejected_stacks() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let dim = DimensionId::Overworld;
+        let state = |name: &str| blocks::default_state_by_name(name).ok_or_else(|| name.to_owned());
+        let item = |name: &str| items::item_from_name(name).ok_or_else(|| name.to_owned());
+        let crafter =
+            with_property(state("crafter")?, "orientation", "east_up").ok_or("orientation")?;
+        let mut pulse = |z, ingredients: &[(usize, &str)], chest| -> Result<BlockPos, String> {
+            let pos = BlockPos { x: 5, y: 180, z };
+            let output = BlockPos { x: 6, ..pos };
+            if chest {
+                rt.set_block(dim, output, state("chest")?)
+                    .map_err(|e| e.to_string())?;
+            }
+            rt.set_block(dim, pos, crafter).map_err(|e| e.to_string())?;
+            let slots = rt
+                .overworld
+                .small_containers
+                .get_mut(&pos)
+                .ok_or("crafter")?;
+            for &(slot, name) in ingredients {
+                slots[slot] = Some(RuntimeItemStack::new(item(name)?, 1));
+            }
+            rt.set_block(dim, BlockPos { x: 4, ..pos }, state("redstone_block")?)
+                .map_err(|e| e.to_string())?;
+            Ok(output)
+        };
+        pulse(
+            3,
+            &[(0, "paper"), (1, "gunpowder"), (2, "gunpowder")],
+            false,
+        )?;
+        let stew = pulse(
+            7,
+            &[
+                (0, "bowl"),
+                (1, "red_mushroom"),
+                (2, "brown_mushroom"),
+                (3, "poppy"),
+            ],
+            true,
+        )?;
+        let pot = pulse(
+            11,
+            &[
+                (1, "angler_pottery_sherd"),
+                (3, "brick"),
+                (5, "blade_pottery_sherd"),
+                (7, "brick"),
+            ],
+            true,
+        )?;
+        for _ in 0..5 {
+            rt.step_tick().map_err(|e| e.to_string())?;
+        }
+        let stew = rt.overworld.chest_slots[&stew][0]
+            .as_ref()
+            .ok_or("stew")?
+            .to_java_stack();
+        assert_eq!(
+            stew.component(c::DATA_COMPONENT_SUSPICIOUS_STEW_EFFECTS),
+            Some(&ItemDataComponent::SuspiciousStewEffects(vec![
+                c::StewEffect {
+                    effect_id: i32::from(EffectId::NIGHT_VISION.0),
+                    duration: 100,
+                }
+            ]))
+        );
+        let pot = rt.overworld.chest_slots[&pot][0]
+            .as_ref()
+            .ok_or("pot")?
+            .to_java_stack();
+        let Some(ItemDataComponent::PotDecorations(sides)) =
+            pot.component(c::DATA_COMPONENT_POT_DECORATIONS)
+        else {
+            return Err("missing pot decorations".into());
+        };
+        assert_eq!(
+            sides.each_ref().map(|s| s.as_ref().map(|v| v.item_id)),
+            [
+                Some(item("angler_pottery_sherd")?.0 as i32),
+                None,
+                Some(item("blade_pottery_sherd")?.0 as i32),
+                None
+            ]
+        );
+        let rocket = item("firework_rocket")?;
+        let (&id, stack) = rt
+            .overworld
+            .dropped_stacks
+            .iter()
+            .find(|(_, s)| s.item == rocket)
+            .ok_or("ejected rockets")?;
+        assert_eq!(stack.count, 3);
+        let java = stack.to_java_stack();
+        assert!(matches!(
+            java.component(c::DATA_COMPONENT_FIREWORKS),
+            Some(ItemDataComponent::Fireworks(data)) if data.flight_duration == 2
+        ));
+        let encoded =
+            encode_vanilla_optional_stack(Some(&java), InventoryLimits::vanilla_extended())
+                .map_err(|e| format!("{e:?}"))?;
+        let snapshot = rt.entity_snapshot(dim, id).ok_or("rocket entity")?;
+        assert!(
+            snapshot
+                .encoded_metadata
+                .windows(encoded.len())
+                .any(|v| v == encoded)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn delayed_support_automation_and_timers_survive_checkpoint() -> Result<(), String> {
+        let config = WorldRuntimeConfig {
+            seed: 351,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        };
+        let dim = DimensionId::Overworld;
+        let mut rt = WorldRuntime::new(config.clone()).map_err(|e| e.to_string())?;
+        let pos = BlockPos { x: 5, y: 180, z: 5 };
+        let top = BlockPos { y: 181, ..pos };
+        let chest = BlockPos { x: 7, ..pos };
+        let hopper = BlockPos { y: 181, ..chest };
+        let state = |n: &str| blocks::default_state_by_name(n).ok_or_else(|| n.to_owned());
+        rt.set_block(dim, pos, state("farmland")?)
+            .map_err(|e| e.to_string())?;
+        rt.set_block(dim, top, state("stone")?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            block_name(rt.get_block(dim, pos).map_err(|e| e.to_string())?),
+            Some("farmland")
+        );
+        rt.set_block(dim, top, VanillaBlockState::AIR)
+            .map_err(|e| e.to_string())?;
+        rt.step_tick().map_err(|e| e.to_string())?;
+        assert_eq!(
+            block_name(rt.get_block(dim, pos).map_err(|e| e.to_string())?),
+            Some("farmland")
+        );
+        rt.set_block(dim, top, state("stone")?)
+            .map_err(|e| e.to_string())?;
+        rt.set_block(dim, chest, state("chest")?)
+            .map_err(|e| e.to_string())?;
+        rt.set_block(dim, hopper, state("hopper")?)
+            .map_err(|e| e.to_string())?;
+        let item = items::item_from_name("stone").ok_or("item")?;
+        let mut stack = RuntimeItemStack::new(item, 2);
+        stack.with_custom_name(Some("Quartz sample"));
+        rt.overworld
+            .small_containers
+            .get_mut(&hopper)
+            .ok_or("hopper")?[0] = Some(stack.clone());
+        stack.count = 1;
+        let stand = BlockPos { x: 2, ..pos };
+        let feeder = BlockPos { x: 1, ..pos };
+        let mut potion = RuntimeItemStack::new(items::item_from_name("potion").ok_or("potion")?, 1);
+        potion.with_potion_id(Some(PotionId::HEALING));
+        potion.with_custom_name(Some("Remedy"));
+        rt.set_block(dim, stand, state("brewing_stand")?)
+            .map_err(|e| e.to_string())?;
+        rt.set_block(
+            dim,
+            feeder,
+            with_property(state("hopper")?, "facing", "east").ok_or("hopper facing")?,
+        )
+        .map_err(|e| e.to_string())?;
+        rt.overworld
+            .small_containers
+            .get_mut(&feeder)
+            .ok_or("feeder")?[0] = Some(potion.clone());
+        let stale = BlockPos { x: 10, ..pos };
+        rt.set_block(dim, stale, state("scaffolding")?)
+            .map_err(|e| e.to_string())?;
+        rt.set_block(dim, stale, state("tnt")?)
+            .map_err(|e| e.to_string())?;
+        assert!(rt.timers.schedule("test:tick", rt.world_tick + 3, false));
+        for _ in 0..2 {
+            rt.step_tick().map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            block_name(rt.get_block(dim, pos).map_err(|e| e.to_string())?),
+            Some("dirt")
+        );
+        assert_eq!(rt.overworld.chest_slots[&chest][0], Some(stack.clone()));
+        assert_eq!(
+            rt.overworld.small_containers[&hopper][0],
+            Some(stack.clone())
+        );
+        assert_eq!(bottle_stack(&rt.overworld, stand, 0), Some(potion.clone()));
+        let owner = [89; 16];
+        rt.admit_or_get_player(owner, "visitor".into());
+        rt.difficulty = 2;
+        rt.respond_to_shrieker(dim, pos, Some(owner));
+        assert_eq!(rt.warnings.get(&owner), Some(&(rt.world_tick, 1)));
+        rt.respond_to_shrieker(dim, pos, Some(owner));
+        assert_eq!(rt.warnings[&owner].1, 1);
+        let cp = rt.to_checkpoint_v3(1).map_err(|e| e.to_string())?;
+        let bytes = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
+        let mut restored =
+            WorldRuntime::upgrade_and_restore(config, &bytes).map_err(|e| e.to_string())?;
+        assert_eq!(restored.warnings, rt.warnings);
+        assert_eq!(restored.overworld.tick_rng, rt.overworld.tick_rng);
+        assert_eq!(restored.weather_rng, rt.weather_rng);
+        assert_eq!(
+            bottle_stack(&restored.overworld, stand, 0),
+            Some(potion.clone())
+        );
+        let drain = BlockPos { y: 179, ..stand };
+        restored
+            .set_block(dim, drain, state("hopper")?)
+            .map_err(|e| e.to_string())?;
+        restored.step_tick().map_err(|e| e.to_string())?;
+        assert_eq!(
+            restored.take_due_functions().front().map(String::as_str),
+            Some("test:tick")
+        );
+        assert_eq!(
+            block_name(restored.get_block(dim, stale).map_err(|e| e.to_string())?),
+            Some("tnt")
+        );
+        assert_eq!(
+            restored.overworld.chest_slots[&chest][0],
+            Some(stack.clone())
+        );
+        assert_eq!(
+            restored.overworld.small_containers[&hopper][0],
+            Some(stack.clone())
+        );
+        assert_eq!(restored.overworld.small_containers[&drain][0], Some(potion));
+        assert!(bottle_stack(&restored.overworld, stand, 0).is_none());
+
+        // Pulse a crafter into a chest. Recoloring must retain even the nested stack's components.
+        let crafter = BlockPos {
+            x: 5,
+            y: 180,
+            z: 10,
+        };
+        let output = BlockPos { x: 6, ..crafter };
+        let input = BlockPos { x: 4, ..crafter };
+        let mut box_stack =
+            RuntimeItemStack::new(items::item_from_name("shulker_box").ok_or("box")?, 1);
+        box_stack.with_custom_name(Some("Samples"));
+        box_stack.with_container_items(&[Some(stack.clone())]);
+        restored
+            .set_block(dim, output, state("chest")?)
+            .map_err(|e| e.to_string())?;
+        restored
+            .set_block(
+                dim,
+                crafter,
+                with_property(state("crafter")?, "orientation", "east_up").ok_or("orientation")?,
+            )
+            .map_err(|e| e.to_string())?;
+        let slots = restored
+            .overworld
+            .small_containers
+            .get_mut(&crafter)
+            .ok_or("crafter")?;
+        slots[0] = Some(box_stack);
+        slots[1] = Some(RuntimeItemStack::new(
+            items::item_from_name("cyan_dye").ok_or("dye")?,
+            1,
+        ));
+        restored
+            .set_block(dim, input, state("redstone_block")?)
+            .map_err(|e| e.to_string())?;
+        for _ in 0..5 {
+            restored.step_tick().map_err(|e| e.to_string())?;
+        }
+        let result = restored.overworld.chest_slots[&output][0]
+            .as_ref()
+            .ok_or("no crafted box")?;
+        assert_eq!(items::item_name(result.item), Some("cyan_shulker_box"));
+        assert_eq!(result.custom_name_text().as_deref(), Some("Samples"));
+        let nested = result.container_items().ok_or("lost contents")?;
+        assert_eq!(
+            nested[0]
+                .as_ref()
+                .and_then(RuntimeItemStack::custom_name_text)
+                .as_deref(),
+            Some("Quartz sample")
         );
         Ok(())
     }

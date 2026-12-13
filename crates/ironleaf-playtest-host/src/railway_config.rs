@@ -14,6 +14,7 @@ pub const WORKER_LIMIT: Duration = Duration::from_secs(210);
 pub const ALPHA30_WORKER_LIMIT: Duration = Duration::from_secs(1970);
 pub const SESSION_POLICY_ENV: &str = "IRONLEAF_SESSION_POLICY";
 pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
+pub const BUG_REPORT_URL_ENV: &str = "IRONLEAF_BUG_REPORT_URL";
 pub const WORLD_SEED_ENV: &str = "IRONLEAF_WORLD_SEED";
 pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
 pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
@@ -219,6 +220,7 @@ pub struct RailwayConfig {
     session_policy: SessionPolicy,
     preview: NormalPreview,
     world_seed: i64,
+    bug_report_url: Option<String>,
     region_save_dir: Option<std::path::PathBuf>,
 }
 impl std::fmt::Debug for RailwayConfig {
@@ -267,6 +269,7 @@ impl RailwayConfig {
             session_policy: SessionPolicy::Railway60,
             preview: NormalPreview::Off,
             world_seed: 0,
+            bug_report_url: None,
             region_save_dir: None,
         })
     }
@@ -355,6 +358,41 @@ impl RailwayConfig {
     }
     pub fn overworld_multiplayer(&self) -> bool {
         self.preview == NormalPreview::OverworldMultiplayer
+    }
+    /// Optional public URL sent to clients as the built-in Bug Report link.
+    pub fn with_bug_report_url(
+        mut self,
+        value: Option<&OsStr>,
+    ) -> Result<Self, RailwayConfigError> {
+        self.bug_report_url = match value {
+            None => None,
+            Some(raw) => {
+                let url = raw.to_str().ok_or(RailwayConfigError)?;
+                let host = url
+                    .strip_prefix("https://")
+                    .and_then(|s| s.split(['/', '?', '#']).next())
+                    .ok_or(RailwayConfigError)?;
+                if url.len() > 2048
+                    || !url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+                    || !host.split('.').all(|label| {
+                        !label.is_empty()
+                            && label.len() <= 63
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                {
+                    return Err(RailwayConfigError);
+                }
+                Some(url.to_owned())
+            }
+        };
+        Ok(self)
+    }
+    pub fn bug_report_url(&self) -> Option<&str> {
+        self.bug_report_url.as_deref()
     }
     pub fn with_world_seed(mut self, world_seed: i64) -> Self {
         self.world_seed = world_seed;

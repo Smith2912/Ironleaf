@@ -825,8 +825,19 @@ pub struct StoredPlayerV3 {
     pub ledger: StoredRegionLedger,
 }
 
+/// The weather stream is followed by Overworld, Nether and End tick streams.
+/// The three vibration queues use the same dimension order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TickSnapshot {
+    pub warnings: std::collections::BTreeMap<[u8; 16], (u64, u8)>,
+    pub streams: [[u64; 2]; 4],
+    pub sculk: [ironleaf_sim::redstone::sculk::SculkSnapshot; 3],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionCheckpointV3 {
+    pub tick_snapshot: Option<Box<TickSnapshot>>,
+    pub timers: Vec<(u64, String)>,
     pub generation: u64,
     pub seed: i64,
     pub world_revision: u64,
@@ -1207,6 +1218,8 @@ impl RegionCheckpointV3 {
         chest_slots.sort_unstable_by_key(|c| block_pos_key(c.pos));
 
         Self {
+            tick_snapshot: None,
+            timers: Vec::new(),
             generation: v2.generation,
             seed: v2.seed,
             world_revision: v2.world_revision,
@@ -1596,6 +1609,27 @@ fn validate_entity_kind_v3(kind: &StoredEntityKindV3) -> Result<(), RegionCheckp
 }
 
 fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionCheckpointError> {
+    if let Some(snapshot) = &checkpoint.tick_snapshot
+        && (snapshot.warnings.len() > MAX_REGION_V2_PLAYERS
+            || snapshot
+                .warnings
+                .values()
+                .any(|&(_, level)| !(1..=4).contains(&level))
+            || snapshot.streams.contains(&[0, 0])
+            || snapshot.sculk.iter().any(|s| !s.valid()))
+    {
+        return Err(RegionCheckpointError::InvalidTag);
+    }
+    if checkpoint.timers.len() > 4096 {
+        return Err(RegionCheckpointError::TickLimit);
+    }
+    let mut seen_timers = std::collections::BTreeSet::new();
+    for (tick, name) in &checkpoint.timers {
+        if name.is_empty() || name.len() > 256 || !seen_timers.insert((*tick, name)) {
+            return Err(RegionCheckpointError::InvalidTag);
+        }
+    }
+
     if checkpoint.generation < 1 {
         return Err(RegionCheckpointError::InvalidGeneration);
     }
@@ -2896,7 +2930,70 @@ pub fn encode_region_checkpoint_v3(
     }
 
     push_v3_extension(&mut payload, checkpoint)?;
+    if !checkpoint.timers.is_empty() {
+        payload.extend_from_slice(b"ILTM");
+        push_u32(&mut payload, checkpoint.timers.len() as u32);
+        for (tick, name) in &checkpoint.timers {
+            push_u64(&mut payload, *tick);
+            push_str_v3(&mut payload, name)?;
+        }
+    }
 
+    if let Some(snapshot) = &checkpoint.tick_snapshot {
+        payload.extend_from_slice(b"ILT2");
+        push_u32(&mut payload, snapshot.warnings.len() as u32);
+        for (id, &(tick, level)) in &snapshot.warnings {
+            payload.extend_from_slice(id);
+            push_u64(&mut payload, tick);
+            payload.push(level);
+        }
+        for [a, b] in snapshot.streams {
+            push_u64(&mut payload, a);
+            push_u64(&mut payload, b);
+        }
+        for queue in &snapshot.sculk {
+            push_u64(&mut payload, queue.random_state);
+            push_u32(&mut payload, queue.active.len() as u32);
+            for (&pos, id) in &queue.active {
+                push_block_pos(&mut payload, pos);
+                payload.extend_from_slice(id);
+            }
+            push_u32(&mut payload, queue.pending.len() as u32);
+            for (&p, w) in &queue.pending {
+                push_block_pos(&mut payload, p);
+                push_u64(&mut payload, w.sent);
+                push_u64(&mut payload, w.distance.to_bits());
+                payload.extend_from_slice(&[
+                    w.frequency,
+                    u8::from(w.player),
+                    u8::from(w.owner.is_some()),
+                ]);
+                if let Some(id) = w.owner {
+                    payload.extend_from_slice(&id);
+                }
+            }
+            push_u32(&mut payload, queue.events.len() as u32);
+            for v in &queue.events {
+                push_block_pos(&mut payload, v.source);
+                payload.extend_from_slice(&[
+                    v.frequency,
+                    u8::from(v.player),
+                    u8::from(v.step),
+                    u8::from(v.owner.is_some()),
+                ]);
+                if let Some(id) = v.owner {
+                    payload.extend_from_slice(&id);
+                }
+            }
+            push_u32(&mut payload, queue.charges.len() as u32);
+            for c in &queue.charges {
+                push_block_pos(&mut payload, c.catalyst);
+                push_block_pos(&mut payload, c.cursor);
+                push_u16(&mut payload, c.remaining);
+                payload.push(u8::from(c.first));
+            }
+        }
+    }
     frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, checkpoint.generation, &payload)
 }
 
@@ -4522,6 +4619,8 @@ pub fn decode_region_checkpoint_v3(
         });
     }
 
+    let mut tick_snapshot = None;
+    let mut timers = Vec::new();
     if !reader.remaining().is_empty() {
         read_v3_extension(
             &mut reader,
@@ -4529,12 +4628,132 @@ pub fn decode_region_checkpoint_v3(
             &mut dragon_fight,
             &mut dimensions,
         )?;
+        if reader.remaining().starts_with(b"ILTM") {
+            reader.take(4, 4)?;
+            let count =
+                read_checked_count(&mut reader, 4096, 11, RegionCheckpointError::TickLimit)?;
+            for _ in 0..count {
+                let tick = read_u64(&mut reader)?;
+                let name = read_str_v3(&mut reader)?;
+                if name.len() > 256 {
+                    return Err(RegionCheckpointError::InvalidTag);
+                }
+                timers.push((tick, name));
+            }
+        }
+        let attributed = reader.remaining().starts_with(b"ILT2");
+        if attributed || reader.remaining().starts_with(b"ILTS") {
+            let read_id = |reader: &mut Reader<'_>| -> Result<[u8; 16], RegionCheckpointError> {
+                let mut id = [0; 16];
+                id.copy_from_slice(reader.take(16, 16)?);
+                Ok(id)
+            };
+            use ironleaf_sim::redstone::sculk::{Charge, Wave};
+            reader.take(4, 4)?;
+            let mut snapshot = Box::new(TickSnapshot {
+                warnings: Default::default(),
+                streams: [[0; 2]; 4],
+                sculk: Default::default(),
+            });
+            if attributed {
+                for _ in 0..read_checked_count(
+                    &mut reader,
+                    MAX_REGION_V2_PLAYERS,
+                    25,
+                    RegionCheckpointError::TickLimit,
+                )? {
+                    let id = read_id(&mut reader)?;
+                    let warning = (read_u64(&mut reader)?, read_u8(&mut reader)?);
+                    if snapshot.warnings.insert(id, warning).is_some() {
+                        return Err(RegionCheckpointError::InvalidTag);
+                    }
+                }
+            }
+            for stream in &mut snapshot.streams {
+                *stream = [read_u64(&mut reader)?, read_u64(&mut reader)?];
+            }
+            for queue in &mut snapshot.sculk {
+                if attributed {
+                    queue.random_state = read_u64(&mut reader)?;
+                    for _ in 0..read_checked_count(
+                        &mut reader,
+                        4096,
+                        28,
+                        RegionCheckpointError::TickLimit,
+                    )? {
+                        if queue
+                            .active
+                            .insert(read_block_pos(&mut reader)?, read_id(&mut reader)?)
+                            .is_some()
+                        {
+                            return Err(RegionCheckpointError::InvalidTag);
+                        }
+                    }
+                }
+                for _ in
+                    0..read_checked_count(&mut reader, 4096, 30, RegionCheckpointError::TickLimit)?
+                {
+                    let p = read_block_pos(&mut reader)?;
+                    let wave = Wave {
+                        sent: read_u64(&mut reader)?,
+                        distance: read_f64(&mut reader)?,
+                        frequency: read_u8(&mut reader)?,
+                        player: read_bool_v3(&mut reader)?,
+                        owner: if attributed && read_bool_v3(&mut reader)? {
+                            Some(read_id(&mut reader)?)
+                        } else {
+                            None
+                        },
+                    };
+                    if queue.pending.insert(p, wave).is_some() {
+                        return Err(RegionCheckpointError::InvalidTag);
+                    }
+                }
+                for _ in
+                    0..read_checked_count(&mut reader, 256, 14, RegionCheckpointError::TickLimit)?
+                {
+                    let source = read_block_pos(&mut reader)?;
+                    let frequency = read_u8(&mut reader)?;
+                    let player = read_bool_v3(&mut reader)?;
+                    let step = if attributed {
+                        read_bool_v3(&mut reader)?
+                    } else {
+                        frequency == 1
+                    };
+                    let owner = if attributed && read_bool_v3(&mut reader)? {
+                        Some(read_id(&mut reader)?)
+                    } else {
+                        None
+                    };
+                    queue.events.push(ironleaf_sim::redstone::sculk::Vibration {
+                        source,
+                        frequency,
+                        player,
+                        owner,
+                        step,
+                    });
+                }
+                for _ in
+                    0..read_checked_count(&mut reader, 256, 27, RegionCheckpointError::TickLimit)?
+                {
+                    queue.charges.push_back(Charge {
+                        catalyst: read_block_pos(&mut reader)?,
+                        cursor: read_block_pos(&mut reader)?,
+                        remaining: read_u16(&mut reader)?,
+                        first: read_bool_v3(&mut reader)?,
+                    });
+                }
+            }
+            tick_snapshot = Some(snapshot);
+        }
         if !reader.remaining().is_empty() {
             return Err(RegionCheckpointError::TrailingBytes);
         }
     }
 
     let checkpoint = RegionCheckpointV3 {
+        tick_snapshot,
+        timers,
         generation,
         seed,
         world_revision,
@@ -5830,6 +6049,56 @@ mod tests {
         let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;
         let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
         assert_eq!(decoded, v3);
+        Ok(())
+    }
+
+    #[test]
+    fn timer_trailer_preserves_ties_and_rejects_invalid_callbacks() -> Result<(), String> {
+        let mut cp = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        cp.timers = vec![(9, "test:z".to_owned()), (9, "#test:a".to_owned())];
+        let mut snapshot = Box::new(TickSnapshot {
+            warnings: [([4; 16], (50, 3))].into_iter().collect(),
+            streams: [[1, 2]; 4],
+            sculk: Default::default(),
+        });
+        let pos = BlockPos { x: 5, y: 70, z: 2 };
+        snapshot.sculk[1]
+            .events
+            .push(ironleaf_sim::redstone::sculk::Vibration {
+                source: pos,
+                frequency: 7,
+                player: true,
+                owner: Some([7; 16]),
+                step: false,
+            });
+        snapshot.sculk[1].active.insert(pos, [8; 16]);
+        snapshot.sculk[2].pending.insert(
+            pos,
+            ironleaf_sim::redstone::sculk::Wave {
+                sent: 10,
+                distance: 3.5,
+                frequency: 8,
+                player: true,
+                owner: Some([9; 16]),
+            },
+        );
+        snapshot.sculk[0]
+            .charges
+            .push_back(ironleaf_sim::redstone::sculk::Charge {
+                catalyst: pos,
+                cursor: pos,
+                remaining: 3,
+                first: true,
+            });
+        cp.tick_snapshot = Some(snapshot);
+        let encoded = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
+        let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(decoded.timers, cp.timers);
+        assert_eq!(decoded.tick_snapshot, cp.tick_snapshot);
+        cp.timers.push((9, "test:z".to_owned()));
+        assert!(encode_region_checkpoint_v3(&cp).is_err());
+        cp.timers = vec![(1, "x".repeat(257))];
+        assert!(encode_region_checkpoint_v3(&cp).is_err());
         Ok(())
     }
 }
