@@ -4054,6 +4054,16 @@ pub struct StructurePlanner {
 }
 
 impl StructurePlanner {
+    pub(crate) fn without_cache(&self) -> Self {
+        Self {
+            dimension: self.dimension,
+            seed: self.seed,
+            stronghold_rings: self.stronghold_rings.clone(),
+            starts_cache: BTreeMap::new(),
+            starts_order: VecDeque::new(),
+        }
+    }
+
     pub fn new(
         dimension: DimensionId,
         seed: i64,

@@ -11,6 +11,7 @@ mod movement;
 mod play;
 mod progress;
 mod scoreboard;
+mod streaming;
 
 use crate::{
     multiplayer_host::{
@@ -463,10 +464,13 @@ pub(crate) struct PlayerSessionState {
     pub last_keepalive_sent_at: Option<Instant>,
     pub latency_ms: i32,
     pub pending_teleport_id: Option<i32>,
+    last_teleport_id: i32,
+    last_teleport_retry: Option<u64>,
     pub center_chunk: ChunkPos,
     pub sent_chunks: BTreeSet<ChunkPos>,
     pub pending_chunks: VecDeque<ChunkPos>,
     pub waiting_chunk_batch_ack: bool,
+    chunk_batch_limit: usize,
     pub dirty_motion: bool,
     pub open_container: Option<(i32, Option<BlockPos>)>,
     pub open_machine_data: Vec<(i16, i16)>,
@@ -503,6 +507,17 @@ pub(crate) struct PlayerSessionState {
 }
 
 impl PlayerSessionState {
+    fn next_teleport_id(&self) -> i32 {
+        self.last_teleport_id.checked_add(1).unwrap_or(1)
+    }
+
+    fn set_pending_teleport(&mut self, id: i32, pos: [f64; 3]) {
+        self.last_teleport_id = id;
+        self.pending_teleport_id = Some(id);
+        self.pending_teleport_pos = Some(pos);
+        self.last_teleport_retry = None;
+    }
+
     pub(crate) fn allocate_container_id(&mut self) -> i32 {
         let id = self.next_container_id.max(1);
         self.next_container_id = if id == i32::MAX { 1 } else { id + 1 };
@@ -659,6 +674,7 @@ fn block_overlaps_player(pos: BlockPos, ppos: [f64; 3]) -> bool {
 
 pub(crate) struct MultiplayerWorld {
     editors: play::Editors,
+    streams: streaming::StreamState,
     maps: Vec<maps::Survey>,
     board: scoreboard::Scoreboard,
     offline_progress: BTreeMap<[u8; 16], progress::Progress>,
@@ -845,6 +861,7 @@ impl MultiplayerWorld {
             chat_authority: chat::authority()?,
             maps: Vec::new(),
             editors: Default::default(),
+            streams: Default::default(),
             board: Default::default(),
             offline_progress: BTreeMap::new(),
         })
@@ -1149,10 +1166,13 @@ impl MultiplayerWorld {
             last_keepalive_sent_at: None,
             latency_ms: 0,
             pending_teleport_id: Some(teleport_id),
+            last_teleport_id: teleport_id,
+            last_teleport_retry: None,
             center_chunk,
             sent_chunks: BTreeSet::new(),
             pending_chunks: VecDeque::new(),
             waiting_chunk_batch_ack: true,
+            chunk_batch_limit: STREAMING_BATCH_CHUNKS,
             dirty_motion: false,
             open_container: None,
             open_machine_data: Vec::new(),
@@ -1987,8 +2007,9 @@ impl MultiplayerWorld {
                     if rate.is_finite() && rate > 0.0 {
                         if let Some(player) = self.players.get_mut(&entity_id) {
                             player.waiting_chunk_batch_ack = false;
+                            player.chunk_batch_limit =
+                                (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
                         }
-                        self.pump_chunk_batches(entity_id);
                     }
                 }
             }
@@ -2511,7 +2532,6 @@ impl MultiplayerWorld {
         }
         if prev_vd != Some(clamped_vd) {
             self.update_player_chunk_window(entity_id, center, center);
-            self.pump_chunk_batches(entity_id);
         }
     }
 
@@ -3525,8 +3545,13 @@ impl MultiplayerWorld {
             return;
         }
         if let Some((tid, tp_pos)) = pending_tp {
+            // Packets already in flight can arrive in a burst after a
+            // correction. Gate all of them, but rate-limit repeated replies.
             if mv.position.is_some()
                 && let Some(player) = self.players.get_mut(&entity_id)
+                && player
+                    .last_teleport_retry
+                    .is_none_or(|tick| self.world_tick.saturating_sub(tick) >= 20)
                 && let Ok(frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
                         id: tid,
@@ -3539,6 +3564,7 @@ impl MultiplayerWorld {
                         relatives: 0,
                     })
             {
+                player.last_teleport_retry = Some(self.world_tick);
                 player.push_frame(frame);
             }
             return;
@@ -3564,14 +3590,13 @@ impl MultiplayerWorld {
             if let Some((rb_pos, rb_yaw, rb_pitch)) = outcome.rubber_band
                 && let Some(player) = self.players.get_mut(&entity_id)
             {
-                let tid = player
-                    .pending_teleport_id
-                    .map_or(2, |t| t.saturating_add(1));
+                let tid = player.next_teleport_id();
+                self.streams.corrections += 1;
                 player.position = rb_pos;
                 player.yaw = rb_yaw;
                 player.pitch = rb_pitch;
-                player.pending_teleport_id = Some(tid);
-                player.pending_teleport_pos = Some(rb_pos);
+                player.set_pending_teleport(tid, rb_pos);
+                player.last_teleport_retry = Some(self.world_tick);
                 if let Ok(frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
                         id: tid,
@@ -3628,7 +3653,6 @@ impl MultiplayerWorld {
 
         if let Some((old_center, new_center)) = center_changed {
             self.update_player_chunk_window(entity_id, old_center, new_center);
-            self.pump_chunk_batches(entity_id);
         }
     }
 
@@ -3686,7 +3710,9 @@ impl MultiplayerWorld {
                 player.push_frame(frame);
             }
         }
-        player.pending_chunks.retain(|pos| in_window(*pos));
+        // Rebuilding the small window is cheaper than a linear queue search
+        // for every candidate, and drops stale requests after movement.
+        player.pending_chunks.clear();
 
         for dx in -radius..=radius {
             for dz in -radius..=radius {
@@ -3694,78 +3720,12 @@ impl MultiplayerWorld {
                     x: new_center.x + dx,
                     z: new_center.z + dz,
                 };
-                if !player.sent_chunks.contains(&pos) && !player.pending_chunks.contains(&pos) {
+                if !player.sent_chunks.contains(&pos) {
                     player.pending_chunks.push_back(pos);
                 }
             }
         }
         sort_chunks_by_distance(player.pending_chunks.make_contiguous(), new_center);
-        let dim = player.dimension;
-        let _ = self.coordinator.runtime_mut().ensure_chunk(dim, new_center);
-    }
-
-    pub(crate) fn pump_chunk_batches(&mut self, entity_id: i32) {
-        let (dim, to_send): (VanillaDimensionId, Vec<ChunkPos>) = {
-            let Some(player) = self.players.get_mut(&entity_id) else {
-                return;
-            };
-            if player.waiting_chunk_batch_ack || player.pending_chunks.is_empty() {
-                return;
-            }
-            let count = player.pending_chunks.len().min(STREAMING_BATCH_CHUNKS);
-            let mut batch = Vec::with_capacity(count);
-            for _ in 0..count {
-                if let Some(pos) = player.pending_chunks.pop_front()
-                    && !player.sent_chunks.contains(&pos)
-                {
-                    batch.push(pos);
-                }
-            }
-            (player.dimension, batch)
-        };
-        if to_send.is_empty() {
-            return;
-        }
-        let mut chunk_frames = Vec::with_capacity(to_send.len());
-        let mut sent_positions = Vec::with_capacity(to_send.len());
-        for pos in to_send {
-            match self.stage_chunk_frame_in_dim(dim, pos) {
-                Ok(frame) => {
-                    chunk_frames.push(frame);
-                    sent_positions.push(pos);
-                }
-                Err(_) => {
-                    if let Some(player) = self.players.get_mut(&entity_id) {
-                        player.pending_chunks.push_front(pos);
-                    }
-                    break;
-                }
-            }
-        }
-        if chunk_frames.is_empty() {
-            return;
-        }
-        let Ok(batch_size) = i32::try_from(chunk_frames.len()) else {
-            return;
-        };
-        let (Ok(start_frame), Ok(finish_frame)) = (
-            encode_play_frame(0x0c, &[]),
-            encode_multiplayer_frame(&ClientboundMultiplayer::ChunkBatchFinished { batch_size }),
-        ) else {
-            return;
-        };
-        let Some(player) = self.players.get_mut(&entity_id) else {
-            return;
-        };
-        player.waiting_chunk_batch_ack = true;
-        for pos in sent_positions {
-            player.sent_chunks.insert(pos);
-        }
-        player.push_frame(start_frame);
-        for cf in chunk_frames {
-            player.push_frame(cf);
-        }
-        player.push_frame(finish_frame);
     }
 
     fn handle_selected_slot(&mut self, entity_id: i32, slot: u8) {
@@ -6666,7 +6626,7 @@ impl MultiplayerWorld {
             uuid,
             old_dim,
             selected_slot,
-            prev_teleport_id,
+            teleport_id,
             container_state_id,
             boss_visible_before,
         )) = self.players.get(&entity_id).map(|p| {
@@ -6674,7 +6634,7 @@ impl MultiplayerWorld {
                 p.uuid,
                 p.dimension,
                 p.selected_slot,
-                p.pending_teleport_id,
+                p.next_teleport_id(),
                 p.container_state_id,
                 p.dragon_boss_bar_visible,
             )
@@ -6711,7 +6671,6 @@ impl MultiplayerWorld {
             x: (spawn_pos[0].floor() as i32).div_euclid(16),
             z: (spawn_pos[2].floor() as i32).div_euclid(16),
         };
-        let teleport_id = prev_teleport_id.map_or(2, |t| t.saturating_add(1));
 
         let spawn_block = BlockPos {
             x: spawn_pos[0].floor() as i32,
@@ -7008,8 +6967,7 @@ impl MultiplayerWorld {
         player.yaw = 0.0;
         player.pitch = 0.0;
         player.dirty_motion = true;
-        player.pending_teleport_id = Some(teleport_id);
-        player.pending_teleport_pos = Some(spawn_pos);
+        player.set_pending_teleport(teleport_id, spawn_pos);
         player.fall_flying = false;
         player.sleeping = false;
         player.center_chunk = center_chunk;
@@ -7183,13 +7141,13 @@ impl MultiplayerWorld {
         yaw: f32,
         pitch: f32,
     ) {
-        let Some((t_uuid, cur_dim, grounded, prev_tp, old_center)) =
+        let Some((t_uuid, cur_dim, grounded, tid, old_center)) =
             self.players.get(&target_eid).map(|p| {
                 (
                     p.uuid,
                     p.dimension,
                     p.grounded,
-                    p.pending_teleport_id,
+                    p.next_teleport_id(),
                     p.center_chunk,
                 )
             })
@@ -7229,7 +7187,6 @@ impl MultiplayerWorld {
         self.coordinator
             .runtime_mut()
             .update_player_movement(t_uuid, new_pos, yaw, pitch, grounded, None, None);
-        let tid = prev_tp.map_or(2, |t| t.saturating_add(1));
         let new_center = ChunkPos {
             x: (x.floor() as i32).div_euclid(16),
             z: (z.floor() as i32).div_euclid(16),
@@ -7238,8 +7195,7 @@ impl MultiplayerWorld {
             target_p.position = new_pos;
             target_p.yaw = yaw;
             target_p.pitch = pitch;
-            target_p.pending_teleport_id = Some(tid);
-            target_p.pending_teleport_pos = Some(new_pos);
+            target_p.set_pending_teleport(tid, new_pos);
             target_p.center_chunk = new_center;
             target_p.dirty_motion = true;
             if let Ok(pf) = encode_multiplayer_frame(&ClientboundMultiplayer::PlayerPosition {
@@ -7257,7 +7213,6 @@ impl MultiplayerWorld {
         }
         if old_center != new_center {
             self.update_player_chunk_window(target_eid, old_center, new_center);
-            self.pump_chunk_batches(target_eid);
         }
     }
 
@@ -9006,7 +8961,20 @@ impl MultiplayerWorld {
                 })
                 .collect();
             for player in self.players.values_mut().filter(|p| p.dimension == dim) {
-                player.movement.sync(&live, &mut player.outbound);
+                let center = player.center_chunk;
+                let sent = &player.sent_chunks;
+                player
+                    .movement
+                    .sync(&live, &mut player.outbound, |[x, _, z]| {
+                        let chunk = ChunkPos {
+                            x: (x.floor() as i32).div_euclid(16),
+                            z: (z.floor() as i32).div_euclid(16),
+                        };
+                        // Keep the immediate neighborhood live even when the
+                        // client is still acknowledging its first terrain batch.
+                        (chunk.x.abs_diff(center.x) <= 1 && chunk.z.abs_diff(center.z) <= 1)
+                            || sent.contains(&chunk)
+                    });
             }
         }
         fatal_uuids
@@ -9456,8 +9424,7 @@ impl MultiplayerWorld {
         let teleport_id = self
             .players
             .get(&eid)
-            .and_then(|p| p.pending_teleport_id)
-            .map_or(2, |t| t.saturating_add(1));
+            .map_or(1, PlayerSessionState::next_teleport_id);
         let pos_frame = encode_play_cb(
             &ClientboundPlay::Position(PositionCorrection {
                 teleport_id,
@@ -9585,8 +9552,7 @@ impl MultiplayerWorld {
             player.yaw = yaw;
             player.pitch = pitch;
             player.center_chunk = center;
-            player.pending_teleport_id = Some(teleport_id);
-            player.pending_teleport_pos = Some(pos);
+            player.set_pending_teleport(teleport_id, pos);
             player.fall_flying = false;
             player.open_container = None;
             player.open_machine_data.clear();
@@ -11157,6 +11123,17 @@ mod runtime_server {
             }
         }
 
+        // Only authenticated, allowlisted clients can warm a join window.
+        // Yield between requests so other players keep moving and receiving
+        // packets while a returning player's saved terrain is generated.
+        let terrain_deadline = (Instant::now() + CONFIG_WINDOW).min(whole_deadline);
+        while !world.borrow_mut().prepare_join_terrain(&uuid)? {
+            if Instant::now() >= terrain_deadline {
+                return Err("join terrain timeout");
+            }
+            tokio::time::sleep(IO_POLL_BURST).await;
+        }
+
         // Enter Stage 2 (Play) on NativeCutover before admitting and sending Join + chunks!
         session
             .enter_play()
@@ -11306,6 +11283,58 @@ mod runtime_server {
             .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))
     }
 
+    #[derive(Default)]
+    pub(super) struct AnimalSample {
+        pub saved: usize,
+        pub matched: usize,
+        pub current: [usize; 3],
+    }
+
+    // Count the same population at boot and in the periodic diagnostics.
+    // Each live identity can account for at most one saved animal. Keep
+    // the bounded per-dimension index local and never log identifiers.
+    pub(super) fn sample_animals(coordinator: &MultiplayerWorldCoordinator) -> AnimalSample {
+        use ironleaf_sim::entities::EntityCategory;
+        let mut sample = AnimalSample::default();
+        for (count, dim) in sample.current.iter_mut().zip([
+            VanillaDimensionId::Overworld,
+            VanillaDimensionId::Nether,
+            VanillaDimensionId::End,
+        ]) {
+            let mut live = BTreeMap::new();
+            let entities = &coordinator.runtime().dim_runtime(dim).entities;
+            for e in entities.entities() {
+                if !e.removed && e.meta().category == EntityCategory::Creature {
+                    *count += 1;
+                    *live.entry((e.uuid, e.type_id.0)).or_insert(0_usize) += 1;
+                }
+            }
+            let Some(save) = coordinator.loaded_checkpoint() else {
+                continue;
+            };
+            for saved in &save.dimensions {
+                if VanillaDimensionId::from_key(&saved.dimension_key) != Some(dim) {
+                    continue;
+                }
+                for e in &saved.entities {
+                    if EntityTypeId(e.type_id)
+                        .meta()
+                        .is_some_and(|m| m.category == EntityCategory::Creature)
+                    {
+                        sample.saved += 1;
+                        if let Some(n) = live.get_mut(&(e.uuid, e.type_id))
+                            && *n > 0
+                        {
+                            *n -= 1;
+                            sample.matched += 1;
+                        }
+                    }
+                }
+            }
+        }
+        sample
+    }
+
     pub(crate) fn run_with_shutdown(
         config: RailwayConfig,
         persistence: &SessionPersistence,
@@ -11334,6 +11363,17 @@ mod runtime_server {
             MultiplayerWorld::open(&config, config.yard_policy(), DEFAULT_MAX_PLAYERS).map_err(
                 |_| RailwayError::Setup("multiplayer world coordinator initialization failed"),
             )?;
+        if let Some(save) = world_inner.coordinator.loaded_checkpoint() {
+            let sample = sample_animals(&world_inner.coordinator);
+            let [overworld, nether, end] = sample.current;
+            println!(
+                "Ironleaf checkpoint generation={} saved_players={} saved_animals={} restored_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end}",
+                save.generation,
+                save.players.len(),
+                sample.saved,
+                sample.matched
+            );
+        }
         let world = Rc::new(RefCell::new(world_inner));
         let config = Rc::new(config);
 
@@ -11360,18 +11400,76 @@ mod runtime_server {
         );
 
         let local = tokio::task::LocalSet::new();
+        let streaming_world = world.clone();
+        local.spawn_local(async move {
+            loop {
+                let result = streaming_world.borrow_mut().poll_chunk_streams();
+                let pause = if let Err(reason) = result {
+                    eprintln!("Ironleaf chunk stream warning: {reason}");
+                    Duration::from_secs(1)
+                } else if streaming_world.borrow().players.is_empty() {
+                    TICK_INTERVAL
+                } else {
+                    IO_POLL_BURST
+                };
+                tokio::time::sleep(pause).await;
+            }
+        });
         let tick_world = world.clone();
         local.spawn_local(async move {
             let mut interval = tokio::time::interval(TICK_INTERVAL);
             // Replaying missed ticks back-to-back on this single thread would
             // starve socket writes and deliver movement in bursts.
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut since = Instant::now();
+            let mut previous = since;
+            let mut ticks = 0_u32;
+            let mut active_ticks = 0_u32;
+            let mut errors = 0_u32;
+            let mut max_tick = Duration::ZERO;
+            let mut max_gap = Duration::ZERO;
+            let mut first_sample = true;
             loop {
                 interval.tick().await;
-                if let Err(err) = tick_world.borrow_mut().step_world_tick()
-                    && std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some()
+                let start = Instant::now();
+                max_gap = max_gap.max(start.duration_since(previous));
+                previous = start;
                 {
-                    eprintln!("multiplayer world tick warning: {err}");
+                    let mut w = tick_world.borrow_mut();
+                    active_ticks += u32::from(!w.players.is_empty());
+                    if let Err(err) = w.step_world_tick() {
+                        errors += 1;
+                        if std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some() {
+                            eprintln!("multiplayer world tick warning: {err}");
+                        }
+                    }
+                    ticks += 1;
+                    max_tick = max_tick.max(start.elapsed());
+                    let elapsed = since.elapsed();
+                    if elapsed >= Duration::from_secs(15) {
+                        let s = &w.streams;
+                        if first_sample || active_ticks > 0 || errors != 0 || s.sent != 0 {
+                            first_sample = false;
+                            let queued: usize = w.players.values().map(|p|p.pending_chunks.len()).sum();
+                            let entities = w.coordinator.runtime().dim_runtime(VanillaDimensionId::Overworld).entities.non_player_count();
+                            let sample = sample_animals(&w.coordinator);
+                            let [overworld, nether, end] = sample.current;
+                            println!("Ironleaf performance tps={:.2} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end}",
+                                f64::from(ticks)/elapsed.as_secs_f64(), max_tick.as_millis(), max_gap.as_millis(),
+                                s.max_slice.as_millis(), s.sent, s.generated, queued, w.players.len(), entities, s.corrections, errors,
+                                sample.saved, sample.matched);
+                        }
+                        w.streams.sent = 0;
+                        w.streams.generated = 0;
+                        w.streams.corrections = 0;
+                        w.streams.max_slice = Duration::ZERO;
+                        ticks = 0;
+                        active_ticks = 0;
+                        errors = 0;
+                        max_tick = Duration::ZERO;
+                        max_gap = Duration::ZERO;
+                        since = Instant::now();
+                    }
                 }
                 tokio::task::yield_now().await;
             }
@@ -11467,13 +11565,50 @@ mod tests {
     use ironleaf_sim::combat_effects::ActiveEffect;
     use ironleaf_wire::frame::decode_compressed;
 
-    fn test_config() -> Result<RailwayConfig, String> {
+    pub(super) fn test_config() -> Result<RailwayConfig, String> {
         RailwayConfig::from_uuid_sources(
             Some("01010101-0101-0101-0101-010101010101"),
             Some("02020202-0202-0202-0202-020202020202,03030303-0303-0303-0303-030303030303"),
         )
         .map(|cfg| cfg.with_world_mode(RailwayWorldMode::OverworldMultiplayer))
         .map_err(|e| format!("{e:?}"))
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    #[test]
+    fn animal_samples_match_the_loaded_save_across_dimensions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ironleaf-animals-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let cfg = test_config()?.with_region_save_dir(Some(dir.clone()));
+        let open = || MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0);
+        let mut world = open()?;
+        let ow = VanillaDimensionId::Overworld;
+        let pos = [8.5, 64.0, 8.5];
+        let runtime = world.coordinator.runtime_mut();
+        runtime.spawn_mob(ow, EntityTypeId::PIG, pos)?;
+        runtime.spawn_mob(ow, EntityTypeId::HORSE, pos)?;
+        runtime.spawn_mob(ow, EntityTypeId::ZOMBIE, pos)?;
+        runtime.spawn_mob(VanillaDimensionId::Nether, EntityTypeId::STRIDER, pos)?;
+        runtime.spawn_mob(VanillaDimensionId::End, EntityTypeId::COW, pos)?;
+        let fresh = runtime_server::sample_animals(&world.coordinator);
+        assert_eq!(fresh.current, [2, 1, 1]);
+        assert_eq!((fresh.saved, fresh.matched), (0, 0));
+        runtime_server::finish_world(&mut world).map_err(|e| format!("{e:?}"))?;
+        drop(world);
+        let mut world = open()?;
+        let restored = runtime_server::sample_animals(&world.coordinator);
+        assert_eq!(restored.current, [2, 1, 1]);
+        assert_eq!((restored.saved, restored.matched), (4, 4));
+        // Changing one identity without changing the population must be visible.
+        let runtime = world.coordinator.runtime_mut();
+        runtime.dim_runtime_mut(ow).entities.entities_mut()[0].uuid = [0xff; 16];
+        let changed = runtime_server::sample_animals(&world.coordinator);
+        assert_eq!(changed.current, [2, 1, 1]);
+        assert_eq!((changed.saved, changed.matched), (4, 3));
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[cfg(feature = "railway-playtest")]
@@ -11891,15 +12026,36 @@ mod tests {
         assert!(p1_frames.iter().any(|(id, _)| *id == 0x32)); // Join
         assert_eq!(p1_frames.iter().filter(|(id, _)| *id == 0x2e).count(), 9); // 3x3 initial chunks
 
-        // Acknowledge initial chunk batch -> streams 16 cached compressed chunks.
+        // Acknowledging must not perform synchronous world generation.
         let mut ack_buf = [0u8; 4];
         ack_buf.copy_from_slice(&20.0_f32.to_be_bytes());
         world.handle_client_packet(e1, 0x0b, &ack_buf);
-        let p1_more = {
+        let alice = world.players.get(&e1).ok_or("missing Alice")?;
+        assert!(alice.outbound.is_empty());
+        assert_eq!(alice.pending_chunks.len(), 16);
+        let mut delivered = 0;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while delivered < 16 {
+            assert!(Instant::now() < deadline, "outer chunk streaming stalled");
+            world.poll_chunk_streams()?;
             let p1 = world.players.get_mut(&e1).ok_or("missing Alice")?;
-            decode_all_outbound(&mut p1.outbound)?
-        };
-        assert_eq!(p1_more.iter().filter(|(id, _)| *id == 0x2e).count(), 16);
+            if p1.outbound.is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let batch = decode_all_outbound(&mut p1.outbound)?;
+            assert_eq!(batch.first().map(|p| p.0), Some(0x0c));
+            assert_eq!(batch.last().map(|p| p.0), Some(0x0b));
+            let count = batch.iter().filter(|(id, _)| *id == 0x2e).count();
+            assert!((1..=16).contains(&count));
+            delivered += count;
+            assert_eq!(p1.sent_chunks.len(), 9 + delivered);
+            assert_eq!(p1.pending_chunks.len(), 16 - delivered);
+            world.poll_chunk_streams()?;
+            assert!(world.players.get(&e1).ok_or("Alice")?.outbound.is_empty());
+            world.handle_client_packet(e1, 0x0b, &ack_buf);
+        }
+        assert_eq!(delivered, 16);
 
         // Admit second player Bob -> Alice receives PlayerInfoUpdate + AddEntity + Join chat.
         let e2 = world
@@ -13399,6 +13555,7 @@ mod tests {
             EntityTypeId::COW,
             EntityTypeId::SHEEP,
             EntityTypeId::ZOMBIE,
+            EntityTypeId::HORSE,
         ]
         .into_iter()
         .enumerate()
@@ -16013,12 +16170,27 @@ mod tests {
             world.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
         }
 
-        let world2 = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+        let mut world2 =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
         let df2 = &world2.coordinator.runtime().dragon_fight;
         assert!(df2.dragon_killed);
         assert!(df2.previously_killed);
         assert_eq!(df2.gateways, vec![0, 5]);
         assert_eq!(df2.crystals_alive, 3);
+        // The portal destination must survive a restart, but the player
+        // only becomes an active entity when they reconnect.
+        assert!(world2.coordinator.runtime().players.is_empty());
+        let saved = world2
+            .coordinator
+            .loaded_checkpoint()
+            .and_then(|cp| cp.players.iter().find(|p| p.player_uuid == [1; 16]))
+            .ok_or("missing saved location")?;
+        assert_eq!(saved.dimension_key, VanillaDimensionId::End.as_str());
+        let saved_position = saved.position;
+        let rejoined = world2.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        assert_eq!(world2.players[&rejoined].dimension, VanillaDimensionId::End);
+        assert_eq!(world2.players[&rejoined].position, saved_position);
+        assert_eq!(world2.coordinator.runtime().players.len(), 1);
         assert_eq!(
             world2
                 .coordinator
@@ -16733,6 +16905,86 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_move_and_look_packets_keep_the_latest_valid_position() -> Result<(), String> {
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 4, 0)?;
+        let uuid = [1; 16];
+        let eid = world.admit_player(uuid, "Walker".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, eid)?;
+        world.step_world_tick()?;
+        let mut pos = world.players.get(&eid).ok_or("missing player")?.position;
+        pos[0] += 0.1;
+        world.handle_movement(
+            eid,
+            Movement {
+                position: Some(pos),
+                rotation: None,
+                flags: 1,
+            },
+        );
+        world.handle_movement(
+            eid,
+            Movement {
+                position: None,
+                rotation: Some([65.0, -10.0]),
+                flags: 1,
+            },
+        );
+        world.handle_movement(
+            eid,
+            Movement {
+                position: None,
+                rotation: None,
+                flags: 1,
+            },
+        );
+        world.step_world_tick()?;
+        let runtime = world
+            .coordinator
+            .runtime()
+            .players
+            .get(&uuid)
+            .ok_or("runtime player")?;
+        let shard = world.coordinator.player(&uuid).ok_or("shard player")?;
+        assert_eq!(runtime.position, pos);
+        assert_eq!(shard.position, pos);
+        assert_eq!(runtime.first_good_pos, pos);
+        assert_eq!([runtime.yaw, runtime.pitch], shard.rotation);
+        assert_eq!(shard.rotation, [65.0, -10.0]);
+        assert_eq!(world.streams.corrections, 0);
+
+        let invalid = Movement {
+            position: Some([pos[0] + 30.0, pos[1], pos[2]]),
+            rotation: None,
+            flags: 1,
+        };
+        world
+            .players
+            .get_mut(&eid)
+            .ok_or("missing player")?
+            .outbound
+            .clear();
+        for _ in 0..20 {
+            world.handle_movement(eid, invalid);
+        }
+        let player = world.players.get(&eid).ok_or("missing player")?;
+        let first = player.pending_teleport_id.ok_or("expected correction")?;
+        assert_eq!(player.outbound.len(), 1);
+        assert_eq!(player.position, pos);
+        send_accept_tp(&mut world, eid)?;
+        world.handle_movement(eid, invalid);
+        world.handle_accept_teleportation(eid, first, None);
+        let second = world
+            .players
+            .get(&eid)
+            .ok_or("missing player")?
+            .pending_teleport_id;
+        assert!(second.is_some_and(|tid| tid != first));
+        assert_eq!(world.streams.corrections, 2);
         Ok(())
     }
 

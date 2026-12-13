@@ -2345,13 +2345,6 @@ pub fn stage_vanilla_snapshot_chunk_compressed(
             has_neighbor = true;
         }
     }
-    let views = store
-        .chunk_section_views(center.position)
-        .ok_or(CandidateChunkError::Source(
-            SnapshotCaptureError::Unavailable,
-        ))?;
-    let encoded_sections =
-        encode_vanilla_chunk_sections(center.position, &views, biome_sections, geometry)?;
     let light_data = if has_neighbor {
         ChunkLightData::compute_with_neighbors_with_shapes(
             &store,
@@ -2368,16 +2361,53 @@ pub fn stage_vanilla_snapshot_chunk_compressed(
     .ok_or(CandidateChunkError::Source(
         SnapshotCaptureError::Unavailable,
     ))?;
+    stage_loaded_chunk_compressed(
+        &store,
+        center.position,
+        geometry,
+        &light_data,
+        biome_sections,
+        block_entities,
+        maximum_output_bytes,
+        threshold,
+        frame_limits,
+    )
+}
+
+/// Use resident section views and the dimension's propagated light without
+/// copying nine chunks, restoring a new store, or running another light pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_loaded_chunk_compressed(
+    store: &ChunkStore,
+    position: ChunkPos,
+    geometry: DimensionGeometry,
+    light_data: &ChunkLightData,
+    biome_sections: &[[i32; 64]],
+    block_entities: &[BlockEntityRecord],
+    maximum_output_bytes: usize,
+    threshold: usize,
+    frame_limits: FrameLimits,
+) -> Result<Vec<u8>, CandidateChunkError> {
+    if maximum_output_bytes > MAXIMUM_VANILLA_CHUNK_BYTES {
+        return Err(CandidateChunkError::InvalidLimits);
+    }
+    let views = store
+        .chunk_section_views(position)
+        .ok_or(CandidateChunkError::Source(
+            SnapshotCaptureError::Unavailable,
+        ))?;
+    let encoded_sections =
+        encode_vanilla_chunk_sections(position, &views, biome_sections, geometry)?;
     let light_bytes =
-        encode_chunk_light_bytes_with_geometry(&light_data, geometry, maximum_output_bytes)?;
+        encode_chunk_light_bytes_with_geometry(light_data, geometry, maximum_output_bytes)?;
     let be_refs: Vec<&BlockEntityRecord> = block_entities
         .iter()
-        .filter(|rec| chunk_position(rec.pos) == center.position && geometry.contains_y(rec.pos.y))
+        .filter(|rec| chunk_position(rec.pos) == position && geometry.contains_y(rec.pos.y))
         .collect();
     let merged_bes =
         collect_merged_vanilla_block_entities(&encoded_sections.detected_block_entities, &be_refs);
     let raw_payload = assemble_vanilla_chunk_payload(
-        center.position,
+        position,
         geometry,
         maximum_output_bytes,
         &encoded_sections.sections_bytes,

@@ -514,6 +514,7 @@ pub enum MultiplayerAdmissionError {
 
 #[derive(Debug)]
 pub enum MultiplayerError {
+    Runtime(ironleaf_integration::world_runtime::WorldRuntimeError),
     Configuration(&'static str),
     Assembly(String),
     Admission(MultiplayerAdmissionError),
@@ -786,7 +787,7 @@ impl MultiplayerWorldCoordinator {
             max_chunks_per_dimension: 1024,
             ..WorldRuntimeConfig::default()
         };
-        let runtime = Box::new(if let Some(ref cp3) = loaded_checkpoint {
+        let mut runtime = Box::new(if let Some(ref cp3) = loaded_checkpoint {
             WorldRuntime::from_checkpoint_v3(rt_cfg, cp3)
                 .map_err(|e| MultiplayerError::Assembly(e.to_string()))?
         } else {
@@ -845,6 +846,35 @@ impl MultiplayerWorldCoordinator {
             for player in &checkpoint.players {
                 saved_players_v3.insert(player.player_uuid, player.clone());
                 saved_players.insert(player.player_uuid, stored_v3_to_v2_player(player));
+                // A runtime snapshot includes active players. On a multiplayer
+                // restart their saved records stay offline until admission.
+                // Otherwise the spawner and mob AI see players with no socket.
+                let _ = runtime.remove_player(player.player_uuid);
+            }
+            // Older multiplayer checkpoints may contain many seconds of
+            // pushes accumulated while an animal's terrain was unloaded.
+            // Discard only extreme lateral impulses on unoccupied animals
+            // at startup. Leave falls, normal motion and live knockback alone.
+            let mut stopped = 0_usize;
+            for dim in [
+                DimensionId::Overworld,
+                DimensionId::Nether,
+                DimensionId::End,
+            ] {
+                for e in runtime.dim_runtime_mut(dim).entities.entities_mut() {
+                    if e.meta().category == ironleaf_sim::entities::EntityCategory::Creature
+                        && e.passenger_ids.is_empty()
+                        && e.riding_entity_id.is_none()
+                        && e.vel[0].hypot(e.vel[2]) > 4.0
+                    {
+                        e.vel[0] = 0.0;
+                        e.vel[2] = 0.0;
+                        stopped += 1;
+                    }
+                }
+            }
+            if stopped > 0 {
+                println!("Ironleaf checkpoint excessive_animal_velocities_reset={stopped}");
             }
             let first_v2 = checkpoint.players.first().map(stored_v3_to_v2_player);
             let containers = overworld_data
@@ -1089,6 +1119,13 @@ impl MultiplayerWorldCoordinator {
 
     pub fn has_saved_player(&self, uuid: &[u8; 16]) -> bool {
         self.saved_players_v3.contains_key(uuid) || self.saved_players.contains_key(uuid)
+    }
+
+    #[cfg(feature = "railway-playtest")]
+    pub(crate) fn saved_location(&self, uuid: &[u8; 16]) -> Option<(DimensionId, [f64; 3])> {
+        let stored = self.saved_players_v3.get(uuid)?;
+        let dim = DimensionId::from_key(&stored.dimension_key).unwrap_or(DimensionId::Overworld);
+        Some((dim, stored.position))
     }
 
     pub fn mark_player_dead(&mut self, uuid: [u8; 16]) {
@@ -2395,6 +2432,7 @@ impl MultiplayerWorldCoordinator {
         }
 
         let mut intents_by_shard: BTreeMap<RegionShardId, Vec<PlayerTickIntent>> = BTreeMap::new();
+        let mut motion = BTreeMap::new();
         for &intent in intents {
             let Some(&shard_id) = self.player_shards.get(&intent.player_uuid) else {
                 return Err(MultiplayerAdmissionError::PlayerNotFound.into());
@@ -2420,21 +2458,20 @@ impl MultiplayerWorldCoordinator {
                     "selected hotbar slot out of range",
                 ));
             }
-            if intent.move_to.is_some() || intent.rotation.is_some() || intent.grounded.is_some() {
-                if let Some(cur) = self.player(&intent.player_uuid).cloned() {
-                    let pos = intent.move_to.unwrap_or(cur.position);
-                    let rot = intent.rotation.unwrap_or(cur.rotation);
-                    let ground = intent.grounded.unwrap_or(cur.grounded);
-                    self.runtime.update_player_movement(
-                        intent.player_uuid,
-                        pos,
-                        rot[0],
-                        rot[1],
-                        ground,
-                        None,
-                        None,
-                    );
-                }
+            // A look-only or ground-only packet can follow a move in the same
+            // tick. Merge fields in packet order instead of filling each gap
+            // from a stale copy of the player at the start of the tick.
+            if (intent.move_to.is_some() || intent.rotation.is_some() || intent.grounded.is_some())
+                && let Some(p) = self.runtime.players.get(&intent.player_uuid)
+            {
+                let (pos, rot, ground) = motion.entry(intent.player_uuid).or_insert((
+                    p.position,
+                    [p.yaw, p.pitch],
+                    p.on_ground,
+                ));
+                *pos = intent.move_to.unwrap_or(*pos);
+                *rot = intent.rotation.unwrap_or(*rot);
+                *ground = intent.grounded.unwrap_or(*ground);
             }
             if let Some(slot) = intent.selected_slot
                 && let Some(rp) = self.runtime.players.get_mut(&intent.player_uuid)
@@ -2442,6 +2479,19 @@ impl MultiplayerWorldCoordinator {
                 rp.selected_slot = slot;
             }
             intents_by_shard.entry(shard_id).or_default().push(intent);
+        }
+        // The socket path already applied validated motion, including pose
+        // and fall distance. Only synchronize outstanding coordinator moves.
+        for (uuid, (pos, rot, ground)) in motion {
+            if self
+                .runtime
+                .players
+                .get(&uuid)
+                .is_some_and(|p| (p.position, [p.yaw, p.pitch], p.on_ground) != (pos, rot, ground))
+            {
+                self.runtime
+                    .update_player_movement(uuid, pos, rot[0], rot[1], ground, None, None);
+            }
         }
 
         let tick_for_breath = self.world_tick;
@@ -2494,11 +2544,11 @@ impl MultiplayerWorldCoordinator {
 
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
-        let active_shards = shard_count.max(1);
-        let max_threads = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        let worker_threads = max_threads.min(active_shards).max(1);
+        let worker_threads = if shard_count <= 1 {
+            1
+        } else {
+            thread::available_parallelism().map_or(1, |n| n.get().min(shard_count))
+        };
         let batch_size = shard_count.div_ceil(worker_threads).max(1);
 
         let current_tick = self.world_tick;
@@ -2506,30 +2556,32 @@ impl MultiplayerWorldCoordinator {
         let natural_regeneration = self.natural_regeneration;
         let keep_inventory = self.runtime.keep_inventory();
         let mob_drop_table = &self.mob_drop_table;
-        let scoped_results: Vec<Result<ShardStepOutcome, MultiplayerError>> =
+        let step = |shard: &mut RegionShard| {
+            let intents = intents_by_shard
+                .get(&shard.shard_id)
+                .map_or(&[][..], Vec::as_slice);
+            step_single_shard(
+                shard,
+                intents,
+                current_tick,
+                current_day_time,
+                natural_regeneration,
+                keep_inventory,
+                mob_drop_table,
+            )
+        };
+        let scoped_results: Vec<Result<ShardStepOutcome, MultiplayerError>> = if worker_threads == 1
+        {
+            shard_refs.into_iter().map(step).collect()
+        } else {
             thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(worker_threads);
                 for chunk in shard_refs.chunks_mut(batch_size) {
-                    let intents_ref = &intents_by_shard;
                     handles.push(scope.spawn(move || {
-                        let mut out = Vec::with_capacity(chunk.len());
-                        for shard in chunk.iter_mut() {
-                            let empty: &[PlayerTickIntent] = &[];
-                            let shard_intents = intents_ref
-                                .get(&shard.shard_id)
-                                .map(Vec::as_slice)
-                                .unwrap_or(empty);
-                            out.push(step_single_shard(
-                                shard,
-                                shard_intents,
-                                current_tick,
-                                current_day_time,
-                                natural_regeneration,
-                                keep_inventory,
-                                mob_drop_table,
-                            ));
-                        }
-                        out
+                        chunk
+                            .iter_mut()
+                            .map(|shard| step(shard))
+                            .collect::<Vec<_>>()
                     }));
                 }
                 let mut combined = Vec::with_capacity(shard_count);
@@ -2544,7 +2596,8 @@ impl MultiplayerWorldCoordinator {
                     }
                 }
                 combined
-            });
+            })
+        };
 
         let mut shard_reports = Vec::with_capacity(scoped_results.len());
         let mut migrations = Vec::new();
@@ -2674,7 +2727,9 @@ impl MultiplayerWorldCoordinator {
         self.world_tick = self.world_tick.saturating_add(1);
         self.world_time = self.world_time.saturating_add(1);
         let frozen_day_time = self.day_time;
-        let _ = self.runtime.step_tick();
+        self.runtime
+            .step_tick()
+            .map_err(MultiplayerError::Runtime)?;
         if self.daylight_frozen {
             self.runtime.day_time = frozen_day_time.max(0) as u64;
         } else {
@@ -4654,6 +4709,133 @@ mod tests {
             Some(RegionShardId { rx: 0, rz: 1 })
         );
         coord.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restart_preserves_animals_without_replaying_extreme_horizontal_pushes() -> Result<(), String>
+    {
+        use ironleaf_sim::entities::EntityTypeId;
+        let dir = TempDir::new("paused-collisions")?;
+        let config =
+            RailwayConfig::from_uuid_sources(Some("01010101-0101-0101-0101-010101010101"), None)
+                .map_err(show)?
+                .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+                .with_region_save_dir(Some(dir.0.clone()));
+        let open = || {
+            MultiplayerWorldCoordinator::open_with_radii(
+                &config,
+                SessionPolicy::Multiplayer,
+                YardPolicy::Material64,
+                1,
+                0,
+                2,
+            )
+            .map_err(show)
+        };
+        let mut server = open()?;
+        let dim = DimensionId::Overworld;
+        let mut expected = Vec::new();
+        for (i, (ty, velocity, after)) in [
+            (EntityTypeId::COW, [-10.9545, 0.1, 0.0], [0.0, 0.1, 0.0]),
+            (EntityTypeId::HORSE, [3.0, -0.2, -3.0], [0.0, -0.2, 0.0]),
+            (EntityTypeId::PIG, [0.4, 0.1, -0.1], [0.4, 0.1, -0.1]),
+            (EntityTypeId::ZOMBIE, [5.0, 0.1, 0.0], [5.0, 0.1, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = [512.5 + i as f64 * 0.3, 64.2, 0.5];
+            let rt = server.runtime_mut();
+            let id = rt.spawn_mob(dim, ty, pos).map_err(show)?;
+            let e = rt
+                .dim_runtime_mut(dim)
+                .entities
+                .get_mut(id)
+                .ok_or("missing fixture")?;
+            e.vel = velocity;
+            expected.push((e.uuid, ty, pos, after));
+        }
+        server.mark_dirty();
+        server.shutdown().map_err(show)?;
+        let restarted = open()?;
+        let animals = restarted.runtime().dim_runtime(dim).entities.entities();
+        for (uuid, ty, pos, after) in expected {
+            let e = animals
+                .iter()
+                .find(|e| e.uuid == uuid)
+                .ok_or("missing on restart")?;
+            assert_eq!((e.type_id, e.pos, e.vel), (ty, pos, after));
+        }
+        restarted.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn saved_players_remain_offline_until_admission() -> Result<(), String> {
+        let dir = TempDir::new("offline-players")?;
+        let config = RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202"),
+        )
+        .map_err(show)?
+        .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+        .with_region_save_dir(Some(dir.0.clone()));
+        let open = || {
+            MultiplayerWorldCoordinator::open_with_radii(
+                &config,
+                SessionPolicy::Multiplayer,
+                YardPolicy::Material64,
+                1,
+                0,
+                2,
+            )
+            .map_err(show)
+        };
+        let mut original = open()?;
+        for uuid in [[1; 16], [2; 16]] {
+            original.admit_player(uuid).map_err(show)?;
+        }
+        original.mark_dirty();
+        original.shutdown().map_err(show)?;
+
+        let mut server = open()?;
+        let offline = server
+            .loaded_checkpoint()
+            .ok_or("missing save")?
+            .players
+            .clone();
+        assert_eq!(offline.len(), 2);
+        let count_players = |s: &MultiplayerWorldCoordinator| {
+            s.runtime()
+                .dim_runtime(DimensionId::Overworld)
+                .entities
+                .entities()
+                .iter()
+                .filter(|e| e.type_id == ironleaf_sim::entities::EntityTypeId::PLAYER)
+                .count()
+        };
+        assert!(server.runtime().players.is_empty());
+        assert_eq!(count_players(&server), 0);
+        for _ in 0..20 {
+            server.step_tick(&[]).map_err(show)?;
+        }
+        let idle = server.capture_checkpoint_v3(2).map_err(show)?;
+        assert_eq!(idle.players, offline);
+        assert!(idle.dimensions.iter().all(|d| d.entities.is_empty()));
+
+        server.admit_player([1; 16]).map_err(show)?;
+        assert_eq!(server.runtime().players.len(), 1);
+        assert_eq!(count_players(&server), 1);
+        assert_eq!(
+            server.runtime().players[&[1; 16]].position,
+            offline[0].position
+        );
+        server.step_tick(&[]).map_err(show)?;
+        let active = server.capture_checkpoint_v3(2).map_err(show)?;
+        assert_eq!(active.players.len(), 2);
+        assert_eq!(active.players[1], offline[1]);
+        server.shutdown().map_err(show)?;
         Ok(())
     }
 

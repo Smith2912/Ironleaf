@@ -13,6 +13,7 @@ mod trident;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 
 mod component_rules;
 mod container_components;
@@ -2073,8 +2074,8 @@ impl EntityWorldAccess for RuntimeEntityEvents<'_> {
 /// Lightweight read-only environment lookup snapshot used during random & precipitation ticks
 /// so `DimWorldBridge` can hold `&mut DimensionState` without alias conflicts.
 struct EnvSnapshot {
-    light: BTreeMap<ChunkPos, ChunkLightData>,
-    biomes: BTreeMap<ChunkPos, VanillaBiomeGrid>,
+    light: BTreeMap<ChunkPos, Arc<ChunkLightData>>,
+    biomes: BTreeMap<ChunkPos, Arc<VanillaBiomeGrid>>,
     fallback_biome: BiomeId,
 }
 
@@ -2088,11 +2089,11 @@ impl EnvSnapshot {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                if let Some(cl) = dim_state.light_data(cpos) {
-                    light.insert(cpos, cl.clone());
+                if let Some(cl) = dim_state.light_snapshot(cpos) {
+                    light.insert(cpos, cl);
                 }
-                if let Some(bg) = dim_state.biome_grid(cpos) {
-                    biomes.insert(cpos, bg.clone());
+                if let Some(bg) = dim_state.biome_snapshot(cpos) {
+                    biomes.insert(cpos, bg);
                 }
             }
         }
@@ -2285,13 +2286,7 @@ impl WorldAccess for DimWorldBridge<'_> {
         if !geom.contains_y(pos.y) {
             return Err(WorldError::Unavailable);
         }
-        let chunk = ChunkPos {
-            x: pos.x.div_euclid(16),
-            z: pos.z.div_euclid(16),
-        };
-        let store = self.dim_state.store();
-        if store.is_loaded(chunk) {
-            let raw = store.block(pos).unwrap_or(BlockState(0));
+        if let Ok(raw) = self.dim_state.store().block(pos) {
             return Ok(VanillaBlockState(raw.0));
         }
         if let Some(&delta) = self.block_deltas.get(&pos) {
@@ -2365,6 +2360,10 @@ impl WorldAccess for DimWorldBridge<'_> {
     fn remove_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntityRecord> {
         if let Some(adapter) = self.adapter.as_mut() {
             adapter.editor_mut().remove_block_entity(pos);
+            adapter.invalidate_outer_chunk_cache(ChunkPos {
+                x: pos.x >> 4,
+                z: pos.z >> 4,
+            });
         }
         self.block_entities.remove(&pos)
     }
@@ -2722,34 +2721,91 @@ impl WorldRuntime {
         let was_loaded = self.dimensions.dimension(dim).store().is_loaded(chunk);
         self.dimensions.ensure_chunk(dim, chunk)?;
         if !was_loaded {
-            let chunk_deltas: Vec<(BlockPos, VanillaBlockState)> = self
-                .dim_runtime(dim)
-                .block_deltas
-                .iter()
-                .filter(|(p, _)| p.x.div_euclid(16) == chunk.x && p.z.div_euclid(16) == chunk.z)
-                .map(|(&p, &s)| (p, s))
-                .collect();
-            if !chunk_deltas.is_empty() {
-                let dim_state = self.dimensions.dimension_mut(dim);
-                for (pos, state) in chunk_deltas {
-                    let _ = dim_state.set_block_raw(pos, state);
-                }
-                dim_state.recompute_light_with_neighbors(chunk);
-            }
-            let dimension = self.dimensions.dimension(dim);
-            let listeners: Vec<_> = dimension
-                .chunk_block_entities(chunk)
-                .into_iter()
-                .filter_map(|record| {
-                    let state = VanillaBlockState(dimension.store().block(record.pos).ok()?.0);
-                    Some((record.pos, state))
-                })
-                .collect();
-            for (pos, state) in listeners {
-                self.dim_runtime_mut(dim).redstone.track_sculk(pos, state);
-            }
+            self.replay_loaded_chunk(dim, chunk);
         }
         Ok(())
+    }
+
+    /// Both bootstrapping and background terrain must replay the latest
+    /// live block changes before clients can receive the chunk.
+    fn replay_loaded_chunk(&mut self, dim: DimensionId, chunk: ChunkPos) {
+        let first_x = chunk.x.saturating_mul(16);
+        let first = BlockPos {
+            x: first_x,
+            y: i32::MIN,
+            z: i32::MIN,
+        };
+        let last = BlockPos {
+            x: first_x.saturating_add(15),
+            y: i32::MAX,
+            z: i32::MAX,
+        };
+        let chunk_deltas: Vec<(BlockPos, VanillaBlockState)> = self
+            .dim_runtime(dim)
+            .block_deltas
+            .range(first..=last)
+            .filter(|(p, _)| p.z.div_euclid(16) == chunk.z)
+            .map(|(&p, &s)| (p, s))
+            .collect();
+        if !chunk_deltas.is_empty() {
+            let dim_state = self.dimensions.dimension_mut(dim);
+            for (pos, state) in chunk_deltas {
+                let _ = dim_state.set_block_raw(pos, state);
+            }
+            dim_state.recompute_light_with_neighbors(chunk);
+        }
+        let dimension = self.dimensions.dimension(dim);
+        let listeners: Vec<_> = dimension
+            .chunk_block_entities(chunk)
+            .into_iter()
+            .filter_map(|record| {
+                let state = VanillaBlockState(dimension.store().block(record.pos).ok()?.0);
+                Some((record.pos, state))
+            })
+            .collect();
+        for (pos, state) in listeners {
+            self.dim_runtime_mut(dim).redstone.track_sculk(pos, state);
+        }
+
+        if let Some(adapter) = self.dim_runtime_mut(dim).adapter.as_mut() {
+            adapter.invalidate_outer_chunk_cache(chunk);
+        }
+    }
+
+    pub fn poll_streamed_chunk(&mut self, dim: DimensionId) -> Result<bool, WorldRuntimeError> {
+        if let Some(pos) = self.dimensions.dimension_mut(dim).poll_chunk()? {
+            self.replay_loaded_chunk(dim, pos);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Nonblocking readiness check for the center and its light halo.
+    /// Only one missing chunk can be outstanding per dimension, even when
+    /// several players are waiting for the same terrain.
+    pub fn prepare_streamed_chunk(
+        &mut self,
+        dim: DimensionId,
+        chunk: ChunkPos,
+    ) -> Result<bool, WorldRuntimeError> {
+        let state = self.dimensions.dimension_mut(dim);
+        if !state.store().is_loaded(chunk) {
+            state.request_chunk(chunk)?;
+            return Ok(false);
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let neighbor = ChunkPos {
+                    x: chunk.x.checked_add(dx).ok_or(WorldError::Unavailable)?,
+                    z: chunk.z.checked_add(dz).ok_or(WorldError::Unavailable)?,
+                };
+                if !state.store().is_loaded(neighbor) {
+                    state.request_chunk(neighbor)?;
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub fn ensure_chunk(
@@ -2840,13 +2896,7 @@ impl WorldRuntime {
         if !geom.contains_y(pos.y) {
             return Err(WorldRuntimeError::World(WorldError::Unavailable));
         }
-        let chunk = ChunkPos {
-            x: pos.x.div_euclid(16),
-            z: pos.z.div_euclid(16),
-        };
-        let store = self.dimensions.dimension(dim).store();
-        if store.is_loaded(chunk) {
-            let raw = store.block(pos).unwrap_or(BlockState(0));
+        if let Ok(raw) = self.dimensions.dimension(dim).store().block(pos) {
             return Ok(VanillaBlockState(raw.0));
         }
         if let Some(&delta) = self.dim_runtime(dim).block_deltas.get(&pos) {
@@ -10895,7 +10945,14 @@ impl WorldRuntime {
             be_type,
             nbt_payload: nbt_payload.clone(),
         };
-        self.dim_runtime_mut(dim).block_entities.insert(pos, rec);
+        let rt = self.dim_runtime_mut(dim);
+        rt.block_entities.insert(pos, rec);
+        if let Some(adapter) = rt.adapter.as_mut() {
+            adapter.invalidate_outer_chunk_cache(ChunkPos {
+                x: pos.x >> 4,
+                z: pos.z >> 4,
+            });
+        }
         self.pending_events.push(RuntimeEvent::BlockEntityChanged {
             dimension: dim,
             pos,
@@ -17000,6 +17057,114 @@ mod tests {
                 .iter()
                 .any(|e| matches!(&e.kind,EntityKindState::EndCrystal(c) if !c.show_bottom))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_terrain_replays_edits_before_animals_and_wire_frames()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::{Duration, Instant};
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 0,
+            overworld_radius: 1,
+            random_tick_speed: 0,
+            ..Default::default()
+        })?;
+        let dim = DimensionId::Overworld;
+        let chunk = ChunkPos { x: -3, z: 0 };
+        let lamp = BlockPos {
+            x: -33,
+            y: 200,
+            z: 7,
+        };
+        let glowstone = blocks::default_state_by_name("glowstone").ok_or("glowstone")?;
+        let pig = rt.spawn_mob(dim, EntityTypeId::PIG, [-32.5, 201.0, 7.5])?;
+        let horse = rt.spawn_mob(dim, EntityTypeId::HORSE, [-39.5, 201.0, 7.5])?;
+        assert!(!rt.prepare_streamed_chunk(dim, chunk)?);
+        // Apply the current delta after the job has started. A completion
+        // must never replace it, even with several repeated requests.
+        rt.overworld.block_deltas.insert(lamp, glowstone);
+        for _ in 0..20 {
+            assert!(!rt.prepare_streamed_chunk(dim, chunk)?);
+            rt.step_tick()?;
+        }
+        for id in [pig, horse] {
+            let animal = rt.overworld.entities.get(id).ok_or("missing animal")?;
+            assert_eq!(animal.pos[1], 201.0);
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut installed = 0;
+        while !rt.prepare_streamed_chunk(dim, chunk)? {
+            assert!(Instant::now() < deadline, "stream did not converge");
+            if rt.poll_streamed_chunk(dim)? {
+                installed += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(installed, 9);
+        assert_eq!(rt.get_block(dim, lamp)?, glowstone);
+        let state = rt.dimensions.dimension(dim);
+        let east = ChunkPos { x: -2, z: 0 };
+        assert_eq!(
+            state
+                .light_data(east)
+                .ok_or("light")?
+                .block_light(0, 200, 7),
+            14
+        );
+        let mut neighbors = Vec::new();
+        for x in -4..=-2 {
+            for z in -1..=1 {
+                let pos = ChunkPos { x, z };
+                if pos != chunk {
+                    neighbors.push(state.store().snapshot_chunk(pos).ok_or("neighbor")?);
+                }
+            }
+        }
+        let records: Vec<_> = state
+            .chunk_block_entities(chunk)
+            .into_iter()
+            .cloned()
+            .collect();
+        let reference = crate::loading_chunk::stage_vanilla_snapshot_chunk_compressed(
+            &state.store().snapshot_chunk(chunk).ok_or("center")?,
+            &neighbors.iter().collect::<Vec<_>>(),
+            state.geometry(),
+            &state.biome_grid(chunk).ok_or("biomes")?.sections,
+            &records,
+            MAXIMUM_VANILLA_CHUNK_BYTES,
+            256,
+            default_vanilla_frame_limits(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let frame =
+            rt.stage_chunk_compressed(dim, chunk, MAXIMUM_VANILLA_CHUNK_BYTES, Some(256))?;
+        assert!(
+            reference == frame,
+            "resident frame differs from snapshot encoding"
+        );
+        rt.set_block(dim, lamp, VanillaBlockState::AIR)?;
+        let updated =
+            rt.stage_chunk_compressed(dim, chunk, MAXIMUM_VANILLA_CHUNK_BYTES, Some(256))?;
+        assert!(frame != updated, "stale cached frame after an edit");
+        // Light can arrive from another chunk without this chunk being
+        // edited or explicitly removed from the adapter's frame cache.
+        let state = rt.dimensions.dimension_mut(dim);
+        state
+            .set_block_raw(BlockPos { x: -32, ..lamp }, glowstone)
+            .map_err(WorldRuntimeError::World)?;
+        state.recompute_light_with_neighbors(east);
+        assert_eq!(
+            state
+                .light_data(chunk)
+                .ok_or("light")?
+                .block_light(15, 200, 7),
+            14
+        );
+        let relit =
+            rt.stage_chunk_compressed(dim, chunk, MAXIMUM_VANILLA_CHUNK_BYTES, Some(256))?;
+        assert!(relit != updated, "stale cached light after neighbor update");
         Ok(())
     }
 
