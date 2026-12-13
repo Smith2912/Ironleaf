@@ -512,7 +512,7 @@ fn truncated_prefixes_invalid_caps_and_unknown_families_leave_borrowed_input_unt
             ..limits()
         },
         NestedLimits {
-            maximum_entries: 4097,
+            maximum_entries: ironleaf_java::configuration_nested::MAXIMUM_TOTAL_ENTRIES + 1,
             ..limits()
         },
         NestedLimits {

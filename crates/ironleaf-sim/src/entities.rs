@@ -2,6 +2,7 @@
 //! shard entity management, and AABB block/fluid physics.
 
 mod flight;
+mod metadata;
 pub mod registry;
 pub(crate) mod vehicles;
 pub mod villager_trades;
@@ -321,7 +322,6 @@ pub mod data_idx {
 
     // Mob-specific fields
     pub const VILLAGER_UNHAPPY: u8 = 18;
-    pub const ZOMBIE_VILLAGER_CONVERTING: u8 = 18;
     pub const VILLAGER_DATA: u8 = 19;
     pub const VILLAGER_DATA_FINALIZED: u8 = 20;
     pub const SHEEP_WOOL: u8 = 18;
@@ -398,6 +398,103 @@ pub mod data_idx {
     pub const PUFFERFISH_PUFF_STATE: u8 = 17;
     pub const GUARDIAN_MOVING: u8 = 16;
     pub const GUARDIAN_ATTACK_TARGET: u8 = 17;
+    pub const DISPLAY_INTERPOLATION_START: u8 = 8;
+    pub const DISPLAY_INTERPOLATION_DURATION: u8 = 9;
+    pub const DISPLAY_POS_ROT_DURATION: u8 = 10;
+    pub const DISPLAY_TRANSLATION: u8 = 11;
+    pub const DISPLAY_SCALE: u8 = 12;
+    pub const DISPLAY_LEFT_ROTATION: u8 = 13;
+    pub const DISPLAY_RIGHT_ROTATION: u8 = 14;
+    pub const DISPLAY_BILLBOARD: u8 = 15;
+    pub const DISPLAY_BRIGHTNESS: u8 = 16;
+    pub const DISPLAY_VIEW_RANGE: u8 = 17;
+    pub const DISPLAY_SHADOW_RADIUS: u8 = 18;
+    pub const DISPLAY_SHADOW_STRENGTH: u8 = 19;
+    pub const DISPLAY_WIDTH: u8 = 20;
+    pub const DISPLAY_HEIGHT: u8 = 21;
+    pub const DISPLAY_GLOW_COLOR: u8 = 22;
+    pub const DISPLAY_ITEM: u8 = 23;
+    pub const DISPLAY_ITEM_CONTEXT: u8 = 24;
+    pub const DISPLAY_BLOCK: u8 = 23;
+    pub const DISPLAY_TEXT: u8 = 23;
+    pub const DISPLAY_LINE_WIDTH: u8 = 24;
+    pub const DISPLAY_BACKGROUND: u8 = 25;
+    pub const DISPLAY_OPACITY: u8 = 26;
+    pub const DISPLAY_STYLE: u8 = 27;
+    pub const INTERACTION_WIDTH: u8 = 8;
+    pub const INTERACTION_HEIGHT: u8 = 9;
+    pub const INTERACTION_RESPONSE: u8 = 10;
+    pub const HANGING_DIRECTION: u8 = 8;
+    pub const PAINTING_VARIANT: u8 = 9;
+    pub const CUSHION_COLOR: u8 = 8;
+    pub const CLOUD_RADIUS: u8 = 8;
+    pub const CLOUD_WAITING: u8 = 9;
+    pub const CLOUD_PARTICLE: u8 = 10;
+    pub const FISHING_TARGET: u8 = 8;
+    pub const FISHING_BITING: u8 = 9;
+    pub const FIREWORK_ITEM: u8 = 8;
+    pub const FIREWORK_ATTACHED: u8 = 9;
+    pub const FIREWORK_ANGLED: u8 = 10;
+    pub const WITHER_SKULL_DANGEROUS: u8 = 8;
+    pub const MINECART_BLOCK: u8 = 11;
+    pub const MINECART_OFFSET: u8 = 12;
+    pub const MINECART_HAS_FUEL: u8 = 13;
+    pub const MINECART_COMMAND: u8 = 13;
+    pub const MINECART_OUTPUT: u8 = 14;
+    pub const MANNEQUIN_PROFILE: u8 = 17;
+    pub const MANNEQUIN_IMMOVABLE: u8 = 18;
+    pub const MANNEQUIN_DESCRIPTION: u8 = 19;
+    pub const ALLAY_DANCING: u8 = 16;
+    pub const ALLAY_CAN_DUPLICATE: u8 = 17;
+    pub const ARMADILLO_STATE: u8 = 18;
+    pub const BAT_FLAGS: u8 = 16;
+    pub const BOGGED_SHEARED: u8 = 16;
+    pub const SPIDER_FLAGS: u8 = 16;
+    pub const COPPER_WEATHERING: u8 = 16;
+    pub const COPPER_GOLEM_STATE: u8 = 17;
+    pub const DOLPHIN_GOT_FISH: u8 = 18;
+    pub const DOLPHIN_MOISTNESS: u8 = 19;
+    pub const ENDERMAN_CARRIED_BLOCK: u8 = 16;
+    pub const ENDERMAN_CREEPY: u8 = 17;
+    pub const ENDERMAN_STARED_AT: u8 = 18;
+    pub const RAIDER_CELEBRATING: u8 = 16;
+    pub const SPELLCASTER_SPELL: u8 = 17;
+    pub const GLOW_SQUID_DARK_TICKS: u8 = 18;
+    pub const GOAT_SCREAMING: u8 = 18;
+    pub const GOAT_LEFT_HORN: u8 = 19;
+    pub const GOAT_RIGHT_HORN: u8 = 20;
+    pub const HAPPY_GHAST_LEASH_HOLDER: u8 = 18;
+    pub const HAPPY_GHAST_STILL: u8 = 19;
+    pub const HOGLIN_IMMUNE: u8 = 18;
+    pub const SULFUR_MAX_FUSE: u8 = 19;
+    pub const SULFUR_FROM_BUCKET: u8 = 20;
+    pub const MOOSHROOM_VARIANT: u8 = 18;
+    pub const NAUTILUS_DASH: u8 = 20;
+    pub const ZOMBIE_NAUTILUS_VARIANT: u8 = 21;
+    pub const OCELOT_TRUSTING: u8 = 18;
+    pub const PARROT_VARIANT: u8 = 20;
+    pub const PILLAGER_CHARGING: u8 = 17;
+    pub const POLAR_BEAR_STANDING: u8 = 18;
+    pub const FISH_FROM_BUCKET: u8 = 16;
+    pub const SALMON_SIZE: u8 = 17;
+    pub const SKELETON_CONVERTING: u8 = 16;
+    pub const SNIFFER_STATE: u8 = 18;
+    pub const SNIFFER_DROP_TICK: u8 = 19;
+    pub const SNOW_GOLEM_FLAGS: u8 = 16;
+    pub const STRIDER_BOOST_TIME: u8 = 18;
+    pub const STRIDER_SUFFOCATING: u8 = 19;
+    pub const TROPICAL_FISH_VARIANT: u8 = 17;
+    pub const TURTLE_HAS_EGG: u8 = 18;
+    pub const TURTLE_LAYING_EGG: u8 = 19;
+    pub const VEX_FLAGS: u8 = 16;
+    pub const WITCH_USING_ITEM: u8 = 17;
+    pub const ZOGLIN_BABY: u8 = 16;
+    pub const ZOMBIE_BABY: u8 = 16;
+    pub const ZOMBIE_SPECIAL_TYPE: u8 = 17;
+    pub const ZOMBIE_CONVERTING: u8 = 18;
+    pub const ZOMBIE_VILLAGER_CONVERTING: u8 = 19;
+    pub const ZOMBIE_VILLAGER_DATA: u8 = 20;
+    pub const ZOMBIE_VILLAGER_FINALIZED: u8 = 21;
 }
 
 pub const SHARED_FLAG_ON_FIRE: u8 = 0x01;
@@ -1923,251 +2020,15 @@ impl EntityInstance {
                 data_idx::SLEEPING_POS,
                 EntityDataValue::OptionalBlockPos(None),
             );
-            if matches!(kind, EntityKindState::Mob(_)) {
-                data.set(data_idx::MOB_FLAGS, EntityDataValue::Byte(0));
-            }
         }
-        match type_id {
-            EntityTypeId::PLAYER => {
-                data.set(
-                    data_idx::PLAYER_MAIN_HAND,
-                    EntityDataValue::Variant { type_id: 42, id: 1 },
-                );
-                data.set(
-                    data_idx::PLAYER_MODE_CUSTOMISATION,
-                    EntityDataValue::Byte(0),
-                );
-                data.set(data_idx::PLAYER_ABSORPTION, EntityDataValue::Float(0.0));
-                data.set(data_idx::PLAYER_SCORE, EntityDataValue::Int(0));
-                data.set(
-                    data_idx::PLAYER_SHOULDER_LEFT,
-                    EntityDataValue::OptionalUnsignedInt(None),
-                );
-                data.set(
-                    data_idx::PLAYER_SHOULDER_RIGHT,
-                    EntityDataValue::OptionalUnsignedInt(None),
-                );
-            }
-            EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::SLIME_SIZE, EntityDataValue::Int(1));
-            }
-            EntityTypeId::PHANTOM => {
-                data.set(data_idx::PHANTOM_SIZE, EntityDataValue::Int(0));
-            }
-            EntityTypeId::END_CRYSTAL => {
-                data.set(
-                    data_idx::CRYSTAL_BEAM_TARGET,
-                    EntityDataValue::OptionalBlockPos(None),
-                );
-                data.set(
-                    data_idx::CRYSTAL_SHOW_BOTTOM,
-                    EntityDataValue::Boolean(true),
-                );
-            }
-            EntityTypeId::ARMOR_STAND => {
-                data.set(data_idx::ARMOR_STAND_CLIENT_FLAGS, EntityDataValue::Byte(0));
-                data.set(
-                    data_idx::ARMOR_STAND_HEAD_POSE,
-                    EntityDataValue::Rotations([0.0, 0.0, 0.0]),
-                );
-                data.set(
-                    data_idx::ARMOR_STAND_BODY_POSE,
-                    EntityDataValue::Rotations([0.0, 0.0, 0.0]),
-                );
-                data.set(
-                    data_idx::ARMOR_STAND_LEFT_ARM_POSE,
-                    EntityDataValue::Rotations([-10.0, 0.0, -10.0]),
-                );
-                data.set(
-                    data_idx::ARMOR_STAND_RIGHT_ARM_POSE,
-                    EntityDataValue::Rotations([-15.0, 0.0, 10.0]),
-                );
-                data.set(
-                    data_idx::ARMOR_STAND_LEFT_LEG_POSE,
-                    EntityDataValue::Rotations([-1.0, 0.0, -1.0]),
-                );
-                data.set(
-                    data_idx::ARMOR_STAND_RIGHT_LEG_POSE,
-                    EntityDataValue::Rotations([1.0, 0.0, 1.0]),
-                );
-            }
-            EntityTypeId::WITHER => {
-                data.set(data_idx::WITHER_TARGET_A, EntityDataValue::Int(0));
-                data.set(data_idx::WITHER_TARGET_B, EntityDataValue::Int(0));
-                data.set(data_idx::WITHER_TARGET_C, EntityDataValue::Int(0));
-                data.set(data_idx::WITHER_INVULNERABLE_TIME, EntityDataValue::Int(0));
-            }
-            EntityTypeId::SHULKER => {
-                data.set(data_idx::SHULKER_ATTACH_FACE, EntityDataValue::Direction(0));
-                data.set(data_idx::SHULKER_PEEK, EntityDataValue::Byte(0));
-                data.set(data_idx::SHULKER_COLOR, EntityDataValue::Byte(16));
-            }
-            EntityTypeId::GUARDIAN | EntityTypeId::ELDER_GUARDIAN => {
-                data.set(data_idx::GUARDIAN_MOVING, EntityDataValue::Boolean(false));
-                data.set(data_idx::GUARDIAN_ATTACK_TARGET, EntityDataValue::Int(0));
-            }
-            EntityTypeId::BEE => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::BEE_FLAGS, EntityDataValue::Byte(0));
-                data.set(data_idx::BEE_ANGER_END_TIME, EntityDataValue::Long(-1));
-            }
-            EntityTypeId::FOX => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::FOX_TYPE, EntityDataValue::Int(0));
-                data.set(data_idx::FOX_FLAGS, EntityDataValue::Byte(0));
-                data.set(
-                    data_idx::FOX_TRUSTED_0,
-                    EntityDataValue::OptionalLivingEntityRef(None),
-                );
-                data.set(
-                    data_idx::FOX_TRUSTED_1,
-                    EntityDataValue::OptionalLivingEntityRef(None),
-                );
-            }
-            EntityTypeId::CAT => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::TAMEABLE_FLAGS, EntityDataValue::Byte(0));
-                data.set(
-                    data_idx::TAMEABLE_OWNER,
-                    EntityDataValue::OptionalLivingEntityRef(None),
-                );
-                data.set(
-                    data_idx::CAT_VARIANT,
-                    EntityDataValue::Variant { type_id: 21, id: 0 },
-                );
-                data.set(data_idx::CAT_LYING, EntityDataValue::Boolean(false));
-                data.set(
-                    data_idx::CAT_RELAX_STATE_ONE,
-                    EntityDataValue::Boolean(false),
-                );
-                data.set(data_idx::CAT_COLLAR_COLOR, EntityDataValue::Int(14));
-                data.set(
-                    data_idx::CAT_SOUND_VARIANT,
-                    EntityDataValue::Variant { type_id: 22, id: 0 },
-                );
-            }
-            EntityTypeId::FROG => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(
-                    data_idx::FROG_VARIANT,
-                    EntityDataValue::Variant { type_id: 27, id: 0 },
-                );
-                data.set(
-                    data_idx::FROG_TONGUE_TARGET,
-                    EntityDataValue::OptionalUnsignedInt(None),
-                );
-            }
-            EntityTypeId::WOLF => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::TAMEABLE_FLAGS, EntityDataValue::Byte(0));
-                data.set(
-                    data_idx::TAMEABLE_OWNER,
-                    EntityDataValue::OptionalLivingEntityRef(None),
-                );
-                data.set(data_idx::WOLF_INTERESTED, EntityDataValue::Boolean(false));
-                data.set(data_idx::WOLF_COLLAR_COLOR, EntityDataValue::Int(14));
-                data.set(data_idx::WOLF_ANGER_END_TIME, EntityDataValue::Long(-1));
-                data.set(
-                    data_idx::WOLF_VARIANT,
-                    EntityDataValue::Variant { type_id: 25, id: 0 },
-                );
-                data.set(
-                    data_idx::WOLF_SOUND_VARIANT,
-                    EntityDataValue::Variant { type_id: 26, id: 0 },
-                );
-            }
-            EntityTypeId::PIG => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::PIG_BOOST_TIME, EntityDataValue::Int(0));
-                data.set(
-                    data_idx::PIG_VARIANT,
-                    EntityDataValue::Variant { type_id: 28, id: 0 },
-                );
-                data.set(
-                    data_idx::PIG_SOUND_VARIANT,
-                    EntityDataValue::Variant { type_id: 29, id: 0 },
-                );
-            }
-            EntityTypeId::COW => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(
-                    data_idx::COW_VARIANT,
-                    EntityDataValue::Variant { type_id: 23, id: 0 },
-                );
-                data.set(
-                    data_idx::COW_SOUND_VARIANT,
-                    EntityDataValue::Variant { type_id: 24, id: 0 },
-                );
-            }
-            EntityTypeId::CHICKEN => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(
-                    data_idx::CHICKEN_VARIANT,
-                    EntityDataValue::Variant { type_id: 30, id: 0 },
-                );
-                data.set(
-                    data_idx::CHICKEN_SOUND_VARIANT,
-                    EntityDataValue::Variant { type_id: 31, id: 0 },
-                );
-            }
-            EntityTypeId::PANDA => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::PANDA_UNHAPPY_COUNTER, EntityDataValue::Int(0));
-                data.set(data_idx::PANDA_SNEEZE_COUNTER, EntityDataValue::Int(0));
-                data.set(data_idx::PANDA_EAT_COUNTER, EntityDataValue::Int(0));
-                data.set(data_idx::PANDA_MAIN_GENE, EntityDataValue::Byte(0));
-                data.set(data_idx::PANDA_HIDDEN_GENE, EntityDataValue::Byte(0));
-                data.set(data_idx::PANDA_FLAGS, EntityDataValue::Byte(0));
-            }
-            EntityTypeId::RABBIT => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::RABBIT_TYPE, EntityDataValue::Int(0));
-            }
-            EntityTypeId::LLAMA | EntityTypeId::TRADER_LLAMA => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::HORSE_FLAGS, EntityDataValue::Byte(0));
-                data.set(
-                    data_idx::CHESTED_HORSE_HAS_CHEST,
-                    EntityDataValue::Boolean(false),
-                );
-                data.set(data_idx::LLAMA_STRENGTH, EntityDataValue::Int(0));
-                data.set(data_idx::LLAMA_VARIANT, EntityDataValue::Int(0));
-            }
-            EntityTypeId::AXOLOTL => {
-                data.set(data_idx::AGEABLE_BABY, EntityDataValue::Boolean(false));
-                data.set(data_idx::AGE_LOCKED, EntityDataValue::Boolean(false));
-                data.set(data_idx::AXOLOTL_VARIANT, EntityDataValue::Int(0));
-                data.set(
-                    data_idx::AXOLOTL_PLAYING_DEAD,
-                    EntityDataValue::Boolean(false),
-                );
-                data.set(
-                    data_idx::AXOLOTL_FROM_BUCKET,
-                    EntityDataValue::Boolean(false),
-                );
-            }
-            _ => {}
-        }
+        data.define_specific(type_id, &kind);
         if let EntityKindState::Mob(ref brain) = kind
             && let Some(ref v) = brain.villager
             && !v.is_wandering_trader
         {
             data.set_villager_data(v.biome_type, v.profession, v.level);
         }
-        Self {
+        let mut entity = Self {
             id,
             uuid,
             type_id,
@@ -2199,7 +2060,9 @@ impl EntityInstance {
             custom_name: None,
             data,
             kind,
-        }
+        };
+        entity.sync_kind_metadata();
+        entity
     }
 
     #[inline]
@@ -2556,7 +2419,7 @@ pub fn default_kind_state(type_id: EntityTypeId) -> EntityKindState {
             show_arms: false,
             no_base_plate: false,
             marker: false,
-            poses: [[0.0; 3]; 6],
+            poses: metadata::stand_poses(),
         })),
         EntityTypeId::ITEM_FRAME | EntityTypeId::GLOW_ITEM_FRAME => {
             EntityKindState::ItemFrame(ItemFrameState {
@@ -3660,6 +3523,18 @@ impl EntityShardManager {
             && let EntityKindState::Projectile(ref mut proj) = ent.kind
         {
             proj.owner_id = data.owner_id;
+            proj.target_id = data.attached_entity_id;
+            ent.data.set(
+                data_idx::FIREWORK_ATTACHED,
+                EntityDataValue::OptionalUnsignedInt(
+                    data.attached_entity_id
+                        .and_then(|id| u32::try_from(id).ok()),
+                ),
+            );
+            ent.data.set(
+                data_idx::FIREWORK_ANGLED,
+                EntityDataValue::Boolean(data.shot_at_angle),
+            );
         }
         self.firework_extra.insert(rocket_id, data);
     }

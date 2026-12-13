@@ -1,4 +1,4 @@
-//! Bounded wire building blocks; no release is supported yet.
+//! Bounded wire building blocks and release profiles.
 pub mod frame;
 pub mod primitive;
 pub mod profile;

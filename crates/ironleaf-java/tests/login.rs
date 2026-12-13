@@ -764,3 +764,41 @@ fn wide_name_identifier_value_and_property_field_limits_use_independent_payloads
     }
     Ok(())
 }
+
+#[test]
+fn finished_rejects_one_extra_utf16_unit_in_each_outbound_field() -> Result<(), LoginError> {
+    let limits = LoginLimits {
+        maximum_payload_bytes: 131072,
+        ..LIMITS
+    };
+    let exact = [
+        "😀".repeat(8),
+        "😀".repeat(32),
+        format!("{}x", "😀".repeat(16383)),
+        "😀".repeat(512),
+    ];
+    for field in 0..=exact.len() {
+        let mut values = exact.clone();
+        if let Some(value) = values.get_mut(field) {
+            value.push('x');
+        }
+        let [name, key, value, signature] = &values;
+        let finished = Cb::Finished {
+            profile_id: PROFILE,
+            name,
+            properties: Properties::from_slice(&[Property {
+                name: key,
+                value,
+                signature: Some(signature),
+            }])?,
+            session_id: SESSION,
+        };
+        let result = encode_clientbound(&finished, limits);
+        if field == exact.len() {
+            assert_eq!(decode_clientbound(2, &result?, limits)?, finished);
+        } else {
+            assert_eq!(result, Err(LoginError::StringLimit));
+        }
+    }
+    Ok(())
+}

@@ -53,15 +53,15 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`29 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`36 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
 | Domain | Progress | Primary Crates | Current State |
 | --- | :---: | --- | --- |
-| 1. Transport, Framing, Crypto & NBT | 🚧 `4/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Core framing/MUTF-8/text complete; Windows OpenSSL & online auth parity open |
-| 2. Handshake, Status, Login & Configuration | 🚧 `3/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | Protocol codecs/state machines complete; startup brand/tags/non-core fallback open |
-| 3. Play Codecs, Components & Entity Metadata | 🚧 `5/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-playtest-host` | All `144` CB + `69` SB codecs present; `110/122` components & mob metadata semantics open |
+| 1. Transport, Framing, Crypto & NBT | 🚧 `6/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Rich inventory text and wire profiles complete. Live Mojang login remains open |
+| 2. Handshake, Status, Login & Configuration | ✅ `6/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | [Protocol 777 startup and negotiation](docs/CONFIGURATION_PROTOCOL_777.md) cover both pack paths and all 15 tag groups |
+| 3. Play Codecs, Components & Entity Metadata | 🚧 `7/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | All `122` components have typed codecs and all `161` entity types have metadata layouts. [Specialized gameplay behavior](docs/PLAY_COMPONENTS.md) remains open. |
 | 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
 | 5. Block Updates, Fluids, Ticks & Redstone | 🚧 `1/6` | `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration` | Core neighbor/fluid/redstone/tick scheduling wired; ~70 blocks, blockEvents & Sculk open |
 | 6. Survival Simulation: Combat, Crafting & Loot | 🚧 `3/6` | `ironleaf-sim`, `ironleaf-integration` | `20` containers, `2,042` recipes, `1,447` loot tables & live combat modifiers wired; edge cases open |
@@ -69,36 +69,36 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop, anti-cheat bounds, `KeepAlive` RTT & `59` `GameRules` wired; remaining packets/commands/systems open |
 | 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
-| **Total** | **`29/55`** | **All 12 Crates** | **`29` Done / `26` Todo** |
+| **Total** | **`36/55`** | **All 12 Crates** | **`36` Done / `19` Todo** |
 
 ---
 
-### 1. Transport, Wire Framing, Compression, Crypto & NBT (`4/7` Done)
+### 1. Transport, Wire Framing, Compression, Crypto & NBT (`6/7` Done)
 - ✅ **Done** — Canonical VarInt (`<= 5` bytes), VarLong (`<= 10` bytes), MC UTF-16 bounded strings, length/data-length framing, and Zlib threshold (`256`B) compression (`ironleaf-wire`).
 - ✅ **Done** — Network unnamed-root NBT (`0x0a ... 0x00`) and named disk NBT tag readers/writers (`ironleaf-nbt`).
 - ✅ **Done** — MUTF-8 `TAG_String` encoding/decoding (`U+0000`, astral CESU-8 surrogates) across NBT, configuration, inventory, and multiplayer text codecs (`ironleaf-nbt`, `ironleaf-java`).
 - ✅ **Done** — All 7 MC `26.3` `ComponentSerialization` content types (`text`, `translatable`, `keybind`, `score`, `selector`, `nbt`, `object`) in `NbtTextComponent`.
-- ⏳ **Todo** — Decode rich structured `TextComponentNbt` formatting/events inside `gameplay_inventory.rs` beyond `Plain`, basic `{text, color, bold}`, and `RawTag` passthrough.
-- ⏳ **Todo** — Wire `ironleaf-wire::profile::resolve()` cleanly rather than returning `Err(ProfileError::EvidenceRequired)` for non-test resolution paths.
-- ⏳ **Todo** — Verify end-to-end RSA-1024 key exchange, AES-128-CFB8 stream encryption, and Mojang `hasJoined` online-mode session auth on Linux OpenSSL `3.5.9` builds (`--features railway-playtest`) and document Windows OpenSSL build support if needed.
+- ✅ **Done** — Inventory names, lore and inline trim descriptions share the bounded multiplayer text codec for rich formatting, translations, nested components, click events and hover events. Unsupported structures retain a `RawTag` fallback.
+- ✅ **Done** — `ironleaf_wire::profile::resolve(Target::Java26_3)` supplies protocol `777` and three-byte frame limits to the Java session and status paths.
+- ⏳ **Todo** — Complete a [live Mojang `hasJoined` login](docs/ONLINE_LOGIN_VERIFICATION.md) with a signed-in Java 26.3 client. Linux OpenSSL `3.5.9` offline tests cover RSA-1024, AES-128-CFB8 and the signed session hash under `--features railway-playtest`. Native Windows builds of this feature are unsupported.
 
-### 2. Handshake, Status, Login & Configuration Protocol (`3/6` Done)
+### 2. Handshake, Status, Login & Configuration Protocol (`6/6` Done)
 - ✅ **Done** — MC `26.3` Handshake (`1` Status, `2` Login, `3` Transfer) and Server List Ping JSON (`"26.3"`, `protocol 777`, `Ping`/`Pong`).
 - ✅ **Done** — Full Login state machine (`Hello`, `Key`, `CustomQuery`/`Answer`, `LoginCompression`, `LoginFinished` with `UUID sessionId`, `LoginAcknowledged`, `LoginDisconnect`).
 - ✅ **Done** — Configuration codec coverage including `CustomClickAction`, `ServerLinks`, `CustomReportDetails`, `ResourcePackPush`/`Pop`, `ShowDialog` (context-free compound), `SelectKnownPacks`, `RegistryData`, `UpdateTags`, and `Disconnect` NBT.
-- ⏳ **Todo** — Emit optional `"enforcesSecureChat"` consistently in `status.rs` and enforce MC `26.3` `PLAYER_NAME` (`16`) / `Property` length caps in `login.rs`.
-- ⏳ **Todo** — Emit `CustomPayload("minecraft:brand")`, `UpdateEnabledFeaturesPacket(0x0d)`, and `ServerLinks(0x11)` during live configuration startup when appropriate.
-- ⏳ **Todo** — Implement full inline serialized NBT `RegistryData` fallback (`Set.of()` when client rejects `minecraft:core` `KnownPacks`) and add remaining `minecraft:point_of_interest_type` tags (`15/15` networked tag groups).
+- ✅ **Done** — Protocol 777 status reports `enforcesSecureChat: false` with or without a favicon. Login enforces UTF-16 limits of 16 units for player names and 64 / 32,767 / 1,024 for property names, values and signatures.
+- ✅ **Done** — Multiplayer startup sends `minecraft:brand`, optional `ServerLinks` (`0x11`, configured by `IRONLEAF_BUG_REPORT_URL`), `minecraft:vanilla` enabled features (`0x0d`) and the known-pack offer.
+- ✅ **Done** — [Full registry negotiation](docs/CONFIGURATION_PROTOCOL_777.md) preserves IDs across both paths. An exact core echo permits omitted values. Other valid selections receive inline NBT for all 432 entries in 32 registries. Both paths send 15/15 tag groups, including `minecraft:point_of_interest_type`.
 
-### 3. Play Protocol Codecs, Data Components & Entity Metadata (`5/8` Done)
+### 3. Play Protocol Codecs, Data Components & Entity Metadata (`7/8` Done)
 - ✅ **Done** — Register wire IDs and round-trip codecs for all `144 / 144` clientbound (`0x00..=0x8f`) and `69 / 69` serverbound (`0x00..=0x44`) Play packets in `multiplayer_packets.rs`.
 - ✅ **Done** — Byte-exact `LevelChunkWithLight`, `LightUpdate`, `PalettedContainer`, `4x4x4` biome palettes, heightmaps, and block-entity NBT wire framing (`ironleaf-java`).
 - ✅ **Done** — MC `26.3` stepped `EntityPositionSync` (`PositionPath::Stepped`), `MoveEntity` `VecDelta` steps, multi-clock `SetTime`, and `ShowDialog` compound NBT validation.
-- ✅ **Done** — Wire framing for all `122 / 122` `DataComponents` (`0..=121`) + typed Rust decoding for `12` core components (`Damage`, `CustomName`, `Lore`, `Enchantments`, `RepairCost`, `StoredEnchantments`, `DyedColor`, `ChargedProjectiles`, `PotionContents`, `Trim`, `BannerPatterns`, `Container`).
-- ✅ **Done** — All `44 / 44` `SynchedEntityData` serializer codecs (`0..=43`), player metadata indices `15..=20`, and `ItemEntity` stack metadata patches in `entities.rs`.
-- ⏳ **Todo** — Decode and execute semantics for the remaining `110 / 122` `DataComponents` (`AttributeModifiers`, `Food`, `Consumable`, `Tool`, `Weapon`, `CanPlaceOn`, `CanBreak`, `Equippable`, `BundleContents`, `MapId`, `WrittenBookContent`, `Fireworks`, etc.).
-- ⏳ **Todo** — Populate all remaining entity-specific `SynchedEntityData` indices and serializers across ~`85` defining entity classes (variants, slime/phantom sizes, golem cracks, enderman blocks, shulker peek, armor stand rotations, display entities, etc.).
-- ⏳ **Todo** — Relax conservative `128`-entry decode/encode caps on uncapped clientbound list packets where vanilla allows frame-bounded lists.
+- ✅ **Done** — Typed Rust encoding and decoding for all `122 / 122` data components (`0..=121`), including nested stacks, holder sets, registry references, direct values, and bounded NBT. The creative inventory handler validates patches before changing a slot.
+- ✅ **Done** — All `44 / 44` `SynchedEntityData` serializer codecs (`0..=43`), player metadata indices `15..=20`, and `ItemEntity` stack metadata patches.
+- ⏳ **Todo** — Complete [component gameplay semantics](docs/PLAY_COMPONENTS.md). The runtime uses overrides for combat, mining, adventure predicates, equipment, consumption, crafting, books, bundles, fireworks, signs, container locks and loot, and entity variants. Kinetic attacks, partial component predicates, and registry-backed effects still need work.
+- ✅ **Done** — Entity-specific metadata layouts for `161 / 161` registered types, including inherited fields, mob variants, sizes, enderman carried blocks, shulker peek, armor stand rotations, and display entities. Iron golem cracks follow health.
+- ✅ **Done** — Uncapped clientbound lists use packet byte budgets. Explicit limits remain in force, including `128` attribute snapshots per update.
 
 ### 4. World Generation, Structures & Chunk Lighting (`4/5` Done — `68/68` `spec_02` Static Parity)
 - ✅ **Done** — **PRNG, Noise, Density, Terrain & Biomes (`17/17`)**: `Xoroshiro128++`, `LegacyRandomSource`, `WorldgenRandom` (`BitRandomSource` + `MarsagliaPolarGaussian`), MD5 positional seeds, left-to-right `NormalNoise`, `BlendedNoise`, `64` noise defs, `55` density graphs, Overworld/Nether/End `NoiseRouter`, `NoiseBasedAquifer`, `OreVeinRule`, `Beardifier` (`fastInvSqrt`), `SurfaceSystem` surface gradient, `67` biomes, SHA-256 `BiomeManager` `4x4x4` Voronoi zoom, and `4` carvers + `applyCarvingMask`.
