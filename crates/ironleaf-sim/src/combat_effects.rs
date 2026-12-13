@@ -3042,40 +3042,41 @@ pub fn apply_potion(
     scale: f32,
     is_undead: bool,
 ) -> (f32, f32) {
+    apply_potion_with_duration_scale(effects, potion, scale, 1.0, is_undead)
+}
+
+/// Application intensity affects every effect. A stack's duration multiplier
+/// affects only timed effects and may extend them beyond their base duration.
+pub fn apply_potion_with_duration_scale(
+    effects: &mut EffectSet,
+    potion: PotionId,
+    intensity: f32,
+    duration_scale: f32,
+    is_undead: bool,
+) -> (f32, f32) {
     let Some(meta) = potion.meta() else {
         return (0.0, 0.0);
     };
     let mut heal = 0.0_f32;
     let mut damage = 0.0_f32;
-    let clamped_scale = scale.clamp(0.0, 1.0);
+    let intensity = intensity.clamp(0.0, 1.0);
     for spec in meta.effects {
-        let is_heal = spec.effect == EffectId::INSTANT_HEALTH;
-        let is_harm = spec.effect == EffectId::INSTANT_DAMAGE;
-        if is_heal || is_harm {
-            let base = if is_heal {
-                f32::from(4_u16 << spec.amplifier.min(4))
-            } else {
-                f32::from(6_u16 << spec.amplifier.min(4))
-            };
-            let amount = base * clamped_scale;
-            let heals_target = (is_heal && !is_undead) || (is_harm && is_undead);
-            if heals_target {
-                heal += amount;
-            } else {
-                damage += amount;
-            }
-        } else {
-            let dur = ((spec.duration as f32) * clamped_scale).round() as i32;
-            if dur > 0 {
-                effects.apply(ActiveEffect {
-                    id: spec.effect,
-                    duration: dur,
-                    amplifier: spec.amplifier,
-                    ambient: spec.ambient,
-                    show_particles: spec.show_particles,
-                    show_icon: spec.show_icon,
-                });
-            }
+        if spec.effect.meta().is_some_and(|m| m.is_instant) {
+            let (h, d) = apply_instant_effect(spec.effect, spec.amplifier, intensity, is_undead);
+            heal += h;
+            damage += d;
+            continue;
+        }
+        let duration = (spec.duration as f32 * intensity * duration_scale).round() as i32;
+        if duration > 0 {
+            effects.apply(ActiveEffect {
+                id: spec.effect,
+                duration,
+                amplifier: spec.amplifier,
+                ambient: spec.ambient,
+                show_particles: spec.show_particles,
+                show_icon: spec.show_icon,
+            });
         }
     }
     (heal, damage)
@@ -4844,6 +4845,34 @@ mod tests {
         let (h_undead, d_undead) = apply_potion(&mut set, PotionId::STRONG_HEALING, 1.0, true);
         assert_eq!((h_undead, d_undead), (0.0, 8.0));
         Ok(())
+    }
+
+    #[test]
+    fn potion_duration_scale_is_independent_of_application_intensity() {
+        for (intensity, scale, ticks) in [(1., 2., 7200), (1., 0.5, 1800), (0.25, 2., 1800)] {
+            let mut set = EffectSet::new();
+            apply_potion_with_duration_scale(
+                &mut set,
+                PotionId::SWIFTNESS,
+                intensity,
+                scale,
+                false,
+            );
+            assert_eq!(set.get(EffectId::SPEED).map(|e| e.duration), Some(ticks));
+        }
+        let mut set = EffectSet::new();
+        apply_potion_with_duration_scale(&mut set, PotionId::SWIFTNESS, 1., 0., false);
+        for scale in [0., 0.5, 2.] {
+            assert_eq!(
+                apply_potion_with_duration_scale(&mut set, PotionId::HEALING, 1., scale, false),
+                (4., 0.)
+            );
+            assert_eq!(
+                apply_potion_with_duration_scale(&mut set, PotionId::HARMING, 0.5, scale, false),
+                (0., 3.)
+            );
+        }
+        assert!(set.is_empty());
     }
 
     #[test]

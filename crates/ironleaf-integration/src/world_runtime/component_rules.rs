@@ -206,6 +206,21 @@ impl RuntimePlayer {
         true
     }
 
+    /// Apply an item effect immediately or store it for ticking. The return
+    /// value indicates whether the persistent effect list needs syncing.
+    pub fn apply_consumed_effect(&mut self, effect: ActiveEffect) -> bool {
+        if effect.id.meta().is_some_and(|m| m.is_instant) {
+            let (heal, damage) =
+                combat_effects::apply_instant_effect(effect.id, effect.amplifier, 1., false);
+            self.health = (self.health + heal - damage).clamp(0., self.max_health);
+            return false;
+        }
+        let before = self.effects.get(effect.id).copied();
+        self.effects.apply(effect);
+        before.as_ref() != self.effects.get(effect.id)
+    }
+
+    /// Returns whether persistent effects changed. Instant effects update health in order.
     pub fn consume_effects(&mut self, effects: &[c::ConsumeEffect], seed: i64) -> bool {
         let mut rng = JavaLcg::new(seed);
         let mut changed = false;
@@ -217,7 +232,7 @@ impl RuntimePlayer {
                             continue;
                         }
                         let d = &e.details;
-                        self.effects.apply(ActiveEffect {
+                        changed |= self.apply_consumed_effect(ActiveEffect {
                             id: EffectId(e.effect_id as u8),
                             duration: d.duration,
                             amplifier: d.amplifier as u8,
@@ -225,7 +240,6 @@ impl RuntimePlayer {
                             show_particles: d.show_particles,
                             show_icon: d.show_icon,
                         });
-                        changed = true;
                     }
                 }
                 c::ConsumeEffect::Remove(set) => {
@@ -772,6 +786,20 @@ impl RuntimeItemStack {
 }
 
 impl WorldRuntime {
+    /// Publish final vitals after the item and all of its effects have been consumed.
+    pub fn finish_consumption_vitals(&mut self, uuid: [u8; 16], previous_health: f32) {
+        let Some(health) = self.players.get(&uuid).map(|p| p.health) else {
+            return;
+        };
+        if health <= 0. && self.try_totem_rescue_player(uuid, false) {
+            return;
+        }
+        // Preserve any other entity damage still waiting for reconciliation.
+        self.sync_player_entity_metadata_inner(uuid, false, health - previous_health);
+        self.pending_events
+            .push(RuntimeEvent::PlayerVitalsChanged { player_uuid: uuid });
+    }
+
     pub fn permits_break_at(
         &self,
         uuid: [u8; 16],

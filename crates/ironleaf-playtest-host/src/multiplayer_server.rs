@@ -83,8 +83,9 @@ use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     combat_effects::{
         self, ActiveEffect, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId,
-        EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion, block_break_ticks,
-        calculate_epf, damage_after_armor, damage_after_magic_absorb, melee_attack_with_stats,
+        EffectSet, EnchantmentId, PotionId, TargetKind, apply_potion_with_duration_scale,
+        block_break_ticks, calculate_epf, damage_after_armor, damage_after_magic_absorb,
+        melee_attack_with_stats,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
@@ -8315,7 +8316,7 @@ impl MultiplayerWorld {
                 .players
                 .get(&eid)
                 .map_or(VanillaDimensionId::Overworld, |p| p.dimension);
-            let mut updated_vitals: Option<(f32, i32, f32)> = None;
+            let mut previous_health = None;
             let mut effects_changed = false;
             let mut consumed_ok = false;
             let mut chorus_cooldown_used = false;
@@ -8327,6 +8328,7 @@ impl MultiplayerWorld {
                 && stack.item == au.item
             {
                 consumed_ok = true;
+                let before = (rp.health, rp.food, rp.saturation);
                 let java = stack.to_java_stack();
                 cooldown = stack.use_cooldown();
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
@@ -8399,7 +8401,6 @@ impl MultiplayerWorld {
                                     ));
                                 effects_changed = true;
                             }
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     ActiveUseKind::Drink => {
@@ -8409,7 +8410,7 @@ impl MultiplayerWorld {
                         } else if item_name == "potion"
                             && let Some(pid) = stack.potion_id()
                         {
-                            let scale = match java
+                            let duration_scale = match java
                                 .component(gameplay_inventory::DATA_COMPONENT_POTION_DURATION_SCALE)
                             {
                                 Some(
@@ -8417,7 +8418,13 @@ impl MultiplayerWorld {
                                 ) => v.get(),
                                 _ => 1.,
                             };
-                            let (heal, dmg) = apply_potion(&mut rp.effects, pid, scale, false);
+                            let (heal, dmg) = apply_potion_with_duration_scale(
+                                &mut rp.effects,
+                                pid,
+                                1.,
+                                duration_scale,
+                                false,
+                            );
                             if heal > 0.0 {
                                 rp.health = (rp.health + heal).min(rp.max_health);
                             }
@@ -8425,13 +8432,11 @@ impl MultiplayerWorld {
                                 rp.health = (rp.health - dmg).max(0.0);
                             }
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         } else if item_name == "honey_bottle" {
                             rp.food = rp.food.saturating_add(6).min(20);
                             rp.saturation = (rp.saturation + 1.2).min(f32::from(rp.food));
                             rp.effects.remove(EffectId::POISON);
                             effects_changed = true;
-                            updated_vitals = Some((rp.health, i32::from(rp.food), rp.saturation));
                         }
                     }
                     _ => {}
@@ -8481,15 +8486,17 @@ impl MultiplayerWorld {
                 {
                     for e in list {
                         if (e.effect_id as usize) < ironleaf_sim::combat_effects::EFFECT_COUNT {
-                            rp.effects
-                                .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
+                            effects_changed |=
+                                rp.apply_consumed_effect(combat_effects::ActiveEffect::new(
                                     EffectId(e.effect_id as u8),
                                     e.duration,
                                     0,
                                 ));
-                            effects_changed = true;
                         }
                     }
+                }
+                if before != (rp.health, rp.food, rp.saturation) {
+                    previous_health = Some(before.0);
                 }
                 let remainder =
                     match java.component(gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) {
@@ -8530,19 +8537,13 @@ impl MultiplayerWorld {
                     }
                 }
                 self.coordinator.mark_dirty();
-                if let Some((health, food, saturation)) = updated_vitals
-                    && let Some(p) = self.players.get_mut(&eid)
-                {
-                    p.health = health;
-                    p.last_food = food;
-                    p.last_saturation = saturation;
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health,
-                        food,
-                        saturation,
-                    }) {
-                        p.push_frame(hf);
-                    }
+                if let Some(health) = previous_health {
+                    self.coordinator
+                        .runtime_mut()
+                        .finish_consumption_vitals(uuid, health);
+                    self.coordinator
+                        .sync_runtime_player_vitals_to_coordinator(uuid);
+                    self.flush_runtime_events_for_player(uuid);
                 }
                 if let Ok(done_ev) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::EntityEvent {
@@ -11790,6 +11791,121 @@ mod tests {
         assert!(alice_refuse_frames.iter().any(|(id, _)| *id == 0x08));
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn drinking_syncs_instant_effects_and_scales_only_timed_effects() -> Result<(), String> {
+        use gameplay_inventory::{self as c, ItemDataComponent as C};
+
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 8, 0)?;
+        let uuid = [1; 16];
+        let eid = world
+            .admit_player(uuid, "Alice".into(), Vec::new())
+            .map_err(str::to_owned)?;
+        let potion = vanilla_items::item_from_name("potion").ok_or("potion")?;
+        let instant = |id: EffectId, amplifier| {
+            c::ConsumeEffect::Apply(c::ApplyEffects {
+                probability: 1_u8.into(),
+                effects: vec![c::MobEffectInstanceWire {
+                    effect_id: i32::from(id.0),
+                    details: c::MobEffectDetails {
+                        amplifier,
+                        duration: 1,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        hidden_effect: None,
+                    },
+                }],
+            })
+        };
+        let consumable = |effect| {
+            C::Consumable(c::ConsumableData {
+                seconds: 1_u8.into(),
+                animation: 2,
+                sound: c::RegistryOrDirect::Reference(0),
+                has_particles: false,
+                effects: vec![effect],
+            })
+        };
+        let mut totem = RuntimeItemStack::new(
+            vanilla_items::item_from_name("totem_of_undying").ok_or("totem")?,
+            1,
+        )
+        .to_java_stack();
+        totem.added_components.push(C::DeathProtection(vec![instant(
+            EffectId::INSTANT_HEALTH,
+            1,
+        )]));
+        world
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&uuid)
+            .ok_or("runtime")?
+            .slots[40] = Some(RuntimeItemStack::from_java_stack(&totem).ok_or("custom totem")?);
+
+        for (pid, scale, extra, expected) in [
+            (
+                PotionId::SWIFTNESS,
+                2.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 0))),
+                14.,
+            ),
+            (PotionId::HEALING, 0.5, None, 18.),
+            (
+                PotionId::WATER,
+                1.,
+                Some(consumable(instant(EffectId::INSTANT_DAMAGE, 2))),
+                9.,
+            ),
+        ] {
+            let mut stack = RuntimeItemStack::new(potion, 1);
+            stack.with_potion_id(Some(pid));
+            let mut java = stack.to_java_stack();
+            java.added_components.push(C::PotionDurationScale(
+                c::FiniteF32::new(scale).map_err(|e| format!("{e:?}"))?,
+            ));
+            java.added_components.extend(extra);
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            player.outbound.clear();
+            world
+                .coordinator
+                .runtime_mut()
+                .players
+                .get_mut(&uuid)
+                .ok_or("runtime")?
+                .slots[usize::from(player.selected_slot)] =
+                Some(RuntimeItemStack::from_java_stack(&java).ok_or("custom potion")?);
+            world.handle_use_item(eid, Hand::Main, 1);
+            world.world_tick += 32;
+            world.sync_open_machines_and_active_actions();
+            assert!(world.sync_runtime_entities_and_player_damage().is_empty());
+            let rp = world
+                .coordinator
+                .runtime()
+                .players
+                .get(&uuid)
+                .ok_or("runtime")?;
+            assert_eq!(rp.health, expected);
+            assert_eq!(
+                rp.effects.get(EffectId::SPEED).map(|e| e.duration),
+                Some(7200)
+            );
+            assert_eq!(
+                world.coordinator.player(&uuid).ok_or("coordinator")?.health,
+                expected
+            );
+            let player = world.players.get_mut(&eid).ok_or("session")?;
+            assert_eq!(player.health, expected);
+            let packets = decode_all_outbound(&mut player.outbound)?;
+            assert!(packets.iter().any(|(id, bytes)| matches!(
+                multiplayer_packets::decode_clientbound(*id, bytes),
+                Ok(ClientboundMultiplayer::SetHealth { health, .. }) if health == expected
+            )));
+        }
         Ok(())
     }
 

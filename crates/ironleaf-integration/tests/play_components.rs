@@ -391,3 +391,51 @@ fn container_key_and_seeded_loot_are_checked_at_placement() -> Result<(), String
     assert_eq!(Some(contents), chest.placed_container_contents(222));
     Ok(())
 }
+
+#[test]
+fn consume_effects_apply_in_order_and_only_store_timed_effects() {
+    use ironleaf_sim::combat_effects::EffectId;
+
+    let effect = |id: EffectId, amplifier, duration| MobEffectInstanceWire {
+        effect_id: i32::from(id.0),
+        details: MobEffectDetails {
+            amplifier,
+            duration,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            hidden_effect: None,
+        },
+    };
+    let apply = |effects, probability: u8| {
+        ConsumeEffect::Apply(ApplyEffects {
+            effects,
+            probability: probability.into(),
+        })
+    };
+    let mut p = player();
+    p.health = 16.;
+    let mixed = apply(
+        vec![
+            effect(EffectId::INSTANT_HEALTH, 1, 1),
+            effect(EffectId::INSTANT_DAMAGE, 0, 1),
+            effect(EffectId::SPEED, 1, 200),
+        ],
+        1,
+    );
+    assert!(p.consume_effects(&[mixed], 0));
+    assert_eq!(p.health, 14.);
+    assert_eq!(p.effects.as_slice().len(), 1);
+    assert_eq!(
+        p.effects.get(EffectId::SPEED).map(|e| e.duration),
+        Some(200)
+    );
+
+    let skipped = apply(vec![effect(EffectId::INSTANT_HEALTH, 0, 1)], 0);
+    assert!(!p.consume_effects(&[skipped], 0));
+    assert_eq!(p.health, 14.);
+    let instant = apply(vec![effect(EffectId::INSTANT_DAMAGE, 2, 1)], 1);
+    assert!(!p.consume_effects(&[instant], 0));
+    assert_eq!(p.health, 0.);
+    assert_eq!(p.effects.as_slice().len(), 1);
+}
