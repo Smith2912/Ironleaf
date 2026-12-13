@@ -724,7 +724,11 @@ fn update_stairs(
 // 2. Fences, Walls, Panes & Bars
 // ---------------------------------------------------------------------------
 
-fn fence_connects_to(neighbor: VanillaBlockState, dir: Direction, self_name: &str) -> bool {
+pub(crate) fn fence_connects_to(
+    neighbor: VanillaBlockState,
+    dir: Direction,
+    self_name: &str,
+) -> bool {
     let Some(n_name) = block_name_of(neighbor) else {
         return false;
     };

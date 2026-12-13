@@ -11,7 +11,7 @@ use ironleaf_model::{
 use crate::positional_random::coordinate_seed;
 use crate::vanilla_noise_defs::{LegacyRandomSource, SimplexNoise, VanillaRandom};
 use crate::vanilla_structures::{
-    Mirror, ProcessedCell, Rotation, apply_processor_list, decode_template_rle,
+    Mirror, ProcessedCell, Rotation, apply_feature_processor_list, decode_template_rle,
     processor_list_from_name, rotate_state, template_bounding_box, template_from_name,
     template_shard_data, template_size, transform_relative_pos,
 };
@@ -1044,9 +1044,13 @@ fn place_simple_block(
     let placed = if blocks::get_property(state, "half").is_some()
         && blocks::get_property(state, "half") == Some("lower")
     {
-        if !region.in_bounds(origin[0], origin[1] + 1, origin[2])
-            || !blocks::is_air(region.get_block(origin[0], origin[1] + 1, origin[2]))
-        {
+        let above = region.get_block(origin[0], origin[1] + 1, origin[2]);
+        let fits = if state_block_name(state) == Some("tall_seagrass") {
+            state_block_name(above) == Some("water")
+        } else {
+            blocks::is_air(above)
+        };
+        if !region.in_bounds(origin[0], origin[1] + 1, origin[2]) || !fits {
             return false;
         }
         let ok = region.set_block(origin[0], origin[1], origin[2], state);
@@ -1227,7 +1231,13 @@ fn place_block_column(
     let step = direction.step();
     let mut tip = origin;
     let mut allowed_len = 0_i32;
-    let mut probe = origin;
+    // Keep one position free beyond the tip. The placement modifiers
+    // already validated the origin.
+    let mut probe = [
+        origin[0] + step[0],
+        origin[1] + step[1],
+        origin[2] + step[2],
+    ];
     for _ in 0..total_h {
         if !eval_block_predicate(allowed_placement, region, eval, probe) {
             break;
@@ -1686,21 +1696,26 @@ fn place_delta(
     };
     let sx = eval_int_dist(size_dist, rng);
     let sz = eval_int_dist(size_dist, rng);
-    let max_x = sx.max(rx);
-    let max_z = sz.max(rz);
-    for dx in -max_x..=max_x {
-        for dz in -max_z..=max_z {
-            let p = [origin[0] + dx, origin[1], origin[2] + dz];
-            let is_rim = (has_rim && dx.abs() > sx) || (has_rim && dz.abs() > sz);
-            if !delta_clear_sides(region, p, contents) {
+    // Walk the footprint from the center out. Rim sizes offset the lava
+    // pool from the rim, they do not extend the pool into a rectangle.
+    for distance in 0..=sx.max(sz) {
+        for dx in -sx.min(distance)..=sx.min(distance) {
+            let dz = distance - dx.abs();
+            if dz > sz {
                 continue;
             }
-            if is_rim {
-                any = true;
-                let _ = region.set_block(p[0], p[1], p[2], rim);
-            } else {
-                let _ = region.set_block(p[0], p[1], p[2], contents);
-                any = true;
+            for z in [dz, -dz].into_iter().take(if dz == 0 { 1 } else { 2 }) {
+                let p = [origin[0] + dx, origin[1], origin[2] + z];
+                if !delta_clear_sides(region, p, contents) {
+                    continue;
+                }
+                if rx != 0 && rz != 0 {
+                    any |= region.set_block(p[0], p[1], p[2], rim);
+                }
+                let pool = [p[0] + rx, p[1], p[2] + rz];
+                if delta_clear_sides(region, pool, contents) {
+                    any |= region.set_block(pool[0], pool[1], pool[2], contents);
+                }
             }
         }
     }
@@ -1713,16 +1728,30 @@ fn delta_clear_sides(
     contents: VanillaBlockState,
 ) -> bool {
     let cur = region.get_block(p[0], p[1], p[2]);
-    if cur == contents {
-        return false;
-    }
-    if blocks::is_air(region.get_block(p[0], p[1] - 1, p[2])) {
+    // A delta needs an exposed upper face and a closed floor. In particular
+    // never replace a buried slice of basalt or the bedrock boundary.
+    if cur == contents
+        || matches!(
+            state_block_name(cur),
+            Some(
+                "bedrock"
+                    | "nether_bricks"
+                    | "nether_brick_fence"
+                    | "nether_brick_stairs"
+                    | "nether_wart"
+                    | "spawner"
+                    | "chest"
+            )
+        )
+        || !blocks::is_air(region.get_block(p[0], p[1] + 1, p[2]))
+        || blocks::is_air(region.get_block(p[0], p[1] - 1, p[2]))
+    {
         return false;
     }
     for d in Direction::HORIZONTAL {
         let s = d.step();
         let adj = region.get_block(p[0] + s[0], p[1] + s[1], p[2] + s[2]);
-        if blocks::is_air(adj) || blocks::has_fluid_flag(adj) && adj != contents {
+        if blocks::is_air(adj) {
             return false;
         }
     }
@@ -1964,15 +1993,12 @@ fn place_end_spike(
         return false;
     };
 
-    // Exact SpikeCacheLoader order from EndSpikeFeature.java
-    let mut seed_rng = WorldgenRandom::new_xoroshiro(region.world_seed());
+    // The spike layout uses two legacy streams, independent of feature decoration.
+    let mut seed_rng = WorldgenRandom::new_legacy(region.world_seed());
     let key = seed_rng.next_long() & 65535;
-    let mut spike_rng = WorldgenRandom::new_xoroshiro(key);
+    let mut spike_rng = WorldgenRandom::new_legacy(key);
     let mut indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-    for i in (1..10).rev() {
-        let j = spike_rng.next_int_bound((i + 1) as i32) as usize;
-        indices.swap(i, j);
-    }
+    shuffle_slice(&mut indices, &mut spike_rng);
 
     let cx = origin[0] >> 4;
     let cz = origin[2] >> 4;
@@ -2069,9 +2095,11 @@ fn decode_template_cells(
     let structure_void = def_state("structure_void");
     let structure_block_id = blocks::block_from_name("structure_block");
     let mut cells = Vec::new();
+    // Integrity draws follow template order (Y, X, Z), independent of
+    // rotation and the X-fast packed storage order.
     for ly in 0..sy {
-        for lz in 0..sz {
-            for lx in 0..sx {
+        for lx in 0..sx {
+            for lz in 0..sz {
                 let val = rle_buf[(ly * sz + lz) * sx + lx];
                 if val == 0 {
                     continue;
@@ -2200,13 +2228,17 @@ fn place_fossil(
         return false;
     }
 
+    // Both fossil layers select a palette before their integrity rolls,
+    // including templates with a single palette.
+    rng.next_int_bound(1);
     let Some(mut base_cells) = decode_template_cells(base_tid, target_pos, rotation) else {
         return false;
     };
     if let Some(proc_rot) = processor_list_from_name("minecraft:fossil_rot") {
-        apply_processor_list(
+        apply_feature_processor_list(
             proc_rot,
             region.world_seed(),
+            rng,
             target_pos,
             &mut base_cells,
             |x, y, z| region.get_block(x, y, z),
@@ -2225,6 +2257,7 @@ fn place_fossil(
         }
     }
 
+    rng.next_int_bound(1);
     if let Some(mut overlay_cells) = decode_template_cells(overlay_tid, target_pos, rotation) {
         let overlay_proc_name = if is_diamond {
             "minecraft:fossil_diamonds"
@@ -2232,9 +2265,10 @@ fn place_fossil(
             "minecraft:fossil_coal"
         };
         if let Some(proc_ov) = processor_list_from_name(overlay_proc_name) {
-            apply_processor_list(
+            apply_feature_processor_list(
                 proc_ov,
                 region.world_seed(),
+                rng,
                 target_pos,
                 &mut overlay_cells,
                 |x, y, z| region.get_block(x, y, z),
@@ -2332,7 +2366,12 @@ fn place_geode(
     p: GeodeParams,
 ) -> bool {
     let num_points = eval_int_dist(p.dist_points, rng).max(1);
-    let crack_size_adj = f64::from(num_points) / f64::from(p.outer_wall_dist.max(1) as i32);
+    let wall_limit = match super::tags_and_bsps::INT_DISTS[p.outer_wall_dist] {
+        super::tags_and_bsps::IntDist::Uniform { max, .. } => max,
+        super::tags_and_bsps::IntDist::Constant(value) => value,
+        _ => return false,
+    };
+    let crack_size_adj = f64::from(num_points) / f64::from(wall_limit.max(1));
     let inner_air = 1.0 / p.filling_r.sqrt();
     let innermost = 1.0 / (p.inner_r + crack_size_adj).sqrt();
     let inner_crust = 1.0 / (p.middle_r + crack_size_adj).sqrt();
@@ -2379,7 +2418,7 @@ fn place_geode(
         key: crate::vanilla_noise_defs::NoiseKey::Surface,
         name: "minecraft:geode",
         base_octave: -4,
-        base_amplitude: 1.0,
+        base_amplitude: 0.955_388_882_960_065,
         octave_count: 1,
         normalize: false,
         amplitude_modifiers: &[],
@@ -2394,9 +2433,9 @@ fn place_geode(
     let min_z = origin[2] + p.min_gen_off;
     let max_z = origin[2] + p.max_gen_off;
 
-    for x in min_x..=max_x {
+    for z in min_z..=max_z {
         for y in min_y..=max_y {
-            for z in min_z..=max_z {
+            for x in min_x..=max_x {
                 let pos = [x, y, z];
                 let n_off = geode_noise.as_ref().map_or(0.0, |n| {
                     f64::from(n.sample(f64::from(x), f64::from(y), f64::from(z))) * p.noise_mult
@@ -3694,11 +3733,10 @@ fn place_ore(
 
 #[inline]
 fn tri_offset(rng: &mut WorldgenRandom, spread: i32) -> i32 {
-    if spread <= 0 {
-        0
-    } else {
-        ((rng.next_float() - rng.next_float()) * (spread as f32)).round() as i32
-    }
+    // A zero-width first attempt still consumes both draws. Java rounds
+    // a negative half toward positive infinity.
+    let offset = (rng.next_float() - rng.next_float()) * (spread as f32);
+    (f64::from(offset) + 0.5).floor() as i32
 }
 
 #[inline]
@@ -3771,7 +3809,8 @@ fn place_random_neighbor_spread(
 ) -> bool {
     let attempts = eval_int_dist(attempts_dist, rng).max(1);
     let accepted = block_id_list_slice(accepted_start, accepted_len);
-    let mut placed = false;
+    let seed = eval_bsp(block, region, rng, eval, origin);
+    let mut placed = region.set_block(origin[0], origin[1], origin[2], seed);
     for _ in 0..attempts {
         let p = [
             origin[0] + eval_int_dist(xz_off_dist, rng),
@@ -3781,12 +3820,13 @@ fn place_random_neighbor_spread(
         if !eval_block_predicate(can_replace, region, eval, p) {
             continue;
         }
-        let has_neighbor = Direction::ALL.iter().any(|d| {
+        let neighbors = Direction::ALL.iter().filter(|d| {
             let s = d.step();
             blocks::state_to_block(region.get_block(p[0] + s[0], p[1] + s[1], p[2] + s[2]))
                 .is_some_and(|b| accepted.contains(&b.0))
         });
-        if has_neighbor {
+        // Keep branches connected to exactly one existing block.
+        if neighbors.take(2).count() == 1 {
             let st = eval_bsp(block, region, rng, eval, p);
             if region.set_block(p[0], p[1], p[2], st) {
                 placed = true;
@@ -5220,37 +5260,73 @@ fn place_stepped_column_cluster(
     col_reach_dist: usize,
     height_dist: usize,
 ) -> bool {
-    let reach = eval_int_dist(cluster_reach_dist, rng);
+    let [ox, oy, oz] = origin;
+    let supported = |region: &dyn WorldGenRegion, x, y, z| {
+        let below = region.get_block(x, y - 1, z);
+        !blocks::is_air(below) && !block_set_contains(below, cannot_place_on)
+    };
+    if !eval_block_predicate(can_replace, region, eval, origin) || !supported(region, ox, oy, oz) {
+        return false;
+    }
+    let height = eval_int_dist(height_dist, rng);
+    let reach = height.min(eval_int_dist(cluster_reach_dist, rng));
     let cols = eval_int_dist(col_count_dist, rng);
     let mut placed = false;
     for _ in 0..cols {
-        let x = origin[0] + rng.next_int_between_inclusive(-reach, reach);
-        let z = origin[2] + rng.next_int_between_inclusive(-reach, reach);
-        let mut y = origin[1];
-        for _ in 0..16 {
-            if !eval_block_predicate(continue_through, region, eval, [x, y, z]) {
-                break;
-            }
-            y -= 1;
-        }
-        let ground = region.get_block(x, y, z);
-        if block_set_contains(ground, cannot_place_on) || blocks::is_air(ground) {
+        let x = ox + rng.next_int_between_inclusive(-reach, reach);
+        // Sampling a flat box still draws the singleton Y coordinate.
+        rng.next_int_bound(1);
+        let z = oz + rng.next_int_between_inclusive(-reach, reach);
+        let column_height = height - (x - ox).abs() - (z - oz).abs();
+        if column_height < 0 {
             continue;
         }
-        let col_r = eval_int_dist(col_reach_dist, rng).max(0);
-        let h = eval_int_dist(height_dist, rng);
-        for dx in -col_r..=col_r {
-            for dz in -col_r..=col_r {
-                let d = dx.abs() + dz.abs();
-                let ch = (h - d).max(1);
-                for dy in 1..=ch {
-                    let p = [x + dx, y + dy, z + dz];
-                    if eval_block_predicate(can_replace, region, eval, p) {
-                        let st = eval_bsp(block, region, rng, eval, p);
-                        if region.set_block(p[0], p[1], p[2], st) {
-                            placed = true;
+        let radius = eval_int_dist(col_reach_dist, rng);
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let distance = dx.abs() + dz.abs();
+                let (px, pz) = (x + dx, z + dz);
+                // Follow the slope down through replaceable space or up through
+                // terrain. The search budget grows with distance from the axis.
+                let down = eval_block_predicate(can_replace, region, eval, [px, oy, pz]);
+                let mut y = oy;
+                let mut found = false;
+                for _ in 0..distance {
+                    let state = region.get_block(px, y, pz);
+                    if down {
+                        if y <= region.min_y() + 1 {
+                            break;
                         }
+                        if eval_block_predicate(can_replace, region, eval, [px, y, pz])
+                            && supported(region, px, y, pz)
+                        {
+                            found = true;
+                            break;
+                        }
+                        y -= 1;
+                    } else {
+                        if block_set_contains(state, cannot_place_on) || y > region.max_y() {
+                            break;
+                        }
+                        if blocks::is_air(state) {
+                            found = true;
+                            break;
+                        }
+                        y += 1;
                     }
+                }
+                if !found {
+                    continue;
+                }
+                for _ in 0..=(column_height - distance / 2) {
+                    let p = [px, y, pz];
+                    if eval_block_predicate(can_replace, region, eval, p) {
+                        let state = eval_bsp(block, region, rng, eval, p);
+                        placed |= region.set_block(px, y, pz, state);
+                    } else if !eval_block_predicate(continue_through, region, eval, p) {
+                        break;
+                    }
+                    y += 1;
                 }
             }
         }
@@ -5314,6 +5390,9 @@ fn place_template(
         origin[1] + off_x[1] + off_z[1],
         origin[2] + off_x[2] + off_z[2],
     ];
+    // Selecting the only palette still advances the stream used by
+    // subsequent overlays, including the two archaeology blocks.
+    rng.next_int_bound(1);
     let Some(cells) = decode_template_cells(tid, place_pos, rotation) else {
         return false;
     };
@@ -5571,10 +5650,10 @@ fn place_vines(
     if !blocks::is_air(region.get_block(origin[0], origin[1], origin[2])) {
         return false;
     }
-    for d in Direction::HORIZONTAL {
+    for d in Direction::ALL.into_iter().filter(|&d| d != Direction::Down) {
         let s = d.step();
-        let adj = region.get_block(origin[0] + s[0], origin[1], origin[2] + s[2]);
-        if blocks::is_solid(adj) {
+        let adj = region.get_block(origin[0] + s[0], origin[1] + s[1], origin[2] + s[2]);
+        if is_face_sturdy(adj, d.opposite()) {
             let st = blocks::with_property(vine, d.as_str(), "true").unwrap_or(vine);
             let _ = region.set_block(origin[0], origin[1], origin[2], st);
             return true;
@@ -8911,6 +8990,81 @@ mod tests {
             }
         }
         Ok(reg)
+    }
+
+    #[test]
+    fn glowstone_spread_starts_at_origin_and_branches_without_loops() -> Result<(), FeatureError> {
+        let mut region = make_flat_region(7, BIOME_PLAINS, VanillaBlockState::AIR, 0)?;
+        let mut rng = WorldgenRandom::new_xoroshiro(89);
+        let mut eval = FeatureEvalContext::new();
+        assert!(place_configured_feature(
+            ConfiguredFeatureId::GlowstoneExtra,
+            &mut region,
+            &mut rng,
+            &mut eval,
+            [0, 60, 0]
+        ));
+        let glow = def_state("glowstone").ok_or(FeatureError::EmptyChunkStorage)?;
+        assert_eq!(region.get_block(0, 60, 0), glow);
+        let (mut count, mut links) = (0, 0);
+        for x in -7..=7 {
+            for z in -7..=7 {
+                for y in 49..=60 {
+                    if region.get_block(x, y, z) == glow {
+                        count += 1;
+                        for (dx, dy, dz) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                            links += i32::from(region.get_block(x + dx, y + dy, z + dz) == glow);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(count > 1);
+        assert_eq!(links, count - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn spike_caps_follow_observed_legacy_shuffle() -> Result<(), FeatureError> {
+        use crate::vanilla_biomes::BIOME_THE_END;
+        for (seed, height) in [(12345, 91), (-2026, 76)] {
+            let mut region = StagedChunkRegion::new_filled(
+                seed,
+                ChunkPos { x: 0, z: 2 },
+                0,
+                128,
+                0,
+                VanillaBlockState::AIR,
+                BIOME_THE_END,
+            )?;
+            let mut rng = WorldgenRandom::new_xoroshiro(0);
+            assert!(place_end_spike(&mut region, &mut rng, [0, 0, 32]));
+            assert_eq!(
+                state_block_name(region.get_block(12, height, 39)),
+                Some("bedrock")
+            );
+            assert_eq!(
+                state_block_name(region.get_block(12, height + 1, 39)),
+                Some("fire")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn delta_needs_an_exposed_supported_surface() -> Result<(), FeatureError> {
+        use crate::vanilla_biomes::BIOME_BASALT_DELTAS;
+        use crate::vanilla_router::BLOCK_LAVA;
+        let basalt = def_state("basalt").ok_or(FeatureError::EmptyChunkStorage)?;
+        let bedrock = def_state("bedrock").ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut region = make_flat_region(0, BIOME_BASALT_DELTAS, basalt, 32)?;
+        assert!(delta_clear_sides(&region, [0, 32, 0], BLOCK_LAVA));
+        assert!(!delta_clear_sides(&region, [0, 31, 0], BLOCK_LAVA));
+        region.set_block(0, 32, 0, bedrock);
+        assert!(!delta_clear_sides(&region, [0, 32, 0], BLOCK_LAVA));
+        region.set_block(1, 32, 0, VanillaBlockState::AIR);
+        assert!(!delta_clear_sides(&region, [2, 32, 0], BLOCK_LAVA));
+        Ok(())
     }
 
     #[test]

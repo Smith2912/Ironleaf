@@ -268,7 +268,7 @@ impl DimensionId {
 
     #[inline]
     pub const fn has_skylight(self) -> bool {
-        matches!(self, Self::Overworld)
+        self.geometry().has_skylight
     }
 
     #[inline]
@@ -282,20 +282,25 @@ pub struct DimensionGeometry {
     pub min_y: i32,
     pub height: u16,
     pub section_count: usize,
+    /// End and Nether share vertical bounds but only the End carries sky light.
+    pub has_skylight: bool,
 }
 
 impl DimensionGeometry {
     pub const OVERWORLD: Self = Self {
+        has_skylight: true,
         min_y: -64,
         height: 384,
         section_count: 24,
     };
     pub const NETHER: Self = Self {
+        has_skylight: false,
         min_y: 0,
         height: 256,
         section_count: 16,
     };
     pub const END: Self = Self {
+        has_skylight: true,
         min_y: 0,
         height: 256,
         section_count: 16,
@@ -314,6 +319,8 @@ impl DimensionGeometry {
             min_y,
             height,
             section_count,
+            // Preserve the legacy default for callers supplying only bounds.
+            has_skylight: !(min_y == 0 && height == 256),
         })
     }
 

@@ -307,7 +307,17 @@ mod tests {
         let diff = compare(&reference, dim, &blocks, &light)?;
         assert_eq!(diff.cells, 65536);
         assert!(diff.blocks > 0);
-        assert_eq!(diff.sky, 0);
+        // The empty reference has open sky throughout. The generated End
+        // island shades part of the chunk, so only those cells should differ.
+        let mut shaded = 0;
+        for z in 0..16 {
+            for x in 0..16 {
+                assert_eq!(light.sky_light(x, 255, z), 15);
+                shaded += (0..256).filter(|&y| light.sky_light(x, y, z) < 15).count();
+            }
+        }
+        assert!(shaded > 0);
+        assert_eq!(diff.sky, shaded);
         Ok(())
     }
 }

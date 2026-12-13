@@ -101,6 +101,8 @@ pub enum GeneratorError {
     Surface(SurfaceRuleError),
     Feature(FeatureError),
     UnsupportedBiomeConfig,
+    LightSnapshot(crate::SnapshotError),
+    MissingLightChunk(ChunkPos),
 }
 
 impl From<DensityError> for GeneratorError {
@@ -205,7 +207,7 @@ impl VanillaChunkGenerator {
                 NoiseSettingsPreset::Overworld,
                 DimensionGeometry::OVERWORLD,
                 NamedMaterialRuleId::Overworld,
-                DensityGraphId::OverworldPreliminarySurfaceLevel,
+                DensityGraphId::OverworldChunkSurfaceLevel,
                 BLOCK_STONE,
             ),
             DimensionId::Nether => (
@@ -427,6 +429,9 @@ impl VanillaChunkGenerator {
         let mut padded_biomes = vec![BIOME_PLAINS; 6 * 6 * q_height];
         for pz in 0..6_usize {
             for px in 0..6_usize {
+                if (1..=4).contains(&px) && (1..=4).contains(&pz) {
+                    continue;
+                }
                 let qx = q_min_x - 1 + px as i32;
                 let qz = q_min_z - 1 + pz as i32;
                 let base = (px + pz * 6) * q_height;
@@ -445,11 +450,20 @@ impl VanillaChunkGenerator {
         let mut biomes_quart = vec![BIOME_PLAINS; 4 * 4 * q_height];
         let mut biome_sections = vec![[0_i32; 64]; sec_count];
         for (sec, biome_sec) in biome_sections.iter_mut().enumerate().take(sec_count) {
-            for ly in 0..4 {
-                for lz in 0..4 {
-                    for lx in 0..4 {
+            // Climate lookup keeps the previous leaf on ties. Sample in
+            // section order with Z varying fastest, then store X-fast cells.
+            for lx in 0..4 {
+                for ly in 0..4 {
+                    for lz in 0..4 {
+                        let b = biome_source.biome_at_quart(
+                            router,
+                            &mut sctx,
+                            q_min_x + lx as i32,
+                            q_min_y + (sec * 4 + ly) as i32,
+                            q_min_z + lz as i32,
+                        );
                         let p_idx = ((lx + 1) + (lz + 1) * 6) * q_height + sec * 4 + ly;
-                        let b = padded_biomes[p_idx];
+                        padded_biomes[p_idx] = b;
                         let q_idx = (lx + lz * 4) * q_height + sec * 4 + ly;
                         biomes_quart[q_idx] = b;
                         let cell_idx = (ly << 4) | (lz << 2) | lx;
@@ -829,8 +843,10 @@ impl VanillaChunkGenerator {
 
         // MC 26.3 ChunkPyramid: a chunk is finalized only once all 3x3 neighbors have finished
         // Features (writeRadius = 1), so neighbor writes into `chunk` are persistently accumulated.
-        for dz in -1_i32..=1 {
-            for dx in -1_i32..=1 {
+        // Feature placement reads the edits of earlier neighbors. Traverse Z
+        // within each X strip so overlapping deposits see a stable order.
+        for dx in -1_i32..=1 {
+            for dz in -1_i32..=1 {
                 let npos = ChunkPos {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
@@ -845,8 +861,12 @@ impl VanillaChunkGenerator {
             .cloned()
             .ok_or(GeneratorError::Feature(FeatureError::EmptyChunkStorage))?;
 
-        let full_blocks = self.pad_to_dimension_height(&center_proto.blocks_y_fast);
-        let snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
+        let mut full_blocks = self.pad_to_dimension_height(&center_proto.blocks_y_fast);
+        if target_status == ChunkStatus::Full && self.dimension == DimensionId::Overworld {
+            finish_bubble_columns(&mut full_blocks, usize::from(self.geometry.height));
+            self.finish_connections(chunk, &mut full_blocks);
+        }
+        let mut snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
         let mut block_entities = build_block_entities_for_chunk(
             chunk,
             self.gen_min_y,
@@ -870,9 +890,12 @@ impl VanillaChunkGenerator {
                 self.geometry,
                 BlockState(0),
                 9,
-                snapshot.entries.len().max(1) * 9,
+                // The capacity is per chunk. Even a void center can border solid terrain.
+                256 * usize::from(self.geometry.height),
             );
-            let _ = store.restore_chunk(&snapshot);
+            store
+                .restore_chunk(&snapshot)
+                .map_err(GeneratorError::LightSnapshot)?;
             for dz in -1_i32..=1 {
                 for dx in -1_i32..=1 {
                     if dx == 0 && dz == 0 {
@@ -882,21 +905,63 @@ impl VanillaChunkGenerator {
                         x: chunk.x + dx,
                         z: chunk.z + dz,
                     };
-                    if let Some(nproto) = self.proto_cache.get(&npos) {
-                        let nfull = self.pad_to_dimension_height(&nproto.blocks_y_fast);
-                        let nsnap = build_snapshot(npos, self.geometry, &nfull);
-                        let _ = store.restore_chunk(&nsnap);
+                    let nproto = self
+                        .proto_cache
+                        .get(&npos)
+                        .ok_or(GeneratorError::MissingLightChunk(npos))?;
+                    let mut nfull = self.pad_to_dimension_height(&nproto.blocks_y_fast);
+                    if target_status == ChunkStatus::Full
+                        && self.dimension == DimensionId::Overworld
+                    {
+                        self.finish_connections(npos, &mut nfull);
                     }
+                    let nsnap = build_snapshot(npos, self.geometry, &nfull);
+                    store
+                        .restore_chunk(&nsnap)
+                        .map_err(GeneratorError::LightSnapshot)?;
                 }
             }
-            ChunkLightData::compute_with_neighbors_with_shapes(
-                &store,
-                chunk,
-                vanilla_light_shape_props,
+            Some(
+                ChunkLightData::compute_with_neighbors_with_shapes(
+                    &store,
+                    chunk,
+                    vanilla_light_shape_props,
+                )
+                .ok_or(GeneratorError::MissingLightChunk(chunk))?,
             )
         } else {
             None
         };
+
+        if target_status == ChunkStatus::Full
+            && let Some(light) = &light
+        {
+            // Mushrooms and air have identical light propagation. Remove
+            // unsuitable placements from both representations after lighting.
+            let height = usize::from(self.geometry.height);
+            let brown = blocks::default_state_by_name("brown_mushroom");
+            let red = blocks::default_state_by_name("red_mushroom");
+            snapshot.entries.retain(|&(p, state)| {
+                let st = Some(VanillaBlockState(state.0));
+                if (st != brown && st != red) || light.block_light(p.x, p.y, p.z) < 13 {
+                    return true;
+                }
+                let index = (usize::from(p.x) + 16 * usize::from(p.z)) * height
+                    + (p.y - self.geometry.min_y) as usize;
+                if p.y > self.geometry.min_y
+                    && matches!(
+                        blocks::state_to_block(full_blocks[index - 1])
+                            .and_then(blocks::block_meta)
+                            .map(|m| m.name),
+                        Some("mycelium" | "podzol" | "crimson_nylium" | "warped_nylium")
+                    )
+                {
+                    return true;
+                }
+                full_blocks[index] = BLOCK_AIR;
+                false
+            });
+        }
 
         Ok(GeneratedChunk {
             position: chunk,
@@ -1026,6 +1091,75 @@ impl VanillaChunkGenerator {
         self.generate_chunk_to_status(chunk, ChunkStatus::Full)
     }
 
+    // Nearby structure pieces can remove or add supports after a feature is
+    // placed, including across chunk borders. Read only the staged window.
+    fn finish_connections(&self, center: ChunkPos, blocks_y_fast: &mut [VanillaBlockState]) {
+        use crate::block_updates::{Direction, fence_connects_to};
+        let height = usize::from(self.geometry.height);
+        let neighbor = |p: BlockPos| {
+            let chunk = ChunkPos {
+                x: center.x + (p.x >> 4),
+                z: center.z + (p.z >> 4),
+            };
+            if p.y < 0 || p.y as usize >= self.gen_height {
+                return BLOCK_AIR;
+            }
+            let column = (p.x & 15) + 16 * (p.z & 15);
+            self.proto_cache.get(&chunk).map_or(BLOCK_AIR, |c| {
+                c.blocks_y_fast[column as usize * self.gen_height + p.y as usize]
+            })
+        };
+        for (index, state) in blocks_y_fast.iter_mut().enumerate() {
+            let Some(meta) = blocks::state_to_block(*state).and_then(blocks::block_meta) else {
+                continue;
+            };
+            let lichen = meta.name == "glow_lichen";
+            if !lichen && !meta.name.ends_with("_fence") {
+                continue;
+            }
+            let p = BlockPos {
+                x: (index / height % 16) as i32,
+                y: (index % height) as i32,
+                z: (index / height / 16) as i32,
+            };
+            let mut attached = false;
+            let dirs = if lichen {
+                Direction::UPDATE_ORDER.as_slice()
+            } else {
+                Direction::HORIZONTAL.as_slice()
+            };
+            for &dir in dirs {
+                let face = dir.as_str();
+                let old = blocks::get_property(*state, face) == Some("true");
+                if lichen && !old {
+                    continue;
+                }
+                let adjacent = neighbor(dir.offset(p));
+                let connected = if lichen {
+                    blocks::collision_shapes(adjacent) == [0]
+                } else {
+                    fence_connects_to(adjacent, dir, meta.name)
+                };
+                attached |= connected;
+                if old != connected {
+                    *state = blocks::with_property(
+                        *state,
+                        face,
+                        if connected { "true" } else { "false" },
+                    )
+                    .unwrap_or(*state);
+                }
+            }
+            if lichen && !attached {
+                *state = if blocks::get_property(*state, "waterlogged") == Some("true") {
+                    blocks::default_state_by_name("water").unwrap_or(BLOCK_AIR)
+                } else {
+                    BLOCK_AIR
+                };
+            }
+        }
+    }
+
     fn pad_to_dimension_height(&self, gen_blocks: &[VanillaBlockState]) -> Vec<VanillaBlockState> {
         let dim_h = usize::from(self.geometry.height);
         if dim_h == self.gen_height {
@@ -1053,6 +1187,38 @@ pub fn vanilla_light_props(state: BlockState) -> BlockLightProps {
     BlockLightProps {
         opacity: blocks::opacity(vs),
         emission: blocks::luminance(vs),
+    }
+}
+
+// Resolve continuous source-water runs only after neighboring decoration
+// has finished. A flowing or waterlogged block breaks the column.
+fn finish_bubble_columns(blocks_y_fast: &mut [VanillaBlockState], height: usize) {
+    let (Some(water), Some(magma), Some(sand), Some(bubble)) = (
+        blocks::default_state_by_name("water"),
+        blocks::default_state_by_name("magma_block"),
+        blocks::default_state_by_name("soul_sand"),
+        blocks::default_state_by_name("bubble_column"),
+    ) else {
+        return;
+    };
+    let rising = blocks::with_property(bubble, "drag", "false").unwrap_or(bubble);
+    for column in blocks_y_fast.chunks_exact_mut(height) {
+        let mut source = None;
+        for state in column {
+            if *state == water {
+                if let Some(bubbles) = source {
+                    *state = bubbles;
+                }
+            } else {
+                source = if *state == magma {
+                    Some(bubble)
+                } else if *state == sand {
+                    Some(rising)
+                } else {
+                    None
+                };
+            }
+        }
     }
 }
 
@@ -1366,6 +1532,67 @@ mod tests {
     };
 
     #[test]
+    fn bubble_columns_stop_at_flowing_water_and_column_boundaries() -> Result<(), &'static str> {
+        let water = blocks::default_state_by_name("water").ok_or("water")?;
+        let magma = blocks::default_state_by_name("magma_block").ok_or("magma")?;
+        let sand = blocks::default_state_by_name("soul_sand").ok_or("sand")?;
+        let flowing = blocks::with_property(water, "level", "2").ok_or("level")?;
+        let bubble = blocks::default_state_by_name("bubble_column").ok_or("bubble")?;
+        let rising = blocks::with_property(bubble, "drag", "false").ok_or("drag")?;
+        let mut blocks = [
+            magma, water, water, flowing, water, sand, water, magma, water, water,
+        ];
+        finish_bubble_columns(&mut blocks, 5);
+        assert_eq!(
+            blocks,
+            [
+                magma, bubble, bubble, flowing, water, sand, rising, magma, bubble, bubble
+            ]
+        );
+        let mut split = [magma, water, water, water];
+        finish_bubble_columns(&mut split, 2);
+        assert_eq!(split, [magma, bubble, water, water]);
+        Ok(())
+    }
+
+    #[test]
+    fn finished_chunks_include_neighbor_edits_and_light() -> Result<(), GeneratorError> {
+        let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, -2026)?;
+        for (x, z) in [(-1, 0), (-1, 1), (0, 1), (0, 0)] {
+            generator.generate_chunk_to_status(ChunkPos { x, z }, ChunkStatus::Features)?;
+        }
+        let chunk = generator.generate_chunk(ChunkPos { x: 0, z: 0 })?;
+        // At (0, -4, 12) lush caves and lukewarm ocean are equidistant.
+        // The previous Z sample breaks the tie in favor of the ocean.
+        assert_eq!(
+            chunk.biome_sections[3][(3 << 4) | (3 << 2)],
+            i32::from(crate::vanilla_biomes::BIOME_LUKEWARM_OCEAN.0)
+        );
+        let height = usize::from(chunk.geometry.height);
+        for (x, y, z, name) in [
+            (14, -33, 12, "lava"),
+            (14, -27, 0, "moss_carpet"),
+            (12, -33, 9, "oak_planks"),
+        ] {
+            let index = (x + z * 16) * height + (y - chunk.geometry.min_y) as usize;
+            assert_eq!(
+                Some(chunk.blocks_y_fast[index]),
+                blocks::default_state_by_name(name)
+            );
+        }
+        let light = chunk
+            .light
+            .ok_or(GeneratorError::MissingLightChunk(chunk.position))?;
+        assert_eq!(light.block_light(14, -33, 11), 14);
+        let next = generator.generate_chunk(ChunkPos { x: -1, z: 1 })?;
+        let light = next
+            .light
+            .ok_or(GeneratorError::MissingLightChunk(next.position))?;
+        assert_eq!(light.block_light(8, -32, 0), 0);
+        Ok(())
+    }
+
+    #[test]
     fn overworld_nether_end_chunk_generators_produce_valid_deterministic_chunks()
     -> Result<(), GeneratorError> {
         for dim in [
@@ -1424,6 +1651,30 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_chunk_receives_light_from_dense_neighbor() -> Result<(), GeneratorError> {
+        let mut generator = VanillaChunkGenerator::new(DimensionId::End, 12345)?;
+        let center = ChunkPos { x: 0, z: 0 };
+        generator.generate_chunk_to_status(center, ChunkStatus::Features)?;
+        for proto in generator.proto_cache.values_mut() {
+            proto.blocks_y_fast.fill(BLOCK_AIR);
+        }
+        let east = generator
+            .proto_cache
+            .get_mut(&ChunkPos { x: 1, z: 0 })
+            .ok_or(GeneratorError::Feature(FeatureError::EmptyChunkStorage))?;
+        let glowstone = blocks::default_state_by_name("glowstone")
+            .ok_or(GeneratorError::UnsupportedBiomeConfig)?;
+        // An empty center used to limit each neighbor to just nine entries.
+        east.blocks_y_fast[32..48].fill(glowstone);
+        let chunk = generator.generate_chunk(center)?;
+        assert_eq!(
+            chunk.light.map(|light| light.block_light(15, 40, 0)),
+            Some(14)
+        );
         Ok(())
     }
 
