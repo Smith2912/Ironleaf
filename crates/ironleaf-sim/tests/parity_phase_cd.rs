@@ -2221,6 +2221,43 @@ fn phase_cd_redstone_and_mobs_villagers_golems_mounts_boats() -> Result<(), Stri
     for _ in 0..4 {
         let _ = hop_eng.tick(&mut hop_world, &mut hop_ev).map_err(dbg_err)?;
     }
+    // The horizontal face exposes fuel only. Raw iron must remain in the
+    // dropper, with neither an item ejection nor a successful transfer.
+    assert_eq!(
+        hop_eng.get_container(drop_pos).and_then(|c| c.slots[0]),
+        Some((raw_iron, 2))
+    );
+    assert!(
+        hop_eng
+            .get_container(drop_target)
+            .is_some_and(ContainerState::is_empty)
+    );
+    assert!(
+        !hop_eng
+            .take_dispenser_actions()
+            .iter()
+            .any(|action| matches!(action,
+        DispenserAction::ItemTransferred{from,..} if *from==drop_pos))
+    );
+    assert!(
+        !hop_eng
+            .toggle_lever(&mut hop_world, &mut hop_ev, drop_lever)
+            .map_err(dbg_err)?
+    );
+    let coal = item_id("coal")?;
+    hop_eng.get_container_mut(drop_pos).ok_or("dropper")?.slots[0] = Some((coal, 2));
+    assert!(
+        hop_eng
+            .toggle_lever(&mut hop_world, &mut hop_ev, drop_lever)
+            .map_err(dbg_err)?
+    );
+    for _ in 0..4 {
+        hop_eng.tick(&mut hop_world, &mut hop_ev).map_err(dbg_err)?;
+    }
+    assert_eq!(
+        hop_eng.get_container(drop_pos).and_then(|c| c.slots[0]),
+        Some((coal, 1))
+    );
     assert!(
         hop_eng
             .take_dispenser_actions()
@@ -2234,7 +2271,7 @@ fn phase_cd_redstone_and_mobs_villagers_golems_mounts_boats() -> Result<(), Stri
     );
     assert_eq!(
         hop_eng.get_container(drop_target).and_then(|c| c.slots[1]),
-        Some((raw_iron, 1))
+        Some((coal, 1))
     );
 
     // Also verify dropper ejecting into air spawns item entity + DispenserAction::ItemDropped.

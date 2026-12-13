@@ -1149,6 +1149,7 @@ pub enum ProjectileKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectileState {
+    pub extra_effects: Vec<ActiveEffect>,
     pub kind: ProjectileKind,
     pub owner_id: Option<i32>,
     pub target_id: Option<i32>,
@@ -1545,8 +1546,9 @@ pub struct ItemFrameState {
     pub glowing: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AreaEffectCloudState {
+    pub extra_effects: Vec<ActiveEffect>,
     pub radius: f32,
     pub duration: u32,
     pub wait_time: u32,
@@ -2369,6 +2371,7 @@ pub fn default_kind_state(type_id: EntityTypeId) -> EntityKindState {
                 _ => ProjectileKind::Arrow,
             };
             EntityKindState::Projectile(ProjectileState {
+                extra_effects: Vec::new(),
                 kind,
                 owner_id: None,
                 target_id: None,
@@ -2431,6 +2434,7 @@ pub fn default_kind_state(type_id: EntityTypeId) -> EntityKindState {
             })
         }
         EntityTypeId::AREA_EFFECT_CLOUD => EntityKindState::AreaEffectCloud(AreaEffectCloudState {
+            extra_effects: Vec::new(),
             radius: 3.0,
             duration: 600,
             wait_time: 10,
@@ -3852,6 +3856,7 @@ impl EntityShardManager {
             effect: Option<ActiveEffect>,
         }
         struct DeferredSplash {
+            extra_effects: Vec<ActiveEffect>,
             center: [f64; 3],
             dim: DimensionId,
             radius: f64,
@@ -4208,6 +4213,7 @@ impl EntityShardManager {
                                 pre_pos[1] + (pos[1] - pre_pos[1]) * t,
                                 pre_pos[2] + (pos[2] - pre_pos[2]) * t,
                             ];
+                            events.projectile_landed(hit_pos, proj.owner_id);
                             self.entities[idx].pos = hit_pos;
 
                             if is_crystal {
@@ -4288,6 +4294,16 @@ impl EntityShardManager {
                                                 },
                                                 effect,
                                             });
+                                            for &extra in &proj_mut.extra_effects {
+                                                pending_hits.push(DeferredProjHit {
+                                                    target_id: hit_id,
+                                                    damage: 0.,
+                                                    src_pos: None,
+                                                    knockback: None,
+                                                    fire_ticks: 0,
+                                                    effect: Some(extra),
+                                                });
+                                            }
                                         }
                                         let pierce_cap = usize::from(proj_mut.pierce_level) + 1;
                                         let pierced =
@@ -4373,6 +4389,9 @@ impl EntityShardManager {
                                     }
                                     ProjectileKind::Potion => {
                                         pending_splashes.push(DeferredSplash {
+                                            extra_effects: std::mem::take(
+                                                &mut proj_mut.extra_effects,
+                                            ),
                                             center: hit_pos,
                                             dim,
                                             radius: 4.0,
@@ -4482,6 +4501,7 @@ impl EntityShardManager {
                                 }
                             }
                         } else if horiz || vert {
+                            events.projectile_landed(pos, proj.owner_id);
                             if let EntityKindState::Projectile(ref mut proj_mut) =
                                 self.entities[idx].kind
                             {
@@ -4507,6 +4527,9 @@ impl EntityShardManager {
                                     }
                                     ProjectileKind::Potion => {
                                         pending_splashes.push(DeferredSplash {
+                                            extra_effects: std::mem::take(
+                                                &mut proj_mut.extra_effects,
+                                            ),
                                             center: pos,
                                             dim,
                                             radius: 4.0,
@@ -4588,7 +4611,6 @@ impl EntityShardManager {
                     let wait_time = cloud.wait_time;
                     let duration = cloud.duration;
                     let eff_raw = cloud.effect_id;
-                    let amp = cloud.amplifier;
                     if age >= wait_time + duration {
                         mark_removed = true;
                     } else if age >= wait_time {
@@ -4618,42 +4640,52 @@ impl EntityShardManager {
                                         continue;
                                     }
                                     victims.push((tid, age + reapp));
-                                    if eff_id == EffectId::INSTANT_DAMAGE
-                                        || eff_id == EffectId::INSTANT_HEALTH
+                                    for effect in std::iter::once(ActiveEffect::new(
+                                        eff_id,
+                                        100,
+                                        cloud.amplifier,
+                                    ))
+                                    .chain(cloud.extra_effects.iter().copied())
                                     {
-                                        let is_heal = eff_id == EffectId::INSTANT_HEALTH;
-                                        let heals_target =
-                                            (is_heal && !is_undead) || (!is_heal && is_undead);
-                                        if heals_target {
-                                            let heal_amt = f32::from(2_u16 << amp.min(3));
+                                        let eff_id = effect.id;
+                                        let amp = effect.amplifier;
+                                        if eff_id == EffectId::INSTANT_DAMAGE
+                                            || eff_id == EffectId::INSTANT_HEALTH
+                                        {
+                                            let is_heal = eff_id == EffectId::INSTANT_HEALTH;
+                                            let heals_target =
+                                                (is_heal && !is_undead) || (!is_heal && is_undead);
+                                            if heals_target {
+                                                let heal_amt = f32::from(2_u16 << amp.min(3));
+                                                pending_hits.push(DeferredProjHit {
+                                                    target_id: tid,
+                                                    damage: -heal_amt,
+                                                    src_pos: None,
+                                                    knockback: None,
+                                                    fire_ticks: 0,
+                                                    effect: None,
+                                                });
+                                            } else {
+                                                let dmg = f32::from(3_u16 << amp.min(3));
+                                                pending_hits.push(DeferredProjHit {
+                                                    target_id: tid,
+                                                    damage: dmg,
+                                                    src_pos: Some(pos),
+                                                    knockback: None,
+                                                    fire_ticks: 0,
+                                                    effect: None,
+                                                });
+                                            }
+                                        } else {
                                             pending_hits.push(DeferredProjHit {
                                                 target_id: tid,
-                                                damage: -heal_amt,
+                                                damage: 0.0,
                                                 src_pos: None,
                                                 knockback: None,
                                                 fire_ticks: 0,
-                                                effect: None,
-                                            });
-                                        } else {
-                                            let dmg = f32::from(3_u16 << amp.min(3));
-                                            pending_hits.push(DeferredProjHit {
-                                                target_id: tid,
-                                                damage: dmg,
-                                                src_pos: Some(pos),
-                                                knockback: None,
-                                                fire_ticks: 0,
-                                                effect: None,
+                                                effect: Some(effect),
                                             });
                                         }
-                                    } else {
-                                        pending_hits.push(DeferredProjHit {
-                                            target_id: tid,
-                                            damage: 0.0,
-                                            src_pos: None,
-                                            knockback: None,
-                                            fire_ticks: 0,
-                                            effect: Some(ActiveEffect::new(eff_id, 100, amp)),
-                                        });
                                     }
                                 }
                             }
@@ -4758,6 +4790,7 @@ impl EntityShardManager {
                 {
                     c.no_gravity = true;
                     c.kind = EntityKindState::AreaEffectCloud(AreaEffectCloudState {
+                        extra_effects: sp.extra_effects,
                         radius: 3.0,
                         duration: 600,
                         wait_time: 10,
@@ -4808,26 +4841,42 @@ impl EntityShardManager {
                 .collect();
             for (tid, dist, is_undead) in targets {
                 let scale = ((1.0 - dist / sp.radius) as f32).clamp(0.25, 1.0);
-                if eff_id == EffectId::INSTANT_DAMAGE || eff_id == EffectId::INSTANT_HEALTH {
-                    let is_heal = eff_id == EffectId::INSTANT_HEALTH;
-                    let heals_target = (is_heal && !is_undead) || (!is_heal && is_undead);
-                    if let Some(t) = self.entities.iter_mut().find(|e| e.id == tid && !e.removed) {
-                        if heals_target {
-                            let heal = f32::from(4_u16 << sp.amplifier.min(4)) * scale;
-                            t.health = (t.health + heal).min(t.max_health);
-                            t.data.set_health(t.health);
-                        } else {
-                            let dmg = f32::from(6_u16 << sp.amplifier.min(4)) * scale;
-                            let _ = t.apply_damage(dmg, Some(sp.center), world_tick);
-                            if t.health <= 0.0 {
-                                t.removed = true;
+                let primary = ActiveEffect::new(
+                    eff_id,
+                    if sp.duration == 0 {
+                        900
+                    } else {
+                        sp.duration.min(i32::MAX as u32) as i32
+                    },
+                    sp.amplifier,
+                );
+                for mut effect in std::iter::once(primary).chain(sp.extra_effects.iter().copied()) {
+                    let eff_id = effect.id;
+                    if eff_id == EffectId::INSTANT_DAMAGE || eff_id == EffectId::INSTANT_HEALTH {
+                        let is_heal = eff_id == EffectId::INSTANT_HEALTH;
+                        let heals_target = (is_heal && !is_undead) || (!is_heal && is_undead);
+                        if let Some(t) =
+                            self.entities.iter_mut().find(|e| e.id == tid && !e.removed)
+                        {
+                            if heals_target {
+                                let heal = f32::from(4_u16 << effect.amplifier.min(4)) * scale;
+                                t.health = (t.health + heal).min(t.max_health);
+                                t.data.set_health(t.health);
+                            } else {
+                                let dmg = f32::from(6_u16 << effect.amplifier.min(4)) * scale;
+                                let _ = t.apply_damage(dmg, Some(sp.center), world_tick);
+                                if t.health <= 0.0 {
+                                    t.removed = true;
+                                }
                             }
                         }
+                    } else {
+                        if effect.duration >= 0 {
+                            effect.duration =
+                                ((effect.duration as f32) * scale).round().max(1.) as i32;
+                        }
+                        self.apply_effect(tid, effect);
                     }
-                } else {
-                    let base_dur = if sp.duration > 0 { sp.duration } else { 900 };
-                    let dur = ((base_dur as f32) * scale).round().max(1.0) as i32;
-                    self.apply_effect(tid, ActiveEffect::new(eff_id, dur, sp.amplifier));
                 }
             }
         }
@@ -4872,6 +4921,7 @@ impl EntityShardManager {
             {
                 c.no_gravity = true;
                 c.kind = EntityKindState::AreaEffectCloud(AreaEffectCloudState {
+                    extra_effects: Vec::new(),
                     radius: cs.radius,
                     duration: cs.duration,
                     wait_time: cs.wait_time,
@@ -6008,6 +6058,8 @@ mod tests {
             if let EntityKindState::Projectile(ref mut ps) = p.kind {
                 ps.potion_effect_id = Some(u16::from(EffectId::POISON.0));
                 ps.effect_duration_ticks = 200;
+                ps.extra_effects
+                    .push(ActiveEffect::new(EffectId::SLOWNESS, 120, 1));
             }
         }
         for _ in 0..3 {
@@ -6015,7 +6067,7 @@ mod tests {
         }
         assert!(
             mgr.entity_effects(cid)
-                .is_some_and(|s| s.has(EffectId::POISON)),
+                .is_some_and(|s| s.has(EffectId::POISON) && s.has(EffectId::SLOWNESS)),
             "splash potion should apply poison to nearby cow"
         );
 
@@ -6031,6 +6083,7 @@ mod tests {
         if let Some(c) = mgr.get_mut(cl_id) {
             c.no_gravity = true;
             c.kind = EntityKindState::AreaEffectCloud(AreaEffectCloudState {
+                extra_effects: Vec::new(),
                 radius: 3.0,
                 duration: 100,
                 wait_time: 0,

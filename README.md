@@ -53,7 +53,7 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`36 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`41 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
@@ -63,13 +63,13 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 2. Handshake, Status, Login & Configuration | ✅ `6/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | [Protocol 777 startup and negotiation](docs/CONFIGURATION_PROTOCOL_777.md) cover both pack paths and all 15 tag groups |
 | 3. Play Codecs, Components & Entity Metadata | 🚧 `7/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | All `122` components have typed codecs and all `161` entity types have metadata layouts. [Specialized gameplay behavior](docs/PLAY_COMPONENTS.md) remains open. |
 | 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
-| 5. Block Updates, Fluids, Ticks & Redstone | 🚧 `1/6` | `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration` | Core neighbor/fluid/redstone/tick scheduling wired; ~70 blocks, blockEvents & Sculk open |
+| 5. Block Updates, Fluids, Ticks & Redstone | ✅ `6/6` | `ironleaf-model`, `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-storage`, `ironleaf-host`, `ironleaf-playtest-host` | Implemented and tested locally. Live parity remains unverified. |
 | 6. Survival Simulation: Combat, Crafting & Loot | 🚧 `3/6` | `ironleaf-sim`, `ironleaf-integration` | `20` containers, `2,042` recipes, `1,447` loot tables & live combat modifiers wired; edge cases open |
 | 7. Entities, Physics, Mob AI, Villagers & Dragon | ✅ `5/5` *(Rust implementation)* | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | Movement, vehicles, projectiles, AI, spawning, village life and the dragon fight have Rust tests. Live comparison remains open. |
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop, anti-cheat bounds, `KeepAlive` RTT & `59` `GameRules` wired; remaining packets/commands/systems open |
 | 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | Local fmt/clippy/tests green; Linux OpenSSL CI, `.mca` diff & full client playtest open |
-| **Total** | **`36/55`** | **All 12 Crates** | **`36` Done / `19` Todo** |
+| **Total** | **`41/55`** | **All 12 Crates** | **`41` Done / `14` Todo** |
 
 ---
 
@@ -107,13 +107,17 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 - ✅ **Done** — **Chunk Lighting (`5/5`)**: `DataLayer` masks, directional `VoxelShape` 6-face light occlusion across all `15` `useShapeForLightOcclusion` block classes (`vanilla_light_shape_props`), `ChunkSkyLightSources`, out-of-world `Layer 0` & `Top` padding layers, stateful incremental `ChunkLightEngine`, and live `ironleaf-integration` shape-aware lighting wiring (`ChunkEditor`, `VanillaStreamingAdapter`, `loading_chunk`).
 - ⏳ **Todo** — Run an owner-approved live vanilla MC `26.3` server world dump (`.mca`) and perform an empirical block-for-block / light-for-light parity comparison across sample seeds/dimensions (`AGENTS.md` approval gate).
 
-### 5. Block Updates, Fluids, Scheduled/Random Ticks & Redstone (`1/6` Done)
+### 5. Block Updates, Fluids, Scheduled/Random Ticks & Redstone (`6/6` Done)
 - ✅ **Done** — Depth-first LIFO `CollectingNeighborUpdater` propagation (`block_updates.rs`), `SpongeBlock` / `WetSpongeBlock` water absorption & Nether dry, `CopperBulbBlock` rising-edge toggle, `Shapes.mergedFaceOccludes`, `LavaFluid.getSpreadDelay`, and live `world_runtime` dispatch for `Block`/`Fluid`/`Redstone`/`Fire`/`FallingBlock` scheduled ticks.
-- ⏳ **Todo** — Implement remaining ~`70` vanilla block `updateShape` / `canSurvive` / waterlogging overrides (`AmethystCluster`, `Bell`, `BigDripleaf`, `Candle`, `Conduit`, `Coral*`, `HangingRoots`, `Lantern`, `MangrovePropagule`, `SeaPickle`, `Sign*`, `ChorusPlant`, `ChorusFlower`, etc.) via block tags & `VoxelShape` queries instead of string heuristics.
-- ⏳ **Todo** — Defer `1`-tick support breaks inside `updateShape` for `ScaffoldingBlock`, `FarmlandBlock`, `LeavesBlock`, `BambooStalkBlock`, `GrowingPlantHeadBlock`, and `BigDripleaf`.
-- ⏳ **Todo** — Migrate `TickRng` (SplitMix64) to vanilla `RandomSource` (`Xoroshiro128++`/`LegacyRandomSource`), add `LavaFluid.randomTick` fire ignition, `LiquidBlock` 20t bubble-column checks, loot-backed `beforeDestroyingBlock`, exact `ChangeOverTimeBlock` copper ageing rules, and missing random-tick classes (`SaplingBlock` tree growth, `TurtleEgg`, `DriedGhast`, `BuddingAmethyst`, `Nylium`, `Eyeblossom`).
-- ⏳ **Todo** — Implement `ServerLevel.blockEvents` + `PistonMovingBlockEntity` (`b0 == 0/1/2` 0-tick sticky piston block spitting), `ExperimentalRedstoneWireEvaluator` toggle, `CrafterBlock`/`CrafterBlockEntity`, full `HopperBlockEntity` `WorldlyContainer` + item-entity pickup + `7`/`8`-tick chain rules, full `DispenseItemBehavior`, persistent `TimerQueue`, and exact `PortalForcer` POI/spiral behavior.
-- ⏳ **Todo** — Implement full Sculk mechanics (`SculkSensorBlock`, `CalibratedSculkSensorBlock`, `SculkShriekerBlock`, `SculkCatalystBlock` vibration listener + frequency table `1..=15`).
+- ✅ **Done** — Neighbor updates use the block tags sent during Configuration, directional face flags and collision shapes. Coverage includes amethyst buds and clusters, bells, dripleaves, candles, conduits, corals, hanging roots, lanterns, mangrove propagules, sea pickles, signs, chorus plants and flowers. Waterlogged blocks schedule fluid ticks and restore water on support loss.
+- ✅ **Done** — Scaffolding, farmland, leaves, bamboo, growing plant heads and big dripleaves recheck support or distance one tick later. Restoring support before the deadline prevents a break.
+- ✅ **Done** — `TickRng` uses `Xoroshiro128++`. The runtime handles lava ignition, 20-tick bubble-column checks, loot-table drops for washed-away blocks, copper ageing, configured sapling trees, turtle eggs, budding amethyst, nylium and eyeblossoms. Dried ghasts use scheduled hydration ticks.
+- ✅ **Done** — Automation handles piston events `0/1/2`, sticky short pulses, moving blocks, experimental wire propagation, crafter recipes and slot masks, sided hopper transfers, double chests, item pickup and `7/8`-tick cooldowns. Dispensers use item components for armor, potions, tools and filled shulker boxes. Brewing stands retain custom bottle data across transfers and reloads. The host runs scheduled functions from persistent timers. Portal lookup ranks nearby portal blocks by distance and height. Creation searches in a spiral for clear exits before trying narrow sites or a forced platform.
+- ✅ **Done** — Sculk sensors and calibrated sensors handle vibration frequencies `1..=15`, travel time, wool occlusion, resonance and cooldowns. Player identity travels with the vibration to the shrieker. Nearby players share warning levels, with cooldowns, decay, darkness and warden spawning. Catalysts convert XP into charges that spread sculk, veins, sensors and shriekers. Checkpoints preserve vibrations, active shriekers, warning history, charges and the random stream.
+
+**Scheduled functions.** At startup the multiplayer host loads `functions/<namespace>/<path>.mcfunction` under the configured region save directory. For example, an operator can run `/schedule function demo:reset 5s` for `functions/demo/reset.mcfunction`. The default mode replaces earlier calls. Use `append` for additional deadlines or `/schedule clear demo:reset` to cancel. Embedders can register ordered tags with `register_function_tag`. The host supports time changes, weather, gamerule assignments, `setblock` with `keep` or `replace`, and scheduling. It accepts up to 256 functions, 16 KiB per file and 64 commands per function or tag. It dispatches up to 16 due calls per tick.
+
+**Verification scope.** Section 5 counts local implementations. The Rust tests cover wire notifications, portal site preference, component transfers, callback ordering, sculk timing and checkpoint restoration. Exact notification order, portal choices, catalyst spread and warning timing still need comparison with a live 26.3 server.
 
 ### 6. Survival Simulation: Combat, Crafting, Smelting & Loot (`3/6` Done)
 - ✅ **Done** — Live `WorldRuntime` combat modifiers (`is_in_water_at`, `is_climbing_at`, armor toughness, shield cooldown/durability, thorns retaliation, `40` status effects, `43` enchantments, Totem of Undying).

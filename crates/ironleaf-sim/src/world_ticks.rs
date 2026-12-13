@@ -1,5 +1,6 @@
 //! Clean-room MC 26.3 scheduled block ticks, falling blocks, random ticks, and weather.
 
+mod environment;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 
@@ -51,67 +52,69 @@ pub const SOUND_LIGHTNING_BOLT_THUNDER: u16 = 941;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TickRng {
-    state: u64,
-}
+pub struct TickRng(ironleaf_model::xoroshiro::Xoroshiro128PlusPlus);
 
 impl TickRng {
-    #[inline]
-    pub const fn new(seed: u64) -> Self {
-        let mixed = seed ^ 0x9E37_79B9_7F4A_7C15;
-        Self {
-            state: if mixed == 0 {
-                0x6A09_E667_F3BC_C909
-            } else {
-                mixed
-            },
-        }
+    pub fn state(&self) -> [u64; 2] {
+        self.0.state()
+    }
+    pub fn from_state([low, high]: [u64; 2]) -> Self {
+        Self(ironleaf_model::xoroshiro::Xoroshiro128PlusPlus::from_state(
+            low, high,
+        ))
     }
 
-    #[inline]
+    pub fn new(seed: u64) -> Self {
+        Self(ironleaf_model::xoroshiro::Xoroshiro128PlusPlus::from_seed(
+            seed as i64,
+        ))
+    }
+
     pub fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        self.0.next_u64()
     }
-
-    #[inline]
     pub fn next_u32(&mut self) -> u32 {
-        (self.next_u64() >> 32) as u32
+        self.0.next_i32() as u32
+    }
+    pub fn next_float(&mut self) -> f32 {
+        self.0.next_float()
+    }
+    pub fn next_double(&mut self) -> f64 {
+        self.0.next_double()
+    }
+    pub fn next_bool(&mut self) -> bool {
+        self.0.next_boolean()
     }
 
-    #[inline]
     pub fn next_int(&mut self, bound: u32) -> u32 {
-        if bound <= 1 {
+        if bound == 0 {
             return 0;
         }
-        self.next_u32() % bound
+        // Unsigned multiply-high with rejection, including bounds above i32::MAX.
+        let threshold = bound.wrapping_neg() % bound;
+        loop {
+            let product = u64::from(self.next_u32()) * u64::from(bound);
+            if product as u32 >= threshold {
+                return (product >> 32) as u32;
+            }
+        }
     }
 
-    #[inline]
     pub fn next_int_inclusive(&mut self, min: i32, max: i32) -> i32 {
         if min >= max {
             return min;
         }
         let span = (i64::from(max) - i64::from(min) + 1) as u32;
-        min + (self.next_int(span) as i32)
+        if span == 0 {
+            return self.next_u32() as i32;
+        }
+        min.wrapping_add_unsigned(self.next_int(span))
     }
+}
 
-    #[inline]
-    pub fn next_float(&mut self) -> f32 {
-        ((self.next_u64() >> 40) as f32) * (1.0 / ((1u32 << 24) as f32))
-    }
-
-    #[inline]
-    pub fn next_double(&mut self) -> f64 {
-        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
-    }
-
-    #[inline]
-    pub fn next_bool(&mut self) -> bool {
-        (self.next_u64() & 1) != 0
+impl crate::loot_tables::LootRng for TickRng {
+    fn next_u64(&mut self) -> u64 {
+        self.0.next_u64()
     }
 }
 
@@ -180,6 +183,15 @@ impl ScheduledTickQueue {
     pub fn clear(&mut self) {
         self.heap.clear();
         self.dedup.clear();
+    }
+
+    /// Invalidate a pending callback if its block has been replaced.
+    pub fn cancel(&mut self, pos: BlockPos, kind: TickKind, deadline: u64) {
+        if self.dedup.remove(&(pos, kind, deadline)) {
+            self.heap.retain(|entry| {
+                (entry.pos, entry.kind, entry.trigger_tick) != (pos, kind, deadline)
+            });
+        }
     }
 
     pub fn schedule(
@@ -375,43 +387,49 @@ impl ScheduledTickQueue {
                     outcome.blocks_mutated += 1;
                 }
             }
-            "bubble_column" | "water" => {
-                let below = BlockPos {
-                    x: pos.x,
-                    y: pos.y - 1,
-                    z: pos.z,
+            "dried_ghast" => environment::hydrate(world, pos, state, &mut outcome),
+            "closed_eyeblossom" | "open_eyeblossom" => {
+                outcome.blocks_mutated +=
+                    usize::from(RandomTickEngine::blossom(world, pos, state, rng))
+            }
+            "bubble_column" | "water" | "soul_sand" | "magma_block" => {
+                let base = matches!(name, "soul_sand" | "magma_block");
+                let below = if base {
+                    pos
+                } else {
+                    BlockPos {
+                        y: pos.y - 1,
+                        ..pos
+                    }
                 };
-                if let Ok(below_state) = world.get_block(below) {
-                    let below_name = block_name(below_state).unwrap_or("");
-                    let target_drag = match below_name {
-                        "soul_sand" => Some("false"),
-                        "magma_block" => Some("true"),
-                        "bubble_column" => get_property(below_state, "drag"),
-                        _ => None,
+                let Ok(support) = world.get_block(below) else {
+                    return outcome;
+                };
+                let drag = match block_name(support) {
+                    Some("soul_sand") => Some("false"),
+                    Some("magma_block") => Some("true"),
+                    Some("bubble_column") => get_property(support, "drag"),
+                    _ => None,
+                };
+                let target = drag
+                    .and_then(|v| with_property(state_by_name("bubble_column")?, "drag", v))
+                    .unwrap_or_else(|| fluid_to_block_state(FluidId::WATER, 8, false));
+                for y in below.y + 1..world.geometry().max_y() {
+                    let p = BlockPos { y, ..pos };
+                    let Ok(old) = world.get_block(p) else {
+                        break;
                     };
-                    if let Some(drag) = target_drag {
-                        if let Some(bc) = state_by_name("bubble_column")
-                            .and_then(|s| with_property(s, "drag", drag))
-                            && state != bc
-                            && world.set_block(pos, bc).is_ok()
-                        {
-                            outcome.blocks_mutated += 1;
-                            let above = BlockPos {
-                                x: pos.x,
-                                y: pos.y + 1,
-                                z: pos.z,
-                            };
-                            if world.get_block(above).is_ok_and(|s| {
-                                matches!(block_name(s), Some("water" | "bubble_column"))
-                            }) {
-                                self.schedule(above, TickKind::Block, 5, current_tick, 0);
-                            }
-                        }
-                    } else if name == "bubble_column"
-                        && world
-                            .set_block(pos, fluid_to_block_state(FluidId::WATER, 8, false))
-                            .is_ok()
+                    if !(block_name(old) == Some("bubble_column")
+                        || (drag.is_some()
+                            && block_name(old) == Some("water")
+                            && get_property(old, "level") == Some("0")))
                     {
+                        break;
+                    }
+                    if old != target {
+                        if world.set_block(p, target).is_err() {
+                            break;
+                        }
                         outcome.blocks_mutated += 1;
                     }
                 }
@@ -429,27 +447,16 @@ impl ScheduledTickQueue {
                     z: pos.z,
                 };
                 let below_ok = world.get_block(below).is_ok_and(|b| {
-                    let bn = block_name(b).unwrap_or("");
+                    use ironleaf_model::tags::has_block_tag;
                     match name {
                         "cactus" => {
-                            matches!(bn, "sand" | "red_sand" | "cactus" | "suspicious_sand")
+                            block_name(b) == Some("cactus") || has_block_tag(b, "supports_cactus")
                         }
-                        "sugar_cane" => matches!(
-                            bn,
-                            "grass_block"
-                                | "dirt"
-                                | "coarse_dirt"
-                                | "podzol"
-                                | "rooted_dirt"
-                                | "mud"
-                                | "sand"
-                                | "red_sand"
-                                | "sugar_cane"
-                        ),
-                        "bamboo" | "bamboo_sapling" => {
-                            bn != "air"
-                                && (is_solid(b) || matches!(bn, "bamboo" | "bamboo_sapling"))
+                        "sugar_cane" => {
+                            block_name(b) == Some("sugar_cane")
+                                || has_block_tag(b, "supports_sugar_cane")
                         }
+                        "bamboo" | "bamboo_sapling" => has_block_tag(b, "supports_bamboo"),
                         _ => true,
                     }
                 });
@@ -471,7 +478,7 @@ impl ScheduledTickQueue {
                     }
                 }
             }
-            _ if name.ends_with("_leaves") => {
+            _ if ironleaf_model::tags::has_block_tag(state, "leaves") => {
                 if let Ok(updated) = recompute_leaf_distance(world, pos)
                     && updated != state
                 {
@@ -541,6 +548,7 @@ pub struct ScheduledTickOutcome {
     pub fire_ticks_executed: usize,
     pub falling_blocks_spawned: usize,
     pub blocks_mutated: usize,
+    pub hatchlings: Vec<(BlockPos, crate::entities::EntityTypeId, u8)>,
     pub primed_tnt_positions: Vec<BlockPos>,
 }
 
@@ -551,6 +559,7 @@ impl ScheduledTickOutcome {
         self.fire_ticks_executed += other.fire_ticks_executed;
         self.falling_blocks_spawned += other.falling_blocks_spawned;
         self.blocks_mutated += other.blocks_mutated;
+        self.hatchlings.extend(other.hatchlings);
         self.primed_tnt_positions.extend(other.primed_tnt_positions);
     }
 }
@@ -1143,6 +1152,7 @@ pub struct RandomTickSummary {
     pub blocks_ticked: usize,
     pub blocks_mutated: usize,
     pub tree_growths: Vec<TreeGrowEvent>,
+    pub hatchlings: Vec<(BlockPos, crate::entities::EntityTypeId, u8)>,
     pub primed_tnt_positions: Vec<BlockPos>,
     pub dropped_items: Vec<(BlockPos, VanillaItemId, u8)>,
 }
@@ -1224,7 +1234,7 @@ pub fn recompute_leaf_distance(
     pos: BlockPos,
 ) -> Result<VanillaBlockState, WorldError> {
     let state = world.get_block(pos)?;
-    if !block_name(state).is_some_and(|n| n.ends_with("_leaves")) {
+    if !ironleaf_model::tags::has_block_tag(state, "leaves") {
         return Ok(state);
     }
     let mut best: u8 = 7;
@@ -1264,15 +1274,9 @@ pub fn recompute_leaf_distance(
         let Ok(ns) = world.get_block(np) else {
             continue;
         };
-        let nname = block_name(ns).unwrap_or("");
-        let dist_at = if nname.ends_with("_log")
-            || nname.ends_with("_wood")
-            || nname.ends_with("_stem")
-            || nname.ends_with("_hyphae")
-            || nname == "mangrove_roots"
-        {
+        let dist_at = if ironleaf_model::tags::has_block_tag(ns, "logs") {
             0
-        } else if nname.ends_with("_leaves") {
+        } else if ironleaf_model::tags::has_block_tag(ns, "leaves") {
             get_property(ns, "distance")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(7)
@@ -1507,7 +1511,15 @@ impl RandomTickEngine {
         };
         matches!(
             name,
-            "wheat"
+            "lava"
+                | "budding_amethyst"
+                | "turtle_egg"
+                | "crimson_nylium"
+                | "warped_nylium"
+                | "open_eyeblossom"
+                | "closed_eyeblossom"
+                | "mangrove_propagule"
+                | "wheat"
                 | "carrots"
                 | "potatoes"
                 | "beetroots"
@@ -1531,8 +1543,8 @@ impl RandomTickEngine {
                 | "kelp"
                 | "vine"
                 | "pointed_dripstone"
-        ) || name.ends_with("_sapling")
-            || name.ends_with("_leaves")
+        ) || ironleaf_model::tags::has_block_tag(state, "saplings")
+            || ironleaf_model::tags::has_block_tag(state, "leaves")
             || copper_oxidation_info(name).is_some()
     }
 
@@ -1554,6 +1566,34 @@ impl RandomTickEngine {
         };
 
         match name {
+            "lava" => Self::lava(world, pos, rng, summary),
+            "turtle_egg" => Self::egg(world, pos, state, rng, summary),
+            "budding_amethyst" => Self::amethyst(world, pos, rng, summary),
+            "open_eyeblossom" | "closed_eyeblossom" => {
+                summary.blocks_mutated += usize::from(Self::blossom(world, pos, state, rng))
+            }
+            "crimson_nylium" | "warped_nylium" => {
+                if world
+                    .get_block(BlockPos {
+                        y: pos.y + 1,
+                        ..pos
+                    })
+                    .is_ok_and(|s| opacity(s) >= 15 || side_flags(s) & 1 != 0)
+                    && let Some(next) = state_by_name("netherrack")
+                    && world.set_block(pos, next).is_ok()
+                {
+                    summary.blocks_mutated += 1;
+                }
+            }
+            "mangrove_propagule" if get_property(state, "hanging") == Some("true") => {
+                if let Some(age) = get_property(state, "age").and_then(|a| a.parse::<u8>().ok())
+                    && age < 4
+                    && let Some(next) = with_property(state, "age", int_str(age + 1))
+                    && world.set_block(pos, next).is_ok()
+                {
+                    summary.blocks_mutated += 1;
+                }
+            }
             "wheat" | "carrots" | "potatoes" => {
                 Self::tick_standard_crop(world, light, pos, state, bid, 7, false, rng, summary);
             }
@@ -1645,12 +1685,12 @@ impl RandomTickEngine {
             "pointed_dripstone" => {
                 Self::tick_pointed_dripstone(world, pos, state, rng, summary);
             }
-            _ if name.ends_with("_sapling")
+            _ if ironleaf_model::tags::has_block_tag(state, "saplings")
                 || matches!(name, "azalea" | "flowering_azalea" | "mangrove_propagule") =>
             {
                 Self::tick_sapling(world, light, pos, state, bid, rng, summary);
             }
-            _ if name.ends_with("_leaves") => {
+            _ if ironleaf_model::tags::has_block_tag(state, "leaves") => {
                 Self::tick_leaves(world, entities, pos, state, name, rng, summary);
             }
             _ => {
@@ -2039,7 +2079,7 @@ impl RandomTickEngine {
             return;
         }
         let stage = get_property(state, "stage").unwrap_or("0");
-        if stage == "0" {
+        if stage == "0" && get_property(state, "stage").is_some() {
             if let Some(next) = with_property(state, "stage", "1")
                 && world.set_block(pos, next).is_ok()
             {
@@ -2155,7 +2195,7 @@ impl RandomTickEngine {
         let name = meta.name;
         if name == "tnt" {
             (15, 100)
-        } else if name.ends_with("_leaves") {
+        } else if ironleaf_model::tags::has_block_tag(state, "leaves") {
             (30, 60)
         } else if name.ends_with("_planks")
             || name.ends_with("_log")
@@ -2816,16 +2856,14 @@ impl RandomTickEngine {
         summary: &mut RandomTickSummary,
     ) {
         const DAILY_CHANCE: f32 = 0.056_888_89;
-        if rng.next_float() >= DAILY_CHANCE {
-            return;
-        }
+
         let Some(name) = block_name(state) else {
             return;
         };
         let Some((_, own_stage)) = copper_oxidation_info(name) else {
             return;
         };
-        if own_stage == CopperOxidationStage::Oxidized {
+        if own_stage == CopperOxidationStage::Oxidized || rng.next_float() >= DAILY_CHANCE {
             return;
         }
         let own_age = own_stage as u8;
@@ -3486,6 +3524,9 @@ mod tests {
         fn world_tick(&self) -> u64 {
             self.tick
         }
+        fn day_time(&self) -> u64 {
+            self.tick
+        }
 
         fn is_raining(&self) -> bool {
             self.raining
@@ -4119,6 +4160,144 @@ mod tests {
         assert_eq!(sum_clamped.blocks_ticked, sum_exact.blocks_ticked);
         assert_eq!(sum_clamped.blocks_mutated, sum_exact.blocks_mutated);
         assert_eq!(rng_clamped.next_int(1000), rng_exact.next_int(1000));
+        Ok(())
+    }
+    #[test]
+    fn tick_random_stream_and_environment_transitions() -> Result<(), String> {
+        let mut rng = TickRng::new(123);
+        let mut reference = ironleaf_model::xoroshiro::Xoroshiro128PlusPlus::from_seed(123);
+        for n in [1, 3, 17, 12345, i32::MAX] {
+            assert_eq!(
+                rng.next_int(n as u32),
+                reference
+                    .next_int(n, 64)
+                    .map_err(|e| format!("{e:?}"))?
+                    .value as u32
+            );
+        }
+        let pos = BlockPos { x: 0, y: 65, z: 0 };
+        let below = BlockPos { y: 64, ..pos };
+        let above = BlockPos { y: 66, ..pos };
+        let mut world = TestWorld::new(DimensionId::Overworld);
+        let mut entities = TestEntities::default();
+        let mut q = ScheduledTickQueue::new();
+        let mut falling = FallingBlockManager::default();
+        world
+            .blocks
+            .insert(below, state_by_name("soul_sand").ok_or("sand")?);
+        world
+            .blocks
+            .insert(pos, state_by_name("water").ok_or("water")?);
+        world.blocks.insert(
+            above,
+            fluid_to_block_state(FluidId::FLOWING_WATER, 5, false),
+        );
+        q.execute_block_tick(&mut world, &mut entities, &mut falling, pos, 1, &mut rng);
+        assert_eq!(block_name(world.blocks[&pos]), Some("bubble_column"));
+        assert_eq!(block_name(world.blocks[&above]), Some("water"));
+        world.blocks.insert(
+            pos,
+            with_waterlogged(state_by_name("dried_ghast").ok_or("ghast")?, true)
+                .ok_or("waterlogged")?,
+        );
+        for i in 1..=4 {
+            let step = q.execute_block_tick(
+                &mut world,
+                &mut entities,
+                &mut falling,
+                pos,
+                i * 6000,
+                &mut rng,
+            );
+            if i == 4 {
+                assert_eq!(step.hatchlings.len(), 1);
+            }
+        }
+        let env = TestEnv::default();
+        let mut summary = RandomTickSummary::default();
+        let nylium = state_by_name("warped_nylium").ok_or("nylium")?;
+        world.blocks.insert(pos, nylium);
+        world
+            .blocks
+            .insert(above, state_by_name("stone").ok_or("stone")?);
+        RandomTickEngine::random_tick_block(
+            &mut world,
+            &env,
+            &mut entities,
+            pos,
+            nylium,
+            &mut rng,
+            &mut summary,
+        );
+        assert_eq!(block_name(world.blocks[&pos]), Some("netherrack"));
+        let budding = state_by_name("budding_amethyst").ok_or("budding")?;
+        world.blocks.insert(pos, budding);
+        for _ in 0..500 {
+            RandomTickEngine::random_tick_block(
+                &mut world,
+                &env,
+                &mut entities,
+                pos,
+                budding,
+                &mut rng,
+                &mut summary,
+            );
+        }
+        assert!(
+            world
+                .blocks
+                .values()
+                .any(|&s| block_name(s) == Some("amethyst_cluster"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lava_ignition_turtle_hatch_and_eyeblossom_cycle() -> Result<(), String> {
+        let mut w = TestWorld::new(DimensionId::Overworld);
+        let mut rng = TickRng::new(44);
+        let mut ev = TestEntities::default();
+        let env = TestEnv::default();
+        let mut summary = RandomTickSummary::default();
+        let p = BlockPos { x: 0, y: 66, z: 0 };
+        let mut tick = |world: &mut TestWorld, state, summary: &mut RandomTickSummary| {
+            world.blocks.insert(p, state);
+            RandomTickEngine::random_tick_block(world, &env, &mut ev, p, state, &mut rng, summary);
+        };
+        for x in -1..=1 {
+            for z in -1..=1 {
+                w.blocks
+                    .insert(BlockPos { x, z, ..p }, state_named("oak_planks")?);
+            }
+        }
+        for _ in 0..20 {
+            tick(&mut w, state_named("lava")?, &mut summary);
+        }
+        assert!(
+            w.blocks
+                .values()
+                .any(|&state| block_name(state) == Some("fire"))
+        );
+        w.blocks.clear();
+        w.tick = 21500;
+        w.blocks
+            .insert(BlockPos { y: 65, ..p }, state_named("sand")?);
+        let egg = with_property(state_named("turtle_egg")?, "eggs", "3").ok_or("eggs")?;
+        tick(
+            &mut w,
+            with_property(egg, "hatch", "2").ok_or("hatch")?,
+            &mut summary,
+        );
+        assert!(is_air(w.get_block(p).map_err(|e| format!("{e:?}"))?));
+        assert_eq!(
+            summary.hatchlings,
+            [(p, crate::entities::EntityTypeId::TURTLE, 3)]
+        );
+        tick(&mut w, state_named("closed_eyeblossom")?, &mut summary);
+        assert_eq!(block_name(w.blocks[&p]), Some("open_eyeblossom"));
+        w.tick = 6000;
+        tick(&mut w, state_named("open_eyeblossom")?, &mut summary);
+        assert_eq!(block_name(w.blocks[&p]), Some("closed_eyeblossom"));
         Ok(())
     }
 }

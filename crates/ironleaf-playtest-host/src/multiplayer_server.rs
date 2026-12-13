@@ -4296,6 +4296,9 @@ impl MultiplayerWorld {
                             .entities
                             .spawn_entity(EntityTypeId::ARROW, player_dim, spawn)
                         {
+                            self.coordinator
+                                .runtime_mut()
+                                .player_game_event(uuid, "projectile_shoot");
                             if let Some(ent) = self
                                 .coordinator
                                 .runtime_mut()
@@ -6219,6 +6222,9 @@ impl MultiplayerWorld {
                             .entities
                             .spawn_entity(proj_type, player_dim, spawn)
                         {
+                            self.coordinator
+                                .runtime_mut()
+                                .player_game_event(uuid, "projectile_shoot");
                             if let Some(ent) = self
                                 .coordinator
                                 .runtime_mut()
@@ -7333,10 +7339,21 @@ impl MultiplayerWorld {
         }
 
         match parsed {
+            ParsedCommand::Schedule {
+                name,
+                delay,
+                replace,
+            } => {
+                let reply = self
+                    .coordinator
+                    .schedule_function(&name, delay, replace)
+                    .unwrap_or_else(str::to_owned);
+                send_reply(self, entity_id, reply);
+            }
             ParsedCommand::Help { command } => {
                 let msg = match command.as_deref() {
                     Some(name) => format!("Help for /{}: see Brigadier command syntax", name.trim_start_matches('/')),
-                    None => "Commands: /help, /list, /tell, /seed, /time, /gamemode, /tp, /give, /clear, /locate, /weather, /gamerule, /kill, /effect, /summon, /setblock, /fill, /xp, /difficulty, /say, /spawnpoint, /setworldspawn".to_owned(),
+                    None => "Commands: /help, /list, /tell, /seed, /schedule, /time, /gamemode, /tp, /give, /clear, /locate, /weather, /gamerule, /kill, /effect, /summon, /setblock, /fill, /xp, /difficulty, /say, /spawnpoint, /setworldspawn".to_owned(),
                 };
                 send_reply(self, entity_id, msg);
             }
@@ -8604,6 +8621,14 @@ impl MultiplayerWorld {
                 }
             }
             if consumed_ok {
+                self.coordinator.runtime_mut().player_game_event(
+                    uuid,
+                    if matches!(au.kind, ActiveUseKind::Drink) {
+                        "drink"
+                    } else {
+                        "eat"
+                    },
+                );
                 for effect in world_effects {
                     match effect {
                         gameplay_inventory::ConsumeEffect::PlaySound(sound) => {
