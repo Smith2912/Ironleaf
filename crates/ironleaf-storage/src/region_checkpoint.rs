@@ -7,6 +7,7 @@ use ironleaf_nbt::{
     NbtLimits, RootMode,
     views::{ValueView, view_exact},
 };
+use ironleaf_sim::redstone::MAX_PENDING_REDSTONE_TICKS;
 use ironleaf_wire::{WireError, primitive::Reader};
 
 pub const REGION_CHECKPOINT_MAGIC: &[u8; 5] = b"ILRG\x01";
@@ -1767,7 +1768,7 @@ fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionC
         }
         if dim.scheduled_ticks.len() > MAX_REGION_V3_TICKS
             || dim.fluid_ticks.len() > MAX_REGION_V3_TICKS
-            || dim.redstone.pending_ticks.len() > MAX_REGION_V3_TICKS
+            || dim.redstone.pending_ticks.len() > MAX_PENDING_REDSTONE_TICKS
             || dim.redstone.pending_block_events.len() > MAX_REGION_V3_TICKS
             || dim.redstone.torch_toggles.len() > MAX_REGION_V3_TICKS
         {
@@ -4207,7 +4208,7 @@ fn read_v3_extension(
         let rs_current_tick = read_u64(reader)?;
         let rs_tick_count = read_checked_count(
             reader,
-            MAX_REGION_V3_TICKS,
+            MAX_PENDING_REDSTONE_TICKS,
             33,
             RegionCheckpointError::TickLimit,
         )?;
@@ -6068,6 +6069,37 @@ mod tests {
         let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;
         let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
         assert_eq!(decoded, v3);
+        Ok(())
+    }
+
+    #[test]
+    fn redstone_backlog_survives_checkpoint_and_remains_bounded() -> Result<(), String> {
+        let mut cp = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        cp.dimensions[0].redstone.pending_ticks = (0..MAX_PENDING_REDSTONE_TICKS)
+            .map(|n| StoredRedstoneTickV3 {
+                target_tick: 1,
+                priority: 0,
+                seq: n as u64,
+                pos: BlockPos {
+                    x: n as i32,
+                    y: 64,
+                    z: 0,
+                },
+                block_id: 1,
+            })
+            .collect();
+        let encoded = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
+        let decoded = decode_region_checkpoint_v3(&encoded).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            decoded.dimensions[0].redstone.pending_ticks,
+            cp.dimensions[0].redstone.pending_ticks
+        );
+        let ticks = &mut cp.dimensions[0].redstone.pending_ticks;
+        ticks.push(ticks[0]);
+        assert_eq!(
+            encode_region_checkpoint_v3(&cp),
+            Err(RegionCheckpointError::TickLimit)
+        );
         Ok(())
     }
 

@@ -424,7 +424,7 @@ impl RedstoneEngine {
         priority: i8,
         seq: u64,
     ) {
-        if self.tick_heap.len() >= MAX_REDSTONE_TICKS_PER_TICK
+        if self.tick_heap.len() >= MAX_PENDING_REDSTONE_TICKS
             || !self.scheduled_keys.insert((pos, block))
         {
             return;

@@ -28,6 +28,8 @@ jobs:
         with:
           ref: ${{ inputs.source && inputs.source != 'current' && inputs.source || github.sha }}
           path: source
+          # The structure integration test reads historical fixtures with git cat-file.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:

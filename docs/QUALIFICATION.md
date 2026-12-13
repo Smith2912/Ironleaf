@@ -42,6 +42,8 @@ A cell may differ in several columns. At (8, 64, 12) the saved state was 33697 a
 
 ## External client and staging
 
+Older builds reject v3 checkpoints containing more than 65,536 pending redstone ticks per dimension. The qualification branch allows 131,072 pending ticks and still executes at most 65,536 per step. The 8 MiB checkpoint limit still applies. Keep a pre-upgrade backup for rollback.
+
 Use an unmodified, signed-in Java 26.3 client on an isolated test network. Record the server commit, client version, seed, UTC time, expected behavior, actual behavior and pass or failure for each step. Keep account identifiers, tokens, private endpoints, client files and saves out of evidence committed to Git.
 
 1. Follow [online login verification](ONLINE_LOGIN_VERIFICATION.md) for the separate authentication check. It disconnects before Play. Then use the qualified release worker with a disposable region directory, `IRONLEAF_WORLD_MODE=overworld-multiplayer`, `IRONLEAF_SESSION_POLICY=alpha30`, an authorized allowlist and the [multiplayer configuration](MULTIPLAYER_PLAY.md). Validate with `--check-config`, then start with `--serve-overworld-multiplayer`. Restrict network access before starting because the worker binds all interfaces on TCP 25565.
