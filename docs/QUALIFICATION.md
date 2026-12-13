@@ -29,7 +29,7 @@ target/release/examples/vanilla_diff "$WORLD/dimensions/minecraft/overworld/regi
 
 Supply a dimension's terrain directory, seed, dimension (`overworld`, `the_nether`, `the_end`) and **chunk** X and Z. Repeat for each sample. Preserve sibling external records. The reader uses the [Anvil limits](ANVIL.md) without opening an Anvil session or taking a lock. Concurrent writes invalidate the observation.
 
-Each invocation builds a fresh 3×3 neighborhood in X then Z order and computes shape-aware lighting across its edges. The comparison covers every in-world block in the center, including air, and both light nibbles per cell. Missing block light is zero. For sky light the comparator treats an omitted layer in an occupied section as dark. Empty sections with no layer inherit the bottom row above, falling back to open sky in the Overworld and darkness elsewhere. These are decoding assumptions for omitted data. Padding provides boundary data only. Output shows up to eight differing world coordinates with tuples of numeric block state, sky light and block light, then totals for all cells. Exit 0 means the sample matched, 1 means differences, and 2 means the input or generation failed. A partial or unlit chunk cannot pass. This check does not compare entities, ticks, structures, biome IDs or heightmaps.
+Each invocation builds a fresh 3×3 neighborhood in X then Z order and computes shape-aware lighting across its edges. The comparison covers every in-world block in the center, including air, and both light nibbles per cell. Missing block light is zero. For sky light the comparator treats an omitted layer in an occupied section as dark. Empty sections with no layer inherit the bottom row above. At the upper boundary, the default sky light is 15 in the Overworld and the End, and 0 in the Nether. These are decoding assumptions for omitted data. Padding provides boundary data only. Output shows up to eight differing world coordinates with tuples of numeric block state, sky light and block light, then totals for all cells. Exit 0 means the sample matched, 1 means differences, and 2 means the input or generation failed. A partial or unlit chunk cannot pass. This check does not compare entities, ticks, structures, biome IDs or heightmaps.
 
 ## Observed seed 0 differences
 
@@ -50,7 +50,7 @@ The saved level reports vanilla 26.3, data version 5023, the vanilla data pack a
 | 2, 2 | 1,008 | 1,151 | 2 |
 | **884,736 cells** | **6,822** | **7,376** | **51** |
 
-A cell may differ in several columns. At (8, 64, 12) the saved state was 33697 and the generated state was air. At (2, 64, 12) both states were air but sky light was 14 in the save and 15 in Ironleaf. Terrain differences can also affect light. The snapshot cannot isolate generation order, intervening ticks or the cause of each mismatch. More seeds, other dimensions and a fresh live run remain open. No game files are included.
+A cell may differ in several columns. At (8, 64, 12) the saved state was 33697 and the generated state was air. At (2, 64, 12) both states were air but sky light was 14 in the save and 15 in Ironleaf. Terrain differences can also affect light. The snapshot cannot isolate generation order, intervening ticks or the cause of each mismatch. The [subsequent grouped replay](WORLDGEN_26_3_COMPARISON.md) used fresh saves for seeds `12345` and `-2026` in all three dimensions. Its results depend on generation order. No game files are included.
 
 ## External client and staging
 

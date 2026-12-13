@@ -1948,6 +1948,26 @@ pub fn apply_structure_processors(
     world_get: impl Fn(i32, i32, i32) -> VanillaBlockState,
     height_get: impl Fn(HeightmapType, i32, i32) -> Option<i32>,
 ) {
+    process_cells(
+        processors,
+        seed,
+        ref_pos,
+        cells,
+        world_get,
+        height_get,
+        |pos| LegacyRandomSource::new(mth_get_seed(pos[0], pos[1], pos[2]) ^ seed).next_float(),
+    );
+}
+
+fn process_cells(
+    processors: &[StructureProcessorKind],
+    seed: i64,
+    ref_pos: [i32; 3],
+    cells: &mut Vec<ProcessedBlockInfo>,
+    world_get: impl Fn(i32, i32, i32) -> VanillaBlockState,
+    height_get: impl Fn(HeightmapType, i32, i32) -> Option<i32>,
+    mut rot_draw: impl FnMut([i32; 3]) -> f32,
+) {
     for proc_item in processors {
         match proc_item {
             StructureProcessorKind::BlockIgnore(mode) => {
@@ -1972,10 +1992,7 @@ pub fn apply_structure_processors(
                     if !eligible {
                         return true;
                     }
-                    let mut rng = LegacyRandomSource::new(
-                        mth_get_seed(cell.pos[0], cell.pos[1], cell.pos[2]) ^ seed,
-                    );
-                    rng.next_float() <= integrity
+                    rot_draw(cell.pos) <= integrity
                 });
             }
             StructureProcessorKind::ProtectedBlocks { tag_start, tag_len } => {
@@ -2090,6 +2107,34 @@ pub fn apply_processor_list(
     cells: &mut Vec<ProcessedCell>,
     world_get: impl Fn(i32, i32, i32) -> VanillaBlockState,
 ) {
+    process_template(list_id, seed, ref_pos, cells, world_get, |pos| {
+        LegacyRandomSource::new(mth_get_seed(pos[0], pos[1], pos[2]) ^ seed).next_float()
+    });
+}
+
+/// Fossil layers share the feature stream for block rot. Other processors
+/// retain their own positional random sources.
+pub(crate) fn apply_feature_processor_list(
+    list_id: ProcessorListId,
+    seed: i64,
+    rng: &mut crate::vanilla_features::WorldgenRandom,
+    ref_pos: [i32; 3],
+    cells: &mut Vec<ProcessedCell>,
+    world_get: impl Fn(i32, i32, i32) -> VanillaBlockState,
+) {
+    process_template(list_id, seed, ref_pos, cells, world_get, |_| {
+        rng.next_float()
+    });
+}
+
+fn process_template(
+    list_id: ProcessorListId,
+    seed: i64,
+    ref_pos: [i32; 3],
+    cells: &mut Vec<ProcessedCell>,
+    world_get: impl Fn(i32, i32, i32) -> VanillaBlockState,
+    rot_draw: impl FnMut([i32; 3]) -> f32,
+) {
     let procs = static_processor_list_to_runtime(list_id);
     if procs.is_empty() {
         return;
@@ -2102,7 +2147,15 @@ pub fn apply_processor_list(
             info
         })
         .collect();
-    apply_structure_processors(&procs, seed, ref_pos, &mut infos, world_get, |_, _, _| None);
+    process_cells(
+        &procs,
+        seed,
+        ref_pos,
+        &mut infos,
+        world_get,
+        |_, _, _| None,
+        rot_draw,
+    );
     cells.clear();
     cells.extend(infos.into_iter().map(|info| ProcessedCell {
         pos: info.pos,

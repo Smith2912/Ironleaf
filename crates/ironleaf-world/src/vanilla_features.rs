@@ -935,18 +935,15 @@ pub(crate) fn eval_int_dist(idx: usize, rng: &mut WorldgenRandom) -> i32 {
             }
         }
         tags_and_bsps::IntDist::Trapezoid { min, max, plateau } => {
-            if min >= max {
-                min
+            let range = max - min;
+            if range < plateau {
+                rng.next_int_between_inclusive(min, max)
             } else {
-                let range = max - min;
-                if range <= plateau {
-                    rng.next_int_between_inclusive(min, max)
-                } else {
-                    let mid = (range - plateau) / 2;
-                    let a = rng.next_int_bound(range - mid + 1);
-                    let b = rng.next_int_bound(mid + 1);
-                    min + a + b
-                }
+                // The falling side uses a subtraction. Adding two samples gives
+                // the same distribution but changes every seeded patch. Even a
+                // zero-width axis consumes both draws.
+                let fall = (range - plateau) / 2;
+                min + fall + rng.next_int_bound(range - fall + 1) - rng.next_int_bound(fall + 1)
             }
         }
         tags_and_bsps::IntDist::Clamped { min, max, source } => {
@@ -1043,8 +1040,8 @@ fn eval_height_dist(
                 lo
             } else {
                 let first = rng.next_int_between_inclusive(lo + inner, hi);
-                let second = rng.next_int_between_inclusive(lo, first);
-                rng.next_int_between_inclusive(lo, second)
+                let second = lo + rng.next_int_bound(first - lo);
+                lo + rng.next_int_bound(second - lo + inner)
             }
         }
         tags_and_bsps::HeightDist::Trapezoid {
@@ -1806,6 +1803,11 @@ fn apply_placement_modifier(
             allowed_cond,
             max_steps,
         } => {
+            // Only start scanning from an allowed block. The first disallowed
+            // block reached by stepping can still be the target surface.
+            if !eval_block_predicate(allowed_cond, region, eval, pos) {
+                return;
+            }
             let step = direction.step();
             let mut cur = pos;
             for _ in 0..=max_steps {
@@ -2145,10 +2147,27 @@ impl FeatureSorter {
         static NETHER: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
         static END: OnceLock<Vec<StepFeatureData>> = OnceLock::new();
         let build = |target_dim: BiomeDimension| -> Vec<StepFeatureData> {
-            let biomes: Vec<BiomeId> = (0..BIOME_COUNT)
-                .map(|i| BiomeId(i as u16))
-                .filter(|&b| biome_meta(b).is_some_and(|m| m.dimension == target_dim))
-                .collect();
+            // Feature indices are seeded by the first encounter of each biome
+            // in the source. Registry IDs need not follow climate parameter order.
+            let mut biomes = Vec::with_capacity(BIOME_COUNT);
+            if target_dim == BiomeDimension::Overworld
+                && let Ok(points) =
+                    crate::vanilla_biomes::OverworldBiomeBuilder::new().build_parameter_list()
+            {
+                let mut seen = [false; BIOME_COUNT];
+                for &(_, id) in points.values() {
+                    if !seen[usize::from(id.0)] {
+                        seen[usize::from(id.0)] = true;
+                        biomes.push(id);
+                    }
+                }
+            } else {
+                biomes.extend(
+                    (0..BIOME_COUNT)
+                        .map(|i| BiomeId(i as u16))
+                        .filter(|&b| biome_meta(b).is_some_and(|m| m.dimension == target_dim)),
+                );
+            }
             Self::build_features_per_step(&biomes, true)
                 .unwrap_or_else(|_| vec![StepFeatureData::new(Vec::new()); GenerationStep::COUNT])
         };
@@ -2183,6 +2202,36 @@ fn select_feature_sorter_for_biomes(biomes: &[BiomeId]) -> &'static [StepFeature
     }
 }
 
+// A structure's packed chunk references are visited in descending hash-table
+// slot order, with the reserved zero key first. Overlapping starts share the
+// step's random stream, so visiting the same chunks in scan order changes both.
+fn order_structure_references(starts: &mut [&StructureStart]) {
+    if starts.len() < 2 {
+        return;
+    }
+    let capacity = (starts.len() * 4).div_ceil(3).next_power_of_two().max(32);
+    let mut slots = vec![None; capacity + 1];
+    for &start in starts.iter() {
+        let pos = start.chunk_pos;
+        let key = (u64::from(pos.z as u32) << 32) | u64::from(pos.x as u32);
+        let slot = if key == 0 {
+            capacity
+        } else {
+            let hash = key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let hash = hash ^ (hash >> 32);
+            let mut index = (hash ^ (hash >> 16)) as usize & (capacity - 1);
+            while slots[index].is_some() {
+                index = (index + 1) & (capacity - 1);
+            }
+            index
+        };
+        slots[slot] = Some(start);
+    }
+    for (out, start) in starts.iter_mut().zip(slots.into_iter().rev().flatten()) {
+        *out = start;
+    }
+}
+
 /// Applies all `11` `GenerationStep.Decoration` steps (`structures` + `FeatureSorter` features)
 /// deterministically across `target_chunk` within the `3x3` staged chunk window (`region`),
 /// matching `ChunkGenerator.applyBiomeDecoration` (`ChunkGenerator.java:347-483`).
@@ -2210,18 +2259,22 @@ pub fn apply_biome_decoration_with_structures(
             let mut sink = RegionStructureSink::new(region);
             for (struct_idx, &struct_id) in structures_for_step(step_enum).iter().enumerate() {
                 rng.set_feature_seed(deco_seed, struct_idx, step);
-                for start in structure_starts {
-                    if start.structure_id == struct_id
-                        && start.bounding_box.intersects(writable_area)
-                    {
-                        place_structure_start_with_rng(
-                            start,
-                            world_seed,
-                            writable_area,
-                            &mut sink,
-                            &mut rng,
-                        );
-                    }
+                let mut references: Vec<_> = structure_starts
+                    .iter()
+                    .filter(|start| {
+                        start.structure_id == struct_id
+                            && start.bounding_box.intersects(writable_area)
+                    })
+                    .collect();
+                order_structure_references(&mut references);
+                for start in references {
+                    place_structure_start_with_rng(
+                        start,
+                        world_seed,
+                        writable_area,
+                        &mut sink,
+                        &mut rng,
+                    );
                 }
             }
             structure_meta.loot_chests.extend(sink.meta.loot_chests);
@@ -2339,6 +2392,37 @@ mod tests {
             .sum();
         assert!(end_total > 0);
         Ok(())
+    }
+
+    #[test]
+    fn climate_encounter_order_controls_decoration_seeds() {
+        let step = GenerationStep::VegetalDecoration as usize;
+        let features = &FeatureSorter::for_dimension(BiomeDimension::Overworld)[step];
+        assert_eq!(features.index_of(PlacedFeatureId::CaveVines), Some(31));
+        assert_eq!(
+            features.index_of(PlacedFeatureId::SeagrassNormal),
+            Some(104)
+        );
+    }
+
+    #[test]
+    fn very_biased_spring_reaches_exposed_deepslate() {
+        let mut rng = WorldgenRandom::new_xoroshiro(-2026);
+        let seed = rng.set_decoration_seed(-2026, 0, 0);
+        rng.set_feature_seed(seed, 1, GenerationStep::FluidSprings as usize);
+        assert_eq!((rng.next_int_bound(16), rng.next_int_bound(16)), (14, 12));
+        let feature = data_placed::PLACED_FEATURES[PlacedFeatureId::SpringLava as usize];
+        let modifiers =
+            &data_placed::PLACED_MOD_LISTS[feature.mod_start..feature.mod_start + feature.mod_len];
+        let height = modifiers
+            .iter()
+            .find_map(|&i| match data_placed::PLACEMENT_MODIFIERS[i] {
+                StaticPlacementModifier::HeightRange(range) => {
+                    Some(eval_height_dist(range, &mut rng, -64, 384, 63))
+                }
+                _ => None,
+            });
+        assert_eq!(height, Some(-33));
     }
 
     #[test]

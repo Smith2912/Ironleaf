@@ -2110,15 +2110,14 @@ fn phase_b_real_fossil_and_desert_well_nbt_template_placement() -> Result<(), St
         "placed desert_well must register brushable_block entity with archaeology loot"
     );
 
-    // 3. Verify VanillaChunkGenerator ChunkStatus::Full preserves desert_well brushable_block
-    //    BlockEntityRecord (LootTable: "minecraft:archaeology/desert_well") in GeneratedChunk::block_entities
-    //    using the deterministic verified seed=48, chunk=(-40, -16) under MC 26.3 FeatureSorter/PRNG parity.
+    // 3. The Java 26.3 seed 48 save has a well at (5, 4) and a fossil
+    // without a well in the former test chunk (-40, -16).
     let brushable_be_id = blocks::block_entity_type_from_name("brushable_block")
         .ok_or_else(|| "missing brushable_block block entity type".to_owned())?;
     let loot_key = b"LootTable";
     let loot_table = b"minecraft:archaeology/desert_well";
     let desert_seed = 48_i64;
-    let desert_chunk = ChunkPos { x: -40, z: -16 };
+    let desert_chunk = ChunkPos { x: 5, z: 4 };
     let biome_src = VanillaBiomeSource::overworld().map_err(dbg_err)?;
     let mut ctx = SamplerContext::cached();
     let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, desert_seed)
@@ -2135,26 +2134,48 @@ fn phase_b_real_fossil_and_desert_well_nbt_template_placement() -> Result<(), St
                     desert_chunk.z * 4 + qz,
                 ) == BIOME_DESERT
             }),
-        "verified chunk (-40, -16) on seed=48 must be desert"
+        "verified chunk (5, 4) on seed=48 must be desert"
     );
     let mut chunk_gen =
         VanillaChunkGenerator::new(DimensionId::Overworld, desert_seed).map_err(dbg_err)?;
     let generated = chunk_gen.generate_chunk(desert_chunk).map_err(dbg_err)?;
     assert_eq!(generated.status, ChunkStatus::Full);
+    let mut archaeology = Vec::new();
+    for be in generated
+        .block_entities
+        .iter()
+        .filter(|be| be.be_type == brushable_be_id)
+    {
+        assert!(
+            be.nbt_payload
+                .windows(loot_key.len())
+                .any(|w| w == loot_key)
+        );
+        assert!(
+            be.nbt_payload
+                .windows(loot_table.len())
+                .any(|w| w == loot_table)
+        );
+        archaeology.push((be.pos.x, be.pos.y, be.pos.z));
+    }
+    archaeology.sort_unstable();
+    assert_eq!(archaeology, [(92, 72, 67), (93, 71, 67)]);
+
+    let fossil = chunk_gen
+        .generate_chunk(ChunkPos { x: -40, z: -16 })
+        .map_err(dbg_err)?;
     assert!(
-        generated.block_entities.iter().any(|be| {
-            be.be_type == brushable_be_id
-                && be
-                    .nbt_payload
-                    .windows(loot_key.len())
-                    .any(|w| w == loot_key)
-                && be
-                    .nbt_payload
-                    .windows(loot_table.len())
-                    .any(|w| w == loot_table)
-        }),
-        "VanillaChunkGenerator ChunkStatus::Full desert chunk (seed=48, chunk=(-40,-16)) must preserve desert_well brushable_block in block_entities"
+        fossil
+            .block_entities
+            .iter()
+            .all(|be| be.be_type != brushable_be_id)
     );
+    let bones = fossil
+        .blocks_y_fast
+        .iter()
+        .filter(|&&state| blocks::state_to_block(state) == blocks::block_from_name("bone_block"))
+        .count();
+    assert_eq!(bones, 64, "fossil bone and diamond overlay integrity");
 
     Ok(())
 }

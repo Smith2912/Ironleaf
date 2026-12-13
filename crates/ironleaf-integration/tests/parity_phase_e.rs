@@ -2061,8 +2061,7 @@ fn phase_e_portals_light_geometry_respawn_and_play_packets() -> Result<(), Strin
         assert_eq!(dec, pkt);
     }
 
-    // 4. Nether & End LightUpdate use 18-layer geometry with sky_light == 0 everywhere
-    //    (sky_y_mask == 0 and zero sky nibbles), while Overworld populates real sky/block light.
+    // 4. Both use 18 light layers. Only the End has sky light.
     let nether_geo = ChunkGeometry::new(0, 256).map_err(dbg_err)?;
     let valid_18_layer_mask = (1_u32 << 18) - 1;
     for dim in [DimensionId::Nether, DimensionId::End] {
@@ -2081,14 +2080,19 @@ fn phase_e_portals_light_geometry_respawn_and_play_packets() -> Result<(), Strin
         )
         .map_err(dbg_err)?;
         let masks = decoded_light.masks();
-        assert_eq!(masks[0], 0, "{dim:?} sky_y_mask must be 0");
+        assert_eq!(masks[0] != 0, dim == DimensionId::End);
         assert_eq!((masks[0] | masks[2]) & !valid_18_layer_mask, 0);
         assert_eq!((masks[1] | masks[3]) & !valid_18_layer_mask, 0);
         let sky_updates: Vec<Vec<u8>> = decoded_light.sky_arrays().map(<[u8]>::to_vec).collect();
-        assert!(
-            sky_updates.iter().all(|arr| arr.iter().all(|&b| b == 0)),
-            "{dim:?} sky_updates nibbles must all be 0"
-        );
+        if dim == DimensionId::End {
+            assert!(
+                sky_updates
+                    .iter()
+                    .any(|layer| layer.iter().all(|&b| b == 255))
+            );
+        } else {
+            assert!(sky_updates.is_empty());
+        }
         let dim_light = runtime
             .dimensions
             .dimension(dim)
@@ -2097,11 +2101,11 @@ fn phase_e_portals_light_geometry_respawn_and_play_packets() -> Result<(), Strin
         for y in 0..256_i32 {
             for z in (0..16_u8).step_by(4) {
                 for x in (0..16_u8).step_by(4) {
-                    assert_eq!(
-                        dim_light.sky_light(x, y, z),
-                        0,
-                        "{dim:?} sky_light must be 0 at ({x}, {y}, {z})"
-                    );
+                    if dim == DimensionId::Nether {
+                        assert_eq!(dim_light.sky_light(x, y, z), 0);
+                    } else if y >= 128 {
+                        assert_eq!(dim_light.sky_light(x, y, z), 15);
+                    }
                 }
             }
         }

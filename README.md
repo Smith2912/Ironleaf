@@ -48,12 +48,12 @@ cargo test --workspace --offline --locked -j 2
 
 ## Verification Status & Scope
 
-- **Static & Unit/Integration Parity**: All 68 worldgen/structure/lighting items (`spec_02`) are aligned and verified at the algorithm, RNG, math, and Rust test-suite level across `ironleaf-world` and `ironleaf-integration`.
-- **Empirical Live Gates**: Compile-time checks and unit/integration suites do not replace live Java vanilla `.mca` world-diffing or full external client playtesting, which remain separately gated under [AGENTS.md](AGENTS.md).
+- **Static coverage** includes all 68 worldgen, structure and lighting items in `spec_02`. The [26.3 comparison](docs/WORLDGEN_26_3_COMPARISON.md) matched every sampled block state and light value with the documented chunk orders.
+- **Live verification** covered 24 saved vanilla chunks across two seeds and all three dimensions. Full external client playtesting remains open.
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`45 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`46 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
@@ -62,14 +62,14 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 1. Transport, Framing, Crypto & NBT | 🚧 `6/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Rich inventory text and wire profiles complete. Live Mojang login remains open |
 | 2. Handshake, Status, Login & Configuration | ✅ `6/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | [Protocol 777 startup and negotiation](docs/CONFIGURATION_PROTOCOL_777.md) cover both pack paths and all 15 tag groups |
 | 3. Play Codecs, Components & Entity Metadata | 🚧 `7/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | All `122` components have typed codecs and all `161` entity types have metadata layouts. [Specialized gameplay behavior](docs/PLAY_COMPONENTS.md) remains open. |
-| 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | Static checks complete. [Seed 0 comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found block and light differences |
+| 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `5/5` checks run | `ironleaf-world`, `ironleaf-integration` | [24/24 chunks matched in grouped replay](docs/WORLDGEN_26_3_COMPARISON.md). Generation order affects the result. The [earlier seed 0 comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found differences |
 | 5. Block Updates, Fluids, Ticks & Redstone | ✅ `6/6` | `ironleaf-model`, `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-storage`, `ironleaf-host`, `ironleaf-playtest-host` | Implemented and tested locally. Live parity remains unverified. |
 | 6. Survival Simulation: Combat, Crafting, Smelting & Loot | 🚧 `5/6` | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-java`, `ironleaf-playtest-host` | Dynamic recipes, workstation rules, loot and click validation tested. Java combat comparison pending. |
 | 7. Entities, Physics, Mob AI, Villagers & Dragon | ✅ `5/5` *(Rust implementation)* | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | Movement, vehicles, projectiles, AI, spawning, village life and the dragon fight have Rust tests. Live comparison remains open. |
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Live Play, 46 command roots including aliases, chat verification, scoreboards and gameplay events. [Coverage and limitations](docs/MULTIPLAYER_PLAY.md) |
 | 9. Persistence & Save Format | ✅ `3/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints and opt-in [Anvil storage](docs/ANVIL.md) with V3 actor NBT |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | [Qualification and comparison results](docs/QUALIFICATION.md). External client acceptance and deployment pending |
-| **Total** | **`45/55`** | **All 12 Crates** | **`45` Done / `10` Todo** |
+| **Total** | **`46/55`** | **All 12 Crates** | **`46` Done / `9` Todo** |
 
 ---
 
@@ -100,12 +100,14 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 - ✅ **Done** — Entity-specific metadata layouts for `161 / 161` registered types, including inherited fields, mob variants, sizes, enderman carried blocks, shulker peek, armor stand rotations, and display entities. Iron golem cracks follow health.
 - ✅ **Done** — Uncapped clientbound lists use packet byte budgets. Explicit limits remain in force, including `128` attribute snapshots per update.
 
-### 4. World Generation, Structures & Chunk Lighting (`4/5` Done — `68/68` `spec_02` Static Parity)
+### 4. World Generation, Structures & Chunk Lighting (`5/5` checks run — `24/24` chunks matched in grouped replay)
 - ✅ **Done** — **PRNG, Noise, Density, Terrain & Biomes (`17/17`)**: `Xoroshiro128++`, `LegacyRandomSource`, `WorldgenRandom` (`BitRandomSource` + `MarsagliaPolarGaussian`), MD5 positional seeds, left-to-right `NormalNoise`, `BlendedNoise`, `64` noise defs, `55` density graphs, Overworld/Nether/End `NoiseRouter`, `NoiseBasedAquifer`, `OreVeinRule`, `Beardifier` (`fastInvSqrt`), `SurfaceSystem` surface gradient, `67` biomes, SHA-256 `BiomeManager` `4x4x4` Voronoi zoom, and `4` carvers + `applyCarvingMask`.
 - ✅ **Done** — **Staging, Features & Trees (`27/27`)**: `128`-chunk `proto_cache` persistent `writeRadius = 1` (`Carvers -> Features`), deferred `EndPodiumInactive`, `FeatureSorter` topological step ordering over `3x3` biome neighborhoods, LIFO `FeaturePlacer`, `CountOnEveryLayer`, all non-tree placers, `TreeFeature`, all `10` `TrunkPlacer`s, all `12` `FoliagePlacer`s, `MangroveRootPlacer`, and all `11` Y-sorted `TreeDecorator`s.
 - ✅ **Done** — **All 15 Dedicated Structures, Jigsaw & Processors (`19/19`)**: `ConcentricRings` + `RandomSpread`, all `15` dedicated non-Jigsaw builders (incl. `NetherFossil` `NoiseColumn` floor checks in `findGenerationPoint` and clean Cold `OceanRuin` overlays), `JigsawPlacement` exact `VoxelShape` intersection checks (`sourceFree` / `0.25`-deflated AABB), `StructureTemplatePool` (`ListPoolElement` / `FeaturePoolElement`), and `GravityProcessor(WorldSurfaceWg, -1)` + structure processors.
 - ✅ **Done** — **Chunk Lighting (`5/5`)**: `DataLayer` masks, directional `VoxelShape` 6-face light occlusion across all `15` `useShapeForLightOcclusion` block classes (`vanilla_light_shape_props`), `ChunkSkyLightSources`, out-of-world `Layer 0` & `Top` padding layers, stateful incremental `ChunkLightEngine`, and live `ironleaf-integration` shape-aware lighting wiring (`ChunkEditor`, `VanillaStreamingAdapter`, `loading_chunk`).
-- ⏳ **Todo** — Run an owner-approved live vanilla MC `26.3` server world dump (`.mca`) and perform an empirical block-for-block / light-for-light parity comparison across sample seeds/dimensions (`AGENTS.md` approval gate).
+- ✅ **Done** — The [owner-approved Java 26.3 comparison](docs/WORLDGEN_26_3_COMPARISON.md) reached **100% agreement in the grouped replay**. Across seeds `12345` and `-2026`, all 1,835,008 block states and 3,670,016 sky and block light values matched in the [24 sampled chunks](docs/worldgen-26.3-results.jsonl). Relighting the saved blocks also matched exactly.
+
+**Scope of the result.** Neighboring chunks can change one another during generation. We selected a serpentine traversal for the Overworld and column traversal for the Nether and End after testing both against the saves. The server's actual scheduling order is unknown. The [original independent-chunk test](docs/worldgen-26.3-controls.jsonl) still differs at 3,351 block states and 610 block light values, down from 24,250 and 37,710. Sky light matched throughout. A [second vanilla run](docs/WORLDGEN_26_3_COMPARISON.md#repeatability-of-the-vanilla-reference) for seed `-2026` differed from the first at 28 block states. General vanilla parity remains open.
 
 ### 5. Block Updates, Fluids, Scheduled/Random Ticks & Redstone (`6/6` Done)
 - ✅ **Done** — Depth-first LIFO `CollectingNeighborUpdater` propagation (`block_updates.rs`), `SpongeBlock` / `WetSpongeBlock` water absorption & Nether dry, `CopperBulbBlock` rising-edge toggle, `Shapes.mergedFaceOccludes`, `LavaFluid.getSpreadDelay`, and live `world_runtime` dispatch for `Block`/`Fluid`/`Redstone`/`Fire`/`FallingBlock` scheduled ticks.
@@ -155,7 +157,7 @@ The live host continues to use ILRG. Local tests cover synthetic files and gener
 ### 10. Operations, CI, Live Vanilla Oracle & Client Acceptance (`1/4` Done)
 - ✅ **Done** — Local Windows verification green after latest Track A edits (`cargo fmt --all -- --check` exit `0`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` exit `0` / `0` warnings, `ironleaf-host` `450` passed / `0` failed / `1` pre-existing ignored, `ironleaf-sim` `234` passed / `0` failed, `ironleaf-integration --lib world_runtime` `19` passed / `0` failed [`109` filtered], `ironleaf-playtest-host` `259` passed / `0` failed; prior `ironleaf-world` `45` suites / `520/520` & Wave B3 12-crate workspace baseline `273` suites / `2,706` passed / `1` pre-existing ignored).
 - ⏳ **Todo** — Verify Linux qualification on `main` after the fixes land. OpenSSL `3.5.9` and `--features railway-playtest` passed on [alpha `166249da`](https://github.com/Smith2912/Ironleaf/actions/runs/49082796502) and [PR #14 `8e9fc160`](https://github.com/Smith2912/Ironleaf/actions/runs/49083315239). [Main `dd68ace7`](https://github.com/Smith2912/Ironleaf/actions/runs/49081387692) failed two integration tests. See [qualification results](docs/QUALIFICATION.md#december-13-qualification-runs).
-- ⏳ **Todo** — Complete live vanilla `26.3` comparisons and external client survival, combat, redstone, mob, portal and dragon acceptance. The [archived Overworld comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found 6,822 block state, 7,376 sky light and 51 block light differences across 884,736 cells. Additional seeds, dimensions and a signed-in client remain unverified.
+- ⏳ **Todo** — Complete live vanilla `26.3` comparisons and external client survival, combat, redstone, mob, portal and dragon acceptance. The [archived Overworld comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found 6,822 block state, 7,376 sky light and 51 block light differences across 884,736 cells. The [Section 4 replay](docs/WORLDGEN_26_3_COMPARISON.md) covered two other seeds in all three dimensions. Independent generation and signed-in client acceptance remain open.
 - ⏳ **Todo** — Refresh Railway deployment once live client acceptance and persistence/gameplay milestones are signed off (`AGENTS.md` approval required).
 
 ---
