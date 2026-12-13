@@ -65,7 +65,7 @@ const ALL_MOTION_FLAGS: u8 = MOTION_FLAG_GROUNDED
     | MOTION_FLAG_SPRINTING
     | MOTION_FLAG_JUMP_REQUESTED;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StoredRegionLedger {
     pub material_state: u32,
     pub resource_item: u32,
@@ -1002,6 +1002,18 @@ pub fn parse_furnace_block_entity_nbt(nbt_payload: &[u8]) -> Option<ParsedFurnac
     })
 }
 
+/// Append 26.3 furnace fields to an open compound for a new or legacy furnace.
+pub fn append_furnace_fields(nbt: &mut Vec<u8>, burn_time: u16, cook_time: u16) {
+    push_nbt_int(nbt, "lit_time_remaining", i32::from(burn_time));
+    push_nbt_int(nbt, "lit_total_time", i32::from(burn_time));
+    push_nbt_int(nbt, "cooking_time_spent", i32::from(cook_time));
+    push_nbt_int(nbt, "cooking_total_time", 200);
+    push_nbt_float(nbt, "speed_multiplier", 1.0);
+    nbt.push(10); // TAG_Compound "RecipesUsed"
+    push_nbt_str(nbt, "RecipesUsed");
+    nbt.push(0); // end RecipesUsed
+}
+
 /// Converts a legacy V2 [`StoredContainerRecord`] (`Chest`/`Furnace`) into a canonical
 /// MC 26.3 [`StoredBlockEntityRecord`] with an unnamed-network `TAG_Compound` payload.
 pub fn upgrade_v2_container_to_block_entity(
@@ -1026,22 +1038,7 @@ pub fn upgrade_v2_container_to_block_entity(
     push_nbt_int(&mut nbt, "z", container.position.z);
     push_nbt_byte(&mut nbt, "keepPacked", 0);
     if container.kind == StoredContainerKind::Furnace {
-        push_nbt_int(
-            &mut nbt,
-            "lit_time_remaining",
-            i32::from(container.burn_time),
-        );
-        push_nbt_int(&mut nbt, "lit_total_time", i32::from(container.burn_time));
-        push_nbt_int(
-            &mut nbt,
-            "cooking_time_spent",
-            i32::from(container.cook_time),
-        );
-        push_nbt_int(&mut nbt, "cooking_total_time", 200);
-        push_nbt_float(&mut nbt, "speed_multiplier", 1.0);
-        nbt.push(10); // TAG_Compound "RecipesUsed"
-        push_nbt_str(&mut nbt, "RecipesUsed");
-        nbt.push(0); // end RecipesUsed
+        append_furnace_fields(&mut nbt, container.burn_time, container.cook_time);
     }
 
     let populated: Vec<(u8, u32, u32, Option<StoredToolWear>)> = container
@@ -1522,7 +1519,9 @@ fn validate_opt_string_v3(s: Option<&String>) -> Result<(), RegionCheckpointErro
     Ok(())
 }
 
-fn validate_entity_instance_v3(inst: &StoredEntityInstanceV3) -> Result<(), RegionCheckpointError> {
+pub(crate) fn validate_entity_instance_v3(
+    inst: &StoredEntityInstanceV3,
+) -> Result<(), RegionCheckpointError> {
     if !inst.head_yaw.is_finite()
         || !inst.max_health.is_finite()
         || inst.max_health < 0.0
@@ -1537,7 +1536,9 @@ fn validate_entity_instance_v3(inst: &StoredEntityInstanceV3) -> Result<(), Regi
     Ok(())
 }
 
-fn validate_entity_kind_v3(kind: &StoredEntityKindV3) -> Result<(), RegionCheckpointError> {
+pub(crate) fn validate_entity_kind_v3(
+    kind: &StoredEntityKindV3,
+) -> Result<(), RegionCheckpointError> {
     match kind {
         StoredEntityKindV3::Mob(brain) => {
             if !brain.wander_dir.iter().all(|v| v.is_finite()) {
@@ -1816,58 +1817,62 @@ fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionC
         {
             return Err(RegionCheckpointError::DuplicatePlayer);
         }
-        validate_string_v3(&player.dimension_key)?;
-        if !player.position.iter().all(|v| v.is_finite())
-            || !player.velocity.iter().all(|v| v.is_finite())
-        {
-            return Err(RegionCheckpointError::InvalidPlayerPosition);
-        }
-        if player.selected_slot >= 9 {
-            return Err(RegionCheckpointError::InvalidSelectedSlot);
-        }
-        let [yaw, pitch] = player.rotation;
-        if !yaw.is_finite() || !pitch.is_finite() || !(-90.0..=90.0).contains(&pitch) {
-            return Err(RegionCheckpointError::InvalidRotation);
-        }
-        if let Some(motion) = player.motion
-            && (!motion.position.iter().all(|v| v.is_finite())
-                || !motion.vertical_velocity.is_finite())
-        {
-            return Err(RegionCheckpointError::InvalidMotion);
-        }
-        if !player.health.is_finite() || player.health < 0.0 {
-            return Err(RegionCheckpointError::InvalidPlayerHealth);
-        }
-        if player.food < 0 || player.food > 20 {
-            return Err(RegionCheckpointError::InvalidPlayerFood);
-        }
-        if !player.saturation.is_finite() || player.saturation < 0.0 {
-            return Err(RegionCheckpointError::InvalidPlayerSaturation);
-        }
-        if !player.exhaustion.is_finite() || player.exhaustion < 0.0 {
-            return Err(RegionCheckpointError::InvalidPlayerExhaustion);
-        }
-        if !player.xp_progress.is_finite() || !(0.0..=1.0).contains(&player.xp_progress) {
-            return Err(RegionCheckpointError::InvalidPlayerXp);
-        }
-        if let Some((ref rdim, _, _)) = player.respawn {
-            validate_string_v3(rdim)?;
-        }
-        if player.effects.len() > MAX_REGION_V3_EFFECTS {
-            return Err(RegionCheckpointError::EffectLimit);
-        }
-        if player.inventory_max_count == 0 {
-            return Err(RegionCheckpointError::InvalidInventoryMaxCount);
-        }
-        for stack in player.slots.iter().flatten() {
-            validate_stack_v3(stack, Some(player.inventory_max_count))?;
-        }
-        for stack in player.ender_chest.iter().flatten() {
-            validate_stack_v3(stack, Some(player.inventory_max_count))?;
-        }
-        if let Some(ref cursor) = player.cursor {
-            validate_stack_v3(cursor, Some(player.inventory_max_count))?;
-        }
+        validate_player_v3(player)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_player_v3(player: &StoredPlayerV3) -> Result<(), RegionCheckpointError> {
+    validate_string_v3(&player.dimension_key)?;
+    if !player.position.iter().all(|v| v.is_finite())
+        || !player.velocity.iter().all(|v| v.is_finite())
+    {
+        return Err(RegionCheckpointError::InvalidPlayerPosition);
+    }
+    if player.selected_slot >= 9 {
+        return Err(RegionCheckpointError::InvalidSelectedSlot);
+    }
+    let [yaw, pitch] = player.rotation;
+    if !yaw.is_finite() || !pitch.is_finite() || !(-90.0..=90.0).contains(&pitch) {
+        return Err(RegionCheckpointError::InvalidRotation);
+    }
+    if let Some(motion) = player.motion
+        && (!motion.position.iter().all(|v| v.is_finite()) || !motion.vertical_velocity.is_finite())
+    {
+        return Err(RegionCheckpointError::InvalidMotion);
+    }
+    if !player.health.is_finite() || player.health < 0.0 {
+        return Err(RegionCheckpointError::InvalidPlayerHealth);
+    }
+    if player.food < 0 || player.food > 20 {
+        return Err(RegionCheckpointError::InvalidPlayerFood);
+    }
+    if !player.saturation.is_finite() || player.saturation < 0.0 {
+        return Err(RegionCheckpointError::InvalidPlayerSaturation);
+    }
+    if !player.exhaustion.is_finite() || player.exhaustion < 0.0 {
+        return Err(RegionCheckpointError::InvalidPlayerExhaustion);
+    }
+    if !player.xp_progress.is_finite() || !(0.0..=1.0).contains(&player.xp_progress) {
+        return Err(RegionCheckpointError::InvalidPlayerXp);
+    }
+    if let Some((ref rdim, _, _)) = player.respawn {
+        validate_string_v3(rdim)?;
+    }
+    if player.effects.len() > MAX_REGION_V3_EFFECTS {
+        return Err(RegionCheckpointError::EffectLimit);
+    }
+    if player.inventory_max_count == 0 {
+        return Err(RegionCheckpointError::InvalidInventoryMaxCount);
+    }
+    for stack in player.slots.iter().flatten() {
+        validate_stack_v3(stack, Some(player.inventory_max_count))?;
+    }
+    for stack in player.ender_chest.iter().flatten() {
+        validate_stack_v3(stack, Some(player.inventory_max_count))?;
+    }
+    if let Some(ref cursor) = player.cursor {
+        validate_stack_v3(cursor, Some(player.inventory_max_count))?;
     }
     Ok(())
 }
@@ -5786,6 +5791,20 @@ mod tests {
                 }),
                 kind: Some(kind),
             });
+        }
+
+        for entity in &dim.entities {
+            use crate::anvil::{
+                actors::{entity_nbt, parse_entity},
+                nbt,
+            };
+            let root = entity_nbt(entity).map_err(|e| format!("{e:?}"))?;
+            let disk = nbt::encode(&root, RootMode::NamedFile).map_err(|e| format!("{e:?}"))?;
+            let decoded = nbt::decode(&disk, RootMode::NamedFile).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(
+                parse_entity(&decoded).map_err(|e| format!("{e:?}"))?,
+                *entity
+            );
         }
 
         let encoded = encode_region_checkpoint_v3(&v3).map_err(|e| format!("{e:?}"))?;

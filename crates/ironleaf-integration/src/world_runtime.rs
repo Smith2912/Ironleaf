@@ -1167,6 +1167,22 @@ pub struct RuntimeFurnaceState {
     pub blast_or_smoker: u8,
 }
 
+impl RuntimeFurnaceState {
+    fn to_stored_v3(&self, pos: BlockPos) -> StoredFurnaceV3 {
+        StoredFurnaceV3 {
+            pos,
+            input: self.input.as_ref().map(RuntimeItemStack::to_stored_v3),
+            fuel: self.fuel.as_ref().map(RuntimeItemStack::to_stored_v3),
+            output: self.output.as_ref().map(RuntimeItemStack::to_stored_v3),
+            burn_time: self.burn_time,
+            burn_duration: self.burn_duration,
+            cook_progress: self.cook_progress,
+            cook_total: self.cook_total,
+            blast_or_smoker: self.blast_or_smoker,
+        }
+    }
+}
+
 impl Default for RuntimeFurnaceState {
     fn default() -> Self {
         Self {
@@ -10866,7 +10882,14 @@ impl WorldRuntime {
             return;
         };
         let existing = self.dim_runtime(dim).block_entities.get(&pos);
-        let nbt_payload = build_vanilla_block_entity_nbt(pos, be_type, existing);
+        let mut nbt_payload = build_vanilla_block_entity_nbt(pos, be_type, existing);
+        if let Some(f) = self.dim_runtime(dim).furnaces.get(&pos) {
+            if let Ok(payload) =
+                ironleaf_storage::anvil::furnace::network(&nbt_payload, Some(&f.to_stored_v3(pos)))
+            {
+                nbt_payload = payload;
+            }
+        }
         let rec = BlockEntityRecord {
             pos,
             be_type,
@@ -11481,17 +11504,7 @@ impl WorldRuntime {
         let furnaces: Vec<StoredFurnaceV3> = rt
             .furnaces
             .iter()
-            .map(|(&pos, f)| StoredFurnaceV3 {
-                pos,
-                input: f.input.as_ref().map(RuntimeItemStack::to_stored_v3),
-                fuel: f.fuel.as_ref().map(RuntimeItemStack::to_stored_v3),
-                output: f.output.as_ref().map(RuntimeItemStack::to_stored_v3),
-                burn_time: f.burn_time,
-                burn_duration: f.burn_duration,
-                cook_progress: f.cook_progress,
-                cook_total: f.cook_total,
-                blast_or_smoker: f.blast_or_smoker,
-            })
+            .map(|(&pos, f)| f.to_stored_v3(pos))
             .collect();
         let brewing_stands: Vec<StoredBrewingStandV3> = rt
             .brewing_stands
@@ -17822,7 +17835,40 @@ mod tests {
             }
         }
 
+        ow.block_entities.insert(
+            furnace_pos,
+            BlockEntityRecord {
+                pos: furnace_pos,
+                be_type: ironleaf_model::BlockEntityTypeId(28),
+                nbt_payload: vec![10, 0],
+            },
+        );
+        rt.emit_block_entity_changed(DimensionId::Overworld, furnace_pos);
+        let furnace = &rt.dim_runtime(DimensionId::Overworld).block_entities[&furnace_pos];
+        let timers = ironleaf_storage::region_checkpoint::parse_furnace_block_entity_nbt(
+            &furnace.nbt_payload,
+        )
+        .ok_or("missing furnace timers")?;
+        assert_eq!(
+            (
+                timers.cooking_time_spent,
+                timers.cooking_total_time,
+                timers.lit_time_remaining,
+                timers.lit_total_time
+            ),
+            (45, 100, 120, 1600)
+        );
+
         let cp = rt.to_checkpoint_v3(42).map_err(|e| e.to_string())?;
+        use ironleaf_storage::anvil::actors::{entity_nbt, parse_entity, parse_player, player_nbt};
+        for player in &cp.players {
+            let root = player_nbt(player).map_err(|e| e.to_string())?;
+            assert_eq!(parse_player(&root).map_err(|e| e.to_string())?, *player);
+        }
+        for entity in cp.dimensions.iter().flat_map(|dim| &dim.entities) {
+            let root = entity_nbt(entity).map_err(|e| e.to_string())?;
+            assert_eq!(parse_entity(&root).map_err(|e| e.to_string())?, *entity);
+        }
         let bytes = encode_region_checkpoint_v3(&cp).map_err(|e| format!("{e:?}"))?;
         let restored = WorldRuntime::upgrade_and_restore(
             WorldRuntimeConfig {
