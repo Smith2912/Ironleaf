@@ -1,5 +1,25 @@
 # Java 26.3 online login verification
 
+## Live Railway login
+
+On **2026-12-13 at 15:33:07 UTC**, the Railway multiplayer worker running
+[`b084eb1b`](https://github.com/Smith2912/Ironleaf/commit/b084eb1b56e6f4cbdbe33fd93aa71650e65f418d)
+logged `Original Ironleaf multiplayer client entered Play`. This confirms one
+successful online login using Java 26.3 protocol 777 and OpenSSL 3.5.9.
+
+The [login parser](../scratch/auth-admission-candidate/src/intro.rs) requires
+protocol 777. The [session service](../scratch/session-service-candidate/src/lib.rs)
+checks the username and server hash against Mojang's
+[`hasJoined` endpoint](../scratch/http-candidate/src/auth_destination.rs).
+The [multiplayer handler](https://github.com/Smith2912/Ironleaf/blob/b084eb1b56e6f4cbdbe33fd93aa71650e65f418d/crates/ironleaf-playtest-host/src/multiplayer_server.rs#L11057-L11168)
+requires a verified profile, an encrypted Login Acknowledged packet and
+completed configuration before it logs Play admission.
+
+A status ping or login classification alone cannot establish authentication.
+The Play entry confirms server-side admission. It does not identify the client
+software or establish [gameplay acceptance](QUALIFICATION.md). The separate
+loopback test below stops before configuration.
+
 ## Build and platform
 
 The `railway-playtest` feature requires the Linux `x86_64-unknown-linux-gnu`
@@ -70,7 +90,7 @@ The test accepts one login. It uses the server's real key exchange, discovery,
 the authenticated session's UUID, an encrypted Login Acknowledged reply and
 a matching close receipt. The client disconnects before configuration. The
 test opens no world and writes no saves. A connection error, refused profile,
-timeout, zero tests run or skipped test leaves the live check open.
+timeout, zero tests run or skipped test cannot verify a login in that run.
 
 Record the library version and the test result. Keep usernames, UUIDs, session
 hashes, response bodies and account credentials out of logs and commits.

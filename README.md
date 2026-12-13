@@ -53,13 +53,13 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`46 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`47 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
 | Domain | Progress | Primary Crates | Current State |
 | --- | :---: | --- | --- |
-| 1. Transport, Framing, Crypto & NBT | 🚧 `6/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Rich inventory text and wire profiles complete. Live Mojang login remains open |
+| 1. Transport, Framing, Crypto & NBT | ✅ `7/7` | `ironleaf-wire`, `ironleaf-nbt`, `ironleaf-session-policy`, `ironleaf-java` | Rich inventory text, wire profiles and [live Mojang login](docs/ONLINE_LOGIN_VERIFICATION.md#live-railway-login) verified |
 | 2. Handshake, Status, Login & Configuration | ✅ `6/6` | `ironleaf-java`, `ironleaf-status-host`, `ironleaf-playtest-host` | [Protocol 777 startup and negotiation](docs/CONFIGURATION_PROTOCOL_777.md) cover both pack paths and all 15 tag groups |
 | 3. Play Codecs, Components & Entity Metadata | 🚧 `7/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | All `122` components have typed codecs and all `161` entity types have metadata layouts. [Specialized gameplay behavior](docs/PLAY_COMPONENTS.md) remains open. |
 | 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `5/5` checks run | `ironleaf-world`, `ironleaf-integration` | [24/24 chunks matched in grouped replay](docs/WORLDGEN_26_3_COMPARISON.md). Generation order affects the result. The [earlier seed 0 comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found differences |
@@ -69,18 +69,18 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Live Play, 46 command roots including aliases, chat verification, scoreboards and gameplay events. [Coverage and limitations](docs/MULTIPLAYER_PLAY.md) |
 | 9. Persistence & Save Format | ✅ `3/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints and opt-in [Anvil storage](docs/ANVIL.md) with V3 actor NBT |
 | 10. Ops, CI, Vanilla Oracle & Client Acceptance | 🚧 `1/4` | `deploy/`, `.github/` | [Qualification and comparison results](docs/QUALIFICATION.md). External client acceptance and deployment pending |
-| **Total** | **`46/55`** | **All 12 Crates** | **`46` Done / `9` Todo** |
+| **Total** | **`47/55`** | **All 12 Crates** | **`47` Done / `8` Todo** |
 
 ---
 
-### 1. Transport, Wire Framing, Compression, Crypto & NBT (`6/7` Done)
+### 1. Transport, Wire Framing, Compression, Crypto & NBT (`7/7` Done)
 - ✅ **Done** — Canonical VarInt (`<= 5` bytes), VarLong (`<= 10` bytes), MC UTF-16 bounded strings, length/data-length framing, and Zlib threshold (`256`B) compression (`ironleaf-wire`).
 - ✅ **Done** — Network unnamed-root NBT (`0x0a ... 0x00`) and named disk NBT tag readers/writers (`ironleaf-nbt`).
 - ✅ **Done** — MUTF-8 `TAG_String` encoding/decoding (`U+0000`, astral CESU-8 surrogates) across NBT, configuration, inventory, and multiplayer text codecs (`ironleaf-nbt`, `ironleaf-java`).
 - ✅ **Done** — All 7 MC `26.3` `ComponentSerialization` content types (`text`, `translatable`, `keybind`, `score`, `selector`, `nbt`, `object`) in `NbtTextComponent`.
 - ✅ **Done** — Inventory names, lore and inline trim descriptions share the bounded multiplayer text codec for rich formatting, translations, nested components, click events and hover events. Unsupported structures retain a `RawTag` fallback.
 - ✅ **Done** — `ironleaf_wire::profile::resolve(Target::Java26_3)` supplies protocol `777` and three-byte frame limits to the Java session and status paths.
-- ⏳ **Todo** — Complete a [live Mojang `hasJoined` login](docs/ONLINE_LOGIN_VERIFICATION.md) with a signed-in Java 26.3 client. Linux OpenSSL `3.5.9` offline tests cover RSA-1024, AES-128-CFB8 and the signed session hash under `--features railway-playtest`. Native Windows builds of this feature are unsupported.
+- ✅ **Done** — On 2026-12-13, a client using Java 26.3 protocol `777` passed [live Mojang `hasJoined` verification](docs/ONLINE_LOGIN_VERIFICATION.md#live-railway-login) and reached Play on Railway. Linux OpenSSL `3.5.9` offline tests cover RSA-1024, AES-128-CFB8 and the signed session hash under `--features railway-playtest`. Native Windows builds of this feature are unsupported.
 
 ### 2. Handshake, Status, Login & Configuration Protocol (`6/6` Done)
 - ✅ **Done** — MC `26.3` Handshake (`1` Status, `2` Login, `3` Transfer) and Server List Ping JSON (`"26.3"`, `protocol 777`, `Ping`/`Pong`).
@@ -157,7 +157,7 @@ The live host continues to use ILRG. Local tests cover synthetic files and gener
 ### 10. Operations, CI, Live Vanilla Oracle & Client Acceptance (`1/4` Done)
 - ✅ **Done** — Local Windows verification green after latest Track A edits (`cargo fmt --all -- --check` exit `0`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings` exit `0` / `0` warnings, `ironleaf-host` `450` passed / `0` failed / `1` pre-existing ignored, `ironleaf-sim` `234` passed / `0` failed, `ironleaf-integration --lib world_runtime` `19` passed / `0` failed [`109` filtered], `ironleaf-playtest-host` `259` passed / `0` failed; prior `ironleaf-world` `45` suites / `520/520` & Wave B3 12-crate workspace baseline `273` suites / `2,706` passed / `1` pre-existing ignored).
 - ⏳ **Todo** — Verify Linux qualification on `main` after the fixes land. OpenSSL `3.5.9` and `--features railway-playtest` passed on [alpha `166249da`](https://github.com/Smith2912/Ironleaf/actions/runs/49082796502) and [PR #14 `8e9fc160`](https://github.com/Smith2912/Ironleaf/actions/runs/49083315239). [Main `dd68ace7`](https://github.com/Smith2912/Ironleaf/actions/runs/49081387692) failed two integration tests. See [qualification results](docs/QUALIFICATION.md#december-13-qualification-runs).
-- ⏳ **Todo** — Complete live vanilla `26.3` comparisons and external client survival, combat, redstone, mob, portal and dragon acceptance. The [archived Overworld comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found 6,822 block state, 7,376 sky light and 51 block light differences across 884,736 cells. The [Section 4 replay](docs/WORLDGEN_26_3_COMPARISON.md) covered two other seeds in all three dimensions. Independent generation and signed-in client acceptance remain open.
+- ⏳ **Todo** — Complete live vanilla `26.3` comparisons and external client survival, combat, redstone, mob, portal and dragon acceptance. The [archived Overworld comparison](docs/QUALIFICATION.md#observed-seed-0-differences) found 6,822 block state, 7,376 sky light and 51 block light differences across 884,736 cells. The [Section 4 replay](docs/WORLDGEN_26_3_COMPARISON.md) covered two other seeds in all three dimensions. Independent generation and gameplay acceptance with a signed-in client remain open.
 - ⏳ **Todo** — Refresh Railway deployment once live client acceptance and persistence/gameplay milestones are signed off (`AGENTS.md` approval required).
 
 ---
