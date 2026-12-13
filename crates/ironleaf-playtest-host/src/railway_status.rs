@@ -6,6 +6,7 @@ use ironleaf_java::{
 use ironleaf_wire::{
     frame::{FrameLimits, encode_uncompressed},
     primitive::StringLimits,
+    profile::{Target, resolve},
 };
 use std::io::{ErrorKind, Read, Write};
 
@@ -20,7 +21,9 @@ const OUTPUT_FRAME_LIMITS: FrameLimits = FrameLimits {
 fn branded_response() -> Result<Vec<u8>, &'static str> {
     let payload = ironleaf_java::status::encode_status_payload_with_favicon(
         info(),
-        777,
+        resolve(Target::Java26_3)
+            .map_err(|_| "wire profile unavailable")?
+            .protocol_number(),
         StringLimits {
             maximum_bytes: OUTPUT_JSON_BYTES,
             maximum_utf16_units: OUTPUT_JSON_BYTES,
@@ -309,6 +312,7 @@ mod tests {
             assert!(text.contains("Original Ironleaf private playtest"));
             assert!(text.contains("\"protocol\":777"));
             assert!(text.contains(&format!("\"favicon\":\"{FAVICON}\"")));
+            assert_eq!(text.matches("\"enforcesSecureChat\":false").count(), 1);
             verify_favicon(text)?;
             assert!(!text.contains("Pumpkin"));
             assert!(reader.remaining().is_empty());

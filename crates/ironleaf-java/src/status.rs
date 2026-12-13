@@ -151,6 +151,15 @@ fn render(
     Ok(())
 }
 
+// Protocol 777 accepts unsigned chat. Online authentication alone does not
+// imply signed chat enforcement. Explicit options can still omit or override it.
+fn server_options(protocol: i32) -> StatusOptions<'static> {
+    StatusOptions {
+        favicon: None,
+        enforces_secure_chat: (protocol == 777).then_some(false),
+    }
+}
+
 /// Produces a bounded JSON string payload with a VarInt byte-length prefix.
 /// The caller's supplied protocol number is reported without claiming support.
 pub fn encode_status_payload(
@@ -162,7 +171,7 @@ pub fn encode_status_payload(
         info,
         protocol_number,
         limits,
-        StatusOptions::default(),
+        server_options(protocol_number),
         None,
     )
 }
@@ -182,7 +191,7 @@ pub fn encode_status_payload_with_favicon(
         limits,
         StatusOptions {
             favicon: Some(favicon),
-            enforces_secure_chat: None,
+            ..server_options(protocol_number)
         },
         None,
     )
@@ -209,7 +218,7 @@ pub(crate) fn encode_status_payload_for_frame(
         info,
         protocol_number,
         limits,
-        StatusOptions::default(),
+        server_options(protocol_number),
         Some((id, frame)),
     )
 }
@@ -305,7 +314,9 @@ mod favicon_tests {
             .string_utf8(limits)
             .map_err(|error| format!("{error:?}"))?;
         assert!(reader.remaining().is_empty());
-        assert!(json.ends_with("\"favicon\":\"data:image/png;base64,\\\"\\\\\\u000a\"}"));
+        assert!(json.ends_with(
+            "\"favicon\":\"data:image/png;base64,\\\"\\\\\\u000a\",\"enforcesSecureChat\":false}"
+        ));
         let exact = StringLimits {
             maximum_bytes: json.len(),
             maximum_utf16_units: json.len(),

@@ -3,6 +3,9 @@
 //! exit portal podium, `dragon_egg`, 20 `end_gateway`s, 4-crystal respawn ritual,
 //! and `0x09` `BossEvent` boss bar state.
 
+mod flight;
+pub use flight::{DragonFlightHistory, DragonGraph};
+
 use std::f64::consts::PI;
 
 use ironleaf_model::{
@@ -587,6 +590,9 @@ pub struct EnderDragonState {
     pub target_player_id: Option<i32>,
     pub target_pos: [f64; 3],
     pub patrol_node_index: usize,
+    pub history: DragonFlightHistory,
+    graph: Option<DragonGraph>,
+    route: std::collections::VecDeque<usize>,
     pub fireball_cooldown: u32,
     pub flap_time: f32,
     pub parts: [EnderDragonPart; 8],
@@ -608,6 +614,9 @@ impl EnderDragonState {
             target_player_id: None,
             target_pos: [0.0, 75.0, 0.0],
             patrol_node_index: 0,
+            history: DragonFlightHistory::new(pos[1], 0.0),
+            graph: None,
+            route: Default::default(),
             fireball_cooldown: 0,
             flap_time: 0.0,
             parts: Self::build_parts(pos, 0.0),
@@ -696,7 +705,34 @@ impl EnderDragonState {
     }
 
     pub fn update_parts(&mut self, origin: [f64; 3], yaw_deg: f32) {
+        self.history.record(origin[1], yaw_deg);
         self.parts = Self::build_parts(origin, yaw_deg);
+        let (body_y, body_yaw) = self.history.sample(5);
+        let pitch = ((body_y - self.history.sample(10).0) * 10.0).to_radians();
+        for (i, length) in [(0, 6.5), (1, 5.5)] {
+            let yaw = f64::from(yaw_deg).to_radians();
+            let lift = if self.phase.is_sitting() {
+                -1.0
+            } else {
+                origin[1] - body_y
+            };
+            self.parts[i].pos = [
+                origin[0] - yaw.sin() * length * pitch.cos(),
+                origin[1] + lift,
+                origin[2] + yaw.cos() * length * pitch.cos(),
+            ];
+        }
+        let yaw = f64::from(yaw_deg).to_radians();
+        for k in 0..3 {
+            let (y, turn) = self.history.sample(12 + 2 * k);
+            let trail = yaw + f64::from(turn - body_yaw).to_radians();
+            let length = 2.0 * (k + 1) as f64;
+            self.parts[3 + k].pos = [
+                origin[0] + (1.5 * yaw.sin() + length * trail.sin()) * pitch.cos(),
+                origin[1] + y - body_y - (length + 1.5) * pitch.sin() + 1.5,
+                origin[2] - (1.5 * yaw.cos() + length * trail.cos()) * pitch.cos(),
+            ];
+        }
     }
 
     #[inline]
@@ -718,6 +754,7 @@ impl EnderDragonState {
         if self.phase == next {
             return;
         }
+        self.route.clear();
         self.phase = next;
         self.phase_ticks = 0;
         if next.is_sitting()
@@ -741,13 +778,31 @@ impl EnderDragonState {
         (self.rng_state >> 32) as u32
     }
 
-    fn patrol_point(node_index: usize) -> [f64; 3] {
-        // 12 outer ring nodes (radius 60) + 12 inner ring nodes (radius 24).
-        let idx = node_index % 24;
-        let (radius, y_base) = if idx < 12 { (60.0, 84.0) } else { (24.0, 74.0) };
-        let angle = (idx % 12) as f64 * (PI / 6.0);
-        let y_wave = ((idx % 4) as f64) * 3.0;
-        [radius * angle.cos(), y_base + y_wave, radius * angle.sin()]
+    fn waypoint(
+        &mut self,
+        world: &dyn WorldAccess,
+        pos: [f64; 3],
+        outer: bool,
+        destination: Option<[f64; 3]>,
+    ) -> [f64; 3] {
+        let graph = self.graph.get_or_insert_with(|| DragonGraph::new(world));
+        if !outer && self.route.iter().any(|&i| i < 12) {
+            self.route.clear();
+        }
+        if self.route.is_empty() {
+            let start = graph.closest(pos, outer);
+            let goal = destination.map_or_else(
+                || {
+                    let (offset, count) = if outer { (0, 12) } else { (12, 8) };
+                    offset + (self.patrol_node_index + count / 2 + 1) % count
+                },
+                |target| graph.closest(target, outer),
+            );
+            self.route = graph.route(start, goal, outer).into();
+        }
+        let i = self.route.front().copied().unwrap_or(20);
+        self.patrol_node_index = i;
+        graph.nodes[i]
     }
 
     /// Applies damage to a specific `EnderDragonPartKind`. Returns actual HP damage dealt.
@@ -1276,6 +1331,9 @@ impl EndDragonFight {
             self.crystals_alive = self.count_alive_crystals(entities);
         }
 
+        if self.dragon_killed && self.dragon.is_none() && self.respawn.is_none() {
+            self.try_respawn_dragon(world, entities)?;
+        }
         // Advance respawn ritual if active.
         if self.respawn.is_some() {
             self.tick_respawn(world, entities, events)?;
@@ -1649,10 +1707,10 @@ impl EndDragonFight {
 
         match d_state.phase {
             DragonPhase::HoldingPattern => {
-                let wp = EnderDragonState::patrol_point(d_state.patrol_node_index);
+                let wp = d_state.waypoint(world, dragon_pos, self.crystals_alive > 0, None);
                 let dist = move_toward(&mut dragon_pos, &mut dragon_yaw, wp, 0.85);
                 if dist < 4.0 {
-                    d_state.patrol_node_index = (d_state.patrol_node_index + 1) % 24;
+                    d_state.route.pop_front();
                     let roll = d_state.next_u32() % 10;
                     if roll < 2 {
                         d_state.set_phase(DragonPhase::LandingApproach, None);
@@ -1691,9 +1749,13 @@ impl EndDragonFight {
                 }
             }
             DragonPhase::LandingApproach => {
-                let approach = [podium_top[0], podium_top[1] + 16.0, podium_top[2]];
+                let approach =
+                    d_state.waypoint(world, dragon_pos, self.crystals_alive > 0, Some(podium_top));
                 let dist = move_toward(&mut dragon_pos, &mut dragon_yaw, approach, 0.9);
-                if dist < 4.0 || d_state.phase_ticks > 200 {
+                if dist < 4.0 {
+                    d_state.route.pop_front();
+                }
+                if d_state.route.is_empty() || d_state.phase_ticks > 200 {
                     d_state.set_phase(DragonPhase::Landing, None);
                 }
             }
@@ -2421,7 +2483,12 @@ mod tests {
             Some(DragonRespawnStage::Start)
         );
         // Vanilla respawn stages: Start (1t) + Preparing (101t) + SummoningPillars (401t) + SummoningDragon (101t) = 604t.
-        for _ in 0..604 {
+        for tick in 0..604 {
+            if (102..502).contains(&tick) {
+                let stage = fight.respawn.as_ref().ok_or("early ritual completion")?;
+                assert_eq!(stage.stage, DragonRespawnStage::SummoningPillars);
+                assert_eq!(stage.stage_ticks, tick - 102);
+            }
             fight
                 .tick(&mut world, &mut entities, &mut events)
                 .map_err(|e| format!("{e:?}"))?;
@@ -2639,5 +2706,37 @@ mod tests {
             "dragon wing contact should knock player back"
         );
         Ok(())
+    }
+
+    #[test]
+    fn arena_graph_routes_and_pitch_history() {
+        let graph = DragonGraph::new(&EndTestWorld::new());
+        for (i, mask) in [
+            6146u32, 8197, 8202, 16404, 32808, 32848, 65696, 131392, 131712, 263424, 526848,
+            525313, 1581057, 3166214, 2138120, 6373424, 4358208, 12910976, 9044480, 9706496,
+            15216640, 13688832, 11763712, 8257536,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for j in 0..24 {
+                assert_eq!(
+                    DragonGraph::connected(i, j),
+                    mask & (1 << j) != 0,
+                    "{i}->{j}"
+                );
+                let path = graph.route(i, j, true);
+                assert_eq!(path.first(), Some(&i));
+                assert_eq!(path.last(), Some(&j));
+                assert!(path.windows(2).all(|w| DragonGraph::connected(w[0], w[1])));
+            }
+        }
+        assert!(graph.route(12, 16, false).iter().all(|&i| i >= 12));
+        let mut state = EnderDragonState::new(1, [0.0, 64.0, 0.0], 1);
+        for i in 1..=80 {
+            state.update_parts([0.0, 64.0 + f64::from(i) * 0.25, 0.0], i as f32);
+        }
+        assert_eq!(state.history.sample(10), (81.5, 70.0));
+        assert!(state.parts[0].pos[1] > 84.0 && state.parts[5].pos[1] < 84.0);
     }
 }
