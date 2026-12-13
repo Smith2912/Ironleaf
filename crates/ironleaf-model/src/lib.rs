@@ -380,6 +380,14 @@ pub trait BlockEntityData {
 
 /// Canonical block/world access trait decoupled from storage/integration crates.
 pub trait WorldAccess {
+    /// Whether the simulation has current block data for this position.
+    fn is_position_loaded(&self, pos: BlockPos) -> bool {
+        self.geometry().contains_y(pos.y)
+    }
+    /// Minimum X/Z and maximum X/Z of the playable region.
+    fn world_border(&self) -> [[f64; 2]; 2] {
+        [[-29_999_984.0; 2], [29_999_984.0; 2]]
+    }
     fn dimension(&self) -> DimensionId;
     fn geometry(&self) -> DimensionGeometry {
         self.dimension().geometry()
@@ -433,6 +441,9 @@ pub trait LightLookup {
 }
 
 pub trait EntityWorldAccess {
+    /// Notify the host of a powered activation. Command permissions and
+    /// configured command data belong to the server.
+    fn activate_command_minecart(&mut self, _id: i32, _rail: BlockPos) {}
     fn spawn_item(
         &mut self,
         pos: [f64; 3],

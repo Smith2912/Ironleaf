@@ -120,7 +120,7 @@ pub fn resolve_full_block_motion(
     let mut position = start;
     let mut blocked_axes = [false; 3];
     full_block_body_clear(full_block_bounds(position, controls), &mut query)?;
-    for axis in [1, 0, 2] {
+    for axis in crate::entities::axis_step_order(delta) {
         let amount = delta[axis];
         if amount == 0.0 {
             continue;

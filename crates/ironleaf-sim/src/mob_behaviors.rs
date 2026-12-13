@@ -1,13 +1,14 @@
 //! Clean-room MC 26.3 bounded A* pathfinding (`<= 200` nodes/mob/tick),
 //! full Overworld/Nether/End mob AI, Villagers & 391 trades, Iron Golems, mounts, and boats.
 
+pub(crate) mod village;
 use crate::combat_effects::{ActiveEffect, EffectId, EffectSet};
 use crate::entities::{
-    self, BoatState, EntityCategory, EntityDataValue, EntityInstance, EntityKindState,
-    EntityManagerError, EntityPose, EntityShardManager, EntityTypeId, GOSSIP_DISCARD_THRESHOLD,
-    GossipKind, GossipRecord, HORSE_FLAG_SADDLED, HORSE_FLAG_TAME,
-    MAX_NON_PLAYER_ENTITIES_PER_SHARD, MAX_PATHFIND_NODES_PER_MOB_PER_TICK, MountState,
-    SpawnRestrictionLocation, VillagerOffer, VillagerState, data_idx,
+    self, EntityCategory, EntityDataValue, EntityInstance, EntityKindState, EntityManagerError,
+    EntityPose, EntityShardManager, EntityTypeId, GOSSIP_DISCARD_THRESHOLD, GossipKind,
+    GossipRecord, HORSE_FLAG_SADDLED, HORSE_FLAG_TAME, MAX_NON_PLAYER_ENTITIES_PER_SHARD,
+    MAX_PATHFIND_NODES_PER_MOB_PER_TICK, MountState, SpawnRestrictionLocation, VillagerOffer,
+    VillagerState, data_idx,
     villager_trades::{
         TradeModifier, VILLAGER_TRADES, VillagerBiomeType, VillagerProfession, VillagerTradeDef,
         profession_level_trade_set, trade_set_by_key,
@@ -21,6 +22,7 @@ use ironleaf_model::{
 };
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+pub use village::{PoiKind, PoiManager, start_cure};
 
 // ---------------------------------------------------------------------------
 // Deterministic SplitMix64 RNG
@@ -44,6 +46,14 @@ fn yaw_from_delta(dx: f64, dz: f64) -> f32 {
 }
 
 #[inline]
+fn site_center(pos: BlockPos) -> [f64; 3] {
+    [
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    ]
+}
+
 fn dist_sq_3d(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -52,411 +62,11 @@ fn dist_sq_3d(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded A* PathFinder (Walk / Swim / Fly, <= 200 expansions)
-// ---------------------------------------------------------------------------
+pub mod navigation;
+pub use navigation::{MobPath, NodeEvaluatorKind, PathFinder, PathNavigation, PathType};
+pub mod brain;
+use brain::{Activity, Goal, MemoryModuleType, Sensor};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeEvaluatorKind {
-    Walk,
-    Swim,
-    Fly,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobPath {
-    pub nodes: Vec<BlockPos>,
-    pub reached_target: bool,
-    pub nodes_expanded: usize,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-struct OpenNode {
-    f_cost: u32,
-    h_cost: u32,
-    pos: BlockPos,
-}
-
-impl Ord for OpenNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .f_cost
-            .cmp(&self.f_cost)
-            .then_with(|| other.h_cost.cmp(&self.h_cost))
-            .then_with(|| self.pos.cmp(&other.pos))
-    }
-}
-
-impl PartialOrd for OpenNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-pub struct PathFinder;
-
-impl PathFinder {
-    fn is_hazard_block(state: VanillaBlockState) -> bool {
-        if fluid_at(state).is_some_and(|(f, _, _)| f.is_lava()) {
-            return true;
-        }
-        let Some(bid) = state_to_block(state) else {
-            return false;
-        };
-        let Some(meta) = blocks::block_meta(bid) else {
-            return false;
-        };
-        matches!(
-            meta.name,
-            "fire" | "soul_fire" | "cactus" | "sweet_berry_bush" | "magma_block" | "wither_rose"
-        )
-    }
-
-    fn column_clear(
-        world: &dyn WorldAccess,
-        base: BlockPos,
-        width_blocks: i32,
-        height_blocks: i32,
-    ) -> bool {
-        for dx in 0..width_blocks {
-            for dz in 0..width_blocks {
-                for dy in 0..height_blocks {
-                    let p = BlockPos {
-                        x: base.x + dx,
-                        y: base.y + dy,
-                        z: base.z + dz,
-                    };
-                    let Ok(st) = world.get_block(p) else {
-                        return false;
-                    };
-                    if blocks_motion(st) || Self::is_hazard_block(st) {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    fn walk_neighbor(
-        world: &dyn WorldAccess,
-        from: BlockPos,
-        dx: i32,
-        dz: i32,
-        width_blocks: i32,
-        height_blocks: i32,
-    ) -> Option<(BlockPos, u32)> {
-        // Diagonal move requires both cardinal clearances to avoid corner clipping.
-        if dx != 0 && dz != 0 {
-            let c1 = BlockPos {
-                x: from.x + dx,
-                y: from.y,
-                z: from.z,
-            };
-            let c2 = BlockPos {
-                x: from.x,
-                y: from.y,
-                z: from.z + dz,
-            };
-            if !Self::column_clear(world, c1, width_blocks, height_blocks)
-                || !Self::column_clear(world, c2, width_blocks, height_blocks)
-            {
-                return None;
-            }
-        }
-
-        // Try flat, +1 step-up, then drops 1..=3.
-        for dy in [0, 1, -1, -2, -3] {
-            let cand = BlockPos {
-                x: from.x + dx,
-                y: from.y + dy,
-                z: from.z + dz,
-            };
-            if dy == 1 {
-                // Headroom above starting cell for step-up.
-                let head = BlockPos {
-                    x: from.x,
-                    y: from.y + height_blocks,
-                    z: from.z,
-                };
-                if world.get_block(head).map(blocks_motion).unwrap_or(true) {
-                    continue;
-                }
-            }
-            if !Self::column_clear(world, cand, width_blocks, height_blocks) {
-                continue;
-            }
-            let below = BlockPos {
-                x: cand.x,
-                y: cand.y - 1,
-                z: cand.z,
-            };
-            let Ok(below_state) = world.get_block(below) else {
-                continue;
-            };
-            let in_water = world
-                .get_block(cand)
-                .ok()
-                .and_then(fluid_at)
-                .is_some_and(|(f, _, _)| f.is_water());
-            if !blocks_motion(below_state) && !in_water {
-                continue;
-            }
-            if Self::is_hazard_block(below_state) {
-                continue;
-            }
-            let step_cost = if dx != 0 && dz != 0 { 14 } else { 10 };
-            let water_penalty = if in_water { 8 } else { 0 };
-            return Some((cand, step_cost + water_penalty));
-        }
-        None
-    }
-
-    fn swim_neighbor(
-        world: &dyn WorldAccess,
-        from: BlockPos,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        width_blocks: i32,
-        height_blocks: i32,
-    ) -> Option<(BlockPos, u32)> {
-        let cand = BlockPos {
-            x: from.x + dx,
-            y: from.y + dy,
-            z: from.z + dz,
-        };
-        for ox in 0..width_blocks {
-            for oz in 0..width_blocks {
-                for oy in 0..height_blocks {
-                    let p = BlockPos {
-                        x: cand.x + ox,
-                        y: cand.y + oy,
-                        z: cand.z + oz,
-                    };
-                    let Ok(st) = world.get_block(p) else {
-                        return None;
-                    };
-                    if !fluid_at(st).is_some_and(|(f, _, _)| f.is_water()) {
-                        return None;
-                    }
-                }
-            }
-        }
-        let cost = if dy != 0 { 12 } else { 10 };
-        Some((cand, cost))
-    }
-
-    fn fly_neighbor(
-        world: &dyn WorldAccess,
-        from: BlockPos,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        width_blocks: i32,
-        height_blocks: i32,
-    ) -> Option<(BlockPos, u32)> {
-        let cand = BlockPos {
-            x: from.x + dx,
-            y: from.y + dy,
-            z: from.z + dz,
-        };
-        if !Self::column_clear(world, cand, width_blocks, height_blocks) {
-            return None;
-        }
-        let cost = if dy != 0 { 12 } else { 10 };
-        Some((cand, cost))
-    }
-
-    #[inline]
-    fn heuristic(a: BlockPos, b: BlockPos) -> u32 {
-        let dx = a.x.abs_diff(b.x);
-        let dy = a.y.abs_diff(b.y);
-        let dz = a.z.abs_diff(b.z);
-        (dx + dy + dz).saturating_mul(10)
-    }
-
-    pub fn find_path(
-        world: &dyn WorldAccess,
-        start: BlockPos,
-        target: BlockPos,
-        mob_width: f32,
-        mob_height: f32,
-        kind: NodeEvaluatorKind,
-        max_nodes: usize,
-    ) -> Option<MobPath> {
-        let budget = max_nodes.clamp(1, MAX_PATHFIND_NODES_PER_MOB_PER_TICK);
-        let width_blocks = mob_width.ceil().max(1.0) as i32;
-        let height_blocks = mob_height.ceil().max(1.0) as i32;
-
-        if start == target {
-            return Some(MobPath {
-                nodes: vec![start],
-                reached_target: true,
-                nodes_expanded: 0,
-            });
-        }
-
-        let mut open = BinaryHeap::new();
-        let mut came_from: HashMap<BlockPos, BlockPos> = HashMap::new();
-        let mut g_score: HashMap<BlockPos, u32> = HashMap::new();
-
-        let h0 = Self::heuristic(start, target);
-        g_score.insert(start, 0);
-        open.push(OpenNode {
-            f_cost: h0,
-            h_cost: h0,
-            pos: start,
-        });
-
-        let mut best_pos = start;
-        let mut best_h = h0;
-        let mut expanded = 0_usize;
-        let mut reached = false;
-
-        const CARDINAL_AND_DIAG: [(i32, i32); 8] = [
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-            (1, 1),
-            (1, -1),
-            (-1, 1),
-            (-1, -1),
-        ];
-        const SIX_DIRS: [(i32, i32, i32); 6] = [
-            (1, 0, 0),
-            (-1, 0, 0),
-            (0, 0, 1),
-            (0, 0, -1),
-            (0, 1, 0),
-            (0, -1, 0),
-        ];
-
-        while let Some(current) = open.pop() {
-            if current.pos == target {
-                best_pos = target;
-                reached = true;
-                break;
-            }
-            if expanded >= budget {
-                break;
-            }
-            let cur_g = g_score.get(&current.pos).copied().unwrap_or(u32::MAX);
-            if current.f_cost > cur_g.saturating_add(current.h_cost) {
-                continue;
-            }
-            expanded += 1;
-
-            if current.h_cost < best_h {
-                best_h = current.h_cost;
-                best_pos = current.pos;
-            }
-
-            match kind {
-                NodeEvaluatorKind::Walk => {
-                    for &(dx, dz) in &CARDINAL_AND_DIAG {
-                        if let Some((next, step_cost)) = Self::walk_neighbor(
-                            world,
-                            current.pos,
-                            dx,
-                            dz,
-                            width_blocks,
-                            height_blocks,
-                        ) {
-                            let tentative_g = cur_g.saturating_add(step_cost);
-                            if tentative_g < g_score.get(&next).copied().unwrap_or(u32::MAX) {
-                                came_from.insert(next, current.pos);
-                                g_score.insert(next, tentative_g);
-                                let h = Self::heuristic(next, target);
-                                open.push(OpenNode {
-                                    f_cost: tentative_g.saturating_add(h),
-                                    h_cost: h,
-                                    pos: next,
-                                });
-                            }
-                        }
-                    }
-                }
-                NodeEvaluatorKind::Swim => {
-                    for &(dx, dy, dz) in &SIX_DIRS {
-                        if let Some((next, step_cost)) = Self::swim_neighbor(
-                            world,
-                            current.pos,
-                            dx,
-                            dy,
-                            dz,
-                            width_blocks,
-                            height_blocks,
-                        ) {
-                            let tentative_g = cur_g.saturating_add(step_cost);
-                            if tentative_g < g_score.get(&next).copied().unwrap_or(u32::MAX) {
-                                came_from.insert(next, current.pos);
-                                g_score.insert(next, tentative_g);
-                                let h = Self::heuristic(next, target);
-                                open.push(OpenNode {
-                                    f_cost: tentative_g.saturating_add(h),
-                                    h_cost: h,
-                                    pos: next,
-                                });
-                            }
-                        }
-                    }
-                }
-                NodeEvaluatorKind::Fly => {
-                    for &(dx, dy, dz) in &SIX_DIRS {
-                        if let Some((next, step_cost)) = Self::fly_neighbor(
-                            world,
-                            current.pos,
-                            dx,
-                            dy,
-                            dz,
-                            width_blocks,
-                            height_blocks,
-                        ) {
-                            let tentative_g = cur_g.saturating_add(step_cost);
-                            if tentative_g < g_score.get(&next).copied().unwrap_or(u32::MAX) {
-                                came_from.insert(next, current.pos);
-                                g_score.insert(next, tentative_g);
-                                let h = Self::heuristic(next, target);
-                                open.push(OpenNode {
-                                    f_cost: tentative_g.saturating_add(h),
-                                    h_cost: h,
-                                    pos: next,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if best_pos == start && !reached {
-            return None;
-        }
-        let mut nodes = vec![best_pos];
-        let mut cur = best_pos;
-        let mut guard = 0_usize;
-        while let Some(&prev) = came_from.get(&cur) {
-            if guard > MAX_PATHFIND_NODES_PER_MOB_PER_TICK {
-                break;
-            }
-            guard += 1;
-            nodes.push(prev);
-            cur = prev;
-            if cur == start {
-                break;
-            }
-        }
-        nodes.reverse();
-        Some(MobPath {
-            nodes,
-            reached_target: reached,
-            nodes_expanded: expanded,
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Villager Professions, Workstations, Trading (391 Trades), Gossip & Iron Golems
 // ---------------------------------------------------------------------------
 
@@ -1259,34 +869,16 @@ pub fn apply_paddle_boat(boat: &mut EntityInstance, left: bool, right: bool) -> 
     b.paddle_left = left;
     b.paddle_right = right;
     boat.data.set_boat_paddles(left, right);
-    step_boat_motion(boat.pos, &mut boat.vel, &mut boat.yaw, b, boat.in_water);
+    entities::vehicles::apply_boat_thrust(
+        boat,
+        RiderVehicleInput {
+            left,
+            right,
+            forward: left && right,
+            ..Default::default()
+        },
+    );
     true
-}
-
-fn step_boat_motion(
-    _pos: [f64; 3],
-    vel: &mut [f64; 3],
-    yaw: &mut f32,
-    b: &mut BoatState,
-    _in_water: bool,
-) {
-    let mut accel = 0.0_f64;
-    if b.paddle_left {
-        b.delta_rotation -= 1.0;
-    }
-    if b.paddle_right {
-        b.delta_rotation += 1.0;
-    }
-    *yaw = (*yaw + b.delta_rotation).rem_euclid(360.0);
-    b.delta_rotation *= 0.9;
-    if b.paddle_left && b.paddle_right {
-        accel += 0.04;
-    } else if b.paddle_left != b.paddle_right {
-        accel += 0.005;
-    }
-    let rad = f64::from(*yaw).to_radians();
-    vel[0] += -rad.sin() * accel;
-    vel[2] += rad.cos() * accel;
 }
 
 pub struct PiglinBarterEntry {
@@ -1582,6 +1174,9 @@ pub fn is_breeding_item(type_id: EntityTypeId, item: VanillaItemId) -> bool {
 }
 
 pub fn set_mob_baby(entity: &mut EntityInstance, is_baby: bool) {
+    if matches!(entity.kind, EntityKindState::Mount(_)) {
+        entity.data.set_baby(is_baby);
+    }
     if let EntityKindState::Mob(ref mut brain) = entity.kind {
         brain.is_baby = is_baby;
         brain.age_ticks = if is_baby { -24_000 } else { 0 };
@@ -1736,6 +1331,28 @@ pub fn propagate_villager_gossip_seeded(
     }
 }
 
+#[derive(Clone, Copy)]
+struct TargetSnap {
+    id: i32,
+    uuid: [u8; 16],
+    type_id: EntityTypeId,
+    category: EntityCategory,
+    pos: [f64; 3],
+    eye: [f64; 3],
+    vel: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    health: f32,
+    is_undead: bool,
+    crouching: bool,
+    wearing_gold: bool,
+    in_love: bool,
+    is_baby: bool,
+    has_slowness: bool,
+    has_poison: bool,
+    alive: bool,
+}
+
 /// Step all mobs, mounts, boats, and non-mob entities in the shard for 1 tick.
 pub fn tick_shard_entities(
     shard: &mut EntityShardManager,
@@ -1746,34 +1363,15 @@ pub fn tick_shard_entities(
     let day_time = world.day_time() % 24_000;
     let is_daylight = day_time < 12_500;
     let mut reports = Vec::new();
+    village::tick_cures(shard, world);
+    PoiManager::reconcile(shard, world);
     let mut mob_extra = core::mem::take(&mut shard.mob_extra);
 
     // Snapshot lightweight entity summaries for target acquisition without borrow conflicts.
-    #[derive(Clone, Copy)]
-    struct TargetSnap {
-        id: i32,
-        uuid: [u8; 16],
-        type_id: EntityTypeId,
-        category: EntityCategory,
-        pos: [f64; 3],
-        eye: [f64; 3],
-        vel: [f64; 3],
-        yaw: f32,
-        pitch: f32,
-        health: f32,
-        is_undead: bool,
-        crouching: bool,
-        wearing_gold: bool,
-        in_love: bool,
-        is_baby: bool,
-        has_slowness: bool,
-        has_poison: bool,
-        alive: bool,
-    }
     let snaps: Vec<TargetSnap> = shard
         .entities()
         .iter()
-        .filter(|e| !e.removed)
+        .filter(|e| !e.removed && e.dimension == world.dimension())
         .map(|e| {
             let effs = shard.entity_effects(e.id);
             let in_love = mob_extra.get(&e.id).is_some_and(|ex| ex.love_ticks > 0);
@@ -1844,9 +1442,10 @@ pub fn tick_shard_entities(
     let mut pending_fangs: Vec<(DimensionId, [f64; 3], i32)> = Vec::new();
     let mut pending_zpiglin_aggro: Vec<([f64; 3], [u8; 16])> = Vec::new();
     let mut pending_gossip_pairs: Vec<(i32, i32)> = Vec::new();
-    let mut pending_workstation_claims: Vec<(i32, BlockPos, VanillaBlockState)> = Vec::new();
+
     let mut paired_breeders: Vec<i32> = Vec::new();
 
+    let hard = entities::hard_colliders(shard);
     let count = shard.entities().len();
     for idx in 0..count {
         let ent = &mut shard.entities_mut()[idx];
@@ -1863,8 +1462,20 @@ pub fn tick_shard_entities(
             continue;
         }
 
+        // Arena physics is owned by EndDragonFight.
+        if type_id == EntityTypeId::ENDER_DRAGON || ent.dimension != world.dimension() {
+            continue;
+        }
         // Physics step first.
-        let phys = entities::step_entity_physics(ent, world, events);
+        let phys = entities::step_entity_physics_inner(
+            ent,
+            world,
+            events,
+            entities::BoatStatus::InAir,
+            &hard,
+            |_, _| {},
+        )
+        .0;
         if phys.died || ent.removed || ent.health <= 0.0 {
             if matches!(type_id, EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE)
                 && let EntityKindState::Mob(ref b) = ent.kind
@@ -2060,6 +1671,12 @@ pub fn tick_shard_entities(
             }
         }
 
+        if matches!(ent.data.get(data_idx::MOB_FLAGS),Some(EntityDataValue::Byte(flags)) if *flags as u8 & entities::MOB_FLAG_NO_AI != 0)
+        {
+            extra.brain = brain::Brain::default();
+            continue;
+        }
+
         // Extract state for target selection & movement.
         let ent_pos = ent.pos;
         let ent_eye = ent.eye_pos();
@@ -2070,6 +1687,17 @@ pub fn tick_shard_entities(
         };
         let follow_sq = ent_follow * ent_follow;
 
+        extra.brain.sense(Sensor::Players, world_tick, || {
+            snaps
+                .iter()
+                .filter(|p| {
+                    p.alive
+                        && p.type_id == EntityTypeId::PLAYER
+                        && dist_sq_3d(p.pos, ent_pos) <= follow_sq
+                })
+                .min_by(|a, b| dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos)))
+                .map(|p| p.id)
+        });
         let mut desired_target: Option<TargetSnap> = None;
         let mut flee_from: Option<[f64; 3]> = None;
         let mut breed_partner: Option<TargetSnap> = None;
@@ -2443,332 +2071,29 @@ pub fn tick_shard_entities(
                         dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
                     })
                     .copied();
-            } else if matches!(type_id, EntityTypeId::IRON_GOLEM | EntityTypeId::SNOW_GOLEM) {
-                let player_created = brain.player_created;
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && s.id != ent_id
-                            && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                            && (((s.category == EntityCategory::Monster
-                                && (type_id == EntityTypeId::SNOW_GOLEM
-                                    || s.type_id != EntityTypeId::CREEPER))
-                                || matches!(
-                                    s.type_id,
-                                    EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE
-                                ))
-                                || (type_id == EntityTypeId::IRON_GOLEM
-                                    && !player_created
-                                    && s.type_id == EntityTypeId::PLAYER
-                                    && brain.anger_target_uuid == Some(s.uuid)))
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
-            } else if type_id == EntityTypeId::WOLF {
-                if let Some(tid) = brain.target_entity_id {
-                    desired_target = snaps
-                        .iter()
-                        .find(|s| s.alive && s.id == tid && dist_sq_3d(s.pos, ent_pos) <= follow_sq)
-                        .copied();
-                }
-                if desired_target.is_none() && brain.tamed_owner.is_none() && brain.anger_ticks == 0
+            } else {
+                if type_id == EntityTypeId::ZOMBIFIED_PIGLIN
+                    && brain.anger_ticks > 0
+                    && let Some(uuid) = brain.anger_target_uuid
                 {
-                    desired_target = snaps
-                        .iter()
-                        .filter(|s| {
-                            s.alive
-                                && matches!(s.type_id, EntityTypeId::SKELETON | EntityTypeId::SHEEP)
-                                && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                        })
-                        .min_by(|a, b| {
-                            dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                        })
-                        .copied();
+                    pending_zpiglin_aggro.push((ent_pos, uuid));
                 }
-            } else if type_id == EntityTypeId::AXOLOTL {
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && matches!(
-                                s.type_id,
-                                EntityTypeId::DROWNED
-                                    | EntityTypeId::GUARDIAN
-                                    | EntityTypeId::ELDER_GUARDIAN
-                                    | EntityTypeId::COD
-                                    | EntityTypeId::SALMON
-                                    | EntityTypeId::TROPICAL_FISH
-                            )
-                            && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
-            } else if type_id == EntityTypeId::PIGLIN {
-                if brain.piglin_barter_ticks == 0 {
-                    desired_target = snaps
-                        .iter()
-                        .filter(|s| {
-                            s.alive
-                                && ((s.type_id == EntityTypeId::PLAYER && !s.wearing_gold)
-                                    || matches!(
-                                        s.type_id,
-                                        EntityTypeId::WITHER_SKELETON | EntityTypeId::WITHER
-                                    ))
-                                && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                        })
-                        .min_by(|a, b| {
-                            dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                        })
-                        .copied();
-                }
-            } else if type_id == EntityTypeId::PIGLIN_BRUTE {
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && matches!(
-                                s.type_id,
-                                EntityTypeId::PLAYER
-                                    | EntityTypeId::WITHER_SKELETON
-                                    | EntityTypeId::WITHER
-                            )
-                            && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
-            } else if type_id == EntityTypeId::ZOMBIFIED_PIGLIN {
-                if brain.anger_ticks > 0 {
-                    if let Some(target_uuid) = brain.anger_target_uuid {
-                        pending_zpiglin_aggro.push((ent_pos, target_uuid));
-                    }
-                    desired_target = snaps
-                        .iter()
-                        .find(|s| {
-                            s.alive
-                                && Some(s.uuid) == brain.anger_target_uuid
-                                && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                        })
-                        .copied();
-                }
-            } else if matches!(type_id, EntityTypeId::SPIDER | EntityTypeId::CAVE_SPIDER) {
-                let bright_day = is_daylight && ent.dimension == DimensionId::Overworld;
-                if !bright_day || brain.anger_ticks > 0 {
-                    desired_target = snaps
-                        .iter()
-                        .filter(|s| {
-                            s.alive
-                                && s.type_id == EntityTypeId::PLAYER
-                                && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                        })
-                        .min_by(|a, b| {
-                            dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                        })
-                        .copied();
-                }
-            } else if type_id == EntityTypeId::ZOGLIN {
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && s.id != ent_id
-                            && !matches!(s.type_id, EntityTypeId::ZOGLIN | EntityTypeId::CREEPER)
-                            && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
-            } else if type_id == EntityTypeId::VEX {
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && matches!(
-                                s.type_id,
-                                EntityTypeId::PLAYER
-                                    | EntityTypeId::VILLAGER
-                                    | EntityTypeId::IRON_GOLEM
-                            )
-                            && dist_sq_3d(s.pos, ent_pos) <= follow_sq
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
-            } else if meta.category == EntityCategory::Monster
-                && !matches!(type_id, EntityTypeId::ENDERMAN)
-            {
-                let range_sq = if type_id == EntityTypeId::GHAST {
-                    64.0 * 64.0
-                } else {
-                    follow_sq
-                };
-                desired_target = snaps
-                    .iter()
-                    .filter(|s| {
-                        s.alive
-                            && (s.type_id == EntityTypeId::PLAYER
-                                || (matches!(
-                                    type_id,
-                                    EntityTypeId::ZOMBIE
-                                        | EntityTypeId::HUSK
-                                        | EntityTypeId::DROWNED
-                                        | EntityTypeId::ZOMBIE_VILLAGER
-                                        | EntityTypeId::VINDICATOR
-                                        | EntityTypeId::PILLAGER
-                                        | EntityTypeId::EVOKER
-                                        | EntityTypeId::RAVAGER
-                                ) && s.type_id == EntityTypeId::VILLAGER)
-                                || (type_id == EntityTypeId::DROWNED
-                                    && s.type_id == EntityTypeId::TURTLE))
-                            && dist_sq_3d(s.pos, ent_pos) <= range_sq
-                    })
-                    .min_by(|a, b| {
-                        dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos))
-                    })
-                    .copied();
+                let bright = is_daylight && ent.dimension == DimensionId::Overworld;
+                desired_target = brain::select_target(
+                    type_id, ent_id, ent_pos, brain, &snaps, follow_sq, bright,
+                );
             }
         }
 
-        // Villager threat panic flee, workstation claim, twice-daily restock, gossip propagation, sleep, & Iron Golem spawn candidacy.
         if type_id == EntityTypeId::VILLAGER {
-            let nearest_threat = snaps
-                .iter()
-                .filter(|s| {
-                    s.alive
-                        && matches!(
-                            s.type_id,
-                            EntityTypeId::ZOMBIE
-                                | EntityTypeId::HUSK
-                                | EntityTypeId::DROWNED
-                                | EntityTypeId::ZOMBIE_VILLAGER
-                                | EntityTypeId::VINDICATOR
-                                | EntityTypeId::PILLAGER
-                                | EntityTypeId::EVOKER
-                                | EntityTypeId::RAVAGER
-                                | EntityTypeId::VEX
-                        )
-                        && dist_sq_3d(s.pos, ent_pos) <= 64.0
-                })
-                .min_by(|a, b| dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos)))
-                .copied();
-            let nearest_peer = snaps
-                .iter()
-                .filter(|s| {
-                    s.alive
-                        && s.id != ent_id
-                        && s.type_id == EntityTypeId::VILLAGER
-                        && !s.is_baby
-                        && dist_sq_3d(s.pos, ent_pos) <= 25.0
-                })
-                .min_by(|a, b| dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos)))
-                .copied();
-            if let Some(threat) = nearest_threat {
-                flee_from = Some(threat.pos);
-            }
-            if let EntityKindState::Mob(ref mut brain) = ent.kind {
-                if nearest_threat.is_some() {
-                    brain.panic_ticks = brain.panic_ticks.max(60);
-                }
-                if let Some(ref mut v) = brain.villager {
-                    // Auto-claim nearby workstation for unemployed adult non-nitwit villagers.
-                    if !brain.is_baby
-                        && !v.is_wandering_trader
-                        && v.profession == VillagerProfession::None
-                        && v.workstation_pos.is_none()
-                        && world_tick % 20 == (ent_id as u64) % 20
-                    {
-                        let vx = ent_pos[0].floor() as i32;
-                        let vy = ent_pos[1].floor() as i32;
-                        let vz = ent_pos[2].floor() as i32;
-                        'ws_scan: for dy in -1..=2_i32 {
-                            for dz in -4..=4_i32 {
-                                for dx in -4..=4_i32 {
-                                    let bp = BlockPos {
-                                        x: vx + dx,
-                                        y: vy + dy,
-                                        z: vz + dz,
-                                    };
-                                    if let Ok(bst) = world.get_block(bp)
-                                        && profession_for_workstation(bst).is_some()
-                                    {
-                                        pending_workstation_claims.push((ent_id, bp, bst));
-                                        break 'ws_scan;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Daily 24000t gossip decay (`GossipContainer.decay`).
-                    if world_tick > 0 && world_tick % 24_000 == 0 {
-                        decay_villager_gossips(v);
-                    }
-
-                    // Twice-daily work schedule restock (morning >= 2000, afternoon >= 6000).
-                    let day_num = world.day_time() / 24_000;
-                    if !brain.is_baby
-                        && !v.is_wandering_trader
-                        && v.workstation_pos.is_some()
-                        && (2_000..9_000).contains(&day_time)
-                        && (extra.villager_last_restock_day_time == 0
-                            || world
-                                .day_time()
-                                .saturating_sub(extra.villager_last_restock_day_time)
-                                >= 4_000)
-                        && restock_villager(v, day_num)
-                    {
-                        extra.villager_last_restock_day_time = world.day_time().max(1);
-                    }
-
-                    // Sleep in claimed bed at night.
-                    let is_night = (12_000..24_000).contains(&day_time);
-                    if is_night && v.bed_pos.is_some() && nearest_threat.is_none() {
-                        if !v.is_sleeping {
-                            v.is_sleeping = true;
-                            ent.pose = EntityPose::Sleeping;
-                            ent.data
-                                .set(data_idx::POSE, EntityDataValue::Pose(EntityPose::Sleeping));
-                        }
-                    } else if v.is_sleeping {
-                        v.is_sleeping = false;
-                        ent.pose = EntityPose::Standing;
-                        ent.data
-                            .set(data_idx::POSE, EntityDataValue::Pose(EntityPose::Standing));
-                    }
-
-                    if let Some(peer) = nearest_peer
-                        && !brain.is_baby
-                        && !v.is_wandering_trader
-                        && ((v.last_gossip_tick == 0 && world_tick >= 200)
-                            || (v.last_gossip_tick > 0
-                                && world_tick.saturating_sub(v.last_gossip_tick) >= 1200))
-                    {
-                        v.last_gossip_tick = world_tick.max(1);
-                        pending_gossip_pairs.push((ent_id, peer.id));
-                    }
-                    let ready_cooldown = v.last_golem_detect_tick == 0
-                        || world_tick.saturating_sub(v.last_golem_detect_tick)
-                            >= IRON_GOLEM_SPAWN_COOLDOWN_TICKS;
-                    if !brain.is_baby
-                        && !v.is_wandering_trader
-                        && (v.bed_pos.is_some() || v.workstation_pos.is_some())
-                        && (brain.panic_ticks > 0
-                            || !v.gossips.is_empty()
-                            || v.last_gossip_tick > 0)
-                        && ready_cooldown
-                    {
-                        pending_golem_checks.push(ent_id);
-                    }
-                }
-            }
+            flee_from = village::tick_villager(
+                ent,
+                extra,
+                &snaps,
+                world,
+                &mut pending_gossip_pairs,
+                &mut pending_golem_checks,
+            );
         }
 
         // Creeper swell / explode logic.
@@ -2814,16 +2139,97 @@ pub fn tick_shard_entities(
             }
         }
 
-        // Wolf sitting stays stationary; Creaking frozen when looked at stays stationary.
-        let sitting = matches!(&ent.kind, EntityKindState::Mob(b) if b.sitting);
-        if sitting || creaking_frozen {
+        let EntityKindState::Mob(b) = &ent.kind else {
+            continue;
+        };
+        let visit = b
+            .villager
+            .as_ref()
+            .and_then(|v| match extra.brain.activity {
+                Activity::Rest => v.bed_pos,
+                Activity::Work => v.workstation_pos,
+                Activity::Meet => v.meeting_pos,
+                _ => None,
+            })
+            .map(site_center);
+        let hold =
+            b.sitting || creaking_frozen || b.villager.as_ref().is_some_and(|v| v.is_sleeping);
+        let mind = &mut extra.brain;
+        mind.remember(
+            MemoryModuleType::AttackTarget,
+            desired_target.map(|e| e.id),
+            world_tick,
+            20,
+        );
+        mind.remember(
+            MemoryModuleType::BreedTarget,
+            breed_partner.map(|e| e.id),
+            world_tick,
+            20,
+        );
+        let eligible = [
+            (Goal::Hold, hold),
+            (
+                Goal::Float,
+                ent.in_water && !meta.is_aquatic && !ent.no_gravity,
+            ),
+            (Goal::Flee, flee_from.is_some()),
+            (
+                Goal::Attack,
+                mind.recall(MemoryModuleType::AttackTarget, world_tick)
+                    .is_some(),
+            ),
+            (
+                Goal::Breed,
+                mind.recall(MemoryModuleType::BreedTarget, world_tick)
+                    .is_some(),
+            ),
+            (Goal::Visit, visit.is_some()),
+            (
+                Goal::Look,
+                mind.recall(MemoryModuleType::NearestPlayer, world_tick)
+                    .is_some(),
+            ),
+            (Goal::Wander, true),
+        ];
+        let specs: Vec<_> = eligible
+            .into_iter()
+            .filter_map(|(g, on)| on.then_some(g.spec()))
+            .collect();
+        mind.goals.tick(&specs, 0);
+        if mind.goals.active(Goal::Hold) {
             continue;
         }
-
+        if mind.goals.active(Goal::Float) {
+            ent.vel[1] = (ent.vel[1] + 0.04).min(0.3);
+        }
+        if !mind.goals.active(Goal::Attack) {
+            desired_target = None;
+        }
+        if !mind.goals.active(Goal::Breed) {
+            breed_partner = None;
+        }
+        if let EntityKindState::Mob(b) = &mut ent.kind {
+            b.target_entity_id = desired_target.map(|e| e.id);
+        }
+        if mind.goals.active(Goal::Look)
+            && let Some(id) = mind.recall(MemoryModuleType::NearestPlayer, world_tick)
+            && let Some(p) = snaps.iter().find(|p| p.id == id && p.alive)
+        {
+            ent.head_yaw = yaw_from_delta(p.pos[0] - ent_pos[0], p.pos[2] - ent_pos[2]);
+        }
         // Movement via bounded A* or wander.
         let mut attacked_target_id = None;
         let mut damage_dealt = 0.0_f32;
-        let eval_kind = if meta.is_aquatic && ent.in_water {
+        let eval_kind = if matches!(
+            type_id,
+            EntityTypeId::AXOLOTL
+                | EntityTypeId::FROG
+                | EntityTypeId::DROWNED
+                | EntityTypeId::TURTLE
+        ) {
+            NodeEvaluatorKind::Amphibious
+        } else if meta.is_aquatic && ent.in_water {
             NodeEvaluatorKind::Swim
         } else if matches!(
             type_id,
@@ -2841,7 +2247,26 @@ pub fn tick_shard_entities(
         };
 
         let speed = meta.movement_speed.max(0.15);
-        if let Some(flee) = flee_from {
+        if mind.goals.active(Goal::Visit)
+            && let Some(site) = visit
+        {
+            let size = ent.dimensions();
+            if dist_sq_3d(site, ent_pos) > 2.25
+                && let EntityKindState::Mob(b) = &mut ent.kind
+                && let Some(next) = PathNavigation::steer(world, b, ent_pos, site, size, eval_kind)
+            {
+                let dx = next[0] - ent_pos[0];
+                let dz = next[2] - ent_pos[2];
+                let mult = speed * 0.35 / dx.hypot(dz).max(0.1);
+                ent.vel[0] += mult * dx;
+                ent.vel[2] += mult * dz;
+                if next[1] > ent_pos[1] + 0.5 && ent.on_ground {
+                    ent.vel[1] = 0.42;
+                }
+            }
+        } else if mind.goals.active(Goal::Flee)
+            && let Some(flee) = flee_from
+        {
             let dx = ent_pos[0] - flee[0];
             let dz = ent_pos[2] - flee[2];
             let len = (dx * dx + dz * dz).sqrt().max(1.0e-4);
@@ -3334,48 +2759,22 @@ pub fn tick_shard_entities(
                         }
                     }
                 } else if d2 > 2.25 && !is_ranged {
-                    let start_bp = BlockPos {
-                        x: ent_pos[0].floor() as i32,
-                        y: ent_pos[1].floor() as i32,
-                        z: ent_pos[2].floor() as i32,
-                    };
-                    let target_bp = BlockPos {
-                        x: target.pos[0].floor() as i32,
-                        y: target.pos[1].floor() as i32,
-                        z: target.pos[2].floor() as i32,
-                    };
-                    if let EntityKindState::Mob(ref mut b) = ent.kind {
-                        if b.path_recalc_cooldown == 0 || b.path_index >= b.cached_path.len() {
-                            b.path_recalc_cooldown = 10;
-                            if let Some(path) = PathFinder::find_path(
-                                world,
-                                start_bp,
-                                target_bp,
-                                meta.width,
-                                meta.height,
-                                eval_kind,
-                                MAX_PATHFIND_NODES_PER_MOB_PER_TICK,
-                            ) {
-                                b.cached_path = path.nodes;
-                                b.path_index = usize::from(b.cached_path.len() > 1);
-                            }
-                        }
-                        let steer = b
-                            .cached_path
-                            .get(b.path_index)
-                            .map(|p| [f64::from(p.x) + 0.5, f64::from(p.y), f64::from(p.z) + 0.5])
-                            .unwrap_or(target.pos);
+                    let size = ent.dimensions();
+                    if let EntityKindState::Mob(ref mut b) = ent.kind
+                        && let Some(steer) =
+                            PathNavigation::steer(world, b, ent_pos, target.pos, size, eval_kind)
+                    {
                         let sdx = steer[0] - ent_pos[0];
                         let sdz = steer[2] - ent_pos[2];
-                        let slen = (sdx * sdx + sdz * sdz).sqrt();
-                        if slen < 0.4 && b.path_index + 1 < b.cached_path.len() {
-                            b.path_index += 1;
+                        let slen = sdx.hypot(sdz);
+                        if steer[1] > ent_pos[1] + 0.5 && ent.on_ground {
+                            ent.vel[1] = 0.42;
                         }
                         if slen > 1.0e-4 {
                             ent.vel[0] += (sdx / slen) * speed * 0.45;
                             ent.vel[2] += (sdz / slen) * speed * 0.45;
                         }
-                        if eval_kind == NodeEvaluatorKind::Fly {
+                        if eval_kind != NodeEvaluatorKind::Walk {
                             let sdy = steer[1] - ent_pos[1];
                             ent.vel[1] += sdy.clamp(-1.0, 1.0) * 0.05;
                         }
@@ -3467,7 +2866,9 @@ pub fn tick_shard_entities(
                 ent.vel[2] += b.wander_dir[1] * speed * mult;
                 if b.wander_dir[0] != 0.0 || b.wander_dir[1] != 0.0 {
                     ent.yaw = yaw_from_delta(b.wander_dir[0], b.wander_dir[1]);
-                    ent.head_yaw = ent.yaw;
+                    if !mind.goals.active(Goal::Look) {
+                        ent.head_yaw = ent.yaw;
+                    }
                 }
             }
         }
@@ -3580,17 +2981,6 @@ pub fn tick_shard_entities(
             && let Some(ref mut vb) = br.villager
         {
             propagate_villager_gossip(&va, vb);
-        }
-    }
-
-    for (vid, bp, bst) in pending_workstation_claims {
-        let claimed = shard.entities().iter().any(|e| {
-            !e.removed
-                && e.type_id == EntityTypeId::VILLAGER
-                && matches!(&e.kind, EntityKindState::Mob(b) if b.villager.as_ref().is_some_and(|v| v.workstation_pos == Some(bp)))
-        });
-        if !claimed && let Some(vent) = shard.get_mut(vid) {
-            let _ = claim_workstation(vent, bp, bst, world_tick ^ (vid as u64));
         }
     }
 
@@ -4074,7 +3464,11 @@ pub fn can_spawn_at_pos(
     let Some(meta) = type_id.meta() else {
         return false;
     };
-    if !meta.summonable || !meta.mob || meta.category == EntityCategory::Misc {
+    if !world.is_position_loaded(pos)
+        || !meta.summonable
+        || !meta.mob
+        || meta.category == EntityCategory::Misc
+    {
         return false;
     }
     let Ok(cur) = world.get_block(pos) else {
@@ -4272,6 +3666,9 @@ pub fn check_mob_despawns(shard: &mut EntityShardManager, world_tick: u64) -> Ve
     despawned
 }
 
+mod spawning;
+pub use spawning::{LocalMobCapCalculator, PotentialCalculator};
+
 pub struct NaturalSpawner;
 
 impl NaturalSpawner {
@@ -4303,7 +3700,7 @@ impl NaturalSpawner {
         let Some(max) = category_mob_cap(category) else {
             return false;
         };
-        let scaled_cap = (max * spawnable_chunk_count) / NATURAL_SPAWN_MAGIC_NUMBER;
+        let scaled_cap = max.saturating_mul(spawnable_chunk_count) / NATURAL_SPAWN_MAGIC_NUMBER;
         counts[category_index(category)] < scaled_cap
     }
 
@@ -4367,10 +3764,28 @@ impl NaturalSpawner {
             EntityCategory::WaterAmbient,
         ];
 
-        let mut counts = Self::category_counts(shard);
+        let mut counts = [0; 8];
+        let mut local = LocalMobCapCalculator::new(&players);
+        let mut potential = PotentialCalculator::default();
+        for e in shard
+            .entities()
+            .iter()
+            .filter(|e| !e.removed && e.dimension == dim && e.meta().mob && !is_mob_persistent(e))
+        {
+            let cat = e.meta().category;
+            counts[category_index(cat)] += 1;
+            local.add(e.pos, cat);
+            let [x, y, z] = e.pos.map(|c| c.floor() as i32);
+            if let Some((charge, _)) = biomes
+                .and_then(|b| b.biome_at(BlockPos { x, y, z }))
+                .and_then(|b| PotentialCalculator::cost(b, e.type_id))
+            {
+                potential.add(e.pos, charge);
+            }
+        }
         let mut spawned = Vec::new();
 
-        for (c_idx, &anchor) in candidate_positions.iter().enumerate() {
+        for (c_idx, &anchor) in candidate_positions.iter().take(289).enumerate() {
             if shard.non_player_count() >= MAX_NON_PLAYER_ENTITIES_PER_SHARD {
                 break;
             }
@@ -4406,61 +3821,87 @@ impl NaturalSpawner {
                 if entries.is_empty() {
                     continue;
                 }
-                let step_seed =
-                    splitmix64(seed ^ (c_idx as u64).wrapping_mul(0x9E37_79B9) ^ (cat_ord as u64));
-                let Some(picked) = Self::pick_weighted_entry(entries, step_seed) else {
-                    continue;
-                };
-                let Some(meta) = picked.entity.meta() else {
-                    continue;
-                };
-                if !meta.spawnable_far_from_player && nearest_d2 > despawn_dist * despawn_dist {
-                    continue;
-                }
-                let pack_span = u64::from(picked.max_count.saturating_sub(picked.min_count)) + 1;
-                let pack_size =
-                    picked.min_count + (splitmix64(step_seed ^ 0xA5A5_5A5A) % pack_span) as u8;
-
-                let mut spawned_in_pack = false;
-                for p_idx in 0..pack_size {
-                    let p_seed = splitmix64(step_seed ^ u64::from(p_idx).wrapping_mul(0x517C_C1B7));
-                    let dx = ((p_seed & 0x07) as i32) - 3;
-                    let dz = (((p_seed >> 4) & 0x07) as i32) - 3;
-                    let pos = BlockPos {
-                        x: anchor.x + dx,
-                        y: anchor.y,
-                        z: anchor.z + dz,
-                    };
-                    let p_center = [
-                        f64::from(pos.x) + 0.5,
-                        f64::from(pos.y),
-                        f64::from(pos.z) + 0.5,
-                    ];
-                    let p_d2 = players
-                        .iter()
-                        .map(|p| dist_sq_3d(p_center, *p))
-                        .min_by(|a, b| a.total_cmp(b))
-                        .unwrap_or(0.0);
-                    if p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
-                        || (!meta.spawnable_far_from_player && p_d2 > despawn_dist * despawn_dist)
-                    {
-                        continue;
-                    }
-                    if !can_spawn_at_pos(world, light, picked.entity, pos, p_seed) {
-                        continue;
-                    }
-                    let Ok(eid) = shard.spawn_entity(picked.entity, dim, p_center) else {
-                        break;
-                    };
-                    counts[category_index(cat)] += 1;
-                    spawned.push(eid);
-                    spawned_in_pack = true;
+                for group in 0..3_u64 {
                     if !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count) {
                         break;
                     }
-                }
-                if spawned_in_pack {
-                    break;
+                    let step_seed = splitmix64(
+                        seed ^ group.wrapping_mul(0xa076_1d64_78bd_642f)
+                            ^ (c_idx as u64).wrapping_mul(0x9E37_79B9)
+                            ^ (cat_ord as u64),
+                    );
+                    let Some(picked) = Self::pick_weighted_entry(entries, step_seed) else {
+                        continue;
+                    };
+                    let Some(meta) = picked.entity.meta() else {
+                        continue;
+                    };
+                    if !meta.spawnable_far_from_player && nearest_d2 > despawn_dist * despawn_dist {
+                        continue;
+                    }
+                    let pack_span =
+                        u64::from(picked.max_count.saturating_sub(picked.min_count)) + 1;
+                    let pack_size =
+                        picked.min_count + (splitmix64(step_seed ^ 0xA5A5_5A5A) % pack_span) as u8;
+
+                    let mut pos = anchor;
+                    for p_idx in 0..pack_size {
+                        let p_seed =
+                            splitmix64(step_seed ^ u64::from(p_idx).wrapping_mul(0x517C_C1B7));
+                        pos.x = pos
+                            .x
+                            .saturating_add((p_seed % 6) as i32 - ((p_seed >> 8) % 6) as i32);
+                        pos.z = pos.z.saturating_add(
+                            ((p_seed >> 16) % 6) as i32 - ((p_seed >> 24) % 6) as i32,
+                        );
+                        let p_center = [
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y),
+                            f64::from(pos.z) + 0.5,
+                        ];
+                        let p_d2 = players
+                            .iter()
+                            .map(|p| dist_sq_3d(p_center, *p))
+                            .min_by(|a, b| a.total_cmp(b))
+                            .unwrap_or(0.0);
+                        if p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
+                            || (!meta.spawnable_far_from_player
+                                && p_d2 > despawn_dist * despawn_dist)
+                        {
+                            continue;
+                        }
+                        let actual = biomes.and_then(|b| b.biome_at(pos)).unwrap_or(biome);
+                        let (charge, budget) =
+                            PotentialCalculator::cost(actual, picked.entity).unwrap_or((0.0, 0.0));
+                        let bounds = entities::EntityAabb::from_pos_size(
+                            p_center,
+                            f64::from(meta.width),
+                            f64::from(meta.height),
+                        );
+                        if dist_sq_3d(p_center, spawn_center) <= SPAWN_MIN_PLAYER_DIST_SQ
+                            || !local.permits(p_center, cat)
+                            || !biome_spawn_entries(actual, cat)
+                                .iter()
+                                .any(|entry| entry.entity == picked.entity)
+                            || potential.energy(p_center, charge) > budget
+                            || shard.entities().iter().any(|e| {
+                                !e.removed && e.dimension == dim && bounds.intersects(&e.aabb())
+                            })
+                            || !can_spawn_at_pos(world, light, picked.entity, pos, p_seed)
+                        {
+                            continue;
+                        }
+                        let Ok(eid) = shard.spawn_entity(picked.entity, dim, p_center) else {
+                            break;
+                        };
+                        counts[category_index(cat)] += 1;
+                        spawned.push(eid);
+                        local.add(p_center, cat);
+                        potential.add(p_center, charge);
+                        if !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -4489,8 +3930,16 @@ impl NaturalSpawner {
             return Vec::new();
         }
         let geom = world.geometry();
-        let mut candidates = Vec::with_capacity(player_positions.len() * 8);
-        for (pi, ppos) in player_positions.iter().enumerate() {
+        let mut candidates = Vec::with_capacity(289);
+        // Rotate the bounded window so every active player gets spawn attempts.
+        let offset = world.world_tick() as usize % player_positions.len();
+        for (pi, ppos) in player_positions
+            .iter()
+            .cycle()
+            .skip(offset)
+            .take(player_positions.len().min(36))
+            .enumerate()
+        {
             for attempt in 0..8_u64 {
                 let s = splitmix64(
                     seed ^ (pi as u64).wrapping_mul(0xD1B5_4A32)
@@ -4501,6 +3950,13 @@ impl NaturalSpawner {
                 let wx = (ppos[0] + dist * angle.cos()).floor() as i32;
                 let wz = (ppos[2] + dist * angle.sin()).floor() as i32;
                 let base_y = (ppos[1].floor() as i32).clamp(geom.min_y + 1, geom.max_y() - 2);
+                if !world.is_position_loaded(BlockPos {
+                    x: wx,
+                    y: base_y,
+                    z: wz,
+                }) {
+                    continue;
+                }
                 // Scan a small vertical window around player Y for valid ground/fluid surface.
                 for dy in -8..=8_i32 {
                     let cy = (base_y + dy).clamp(geom.min_y + 1, geom.max_y() - 2);
@@ -5085,7 +4541,13 @@ mod tests {
             if let EntityKindState::Mob(ref mut brain) = ent.kind
                 && let Some(ref mut v) = brain.villager
             {
-                v.bed_pos = Some(BlockPos { x: i, y: 64, z: 2 });
+                let bed = blocks::block_from_name("white_bed")
+                    .and_then(blocks::default_state)
+                    .and_then(|s| blocks::with_property(s, "part", "head"))
+                    .ok_or("bed")?;
+                let pos = BlockPos { x: i, y: 64, z: 2 };
+                world.set_block(pos, bed).map_err(|e| format!("{e:?}"))?;
+                v.bed_pos = Some(pos);
             }
         }
 
@@ -5109,7 +4571,7 @@ mod tests {
                 [1.0, 64.0, 3.0],
             )
             .map_err(|e| format!("{e:?}"))?;
-        world.world_tick = 2;
+        world.world_tick = 11; // Next hostile sensor scan.
         let _ = tick_shard_entities(&mut shard, &mut world, &mut ops);
         let golem_ids: Vec<i32> = shard
             .entities()
@@ -5153,7 +4615,7 @@ mod tests {
         }
 
         // After >= 600 ticks, village auto-spawns a replacement Iron Golem.
-        world.world_tick = 602;
+        world.world_tick = 611;
         let _ = tick_shard_entities(&mut shard, &mut world, &mut ops);
         let golems_after_cd = shard
             .entities()
@@ -5385,6 +4847,164 @@ mod tests {
         hero_eff.apply(ActiveEffect::new(EffectId::HERO_OF_THE_VILLAGE, 100, 0));
         update_special_prices_with_effects(&mut vstate, puuid, Some(&hero_eff));
         assert!(vstate.offers[0].special_price_diff < 0);
+        Ok(())
+    }
+
+    #[test]
+    fn arbitration_memory_expiry_and_villager_schedule() {
+        use brain::*;
+        let mut mind = Brain::default();
+        let mut goals = vec![Goal::Wander.spec(), Goal::Look.spec(), Goal::Float.spec()];
+        mind.goals.tick(&goals, 0);
+        assert!(mind.goals.active(Goal::Wander) && mind.goals.active(Goal::Look));
+        goals.push(Goal::Attack.spec());
+        mind.goals.tick(&goals, 0);
+        assert!(
+            mind.goals.active(Goal::Attack)
+                && mind.goals.active(Goal::Float)
+                && !mind.goals.active(Goal::Look)
+        );
+        goals.push(Goal::Flee.spec());
+        mind.goals.tick(&goals, JUMP);
+        assert!(
+            mind.goals.active(Goal::Flee)
+                && !mind.goals.active(Goal::Attack)
+                && !mind.goals.active(Goal::Float)
+        );
+        mind.sense(Sensor::Players, 0, || Some(8));
+        mind.sense(Sensor::Players, 1, || Some(9));
+        assert_eq!(mind.recall(MemoryModuleType::NearestPlayer, 19), Some(8));
+        assert_eq!(mind.recall(MemoryModuleType::NearestPlayer, 20), None);
+        assert_eq!(Brain::schedule(5000, true), Activity::Play);
+        assert_eq!(Brain::schedule(5000, false), Activity::Work);
+        assert_eq!(Brain::schedule(9500, false), Activity::Meet);
+        assert_eq!(Brain::schedule(12000, false), Activity::Rest);
+    }
+
+    #[test]
+    fn poi_release_and_weakness_cure_gossip() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        let pos = BlockPos { x: 2, y: 64, z: 1 };
+        let bell = BlockPos { x: 0, ..pos };
+        for (p, name) in [(pos, "lectern"), (bell, "bell")] {
+            world.blocks.insert(
+                p,
+                blocks::block_from_name(name)
+                    .and_then(blocks::default_state)
+                    .ok_or("site")?,
+            );
+        }
+        let mut villagers = Vec::new();
+        for i in 0..2 {
+            villagers.push(
+                shard
+                    .spawn_entity(EntityTypeId::VILLAGER, dim, [f64::from(i), 64.0, 0.5])
+                    .map_err(|e| format!("{e:?}"))?,
+            );
+        }
+        let sites = |s: &EntityShardManager, id| {
+            s.get(id).and_then(|e| match &e.kind {
+                EntityKindState::Mob(b) => b
+                    .villager
+                    .as_ref()
+                    .map(|v| (v.workstation_pos, v.meeting_pos)),
+                _ => None,
+            })
+        };
+        PoiManager::reconcile(&mut shard, &world);
+        assert_eq!(sites(&shard, villagers[0]), Some((Some(pos), Some(bell))));
+        assert_eq!(sites(&shard, villagers[1]), Some((None, Some(bell))));
+        shard.remove_entity(villagers[0]);
+        world.blocks.remove(&bell);
+        PoiManager::reconcile(&mut shard, &world);
+        assert_eq!(sites(&shard, villagers[1]), Some((Some(pos), None)));
+        let mut tickets = PoiManager::default();
+        for id in 0..32 {
+            assert!(tickets.claim(bell, PoiKind::Meeting, id));
+        }
+        assert!(!tickets.claim(bell, PoiKind::Meeting, 32));
+        let z = shard
+            .spawn_entity(EntityTypeId::ZOMBIE_VILLAGER, dim, [7.0, 64.0, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let apple = items::item_from_name("golden_apple").ok_or("apple")?;
+        let player = [4; 16];
+        assert!(!start_cure(&mut shard, z, player, apple, 4));
+        shard.apply_effect(z, ActiveEffect::new(EffectId::WEAKNESS, 30, 0));
+        assert!(start_cure(&mut shard, z, player, apple, 4));
+        // Villager curing and zombie drowning use separate conversion flags.
+        let zombie = shard.get_mut(z).ok_or("zombie villager")?;
+        zombie.sync_kind_metadata();
+        assert_eq!(
+            zombie.data.get(data_idx::ZOMBIE_CONVERTING),
+            Some(&EntityDataValue::Boolean(false))
+        );
+        assert_eq!(
+            zombie.data.get(data_idx::ZOMBIE_VILLAGER_CONVERTING),
+            Some(&EntityDataValue::Boolean(true))
+        );
+        assert!(!start_cure(&mut shard, z, player, apple, 4));
+        let cure = shard
+            .mob_extra
+            .get_mut(&z)
+            .and_then(|ex| ex.cure.as_mut())
+            .ok_or("timer")?;
+        assert!((3600..=6000).contains(&cure.remaining));
+        cure.remaining = 1;
+        tick_shard_entities(&mut shard, &mut world, &mut MockEntityOps::default());
+        assert!(shard.get(z).is_none());
+        let rep = shard.entities().iter().find_map(|e| {
+            if e.id == villagers[1] {
+                return None;
+            }
+            let EntityKindState::Mob(b) = &e.kind else {
+                return None;
+            };
+            Some(b.villager.as_ref()?.player_reputation(player))
+        });
+        assert_eq!(rep, Some(125));
+        Ok(())
+    }
+
+    #[test]
+    fn amphibious_navigation_and_density_limits() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let water = blocks::fluid_to_block_state(ironleaf_model::FluidId::WATER, 8, false);
+        for y in 64..=67 {
+            world.blocks.insert(BlockPos { x: 1, y, z: 0 }, water);
+        }
+        let start = BlockPos { x: 0, y: 64, z: 0 };
+        let target = BlockPos { x: 1, y: 67, z: 0 };
+        let path = PathFinder::find_path(
+            &world,
+            start,
+            target,
+            0.6,
+            0.7,
+            NodeEvaluatorKind::Amphibious,
+            200,
+        )
+        .ok_or("path")?;
+        assert!(path.reached_target && path.nodes_expanded <= 200);
+        assert!(
+            PathFinder::find_path(&world, start, target, 0.6, 0.7, NodeEvaluatorKind::Walk, 0)
+                .is_none()
+        );
+        assert!(
+            PathType::Water.malus(NodeEvaluatorKind::Walk)
+                > PathType::Water.malus(NodeEvaluatorKind::Amphibious)
+        );
+        let mut caps = LocalMobCapCalculator::new(&[[0.0; 3], [500.0; 3]]);
+        for _ in 0..70 {
+            caps.add([0.0; 3], EntityCategory::Monster);
+        }
+        assert!(!caps.permits([5.0; 3], EntityCategory::Monster));
+        assert!(caps.permits([505.0; 3], EntityCategory::Monster));
+        let mut potential = PotentialCalculator::default();
+        potential.add([0.0; 3], 1.0);
+        assert!(potential.energy([0.0; 3], 1.0).is_infinite());
+        assert_eq!(potential.energy([0.0, 0.0, 10.0], 1.0), 0.1);
         Ok(())
     }
 }

@@ -1,8 +1,10 @@
 //! Clean-room MC 26.3 entity registry (161 types), `EntityData` (`0x65` metadata),
 //! shard entity management, and AABB block/fluid physics.
 
+mod flight;
 mod metadata;
 pub mod registry;
+pub(crate) mod vehicles;
 pub mod villager_trades;
 
 pub use registry::{
@@ -1330,6 +1332,7 @@ pub struct VillagerState {
     pub offers: Vec<VillagerOffer>,
     pub workstation_pos: Option<BlockPos>,
     pub bed_pos: Option<BlockPos>,
+    pub meeting_pos: Option<BlockPos>,
     pub restocks_today: u8,
     pub last_restock_day: u64,
     pub last_gossip_tick: u64,
@@ -1351,6 +1354,7 @@ impl VillagerState {
             offers: Vec::new(),
             workstation_pos: None,
             bed_pos: None,
+            meeting_pos: None,
             restocks_today: 0,
             last_restock_day: 0,
             last_gossip_tick: 0,
@@ -1372,6 +1376,7 @@ impl VillagerState {
             offers: Vec::new(),
             workstation_pos: None,
             bed_pos: None,
+            meeting_pos: None,
             restocks_today: 0,
             last_restock_day: 0,
             last_gossip_tick: 0,
@@ -2069,62 +2074,131 @@ impl EntityInstance {
 
     #[inline]
     pub fn dimensions(&self) -> (f64, f64) {
-        if self.pose == EntityPose::Sleeping
-            && (self.max_health > 0.0 || self.type_id == EntityTypeId::PLAYER)
-        {
-            return (0.2, 0.2);
+        let (width, height, _) = self.body_geometry();
+        (width, height)
+    }
+
+    fn body_geometry(&self) -> (f64, f64, f64) {
+        use EntityPose::*;
+        let t = self.type_id;
+        if self.pose == Sleeping && (self.max_health > 0.0 || t == EntityTypeId::PLAYER) {
+            return (0.2, 0.2, 0.2);
         }
-        if self.type_id == EntityTypeId::PLAYER {
+        if t == EntityTypeId::PLAYER {
             return match self.pose {
-                EntityPose::Crouching => (0.6, 1.5),
-                EntityPose::Swimming | EntityPose::FallFlying | EntityPose::SpinAttack => {
-                    (0.6, 0.6)
-                }
-                EntityPose::Sleeping | EntityPose::Dying => (0.2, 0.2),
-                _ => (0.6, 1.8),
+                Crouching => (0.6, 1.5, 1.27),
+                Swimming | FallFlying | SpinAttack => (0.6, 0.6, 0.4),
+                Sleeping | Dying => (0.2, 0.2, 0.2),
+                _ => (0.6, 1.8, 1.62),
             };
         }
-        let meta = self.meta();
-        match &self.kind {
-            EntityKindState::Mob(b) if b.is_baby => {
-                (f64::from(meta.width) * 0.5, f64::from(meta.height) * 0.5)
+        let m = self.meta();
+        let (mut w, mut h, mut eye) = (
+            f64::from(m.width),
+            f64::from(m.height),
+            f64::from(m.eye_height),
+        );
+        match (t, self.pose) {
+            (EntityTypeId::WARDEN, Digging | Emerging) => {
+                h = 1.0;
+                eye = 0.85;
             }
-            EntityKindState::Mob(b)
-                if matches!(self.type_id, EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE) =>
-            {
-                let scale = f64::from(b.slime_size.max(1)) * 0.255;
-                (0.51 * scale * 4.0, 0.51 * scale * 4.0)
+            (EntityTypeId::SNIFFER, Digging) => {
+                h -= 0.4;
+                eye -= 0.4;
             }
-            _ => (f64::from(meta.width), f64::from(meta.height)),
+            (EntityTypeId::CAMEL | EntityTypeId::CAMEL_HUSK, Sitting) => {
+                h -= 1.43;
+                eye -= 1.43;
+            }
+            (EntityTypeId::GOAT, LongJumping) => {
+                w *= 0.7;
+                h *= 0.7;
+                eye *= 0.7;
+            }
+            (EntityTypeId::FROG, LongJumping) => {
+                w *= 0.7;
+                h *= 0.7;
+                eye *= 0.7;
+            }
+            (EntityTypeId::BREEZE, Sliding) => {
+                h = 0.8;
+                eye = 0.68;
+            }
+            _ => {}
         }
+        if let EntityKindState::Mob(b) = &self.kind {
+            if matches!(t, EntityTypeId::SLIME | EntityTypeId::MAGMA_CUBE) {
+                let side = 0.52 * f64::from(b.slime_size.max(1));
+                return (side, side, side * 0.625);
+            }
+            if t == EntityTypeId::PUFFERFISH {
+                let scale = match b.puff_state {
+                    0 => 0.5,
+                    1 => 0.7,
+                    _ => 1.0,
+                };
+                return (w * scale, h * scale, eye * scale);
+            }
+        }
+        let baby = match &self.kind {
+            EntityKindState::Mob(b) => b.is_baby,
+            EntityKindState::Mount(_) => matches!(
+                self.data.get(data_idx::AGEABLE_BABY),
+                Some(EntityDataValue::Boolean(true))
+            ),
+            _ => false,
+        };
+        if baby {
+            let scale = if t == EntityTypeId::TURTLE { 0.3 } else { 0.5 };
+            eye = match t {
+                EntityTypeId::ZOMBIE
+                | EntityTypeId::HUSK
+                | EntityTypeId::DROWNED
+                | EntityTypeId::ZOMBIE_VILLAGER
+                | EntityTypeId::ZOMBIFIED_PIGLIN => 0.93,
+                EntityTypeId::PIGLIN => 0.97,
+                EntityTypeId::VILLAGER => 0.81,
+                _ => eye * scale,
+            };
+            return (w * scale, h * scale, eye);
+        }
+        (w, h, eye)
+    }
+
+    pub fn is_hard_collider(&self) -> bool {
+        !self.removed
+            && (self.type_id == EntityTypeId::SHULKER
+                || matches!(self.kind, EntityKindState::Boat(_)))
     }
 
     #[inline]
     pub fn aabb(&self) -> EntityAabb {
         let (w, h) = self.dimensions();
-        EntityAabb::from_pos_size(self.pos, w, h)
+        let mut bounds = EntityAabb::from_pos_size(self.pos, w, h);
+        if self.type_id == EntityTypeId::SHULKER
+            && let EntityKindState::Mob(b) = &self.kind
+        {
+            let extension = (1.0
+                - (f64::from(b.shulker_peek.min(100)) * std::f64::consts::PI / 100.0).cos())
+                * 0.5;
+            let axis = [1, 1, 2, 2, 0, 0][usize::from(b.shulker_attach_face.min(5))];
+            if b.shulker_attach_face % 2 == 0 {
+                bounds.max[axis] += extension;
+            } else {
+                bounds.min[axis] -= extension;
+            }
+        }
+        bounds
     }
 
     #[inline]
     pub fn eye_pos(&self) -> [f64; 3] {
-        let meta = self.meta();
-        let eye_y = if self.pose == EntityPose::Sleeping
-            && (self.max_health > 0.0 || self.type_id == EntityTypeId::PLAYER)
-        {
-            0.2
-        } else if self.type_id == EntityTypeId::PLAYER {
-            match self.pose {
-                EntityPose::Crouching => 1.27,
-                EntityPose::Swimming | EntityPose::FallFlying | EntityPose::SpinAttack => 0.4,
-                EntityPose::Sleeping | EntityPose::Dying => 0.2,
-                _ => 1.62,
-            }
-        } else if matches!(&self.kind, EntityKindState::Mob(b) if b.is_baby) {
-            f64::from(meta.eye_height) * 0.5
-        } else {
-            f64::from(meta.eye_height)
-        };
-        [self.pos[0], self.pos[1] + eye_y, self.pos[2]]
+        [
+            self.pos[0],
+            self.pos[1] + self.body_geometry().2,
+            self.pos[2],
+        ]
     }
 
     #[inline]
@@ -2405,12 +2479,24 @@ fn collect_block_colliders(
     out: &mut Vec<EntityAabb>,
 ) -> bool {
     out.clear();
+    if (0..3).any(|i| {
+        !aabb.min[i].is_finite()
+            || !aabb.max[i].is_finite()
+            || aabb.min[i].abs() > 31_000_000.0
+            || aabb.max[i].abs() > 31_000_000.0
+            || aabb.max[i] - aabb.min[i] > 64.0
+    }) {
+        return false;
+    }
     let min_x = aabb.min[0].floor() as i32 - 1;
     let max_x = aabb.max[0].floor() as i32 + 1;
     let min_y = aabb.min[1].floor() as i32 - 1;
     let max_y = aabb.max[1].floor() as i32 + 1;
     let min_z = aabb.min[2].floor() as i32 - 1;
     let max_z = aabb.max[2].floor() as i32 + 1;
+    if (max_x - min_x + 1) * (max_y - min_y + 1) * (max_z - min_z + 1) > 32768 {
+        return false;
+    }
     for x in min_x..=max_x {
         for y in min_y..=max_y {
             for z in min_z..=max_z {
@@ -2477,6 +2563,50 @@ fn clip_axis(aabb: &EntityAabb, colliders: &[EntityAabb], axis: usize, mut delta
     delta
 }
 
+pub(crate) fn axis_step_order(delta: [f64; 3]) -> [usize; 3] {
+    if delta[0].abs() < delta[2].abs() {
+        [1, 2, 0]
+    } else {
+        [1, 0, 2]
+    }
+}
+
+fn collect_candidate_step_up_heights(
+    bounds: &EntityAabb,
+    colliders: &[EntityAabb],
+    limit: f64,
+) -> Vec<f64> {
+    let mut heights: Vec<_> = colliders
+        .iter()
+        .flat_map(|b| [b.min[1], b.max[1]])
+        .map(|y| y - bounds.min[1])
+        .filter(|&y| y > 1e-7 && y <= limit + 1e-7)
+        .collect();
+    heights.sort_unstable_by(f64::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-7);
+    heights
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HardCollider {
+    id: i32,
+    dim: DimensionId,
+    bounds: EntityAabb,
+}
+
+pub(crate) fn hard_colliders(shard: &EntityShardManager) -> Vec<HardCollider> {
+    shard
+        .entities()
+        .iter()
+        .filter(|e| e.is_hard_collider())
+        .map(|e| HardCollider {
+            id: e.id,
+            dim: e.dimension,
+            bounds: e.aabb(),
+        })
+        .collect()
+}
+
 fn move_with_collision(
     pos: [f64; 3],
     vel: [f64; 3],
@@ -2484,6 +2614,7 @@ fn move_with_collision(
     height: f64,
     step_height: f64,
     world: &dyn WorldAccess,
+    obstacles: Option<(&EntityInstance, &[HardCollider])>,
 ) -> ([f64; 3], [f64; 3], bool, bool, bool) {
     let start_aabb = EntityAabb::from_pos_size(pos, width, height);
     let sweep = EntityAabb {
@@ -2503,59 +2634,60 @@ fn move_with_collision(
         return (pos, [0.0; 3], false, false, false);
     }
 
-    let mut cur = start_aabb;
-    let dy = clip_axis(&cur, &colliders, 1, vel[1]);
-    cur.min[1] += dy;
-    cur.max[1] += dy;
-
-    let (first_h, second_h) = if vel[0].abs() < vel[2].abs() {
-        (2, 0)
-    } else {
-        (0, 2)
+    if let Some((mover, hard)) = obstacles {
+        colliders.extend(
+            hard.iter()
+                .filter(|c| {
+                    c.id != mover.id
+                        && c.dim == mover.dimension
+                        && Some(c.id) != mover.riding_entity_id
+                        && !mover.passenger_ids.contains(&c.id)
+                        && c.bounds.intersects(&sweep)
+                })
+                .map(|c| c.bounds),
+        );
+    }
+    let [min, max] = world.world_border();
+    for (i, axis) in [0, 2].into_iter().enumerate() {
+        if sweep.min[axis] < min[i] {
+            let mut wall = sweep;
+            wall.max[axis] = min[i];
+            colliders.push(wall);
+        }
+        if sweep.max[axis] > max[i] {
+            let mut wall = sweep;
+            wall.min[axis] = max[i];
+            colliders.push(wall);
+        }
+    }
+    let resolve = |mut body: EntityAabb, delta: [f64; 3]| {
+        let mut applied = [0.0; 3];
+        for axis in axis_step_order(delta) {
+            let d = clip_axis(&body, &colliders, axis, delta[axis]);
+            body.min[axis] += d;
+            body.max[axis] += d;
+            applied[axis] = d;
+        }
+        (body, applied)
     };
-    let mut d_horiz = [0.0_f64; 3];
-    for axis in [first_h, second_h] {
-        let d = clip_axis(&cur, &colliders, axis, vel[axis]);
-        cur.min[axis] += d;
-        cur.max[axis] += d;
-        d_horiz[axis] = d;
-    }
-    let dx = d_horiz[0];
-    let dz = d_horiz[2];
-
-    let horiz_blocked = (dx - vel[0]).abs() > 1.0e-6 || (dz - vel[2]).abs() > 1.0e-6;
-    let mut final_dx = dx;
-    let mut final_dy = dy;
-    let mut final_dz = dz;
-    let mut final_aabb = cur;
-
-    // 1-block / step_height step-up when grounded or landing.
-    let on_ground_after_y = vel[1] <= 0.0 && (dy - vel[1]).abs() > 1.0e-6;
-    if step_height > 0.0 && horiz_blocked && on_ground_after_y {
-        let mut stepped = start_aabb;
-        let up = clip_axis(&stepped, &colliders, 1, step_height);
-        stepped.min[1] += up;
-        stepped.max[1] += up;
-        let mut sd_horiz = [0.0_f64; 3];
-        for axis in [first_h, second_h] {
-            let sd = clip_axis(&stepped, &colliders, axis, vel[axis]);
-            stepped.min[axis] += sd;
-            stepped.max[axis] += sd;
-            sd_horiz[axis] = sd;
-        }
-        let sdx = sd_horiz[0];
-        let sdz = sd_horiz[2];
-        let down = clip_axis(&stepped, &colliders, 1, -up + vel[1]);
-        stepped.min[1] += down;
-        stepped.max[1] += down;
-        if sdx * sdx + sdz * sdz > dx * dx + dz * dz {
-            final_aabb = stepped;
-            final_dx = sdx;
-            final_dy = up + down;
-            final_dz = sdz;
+    let (mut final_aabb, mut applied) = resolve(start_aabb, vel);
+    let [dx, dy, dz] = applied;
+    let landed = vel[1] < 0.0 && dy > vel[1] + 1e-7;
+    let grounded = vel[1] == 0.0 && clip_axis(&start_aabb, &colliders, 1, -1e-5) > -1e-5;
+    if step_height > 0.0 && (landed || grounded) && (dx != vel[0] || dz != vel[2]) {
+        let mut base = start_aabb;
+        base.min[1] += dy;
+        base.max[1] += dy;
+        for rise in collect_candidate_step_up_heights(&base, &colliders, step_height) {
+            let (candidate, [x, y, z]) = resolve(base, [vel[0], rise, vel[2]]);
+            if y + 1e-7 >= rise && x * x + z * z > dx * dx + dz * dz + 1e-10 {
+                final_aabb = candidate;
+                applied = [x, dy + y, z];
+                break;
+            }
         }
     }
-
+    let [final_dx, final_dy, final_dz] = applied;
     let next_pos = [
         (final_aabb.min[0] + final_aabb.max[0]) * 0.5,
         final_aabb.min[1],
@@ -2674,7 +2806,11 @@ pub fn float_boat_with_status(
 ) -> BoatStatus {
     let (_, bb_height) = entity.dimensions();
     let (mut status, water_level, mut land_friction) = compute_boat_status(entity, world);
-    let mut vspeed = -VEHICLE_GRAVITY;
+    let mut vspeed = if entity.no_gravity {
+        0.0
+    } else {
+        -VEHICLE_GRAVITY
+    };
     let mut buoyancy = 0.0_f64;
     let inv_friction: f64;
 
@@ -2682,7 +2818,23 @@ pub fn float_boat_with_status(
         && status != BoatStatus::InAir
         && status != BoatStatus::OnLand
     {
-        let target_y = water_level - bb_height + 0.101;
+        let [x, y, z] = entity.pos.map(|c| c.floor() as i32);
+        let mut level = water_level;
+        for dy in 0..=16 {
+            let cell = BlockPos {
+                x,
+                y: y.saturating_add(dy),
+                z,
+            };
+            let Some((water, amount, _)) = world.get_block(cell).ok().and_then(fluid_at) else {
+                break;
+            };
+            if !water.is_water() {
+                break;
+            }
+            level = f64::from(cell.y) + f64::from(amount) / 9.0;
+        }
+        let target_y = level - bb_height + 0.101;
         entity.pos[1] = target_y;
         entity.vel[1] = 0.0;
         status = BoatStatus::InWater;
@@ -2736,14 +2888,16 @@ pub fn step_entity_physics(
     } else {
         BoatStatus::InAir
     };
-    step_entity_physics_inner(entity, world, events, default_old).0
+    step_entity_physics_inner(entity, world, events, default_old, &[], |_, _| {}).0
 }
 
-fn step_entity_physics_inner(
+pub(crate) fn step_entity_physics_inner(
     entity: &mut EntityInstance,
     world: &dyn WorldAccess,
     events: &mut dyn EntityWorldAccess,
     old_boat_status: BoatStatus,
+    hard: &[HardCollider],
+    control: impl FnOnce(&mut EntityInstance, BoatStatus),
 ) -> (PhysicsStepOutcome, BoatStatus) {
     if entity.removed {
         return (
@@ -2807,13 +2961,15 @@ fn step_entity_physics_inner(
     // Gravity, buoyancy, and boat floatBoat().
     if is_boat && entity.riding_entity_id.is_none() {
         next_boat_status = float_boat_with_status(entity, world, old_boat_status);
+        control(entity, next_boat_status);
     } else if !entity.no_gravity && entity.riding_entity_id.is_none() {
         let gravity = match &entity.kind {
             EntityKindState::Projectile(p) => match p.kind {
                 ProjectileKind::Arrow | ProjectileKind::SpectralArrow | ProjectileKind::Trident => {
-                    ARROW_GRAVITY
+                    0.0 // applied after flight and inertia
                 }
                 ProjectileKind::Potion => POTION_GRAVITY,
+                ProjectileKind::ExperienceBottle => 0.07,
                 ProjectileKind::Fireball
                 | ProjectileKind::SmallFireball
                 | ProjectileKind::DragonFireball
@@ -2901,8 +3057,15 @@ fn step_entity_physics_inner(
     };
 
     if entity.riding_entity_id.is_none() {
-        let (next_pos, next_vel, on_ground, horiz_col, vert_col) =
-            move_with_collision(entity.pos, entity.vel, w, h, step_height, world);
+        let (next_pos, next_vel, on_ground, horiz_col, vert_col) = move_with_collision(
+            entity.pos,
+            entity.vel,
+            w,
+            h,
+            step_height,
+            world,
+            Some((entity, hard)),
+        );
         if next_pos[1] < entity.pos[1] {
             entity.fall_distance += (entity.pos[1] - next_pos[1]) as f32;
         }
@@ -2915,40 +3078,47 @@ fn step_entity_physics_inner(
 
     // Apply fluid/ground drag.
     if let EntityKindState::Projectile(p) = &entity.kind {
-        let drag =
-            match p.kind {
-                ProjectileKind::Arrow | ProjectileKind::SpectralArrow => {
-                    if entity.in_water {
-                        0.6
-                    } else {
-                        0.99
-                    }
+        let drag = match p.kind {
+            ProjectileKind::Arrow | ProjectileKind::SpectralArrow => {
+                if entity.in_water {
+                    0.6
+                } else {
+                    0.99
                 }
-                ProjectileKind::Trident => 0.99,
-                ProjectileKind::Fireball
-                | ProjectileKind::SmallFireball
-                | ProjectileKind::DragonFireball
-                | ProjectileKind::WitherSkull => {
-                    if entity.in_water {
-                        0.8
-                    } else {
-                        0.95
-                    }
+            }
+            ProjectileKind::Trident => 0.99,
+            ProjectileKind::ShulkerBullet => 1.0,
+            ProjectileKind::Fireball
+            | ProjectileKind::SmallFireball
+            | ProjectileKind::DragonFireball
+            | ProjectileKind::WitherSkull => {
+                if entity.in_water {
+                    0.8
+                } else {
+                    0.95
                 }
-                ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => {
-                    if entity.in_water { 0.8 } else { 1.0 }
+            }
+            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => 1.0,
+            _ => {
+                if entity.in_water {
+                    0.8
+                } else {
+                    0.99
                 }
-                _ => {
-                    if entity.in_water {
-                        0.8
-                    } else {
-                        0.99
-                    }
-                }
-            };
+            }
+        };
         entity.vel[0] *= drag;
         entity.vel[1] *= drag;
         entity.vel[2] *= drag;
+        if !entity.no_gravity
+            && matches!(
+                p.kind,
+                ProjectileKind::Arrow | ProjectileKind::SpectralArrow | ProjectileKind::Trident
+            )
+        {
+            entity.vel[1] -= ARROW_GRAVITY;
+        }
+        update_projectile_rotation(entity);
     } else if !is_boat {
         let ground_block = BlockPos {
             x: entity.pos[0].floor() as i32,
@@ -3108,6 +3278,8 @@ pub(crate) struct AreaEffectCloudExtra {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MobExtraState {
+    pub brain: crate::mob_behaviors::brain::Brain,
+    pub cure: Option<crate::mob_behaviors::village::Cure>,
     pub love_ticks: u16,
     pub breed_cooldown: u16,
     pub love_cause_uuid: Option<[u8; 16]>,
@@ -3131,6 +3303,15 @@ pub(crate) struct MobExtraState {
 
 #[derive(Debug, Clone)]
 pub struct EntityShardManager {
+    pub max_minecart_speed: u16,
+    pub max_entity_cramming: usize,
+    vehicles: HashMap<i32, vehicles::VehicleState>,
+    eyes: HashMap<i32, flight::EyeFlight>,
+    bullets: HashMap<i32, flight::BulletFlight>,
+    returned_tridents: Vec<(i32, i32, [f64; 3])>,
+    pearl_teleports: Vec<(i32, [f64; 3])>,
+    /// Items with additional runtime components cannot enter plain cart slots.
+    pub protected_items: std::collections::HashSet<i32>,
     entities: Vec<EntityInstance>,
     next_entity_id: i32,
     non_player_count: usize,
@@ -3156,6 +3337,14 @@ impl EntityShardManager {
         Self {
             entities: Vec::new(),
             next_entity_id: 1,
+            max_minecart_speed: 8,
+            max_entity_cramming: DEFAULT_MAX_ENTITY_CRAMMING,
+            vehicles: HashMap::new(),
+            eyes: HashMap::new(),
+            bullets: HashMap::new(),
+            returned_tridents: Vec::new(),
+            pearl_teleports: Vec::new(),
+            protected_items: Default::default(),
             non_player_count: 0,
             falling_block_count: 0,
             entity_effects: HashMap::new(),
@@ -3385,6 +3574,10 @@ impl EntityShardManager {
         self.cloud_extra.remove(&id);
         self.pierced_entities.remove(&id);
         self.boat_status.remove(&id);
+        self.protected_items.remove(&id);
+        self.vehicles.remove(&id);
+        self.bullets.remove(&id);
+        self.eyes.remove(&id);
         self.fishing_extra.remove(&id);
         self.firework_extra.remove(&id);
         self.mob_extra.remove(&id);
@@ -3560,15 +3753,10 @@ impl EntityShardManager {
         let mut i = 0;
         while i < self.entities.len() {
             if self.entities[i].removed {
-                let ent = self.entities.swap_remove(i);
-                if ent.type_id != EntityTypeId::PLAYER {
-                    self.non_player_count = self.non_player_count.saturating_sub(1);
-                    if ent.type_id == EntityTypeId::FALLING_BLOCK {
-                        self.falling_block_count = self.falling_block_count.saturating_sub(1);
-                    }
+                // Removal also clears both ends of any vehicle/passenger link.
+                if let Some(ent) = self.remove_entity(self.entities[i].id) {
+                    purged.push(ent);
                 }
-                self.cleanup_entity_side_tables(ent.id);
-                purged.push(ent);
             } else {
                 i += 1;
             }
@@ -3651,6 +3839,9 @@ impl EntityShardManager {
     ) {
         let world_tick = world.world_tick();
         let len = self.entities.len();
+        let hard = hard_colliders(self);
+        self.returned_tridents.clear();
+        self.pearl_teleports.clear();
 
         struct DeferredProjHit {
             target_id: i32,
@@ -3709,34 +3900,35 @@ impl EntityShardManager {
                 continue;
             }
 
-            // Homing steering for ShulkerBullet before physics.
-            if let EntityKindState::Projectile(ref proj) = self.entities[idx].kind
-                && proj.kind == ProjectileKind::ShulkerBullet
-                && !proj.in_ground
-                && let Some(tid) = proj.target_id
-                && let Some(tpos) = self
-                    .entities
-                    .iter()
-                    .find(|e| e.id == tid && !e.removed && e.is_alive())
-                    .map(|e| e.eye_pos())
+            // Crystals stay anchored even after their support block is removed.
+            if type_id == EntityTypeId::END_CRYSTAL {
+                self.entities[idx].age_ticks = self.entities[idx].age_ticks.saturating_add(1);
+                continue;
+            }
+            if type_id == EntityTypeId::EYE_OF_ENDER {
+                self.step_eye(idx, events);
+                continue;
+            }
+            if self.tick_embedded_or_returning(idx) {
+                continue;
+            }
+            if let EntityKindState::Projectile(p) = &self.entities[idx].kind
+                && p.kind == ProjectileKind::ShulkerBullet
             {
-                let cur = self.entities[idx].pos;
-                let dx = tpos[0] - cur[0];
-                let dy = tpos[1] - cur[1];
-                let dz = tpos[2] - cur[2];
-                let d = (dx * dx + dy * dy + dz * dz).sqrt();
-                if d > 1.0e-4 {
-                    self.entities[idx].vel[0] += (dx / d * 0.45 - self.entities[idx].vel[0]) * 0.25;
-                    self.entities[idx].vel[1] += (dy / d * 0.45 - self.entities[idx].vel[1]) * 0.25;
-                    self.entities[idx].vel[2] += (dz / d * 0.45 - self.entities[idx].vel[2]) * 0.25;
-                }
+                self.steer_bullet(idx, world, p.target_id);
             }
 
             let pre_pos = self.entities[idx].pos;
             let pre_vel = self.entities[idx].vel;
 
             if matches!(self.entities[idx].kind, EntityKindState::Minecart(_)) {
-                let mc_out = step_minecart_physics(&mut self.entities[idx], world);
+                self.tick_cart_variant(idx, world, events);
+                let mc_out = step_minecart_physics(
+                    &mut self.entities[idx],
+                    world,
+                    &hard,
+                    self.max_minecart_speed,
+                );
                 if mc_out.eject_passengers {
                     pending_eject_vehicle.push(self.entities[idx].id);
                 }
@@ -3782,8 +3974,18 @@ impl EntityShardManager {
                     .get(&eid)
                     .copied()
                     .unwrap_or(BoatStatus::InAir);
-                let (_, new_bs) =
-                    step_entity_physics_inner(&mut self.entities[idx], world, events, old_bs);
+                let (_, new_bs) = step_entity_physics_inner(
+                    &mut self.entities[idx],
+                    world,
+                    events,
+                    old_bs,
+                    &hard,
+                    |boat, status| {
+                        if Self::boat_control(boat, self.vehicles.entry(eid).or_default(), status) {
+                            pending_eject_vehicle.push(eid);
+                        }
+                    },
+                );
                 if matches!(self.entities[idx].kind, EntityKindState::Boat(_)) {
                     self.boat_status.insert(eid, new_bs);
                 }
@@ -3802,10 +4004,14 @@ impl EntityShardManager {
             let mut pending_explosion: Option<([f64; 3], f32, bool, bool)> = None;
             let mut pending_place_block: Option<(BlockPos, VanillaBlockState)> = None;
 
+            // Tridents spend their single hit even if they are still airborne.
+            let spent_trident =
+                type_id == EntityTypeId::TRIDENT && self.pierced_entities.contains_key(&self_id);
             // Pre-compute entity-vs-entity scans while `self.entities` is borrowed only immutably.
             let proj_hit: Option<(f64, i32, bool, bool)> =
                 if let EntityKindState::Projectile(ref proj) = self.entities[idx].kind
                     && !proj.in_ground
+                    && !spent_trident
                 {
                     let proj_half_w = f64::from(type_id.meta().map_or(0.25, |m| m.width)) * 0.5;
                     let margin = proj_half_w + 0.3;
@@ -4038,7 +4244,11 @@ impl EntityShardManager {
                                         } else {
                                             proj_mut.base_damage
                                         };
-                                        let mut dmg = (spd * base).ceil() as f32;
+                                        let mut dmg = if proj_mut.kind == ProjectileKind::Trident {
+                                            base as f32
+                                        } else {
+                                            (spd * base).ceil() as f32
+                                        };
                                         if proj_mut.crit && dmg > 0.0 {
                                             let bonus = (splitmix64_local(
                                                 u64::from(age) ^ (self_id as u64),
@@ -4083,7 +4293,16 @@ impl EntityShardManager {
                                         let pierced =
                                             self.pierced_entities.entry(self_id).or_default();
                                         pierced.push(hit_id);
-                                        if proj_mut.pierce_level == 0 || pierced.len() >= pierce_cap
+                                        if proj_mut.kind == ProjectileKind::Trident {
+                                            // Only block contact embeds the trident. Leave a small
+                                            // rebound so gravity or Loyalty can take over next tick.
+                                            self.entities[idx].vel = [
+                                                -pre_vel[0] * 0.01,
+                                                -pre_vel[1] * 0.1,
+                                                -pre_vel[2] * 0.01,
+                                            ];
+                                        } else if proj_mut.pierce_level == 0
+                                            || pierced.len() >= pierce_cap
                                         {
                                             mark_removed = true;
                                         } else {
@@ -4615,6 +4834,7 @@ impl EntityShardManager {
 
         // Apply wind charge knockback bursts.
         for wb in pending_wind_bursts {
+            let _ = events.trigger_explosion(wb.center, wb.radius as f32, false, false);
             let r2 = wb.radius * wb.radius;
             for ent in &mut self.entities {
                 if ent.removed
@@ -4633,7 +4853,7 @@ impl EntityShardManager {
                 let dy = (ent.pos[1] + 0.5) - wb.center[1];
                 let dz = ent.pos[2] - wb.center[2];
                 let d2 = dx * dx + dy * dy + dz * dz;
-                if d2 <= r2 {
+                if d2 <= r2 && has_block_los(world, wb.center, ent.eye_pos()) {
                     let d = d2.sqrt().max(0.1);
                     let falloff = (1.0 - d / wb.radius).max(0.25);
                     ent.vel[0] += (dx / d) * wb.strength * falloff;
@@ -4671,6 +4891,10 @@ impl EntityShardManager {
                 }
                 let pre_tp = owner.pos;
                 let odim = owner.dimension;
+                if !owner.is_alive() || owner.dimension != world.dimension() {
+                    continue;
+                }
+                self.pearl_teleports.push((oid, tp_pos));
                 owner.pos = tp_pos;
                 owner.vel = [0.0; 3];
                 owner.fall_distance = 0.0;
@@ -4724,7 +4948,7 @@ impl EntityShardManager {
         }
 
         // Entity soft pushing + maxEntityCramming (`24` -> `6.0F` damage at `1/4` chance).
-        self.push_entities_and_cramming(DEFAULT_MAX_ENTITY_CRAMMING, world_tick);
+        self.push_entities_and_cramming(self.max_entity_cramming, world_tick);
 
         let _ = self.purge_removed();
     }
@@ -5102,6 +5326,7 @@ impl EntityShardManager {
                 h,
                 0.0,
                 world,
+                None,
             );
             self.entities[idx].pos = next_pos;
             self.entities[idx].vel = next_vel;
@@ -5224,7 +5449,7 @@ impl EntityShardManager {
             let hand_vel = self.entities[idx].vel;
             let (w, h) = self.entities[idx].dimensions();
             let (next_pos, _, on_ground, horiz, vert) =
-                move_with_collision(pre_pos, hand_vel, w, h, 0.0, world);
+                move_with_collision(pre_pos, hand_vel, w, h, 0.0, world, None);
             self.entities[idx].pos = next_pos;
             self.entities[idx].on_ground = on_ground;
             self.entities[idx].horizontal_collision = horiz;
@@ -5416,50 +5641,17 @@ fn find_rail_pos(
     None
 }
 
-fn rail_snap_pos(world: &dyn WorldAccess, x: f64, y: f64, z: f64) -> Option<[f64; 3]> {
-    let (rpos, state, _) = find_rail_pos(world, [x, y, z])?;
-    let shape = get_property(state, "shape").unwrap_or("north_south");
-    let (e0, e1) = rail_exits(shape);
-    let x0 = f64::from(rpos.x) + 0.5 + f64::from(e0[0]) * 0.5;
-    let y0 = f64::from(rpos.y) + 0.0625 + f64::from(e0[1]) * 0.5;
-    let z0 = f64::from(rpos.z) + 0.5 + f64::from(e0[2]) * 0.5;
-    let x1 = f64::from(rpos.x) + 0.5 + f64::from(e1[0]) * 0.5;
-    let y1 = f64::from(rpos.y) + 0.0625 + f64::from(e1[1]) * 0.5;
-    let z1 = f64::from(rpos.z) + 0.5 + f64::from(e1[2]) * 0.5;
-    let xd = x1 - x0;
-    let yd = (y1 - y0) * 2.0;
-    let zd = z1 - z0;
-    let progress = if xd.abs() < 1.0e-9 {
-        z - f64::from(rpos.z)
-    } else if zd.abs() < 1.0e-9 {
-        x - f64::from(rpos.x)
-    } else {
-        let xx = x - x0;
-        let zz = z - z0;
-        (xx * xd + zz * zd) * 2.0
-    };
-    let sx = x0 + xd * progress;
-    let mut sy = y0 + yd * progress;
-    let sz = z0 + zd * progress;
-    if yd < 0.0 {
-        sy += 1.0;
-    } else if yd > 0.0 {
-        sy += 0.5;
-    }
-    Some([sx, sy, sz])
-}
-
 struct MinecartStepOutcome {
     removed: bool,
     explosion: Option<([f64; 3], f32, bool, bool)>,
     eject_passengers: bool,
 }
 
-/// MC 26.3 `OldMinecartBehavior` rail snapping, ascending/descending slopes,
-/// powered/detector/activator rails, and off-rail physics.
 fn step_minecart_physics(
     entity: &mut EntityInstance,
     world: &mut dyn WorldAccess,
+    hard: &[HardCollider],
+    speed_limit: u16,
 ) -> MinecartStepOutcome {
     entity.age_ticks = entity.age_ticks.saturating_add(1);
     entity.invulnerable_ticks = entity.invulnerable_ticks.saturating_sub(1);
@@ -5478,14 +5670,14 @@ fn step_minecart_physics(
     let mut eject_passengers = false;
     let mut explode_tnt = false;
     if let EntityKindState::Minecart(ref mut mc) = entity.kind {
-        if mc.tnt_fuse >= 0 {
+        if mc.kind == MinecartKind::Tnt && mc.tnt_fuse >= 0 {
             if mc.tnt_fuse == 0 {
                 explode_tnt = true;
             } else {
                 mc.tnt_fuse -= 1;
             }
         }
-        if mc.fuel_ticks > 0 {
+        if mc.kind == MinecartKind::Furnace && mc.fuel_ticks > 0 {
             mc.fuel_ticks -= 1;
             let hspd = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2]).sqrt();
             if hspd > 1.0e-4 {
@@ -5506,208 +5698,10 @@ fn step_minecart_physics(
         };
     }
 
-    let max_speed = if entity.in_water { 0.2 } else { 0.4 };
-    let has_passenger = !entity.passenger_ids.is_empty();
-
-    if let Some((rail_pos, state, rail_name)) = find_rail_pos(world, entity.pos) {
-        entity.fall_distance = 0.0;
-        let old_snap = rail_snap_pos(world, entity.pos[0], entity.pos[1], entity.pos[2]);
-        let shape = get_property(state, "shape").unwrap_or("north_south");
-
-        let mut power_track = false;
-        let mut halt_track = false;
-        if rail_name == "powered_rail" {
-            if get_property(state, "powered") == Some("true") {
-                power_track = true;
-            } else {
-                halt_track = true;
-            }
-        } else if rail_name == "detector_rail" {
-            if get_property(state, "powered") == Some("false")
-                && let Some(on_st) = with_property(state, "powered", "true")
-            {
-                let _ = world.set_block(rail_pos, on_st);
-            }
-        } else if rail_name == "activator_rail"
-            && get_property(state, "powered") == Some("true")
-            && let EntityKindState::Minecart(ref mut mc) = entity.kind
-        {
-            match mc.kind {
-                MinecartKind::Tnt if mc.tnt_fuse < 0 => {
-                    mc.tnt_fuse = 80;
-                }
-                MinecartKind::Rideable => {
-                    eject_passengers = true;
-                }
-                _ => {}
-            }
-        }
-
-        let mut y = f64::from(rail_pos.y);
-        let slide_speed = if entity.in_water {
-            0.007_812_5 * 0.2
-        } else {
-            0.007_812_5
-        };
-        match shape {
-            "ascending_east" => {
-                entity.vel[0] -= slide_speed;
-                y += 1.0;
-            }
-            "ascending_west" => {
-                entity.vel[0] += slide_speed;
-                y += 1.0;
-            }
-            "ascending_north" => {
-                entity.vel[2] += slide_speed;
-                y += 1.0;
-            }
-            "ascending_south" => {
-                entity.vel[2] -= slide_speed;
-                y += 1.0;
-            }
-            _ => {}
-        }
-
-        let (e0, e1) = rail_exits(shape);
-        let mut xd = f64::from(e1[0] - e0[0]);
-        let mut zd = f64::from(e1[2] - e0[2]);
-        let exit_len = (xd * xd + zd * zd).sqrt().max(1.0);
-        if entity.vel[0] * xd + entity.vel[2] * zd < 0.0 {
-            xd = -xd;
-            zd = -zd;
-        }
-        let h_mag = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2])
-            .sqrt()
-            .min(2.0);
-        entity.vel[0] = h_mag * xd / exit_len;
-        entity.vel[2] = h_mag * zd / exit_len;
-
-        if halt_track {
-            let hspd = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2]).sqrt();
-            if hspd < 0.03 {
-                entity.vel = [0.0; 3];
-            } else {
-                entity.vel[0] *= 0.5;
-                entity.vel[1] = 0.0;
-                entity.vel[2] *= 0.5;
-            }
-        }
-
-        // Snap onto rail centerline before horizontal step.
-        let x0 = f64::from(rail_pos.x) + 0.5 + f64::from(e0[0]) * 0.5;
-        let z0 = f64::from(rail_pos.z) + 0.5 + f64::from(e0[2]) * 0.5;
-        let x1 = f64::from(rail_pos.x) + 0.5 + f64::from(e1[0]) * 0.5;
-        let z1 = f64::from(rail_pos.z) + 0.5 + f64::from(e1[2]) * 0.5;
-        let seg_dx = x1 - x0;
-        let seg_dz = z1 - z0;
-        let progress = if seg_dx.abs() < 1.0e-9 {
-            entity.pos[2] - f64::from(rail_pos.z)
-        } else if seg_dz.abs() < 1.0e-9 {
-            entity.pos[0] - f64::from(rail_pos.x)
-        } else {
-            ((entity.pos[0] - x0) * seg_dx + (entity.pos[2] - z0) * seg_dz) * 2.0
-        };
-        entity.pos[0] = x0 + seg_dx * progress;
-        entity.pos[1] = y;
-        entity.pos[2] = z0 + seg_dz * progress;
-
-        let pax_scale = if has_passenger { 0.75 } else { 1.0 };
-        let step_vel = [
-            (entity.vel[0] * pax_scale).clamp(-max_speed, max_speed),
-            0.0,
-            (entity.vel[2] * pax_scale).clamp(-max_speed, max_speed),
-        ];
-        let (w, h) = entity.dimensions();
-        let (next_pos, _mv, _, horiz_col, _) =
-            move_with_collision(entity.pos, step_vel, w, h, 0.0, world);
-        entity.pos = next_pos;
-        entity.horizontal_collision = horiz_col;
-        entity.on_ground = true;
-
-        // Ascending rail exit Y transition.
-        let cx = entity.pos[0].floor() as i32;
-        let cz = entity.pos[2].floor() as i32;
-        if e0[1] != 0 && cx - rail_pos.x == e0[0] && cz - rail_pos.z == e0[2] {
-            entity.pos[1] += f64::from(e0[1]);
-        } else if e1[1] != 0 && cx - rail_pos.x == e1[0] && cz - rail_pos.z == e1[2] {
-            entity.pos[1] += f64::from(e1[1]);
-        }
-
-        // Natural slowdown on rail.
-        let slowdown = if has_passenger { 0.997 } else { 0.96 };
-        entity.vel[0] *= slowdown;
-        entity.vel[1] = 0.0;
-        entity.vel[2] *= slowdown;
-        if entity.in_water {
-            entity.vel[0] *= 0.95;
-            entity.vel[2] *= 0.95;
-        }
-
-        if let Some(new_snap) = rail_snap_pos(world, entity.pos[0], entity.pos[1], entity.pos[2]) {
-            if let Some(old_s) = old_snap {
-                let slope_boost = (old_s[1] - new_snap[1]) * 0.05;
-                let hspd = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2]).sqrt();
-                if hspd > 0.0 {
-                    let mul = (hspd + slope_boost) / hspd;
-                    entity.vel[0] *= mul;
-                    entity.vel[2] *= mul;
-                }
-            }
-            entity.pos[1] = new_snap[1];
-        }
-
-        let xn = entity.pos[0].floor() as i32;
-        let zn = entity.pos[2].floor() as i32;
-        if xn != rail_pos.x || zn != rail_pos.z {
-            let hspd = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2]).sqrt();
-            entity.vel[0] = hspd * f64::from(xn - rail_pos.x);
-            entity.vel[2] = hspd * f64::from(zn - rail_pos.z);
-        }
-
-        if power_track {
-            let hspd = (entity.vel[0] * entity.vel[0] + entity.vel[2] * entity.vel[2]).sqrt();
-            if hspd > 0.01 {
-                entity.vel[0] += entity.vel[0] / hspd * 0.06;
-                entity.vel[2] += entity.vel[2] / hspd * 0.06;
-            } else if shape == "east_west" {
-                let west = BlockPos {
-                    x: rail_pos.x - 1,
-                    y: rail_pos.y,
-                    z: rail_pos.z,
-                };
-                let east = BlockPos {
-                    x: rail_pos.x + 1,
-                    y: rail_pos.y,
-                    z: rail_pos.z,
-                };
-                if world.get_block(west).is_ok_and(blocks_motion) {
-                    entity.vel[0] = 0.02;
-                } else if world.get_block(east).is_ok_and(blocks_motion) {
-                    entity.vel[0] = -0.02;
-                }
-            } else if shape == "north_south" {
-                let north = BlockPos {
-                    x: rail_pos.x,
-                    y: rail_pos.y,
-                    z: rail_pos.z - 1,
-                };
-                let south = BlockPos {
-                    x: rail_pos.x,
-                    y: rail_pos.y,
-                    z: rail_pos.z + 1,
-                };
-                if world.get_block(north).is_ok_and(blocks_motion) {
-                    entity.vel[2] = 0.02;
-                } else if world.get_block(south).is_ok_and(blocks_motion) {
-                    entity.vel[2] = -0.02;
-                }
-            }
-        }
-
-        if entity.vel[0].abs() > 1.0e-5 || entity.vel[2].abs() > 1.0e-5 {
-            entity.yaw = (-entity.vel[0]).atan2(entity.vel[2]).to_degrees() as f32;
-        }
+    let max_speed =
+        f64::from(speed_limit.clamp(1, 1000)) / if entity.in_water { 40.0 } else { 20.0 };
+    if find_rail_pos(world, entity.pos).is_some() {
+        eject_passengers = vehicles::NewMinecartBehavior::travel(entity, world, hard, max_speed);
     } else {
         // Off-rail physics: gravity, clamped speed, 0.5 ground drag / 0.95 air drag.
         if !entity.no_gravity {
@@ -5725,8 +5719,15 @@ fn step_minecart_physics(
             entity.vel[2] *= 0.5;
         }
         let (w, h) = entity.dimensions();
-        let (next_pos, next_vel, on_ground, horiz_col, vert_col) =
-            move_with_collision(entity.pos, entity.vel, w, h, 0.0, world);
+        let (next_pos, next_vel, on_ground, horiz_col, vert_col) = move_with_collision(
+            entity.pos,
+            entity.vel,
+            w,
+            h,
+            0.0,
+            world,
+            Some((entity, hard)),
+        );
         if next_pos[1] < entity.pos[1] {
             entity.fall_distance += (entity.pos[1] - next_pos[1]) as f32;
         }
@@ -5771,6 +5772,7 @@ mod tests {
 
     #[derive(Default)]
     struct MockEntityOps {
+        commands: Vec<i32>,
         explosions: Vec<([f64; 3], f32, bool, bool)>,
     }
 
@@ -5814,6 +5816,9 @@ mod tests {
     }
 
     impl EntityWorldAccess for MockEntityOps {
+        fn activate_command_minecart(&mut self, id: i32, _: BlockPos) {
+            self.commands.push(id);
+        }
         fn spawn_item(
             &mut self,
             _pos: [f64; 3],
@@ -6273,7 +6278,8 @@ mod tests {
         let arrow = mgr.get_mut(arrow_id).ok_or("arrow")?;
         arrow.vel = [1.0, 0.0, 0.0];
         let _ = step_entity_physics(arrow, &world, &mut ops);
-        assert!((arrow.vel[1] - (-ARROW_GRAVITY * 0.99)).abs() < 1e-6);
+        assert_eq!(arrow.pos, [1.5, 70.0, 0.5]);
+        assert!((arrow.vel[1] + ARROW_GRAVITY).abs() < 1e-6);
         assert!((arrow.vel[0] - 0.99).abs() < 1e-6);
 
         let fb_id = mgr
@@ -6538,6 +6544,321 @@ mod tests {
         assert_eq!(
             c_far.health, c_far.max_health,
             "cow at 6.5 blocks (>5.0) must take no firework damage"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn babies_and_special_poses_share_collision_and_eye_geometry() -> Result<(), String> {
+        let mut shard = EntityShardManager::new();
+        for (ty, scale, eye_height) in [
+            (EntityTypeId::ZOMBIE, 0.5, Some(0.93)),
+            (EntityTypeId::VILLAGER, 0.5, Some(0.81)),
+            (EntityTypeId::TURTLE, 0.3, None),
+            (EntityTypeId::HORSE, 0.5, None),
+        ] {
+            let id = shard
+                .spawn_entity(ty, DimensionId::Overworld, [0.0, 64.0, 0.0])
+                .map_err(|e| format!("{e:?}"))?;
+            let e = shard.get_mut(id).ok_or("entity")?;
+            let (width, height, eye) = e.body_geometry();
+            if let EntityKindState::Mob(b) = &mut e.kind {
+                b.is_baby = true;
+            }
+            e.data.set_baby(true);
+            assert_eq!(e.dimensions(), (width * scale, height * scale));
+            assert!((e.eye_pos()[1] - 64.0 - eye_height.unwrap_or(eye * scale)).abs() < 1e-6);
+            assert!((e.aabb().max[1] - 64.0 - height * scale).abs() < 1e-6);
+        }
+        let id = shard
+            .spawn_entity(EntityTypeId::WARDEN, DimensionId::Overworld, [0.0; 3])
+            .map_err(|e| format!("{e:?}"))?;
+        let e = shard.get_mut(id).ok_or("warden")?;
+        e.pose = EntityPose::Emerging;
+        assert_eq!(e.dimensions().1, 1.0);
+        assert_eq!(e.eye_pos()[1], 0.85);
+        Ok(())
+    }
+
+    #[test]
+    fn step_heights_dominant_axis_and_hard_colliders() -> Result<(), String> {
+        let world = MockWorld::flat();
+        let body = EntityAabb::from_pos_size([0.5, 64.0, 0.5], 0.6, 1.8);
+        assert_eq!(axis_step_order([0.1, -0.1, 0.2]), [1, 2, 0]);
+        let surfaces =
+            [0.5, 0.25, 0.5, 0.75].map(|h| EntityAabb::from_pos_size([1.5, 64.0, 0.5], 1.0, h));
+        assert_eq!(
+            collect_candidate_step_up_heights(&body, &surfaces, 0.6),
+            vec![0.25, 0.5]
+        );
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        let mover = shard.spawn_player([1; 16], dim, [0.5, 64.0, 0.5]);
+        for ty in [EntityTypeId::OAK_BOAT, EntityTypeId::SHULKER] {
+            let id = shard
+                .spawn_entity(ty, dim, [2.0, 64.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let e = shard.get(mover).ok_or("player")?;
+            let (pos, _, _, blocked, _) = move_with_collision(
+                e.pos,
+                [2.0, -0.1, 0.0],
+                0.6,
+                1.8,
+                0.0,
+                &world,
+                Some((e, &hard_colliders(&shard))),
+            );
+            assert!(blocked);
+            assert!((pos[0] + 0.3 - shard.get(id).ok_or("collider")?.aabb().min[0]).abs() < 1e-6);
+            shard.remove_entity(id);
+        }
+        let (pos, _, _, blocked, _) = move_with_collision(
+            [29_999_983.0, 64.0, 0.0],
+            [3.0, 0.0, 0.0],
+            0.6,
+            1.8,
+            0.0,
+            &world,
+            None,
+        );
+        assert!(blocked && (pos[0] - 29_999_983.7).abs() < 1e-6);
+        let mut stairs = MockWorld::flat();
+        let slab = block_from_name("stone_slab")
+            .and_then(blocks::default_state)
+            .ok_or("slab")?;
+        stairs.blocks.insert(BlockPos { x: 1, y: 64, z: 0 }, slab);
+        let (pos, _, ground, blocked, _) = move_with_collision(
+            [0.5, 64.0, 0.5],
+            [0.8, 0.0, 0.0],
+            0.6,
+            1.8,
+            0.6,
+            &stairs,
+            None,
+        );
+        assert!(
+            ground && !blocked && (pos[1] - 64.5).abs() < 1e-6,
+            "{pos:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn trident_entity_hit_spends_damage_but_only_blocks_embed() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        for loyalty in [0, 3] {
+            let mut world = MockWorld::flat();
+            let mut events = MockEntityOps::default();
+            let mut shard = EntityShardManager::new();
+            let owner = shard.spawn_player([1; 16], dim, [-3.0, 70.0, 0.5]);
+            let cow = shard
+                .spawn_entity(EntityTypeId::COW, dim, [3.0, 70.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let id = shard
+                .spawn_entity(EntityTypeId::TRIDENT, dim, [0.0, 70.5, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let spear = shard.get_mut(id).ok_or("trident")?;
+            spear.vel = [3.0, 0.0, 0.0];
+            if let EntityKindState::Projectile(p) = &mut spear.kind {
+                p.loyalty = loyalty;
+                p.owner_id = Some(owner);
+            }
+            shard.tick_non_mob_entities(&mut world, &mut events);
+            let target = shard.get(cow).ok_or("target")?;
+            assert!(target.health < target.max_health);
+            let impact = shard.get(id).ok_or("impact")?;
+            assert!(matches!(&impact.kind, EntityKindState::Projectile(p) if !p.in_ground));
+            let impact_pos = impact.pos;
+            let below = shard
+                .spawn_entity(EntityTypeId::COW, dim, [impact_pos[0], 67.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let mut returns = Vec::new();
+            for _ in 0..20 {
+                shard.tick_non_mob_entities(&mut world, &mut events);
+                returns.extend(shard.take_returned_tridents());
+            }
+            let second = shard.get(below).ok_or("second target")?;
+            assert_eq!(second.health, second.max_health);
+            if loyalty == 0 {
+                let landed = shard.get(id).ok_or("landed trident")?;
+                assert!((landed.pos[1] - 64.0).abs() < 1e-6);
+                assert!(matches!(&landed.kind, EntityKindState::Projectile(p) if p.in_ground));
+                assert!(returns.is_empty());
+            } else {
+                assert!(shard.get(id).is_none());
+                assert!(
+                    matches!(returns.as_slice(), [(projectile, recipient, _)] if *projectile == id && *recipient == owner)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn projectile_flight_return_and_impact() -> Result<(), String> {
+        let mut world = MockWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        let owner = shard.spawn_player([1; 16], dim, [0.5, 64.0, 0.5]);
+        let mut spawn = |ty, pos| {
+            shard
+                .spawn_entity(ty, dim, pos)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let eye = spawn(EntityTypeId::EYE_OF_ENDER, [0.5, 66.0, 0.5])?;
+        let charge = spawn(EntityTypeId::WIND_CHARGE, [10.5, 64.25, 0.5])?;
+        let trident = spawn(EntityTypeId::TRIDENT, [8.5, 65.0, 0.5])?;
+        let bullet = spawn(EntityTypeId::SHULKER_BULLET, [6.5, 68.0, 5.5])?;
+        assert!(shard.signal_eye(
+            eye,
+            BlockPos {
+                x: 100,
+                y: 32,
+                z: 0
+            },
+            123
+        ));
+        shard.get_mut(charge).ok_or("charge")?.vel = [0.0, -1.0, 0.0];
+        if let EntityKindState::Projectile(p) = &mut shard.get_mut(trident).ok_or("trident")?.kind {
+            p.owner_id = Some(owner);
+            p.loyalty = 3;
+            p.in_ground = true;
+        }
+        if let EntityKindState::Projectile(p) = &mut shard.get_mut(bullet).ok_or("bullet")?.kind {
+            p.target_id = Some(owner);
+        }
+        shard.tick_non_mob_entities(&mut world, &mut ops);
+        assert!(
+            ops.explosions
+                .iter()
+                .any(|(_, power, fire, breaks)| *power > 0.0 && !fire && !breaks)
+        );
+        assert_eq!(
+            shard
+                .get(bullet)
+                .ok_or("bullet")?
+                .vel
+                .iter()
+                .filter(|v| v.abs() > 1e-5)
+                .count(),
+            1
+        );
+        let mut returned = false;
+        for _ in 0..79 {
+            shard.tick_non_mob_entities(&mut world, &mut ops);
+            returned |= shard
+                .take_returned_tridents()
+                .iter()
+                .any(|&(e, o, _)| e == trident && o == owner);
+        }
+        assert!(returned && shard.get(trident).is_none());
+        assert!(shard.get(eye).is_some_and(|e| e.pos[0] > 5.0));
+        shard.tick_non_mob_entities(&mut world, &mut ops);
+        assert!(shard.get(eye).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rider_control_and_high_speed_cart_travel() -> Result<(), String> {
+        let mut world = MockWorld::flat();
+        let mut ops = MockEntityOps::default();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        let boat = shard
+            .spawn_entity(EntityTypeId::OAK_BOAT, dim, [0.5, 64.0, 3.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let player = shard.spawn_player([1; 16], dim, [0.5, 64.0, 3.5]);
+        shard
+            .mount_entity(player, boat)
+            .map_err(|e| format!("{e:?}"))?;
+        for _ in 0..5 {
+            assert!(shard.boat_input(boat, player, Default::default(), Some((true, true))));
+        }
+        assert_eq!(shard.get(boat).ok_or("boat")?.vel, [0.0; 3]);
+        let rail = block_from_name("rail")
+            .and_then(blocks::default_state)
+            .and_then(|r| with_property(r, "shape", "east_west"))
+            .ok_or("rail")?;
+        for x in 0..8 {
+            world.blocks.insert(BlockPos { x, y: 64, z: 0 }, rail);
+        }
+        let cart = shard
+            .spawn_entity(EntityTypeId::MINECART, dim, [0.5, 64.1, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        shard.max_minecart_speed = 60;
+        shard.get_mut(cart).ok_or("cart")?.vel = [4.0, 0.0, 0.0];
+        shard.tick_non_mob_entities(&mut world, &mut ops);
+        assert!((shard.get(cart).ok_or("cart")?.pos[0] - 3.5).abs() < 1e-4);
+        assert!((shard.get(boat).ok_or("boat")?.pos[2] - 3.54).abs() < 1e-6);
+        assert!((shard.get(boat).ok_or("boat")?.vel[2] - 0.04).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn cart_activators_storage_fuel_and_spawning() -> Result<(), String> {
+        let mut world = MockWorld::flat();
+        let mut events = MockEntityOps::default();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        let powered = block_from_name("activator_rail")
+            .and_then(blocks::default_state)
+            .and_then(|r| with_property(r, "powered", "true"))
+            .ok_or("rail")?;
+        let mut spawn = |ty, x: i32| {
+            world.blocks.insert(BlockPos { x, y: 64, z: 0 }, powered);
+            shard
+                .spawn_entity(ty, dim, [f64::from(x) + 0.5, 64.1, 0.5])
+                .map_err(|e| format!("{e:?}"))
+        };
+        let command = spawn(EntityTypeId::COMMAND_BLOCK_MINECART, 0)?;
+        let tnt = spawn(EntityTypeId::TNT_MINECART, 3)?;
+        let hopper = spawn(EntityTypeId::HOPPER_MINECART, 6)?;
+        let furnace = spawn(EntityTypeId::FURNACE_MINECART, 9)?;
+        let spawner = spawn(EntityTypeId::SPAWNER_MINECART, 14)?;
+        assert!(!shard.configure_command_cart(hopper, "say test".into(), true));
+        assert!(shard.configure_command_cart(command, "say test".into(), true));
+        assert_eq!(shard.cart_command(command), Some(("say test", true)));
+        let apple = items::item_from_name("apple").ok_or("apple")?;
+        let item = shard
+            .spawn_entity(EntityTypeId::ITEM, dim, [6.5, 64.5, 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        shard.get_mut(item).ok_or("drop")?.kind = EntityKindState::Item(ItemEntityState {
+            item: apple,
+            count: 3,
+            pickup_delay: 10,
+        });
+        if let EntityKindState::Minecart(mc) = &mut shard.get_mut(furnace).ok_or("cart")?.kind {
+            mc.fuel_ticks = 4;
+        }
+        shard.spawn_player([1; 16], dim, [16.5, 64.0, 0.5]);
+        shard.tick_non_mob_entities(&mut world, &mut events);
+        assert!(shard.get(item).is_some());
+        assert!(
+            matches!(&shard.get(tnt).ok_or("tnt")?.kind,EntityKindState::Minecart(mc) if mc.tnt_fuse==80)
+        );
+        assert!(
+            matches!(&shard.get(furnace).ok_or("fuel")?.kind,EntityKindState::Minecart(mc) if mc.fuel_ticks==3)
+        );
+        assert!(shard.get(furnace).ok_or("fuel")?.pos[2] > 0.5);
+        assert!(
+            shard
+                .entities()
+                .iter()
+                .any(|e| e.type_id == EntityTypeId::PIG)
+        );
+        assert!(shard.get(spawner).is_some());
+        world.blocks.insert(
+            BlockPos { x: 6, y: 64, z: 0 },
+            with_property(powered, "powered", "false").ok_or("rail")?,
+        );
+        for _ in 0..4 {
+            shard.tick_non_mob_entities(&mut world, &mut events);
+        }
+        assert_eq!(events.commands, vec![command, command]);
+        assert!(shard.get(item).is_none());
+        assert!(
+            matches!(&shard.get(hopper).ok_or("hopper")?.kind,EntityKindState::Minecart(mc) if mc.chest_slots.as_ref().is_some_and(|s|s[0]==Some((apple,3))))
         );
         Ok(())
     }
