@@ -1,0 +1,284 @@
+//! Movement baselines belong to the receiving connection. A busy client may
+//! miss an update that another client has already queued.
+use super::{
+    BTreeMap, ClientboundMultiplayer as Packet, MAX_OUTBOUND_QUEUE_FRAMES, RuntimeEntitySnapshot,
+    VecDeque, encode_multiplayer_frame, multiplayer_packets::pack_degrees,
+};
+
+const MOVEMENT_LIMIT: usize = MAX_OUTBOUND_QUEUE_FRAMES / 2;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pose {
+    pub position: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub head_yaw: f32,
+    pub on_ground: bool,
+}
+
+impl Pose {
+    fn delta(self, previous: Self) -> Option<[i16; 3]> {
+        // Round the two endpoints on the client's 1/4096 grid. Rounding
+        // individual displacements would accumulate drift over long walks.
+        let fixed = |x: f64| (x * 4096.0 + 0.5).floor();
+        let mut delta = [0; 3];
+        for (axis, d) in delta.iter_mut().enumerate() {
+            let change = fixed(self.position[axis]) - fixed(previous.position[axis]);
+            if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&change) {
+                return None;
+            }
+            *d = change as i16;
+        }
+        Some(delta)
+    }
+
+    fn body(self, entity_id: i32, previous: Option<Self>) -> Option<Packet> {
+        let Self {
+            position,
+            yaw,
+            pitch,
+            on_ground,
+            ..
+        } = self;
+        let Some((prev, delta)) = previous.and_then(|p| Some((p, self.delta(p)?))) else {
+            return Some(Packet::EntityPositionSync {
+                entity_id,
+                position,
+                yaw,
+                pitch,
+                on_ground,
+            });
+        };
+        let turned = pack_degrees(prev.yaw) != pack_degrees(yaw)
+            || pack_degrees(prev.pitch) != pack_degrees(pitch);
+        match (delta != [0; 3], turned) {
+            (true, true) => Some(Packet::MoveEntityPosRot {
+                entity_id,
+                delta,
+                yaw,
+                pitch,
+                on_ground,
+            }),
+            (true, false) => Some(Packet::MoveEntityPos {
+                entity_id,
+                delta,
+                on_ground,
+            }),
+            (false, true) => Some(Packet::MoveEntityRot {
+                entity_id,
+                yaw,
+                pitch,
+                on_ground,
+            }),
+            (false, false) if prev.on_ground != on_ground => Some(Packet::MoveEntityPos {
+                entity_id,
+                delta,
+                on_ground,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Tracker {
+    sent: BTreeMap<i32, Pose>,
+    next: i32,
+}
+
+impl Tracker {
+    pub fn spawn(&mut self, snap: &RuntimeEntitySnapshot) {
+        self.sent.insert(
+            snap.entity_id,
+            Pose {
+                position: snap.position,
+                yaw: snap.yaw,
+                pitch: snap.pitch,
+                head_yaw: snap.head_yaw,
+                on_ground: false,
+            },
+        );
+    }
+
+    pub fn remove(&mut self, id: i32) {
+        self.sent.remove(&id);
+    }
+
+    pub fn sync(&mut self, live: &BTreeMap<i32, Pose>, queue: &mut VecDeque<Vec<u8>>) {
+        self.sent.retain(|id, _| live.contains_key(id));
+        // Resume at the first skipped entity so a crowd cannot permanently
+        // starve later IDs. Preserve headroom for critical gameplay frames.
+        for (&id, &pose) in live.range(self.next..).chain(live.range(..self.next)) {
+            if !self.send(id, pose, queue) {
+                self.next = id;
+                return;
+            }
+        }
+        self.next = 0;
+    }
+
+    pub fn send(&mut self, entity_id: i32, pose: Pose, queue: &mut VecDeque<Vec<u8>>) -> bool {
+        let prev = self.sent.get(&entity_id).copied();
+        let body = pose.body(entity_id, prev);
+        let head = prev
+            .is_none_or(|p| pack_degrees(p.head_yaw) != pack_degrees(pose.head_yaw))
+            .then_some(Packet::RotateHead {
+                entity_id,
+                head_yaw: pose.head_yaw,
+            });
+        if body.is_none() && head.is_none() {
+            return true;
+        }
+        if queue.len() + usize::from(body.is_some()) + usize::from(head.is_some()) > MOVEMENT_LIMIT
+        {
+            return false;
+        }
+        let encode = |p: Packet| encode_multiplayer_frame(&p);
+        if let (Ok(body), Ok(head)) = (body.map(encode).transpose(), head.map(encode).transpose()) {
+            queue.extend(body);
+            queue.extend(head);
+            self.sent.insert(entity_id, pose);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{multiplayer_packets::decode_clientbound, tests::decode_all_outbound};
+    use super::*;
+
+    const START: Pose = Pose {
+        position: [-42.03125, 62.0, 5.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        head_yaw: 0.0,
+        on_ground: true,
+    };
+
+    fn packets(queue: &mut VecDeque<Vec<u8>>) -> Result<Vec<Packet>, String> {
+        decode_all_outbound(queue)?
+            .into_iter()
+            .map(|(id, payload)| decode_clientbound(id, &payload).map_err(|e| format!("{e:?}")))
+            .collect()
+    }
+
+    #[test]
+    fn long_walk_does_not_drift_or_resend_unchanged_angles() -> Result<(), String> {
+        let mut tracker = Tracker::default();
+        let mut queue = VecDeque::new();
+        tracker.sent.insert(7, START);
+        let mut client_x = START.position[0];
+        let mut pose = START;
+        for tick in 1..=1200 {
+            pose.position[0] = START.position[0] + f64::from(tick) * 0.113;
+            assert!(tracker.send(7, pose, &mut queue));
+            let updates = packets(&mut queue)?;
+            let [
+                Packet::MoveEntityPos {
+                    entity_id: 7,
+                    delta: [dx, 0, 0],
+                    on_ground: true,
+                },
+            ] = updates.as_slice()
+            else {
+                return Err(format!("unexpected movement at tick {tick}"));
+            };
+            client_x += f64::from(*dx) / 4096.0;
+            assert!((client_x - pose.position[0]).abs() <= 0.5 / 4096.0);
+        }
+        pose.head_yaw = 45.0;
+        tracker.send(7, pose, &mut queue);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [Packet::RotateHead { .. }]
+        ));
+        pose.yaw = 90.0;
+        tracker.send(7, pose, &mut queue);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [Packet::MoveEntityRot { .. }]
+        ));
+        pose.on_ground = false;
+        tracker.send(7, pose, &mut queue);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [Packet::MoveEntityPos {
+                delta: [0, 0, 0],
+                on_ground: false,
+                ..
+            }]
+        ));
+        tracker.send(7, pose, &mut queue);
+        assert!(queue.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn teleport_resets_the_baseline_and_removal_forgets_it() -> Result<(), String> {
+        let mut tracker = Tracker::default();
+        let mut queue = VecDeque::new();
+        tracker.sent.insert(7, START);
+        let mut pose = START;
+        pose.position[0] += 8.0;
+        tracker.send(7, pose, &mut queue);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [Packet::EntityPositionSync { .. }]
+        ));
+        pose.position[0] -= 0.25;
+        pose.pitch = 45.0;
+        tracker.send(7, pose, &mut queue);
+        assert!(matches!(
+            packets(&mut queue)?.as_slice(),
+            [Packet::MoveEntityPosRot {
+                delta: [-1024, 0, 0],
+                ..
+            }]
+        ));
+        tracker.sync(&BTreeMap::new(), &mut queue);
+        assert!(tracker.sent.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn crowded_queue_resumes_at_first_skipped_mob() -> Result<(), String> {
+        let mut tracker = Tracker::default();
+        let mut queue = VecDeque::new();
+        let mut live = BTreeMap::new();
+        for id in 1..=512 {
+            tracker.sent.insert(id, START);
+            live.insert(
+                id,
+                Pose {
+                    position: [START.position[0] + 0.125, 62.0, 5.5],
+                    head_yaw: 90.0,
+                    ..START
+                },
+            );
+        }
+        tracker.sync(&live, &mut queue);
+        assert_eq!(queue.len(), MOVEMENT_LIMIT);
+        queue.clear();
+        for p in live.values_mut() {
+            p.position[0] += 0.125;
+            p.head_yaw = 180.0;
+        }
+        tracker.sync(&live, &mut queue);
+        assert_eq!(queue.len(), MOVEMENT_LIMIT);
+        let updates = packets(&mut queue)?;
+        assert!(matches!(
+            updates.last(),
+            Some(Packet::RotateHead { entity_id: 512, .. })
+        ));
+        assert!(matches!(
+            updates[updates.len() - 2],
+            Packet::MoveEntityPos {
+                entity_id: 512,
+                delta: [1024, 0, 0],
+                ..
+            }
+        ));
+        Ok(())
+    }
+}
