@@ -7,12 +7,14 @@
 mod chat;
 mod commands;
 mod maps;
+mod mining;
 mod mob_sounds;
 mod movement;
 mod play;
 mod progress;
 mod scoreboard;
 mod streaming;
+use mining::ActiveMiningState;
 
 use crate::{
     multiplayer_host::{
@@ -38,10 +40,10 @@ use ironleaf_integration::{
         MOSS_CARPET, OAK_PLANKS_ITEM, OXEYE_DAISY, PINK_PETALS, POPPY, RED_MUSHROOM, RED_TULIP,
         SEAGRASS, SHORT_GRASS, SNOW_LAYER, SUGAR_CANE, SUNFLOWER_LOWER, SUNFLOWER_UPPER, SURFACE,
         TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
-        WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, is_region_breakable, is_region_replaceable,
+        WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, is_region_replaceable,
         is_region_underwater_flora, legacy_to_vanilla_block, legacy_to_vanilla_item,
         region_placeable_block, region_terrain_state_id, region_tool_spec, region_wire_item_id,
-        resolve_structure_chest_loot,
+        resolve_structure_chest_loot, vanilla_to_legacy_block_state,
     },
     world_runtime::{
         ContainerClickResult, MoveContact, OpenedContainerInfo, RuntimeContainerKind,
@@ -91,9 +93,8 @@ use ironleaf_nbt::{NbtLimits, text::Mutf8Limits, text_write::encode_prefixed_mut
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     combat_effects::{
-        self, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId, EffectSet,
-        EnchantmentId, PotionId, TargetKind, apply_potion_with_duration_scale, block_break_ticks,
-        melee_attack_with_stats,
+        self, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId, EnchantmentId,
+        PotionId, TargetKind, apply_potion_with_duration_scale, melee_attack_with_stats,
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
@@ -409,14 +410,6 @@ fn villager_offer_to_wire(offer: &VillagerOffer) -> MerchantOfferWire {
         price_multiplier: offer.price_multiplier,
         demand: offer.demand,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ActiveMiningState {
-    pub pos: BlockPos,
-    pub start_tick: u64,
-    pub required_ticks: u32,
-    pub last_stage: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4112,6 +4105,7 @@ impl MultiplayerWorld {
         1.62
     }
 
+    #[cfg(test)]
     fn player_head_in_water(&self, dim: VanillaDimensionId, ppos: [f64; 3]) -> bool {
         self.player_head_in_water_with_eye(dim, ppos, 1.62)
     }
@@ -4142,12 +4136,10 @@ impl MultiplayerWorld {
         cur_vs: VanillaBlockState,
         selected_slot: u8,
     ) -> bool {
-        if vanilla_blocks::is_air(cur_vs)
-            || vanilla_blocks::hardness(cur_vs) < 0.
-            || !self
-                .coordinator
-                .runtime()
-                .permits_break_at(uuid, pos, cur_vs)
+        if !self
+            .coordinator
+            .runtime()
+            .permits_break_at(uuid, pos, cur_vs)
         {
             return false;
         }
@@ -4417,7 +4409,10 @@ impl MultiplayerWorld {
                     }
                 }
             }
-            1 | 2 => {
+            // A face change leaves the current block and its progress intact.
+            // The normal acknowledgement below still applies.
+            1 => {}
+            2 => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
                     player.mining = None;
                 }
@@ -4440,12 +4435,8 @@ impl MultiplayerWorld {
                 }
                 let current_vs = self.current_block_at_in_dim(player_dim, pos);
                 let current_legacy = current_vs.and_then(vanilla_to_legacy_block_state);
-                let breakable_vs = current_vs.is_some_and(|vs| {
-                    !vanilla_blocks::is_air(vs)
-                        && self.coordinator.runtime().permits_break_at(uuid, pos, vs)
-                        && vanilla_blocks::hardness(vs) >= 0.0
-                        && current_legacy.is_none_or(is_region_breakable)
-                });
+                let breakable_vs = current_vs
+                    .is_some_and(|vs| self.coordinator.runtime().permits_break_at(uuid, pos, vs));
                 let instant_break = current_vs.is_some_and(|vs| {
                     vanilla_blocks::hardness(vs) == 0.0
                         || current_legacy.is_some_and(is_instant_break_block)
@@ -4455,55 +4446,21 @@ impl MultiplayerWorld {
                         && in_reach
                         && breakable_vs
                         && let Some(cur_vs) = current_vs
+                        && let Some(rp) = self.coordinator.runtime().players.get(&uuid)
                     {
-                        let (held_vid, eff_level, effects, in_water_without_aqua, mining) = {
-                            let head_water = self.player_head_in_water(player_dim, ppos);
-                            let rp = self.coordinator.runtime().players.get(&uuid);
-                            let held = rp.and_then(|p| p.held_item());
-                            let ench = held.map(RuntimeItemStack::enchantments).unwrap_or_default();
-                            let eff = ench
-                                .iter()
-                                .find(|&&(id, _)| id == EnchantmentId::EFFICIENCY)
-                                .map_or(0, |&(_, lvl)| lvl);
-                            let aqua = rp.and_then(|p| p.slots[39].as_ref()).is_some_and(|helm| {
-                                helm.enchantments()
-                                    .iter()
-                                    .any(|&(id, _)| id == EnchantmentId::AQUA_AFFINITY)
-                            });
-                            (
-                                held.map(|s| s.item),
-                                eff,
-                                rp.map_or_else(EffectSet::new, |p| p.effects.clone()),
-                                head_water && !aqua,
-                                held.and_then(|stack| stack.mining_properties(cur_vs)),
-                            )
-                        };
-                        let required_ticks = if let Some((speed, correct)) = mining {
-                            let speed = ironleaf_sim::combat_effects::modified_mining_speed(
-                                speed,
-                                eff_level,
-                                &effects,
-                                in_water_without_aqua,
-                                grounded,
-                            );
-                            ironleaf_sim::combat_effects::mining_ticks(
-                                vanilla_blocks::hardness(cur_vs),
-                                speed,
-                                correct,
-                            )
-                        } else {
-                            block_break_ticks(
-                                cur_vs,
-                                held_vid,
-                                eff_level,
-                                &effects,
-                                in_water_without_aqua,
-                                grounded,
-                            )
-                        }
-                        .unwrap_or(u32::MAX)
-                        .max(1);
-                        if instant_break || required_ticks <= 1 {
+                        let mining = ActiveMiningState::start(
+                            rp,
+                            pos,
+                            cur_vs,
+                            self.world_tick,
+                            grounded,
+                            self.player_head_in_water_with_eye(
+                                player_dim,
+                                ppos,
+                                self.player_eye_height(entity_id),
+                            ),
+                        );
+                        if instant_break || mining.required_ticks <= 1 {
                             if let Some(player) = self.players.get_mut(&entity_id) {
                                 player.mining = None;
                             }
@@ -4516,12 +4473,7 @@ impl MultiplayerWorld {
                                 selected_slot,
                             );
                         } else if let Some(player) = self.players.get_mut(&entity_id) {
-                            player.mining = Some(ActiveMiningState {
-                                pos,
-                                start_tick: self.world_tick,
-                                required_ticks,
-                                last_stage: 0,
-                            });
+                            player.mining = Some(mining);
                         }
                     }
                 } else {
@@ -4530,20 +4482,13 @@ impl MultiplayerWorld {
                         .get_mut(&entity_id)
                         .and_then(|p| p.mining.take());
                     self.broadcast_block_destruction_in_dim(player_dim, entity_id, pos, 255);
-                    let elapsed_ok = instant_break
-                        || prev_mining.is_some_and(|m| {
-                            let elapsed = self
-                                .world_tick
-                                .saturating_sub(m.start_tick)
-                                .saturating_add(1);
-                            let required = u64::from(m.required_ticks.max(1));
-                            m.pos == pos && elapsed.saturating_mul(10) >= required.saturating_mul(7)
-                        });
                     let broken = if !dead
                         && in_reach
                         && breakable_vs
-                        && elapsed_ok
                         && let Some(cur_vs) = current_vs
+                        && (instant_break
+                            || prev_mining
+                                .is_some_and(|m| m.can_finish(pos, cur_vs, self.world_tick)))
                     {
                         self.complete_runtime_block_break(
                             entity_id,
@@ -8320,7 +8265,7 @@ impl MultiplayerWorld {
         let mut finished_uses: Vec<(i32, [u8; 16], ActiveUseItem)> = Vec::new();
         let mut lit_updates: Vec<(VanillaDimensionId, BlockPos, VanillaBlockState)> = Vec::new();
 
-        for (&eid, p) in &self.players {
+        for (&eid, p) in &mut self.players {
             if let Some((cid, Some(pos))) = p.open_container {
                 let kind_opt = self
                     .coordinator
@@ -8380,7 +8325,8 @@ impl MultiplayerWorld {
                                         }
                                     }
                                 }
-                                if let Some(cur_vs) = self.current_block_at_in_dim(p.dimension, pos)
+                                if let Ok(cur_vs) =
+                                    self.coordinator.runtime().get_block(p.dimension, pos)
                                     && vanilla_blocks::get_property(cur_vs, "lit")
                                         != Some(if f.burn_time > 0 { "true" } else { "false" })
                                     && let Some(lit_vs) = vanilla_blocks::with_property(
@@ -8471,14 +8417,12 @@ impl MultiplayerWorld {
                     }
                 }
             }
-            if let Some(m) = p.mining
+            if let Some(m) = &mut p.mining
                 && !p.dead
+                && let Some(rp) = self.coordinator.runtime().players.get(&p.uuid)
+                && let Some(stage) = m.tick(rp, self.world_tick, p.grounded, p.block_head_in_water)
             {
-                let elapsed = self.world_tick.saturating_sub(m.start_tick);
-                let stage = ((elapsed * 10) / u64::from(m.required_ticks.max(1))).min(9) as u8;
-                if stage != m.last_stage {
-                    mining_updates.push((eid, p.dimension, m.pos, stage));
-                }
+                mining_updates.push((eid, p.dimension, m.pos, stage));
             }
             if let Some(au) = p.active_use
                 && !p.dead
@@ -8512,11 +8456,6 @@ impl MultiplayerWorld {
             }
         }
         for (eid, dim, pos, stage) in mining_updates {
-            if let Some(p) = self.players.get_mut(&eid)
-                && let Some(ref mut m) = p.mining
-            {
-                m.last_stage = stage;
-            }
             self.broadcast_block_destruction_in_dim(dim, eid, pos, stage);
         }
         for (eid, uuid, au) in finished_uses {
@@ -10520,19 +10459,6 @@ impl MultiplayerWorld {
     }
 }
 
-fn vanilla_to_legacy_block_state(vs: VanillaBlockState) -> Option<BlockState> {
-    if vs == VanillaBlockState::AIR {
-        return Some(AIR);
-    }
-    for raw in 1..=400_u32 {
-        let cand = BlockState(raw);
-        if legacy_to_vanilla_block(cand) == vs {
-            return Some(cand);
-        }
-    }
-    None
-}
-
 fn sort_chunks_by_distance(chunks: &mut [ChunkPos], center: ChunkPos) {
     chunks.sort_by_key(|pos| {
         let dx = i64::from(pos.x) - i64::from(center.x);
@@ -11630,12 +11556,15 @@ pub(crate) fn run_with_shutdown(
 
 #[cfg(test)]
 mod tests {
+    mod mining;
+
     use super::*;
     use crate::railway_config::RailwayWorldMode;
     use ironleaf_integration::normal_region::{
         APPLE_ITEM, CHEST, GRASS, RED_SAND, STONE_PICKAXE_ITEM,
     };
     use ironleaf_sim::combat_effects::ActiveEffect;
+    use ironleaf_sim::combat_effects::EffectSet;
     use ironleaf_wire::frame::decode_compressed;
 
     pub(super) fn test_config() -> Result<RailwayConfig, String> {

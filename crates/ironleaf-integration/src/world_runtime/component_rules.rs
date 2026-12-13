@@ -820,6 +820,17 @@ impl WorldRuntime {
         pos: BlockPos,
         state: VanillaBlockState,
     ) -> bool {
+        // Use the actual block kind so all fluid levels are protected while
+        // waterlogged solids and underwater plants remain mineable.
+        if blocks::is_air(state)
+            || blocks::hardness(state) < 0.0
+            || matches!(
+                block_name(state),
+                None | Some("water" | "lava" | "bubble_column")
+            )
+        {
+            return false;
+        }
         let Some(player) = self.players.get(&uuid) else {
             return false;
         };

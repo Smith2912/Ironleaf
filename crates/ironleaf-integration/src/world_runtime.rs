@@ -3511,10 +3511,7 @@ impl WorldRuntime {
             (player.dimension, held.map(|s| s.item), enchants, unbreaking)
         };
         let state = self.get_block(dim, pos)?;
-        if blocks::is_air(state) || !self.permits_break_at(player_uuid, pos, state) {
-            return Ok(Vec::new());
-        }
-        if blocks::hardness(state) < 0.0 {
+        if !self.permits_break_at(player_uuid, pos, state) {
             return Ok(Vec::new());
         }
 

@@ -3117,14 +3117,19 @@ pub fn is_correct_tool_for_drops(block: BlockId, tool: Option<VanillaItemId>) ->
         0
     };
 
-    let Some(item) = tool else {
-        return required_level == 0;
-    };
-    let Some(meta) = items::item_meta(item) else {
-        return required_level == 0;
+    // Level zero includes wood-tier tools. Stone still requires a pickaxe
+    // even though it has no higher-tier requirement.
+    if required_level == 0
+        && blocks::default_state(block)
+            .is_some_and(|state| blocks::state_flags(state) & FLAG_TOOL_REQUIRED == 0)
+    {
+        return true;
+    }
+    let Some(meta) = tool.and_then(items::item_meta) else {
+        return false;
     };
     let Some(kind) = meta.tool_kind else {
-        return required_level == 0;
+        return false;
     };
 
     if kind == ToolKind::Shears && ((flags & (BLOCK_LEAVES | BLOCK_COBWEB | BLOCK_WOOL)) != 0) {
@@ -3142,7 +3147,7 @@ pub fn is_correct_tool_for_drops(block: BlockId, tool: Option<VanillaItemId>) ->
         _ => false,
     };
     if !matches_family {
-        return required_level == 0;
+        return false;
     }
     let tool_level = meta.tool_tier.map_or(0, tier_harvest_level);
     tool_level >= required_level
@@ -5007,6 +5012,34 @@ mod tests {
             );
         }
         assert!(set.is_empty());
+    }
+
+    #[test]
+    fn wood_tier_still_requires_the_right_tool_family() -> Result<(), String> {
+        let stone = blocks::default_state_by_name("stone").ok_or("stone")?;
+        let pick = items::item_from_name("wooden_pickaxe").ok_or("pickaxe")?;
+        let effects = EffectSet::new();
+        assert!(can_harvest_state(stone, Some(pick)));
+        assert_eq!(
+            block_break_ticks(stone, Some(pick), 0, &effects, false, true),
+            Some(23)
+        );
+        for tool in [
+            None,
+            Some(items::item_from_name("stick").ok_or("stick")?),
+            Some(items::item_from_name("wooden_axe").ok_or("axe")?),
+        ] {
+            assert!(!can_harvest_state(stone, tool));
+            assert_eq!(
+                block_break_ticks(stone, tool, 0, &effects, false, true),
+                Some(150)
+            );
+        }
+        for name in ["dirt", "oak_log"] {
+            let state = blocks::default_state_by_name(name).ok_or(name)?;
+            assert!(can_harvest_state(state, None));
+        }
+        Ok(())
     }
 
     #[test]

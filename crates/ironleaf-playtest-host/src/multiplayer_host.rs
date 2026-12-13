@@ -563,7 +563,9 @@ struct RegionShard {
     dirty: bool,
 }
 
-use ironleaf_integration::normal_region::{legacy_to_vanilla_block, legacy_to_vanilla_item};
+use ironleaf_integration::normal_region::{
+    legacy_to_vanilla_block, legacy_to_vanilla_item, vanilla_to_legacy_block_state,
+};
 use ironleaf_integration::world_runtime::{RuntimeItemStack, WorldRuntime, WorldRuntimeConfig};
 use ironleaf_model::{DimensionId, VanillaBlockState};
 use ironleaf_sim::inventory::ItemId as LegacyItemId;
@@ -4295,19 +4297,6 @@ fn tick_player_vitals(
         dead: player.dead,
         drops,
     })
-}
-
-fn vanilla_to_legacy_block_state(vs: VanillaBlockState) -> Option<BlockState> {
-    if vs == VanillaBlockState::AIR {
-        return Some(AIR);
-    }
-    for raw in 1..=400_u32 {
-        let candidate = BlockState(raw);
-        if legacy_to_vanilla_block(candidate) == vs && is_valid_region_block_state(candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 fn legacy_stored_to_runtime_stack(s: StoredStack) -> Option<RuntimeItemStack> {

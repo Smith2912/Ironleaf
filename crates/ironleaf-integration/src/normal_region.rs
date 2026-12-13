@@ -35,7 +35,7 @@ use ironleaf_java::{
     core_profile::{CandidateCoreProfile, CoreProfileError},
     section_wire::{FiniteBlockCatalogue, SectionError},
 };
-use ironleaf_model::{BlockPos, BlockState, ChunkPos};
+use ironleaf_model::{BlockPos, BlockState, ChunkPos, VanillaBlockState};
 use ironleaf_sim::{
     BlockCommand, BlockEvent,
     crafting::{ExtendedRecipeRules, ExtendedSurvivalItems, FullSurvivalItems, RecipeRules},
@@ -911,6 +911,23 @@ pub fn legacy_to_vanilla_block(state: BlockState) -> ironleaf_model::VanillaBloc
         Some(canonical) => canonical,
         None => ironleaf_model::VanillaBlockState::AIR,
     }
+}
+
+/// Only the finite region palette has a legacy representation. Inverting the
+/// forward converter's numeric fallback would turn stone (wire ID 1) into an
+/// unknown legacy state and incorrectly reject unmapped log orientations.
+pub fn vanilla_to_legacy_block_state(state: VanillaBlockState) -> Option<BlockState> {
+    static PALETTE: OnceLock<BTreeMap<VanillaBlockState, BlockState>> = OnceLock::new();
+    PALETTE
+        .get_or_init(|| {
+            FULL_DEPTH_BREAKABLE_STATES
+                .into_iter()
+                .chain([AIR, BEDROCK, WATER, LAVA])
+                .map(|legacy| (legacy_to_vanilla_block(legacy), legacy))
+                .collect()
+        })
+        .get(&state)
+        .copied()
 }
 
 /// Canonical MC 26.3 `minecraft:cobblestone` item ID (`items.json` / `Items.java`).
@@ -5172,6 +5189,7 @@ mod legacy_migration_tests {
 
         for state in FULL_DEPTH_BREAKABLE_STATES {
             let vanilla = legacy_to_vanilla_block(state);
+            assert_eq!(vanilla_to_legacy_block_state(vanilla), Some(state));
             assert!(
                 vanilla.is_valid(),
                 "invalid vanilla state for {state:?}: {vanilla:?}"
@@ -5183,10 +5201,25 @@ mod legacy_migration_tests {
         }
         for state in [AIR, BEDROCK, WATER, LAVA] {
             let vanilla = legacy_to_vanilla_block(state);
+            assert_eq!(vanilla_to_legacy_block_state(vanilla), Some(state));
             assert!(vanilla.is_valid());
             assert!(blocks::state_to_block(vanilla).is_some());
         }
         Ok(())
+    }
+
+    #[test]
+    fn reverse_palette_never_invents_legacy_states_from_wire_ids() {
+        let mut mapped = 0;
+        for id in 0..=ironleaf_model::MAX_VANILLA_BLOCK_STATE {
+            let state = VanillaBlockState(id);
+            if let Some(legacy) = vanilla_to_legacy_block_state(state) {
+                assert!(is_valid_region_block_state(legacy));
+                assert_eq!(legacy_to_vanilla_block(legacy), state);
+                mapped += 1;
+            }
+        }
+        assert_eq!(mapped, FULL_DEPTH_BREAKABLE_STATES.len() + 4);
     }
 
     #[test]
