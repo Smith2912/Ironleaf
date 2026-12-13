@@ -41,6 +41,9 @@ fn wire_explosion(effect: &recipe::FireworkExplosionData) -> c::FireworkExplosio
 impl RuntimeItemStack {
     pub(super) fn copy_recipe_inputs(&self, slot: &mut CraftingSlotItem) {
         let stack = self.to_java_stack();
+        if items::item_name(self.item) == Some("written_book") {
+            slot.book_generation = u8::MAX;
+        }
         for value in stack
             .added_components
             .iter()
@@ -182,29 +185,77 @@ impl RuntimeItemStack {
     /// Preserve complete source data that cannot fit in a recipe summary
     /// (book pages, nested shulker items and map decorations).
     pub(super) fn crafted_with_inputs(out: &CraftingOutput, slots: &[Option<Self>]) -> Self {
-        let mut result = Self::from_crafting_output(out);
-        let data = &out.dynamic_data;
+        let source = out
+            .copy_from
+            .and_then(|i| slots.get(i))
+            .and_then(Option::as_ref);
+        let mut result = Self::crafted_with_source(out, source);
+        if out.recipe_type != recipe::RecipeType::SpecialShieldDecoration {
+            return result;
+        }
         let mut java = result.to_java_stack();
-        for input in slots.iter().flatten() {
-            let source = input.to_java_stack();
-            for value in source.added_components {
-                if source.removed_components.contains(&value.component_id()) {
-                    continue;
-                }
-                let copied = match value {
-                    C::WrittenBookContent(mut book) if data.book_generation.is_some() => {
-                        book.generation = i32::from(out.book_generation);
-                        C::WrittenBookContent(book)
-                    }
-                    C::Container(_) if !data.container_contents.is_empty() => value,
-                    C::MapDecorations(_) if data.map_id.is_some() => value,
-                    C::BannerPatterns(_) if !data.banner_patterns.is_empty() => value,
-                    _ => continue,
-                };
+        // A shield takes its pattern from the banner, including direct registry entries.
+        for banner in slots
+            .iter()
+            .flatten()
+            .filter(|s| items::item_name(s.item).is_some_and(|name| name.ends_with("_banner")))
+        {
+            if let Some(patterns) = banner
+                .to_java_stack()
+                .component(c::DATA_COMPONENT_BANNER_PATTERNS)
+            {
                 java.added_components
-                    .retain(|c| c.component_id() != copied.component_id());
-                java.added_components.push(copied);
+                    .retain(|c| !matches!(c, C::BannerPatterns(_)));
+                java.removed_components
+                    .retain(|&id| id != c::DATA_COMPONENT_BANNER_PATTERNS);
+                java.added_components.push(patterns.clone());
             }
+        }
+        result.apply_java_components(&java);
+        result
+    }
+
+    /// Use the same full source patch for manual and automated crafting.
+    pub(super) fn crafted_with_source(out: &CraftingOutput, source: Option<&Self>) -> Self {
+        let Some(source) = source else {
+            return Self::from_crafting_output(out);
+        };
+        let mut result = source.clone();
+        result.item = out.item;
+        result.count = out.count;
+        result.damage = out.damage;
+        if let Some(color) = out.dyed_color {
+            result.with_dyed_color(Some(color));
+        }
+        let mut java = result.to_java_stack();
+        if out.recipe_type == recipe::RecipeType::CraftingImbue {
+            java.added_components
+                .retain(|v| matches!(v, C::PotionContents(_)));
+            java.removed_components
+                .retain(|&id| id == c::DATA_COMPONENT_POTION_CONTENTS);
+        }
+        if let Some(generation) = out.dynamic_data.book_generation {
+            for component in &mut java.added_components {
+                if let C::WrittenBookContent(book) = component {
+                    book.generation = i32::from(generation);
+                }
+            }
+        }
+        let mut put = |value: C| {
+            java.added_components
+                .retain(|old| old.component_id() != value.component_id());
+            java.removed_components
+                .retain(|&id| id != value.component_id());
+            java.added_components.push(value);
+        };
+        if let Some(action) = out.dynamic_data.map_post_processing {
+            put(C::MapPostProcessing(action as i32));
+        }
+        if let Some(color) = out.shield_banner_color {
+            put(C::BaseColor(i32::from(color)));
+        }
+        if let Some(effect) = &out.dynamic_data.firework_explosion {
+            put(C::FireworkExplosion(wire_explosion(effect)));
         }
         result.apply_java_components(&java);
         result

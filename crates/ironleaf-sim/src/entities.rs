@@ -1156,6 +1156,8 @@ pub struct ProjectileState {
     pub base_damage: f64,
     pub pierce_level: u8,
     pub loyalty: u8,
+    pub impaling: u8,
+    pub channeling: bool,
     pub in_ground: bool,
     pub pickup_allowed: bool,
     pub crit: bool,
@@ -1164,6 +1166,47 @@ pub struct ProjectileState {
     pub effect_amplifier: u8,
     pub explosion_power: f32,
     pub shake_ticks: u8,
+}
+
+impl EntityTypeId {
+    /// The fourteen members of the configuration sensitive_to_impaling tag.
+    pub const fn sensitive_to_impaling(self) -> bool {
+        matches!(
+            self,
+            Self::TURTLE
+                | Self::AXOLOTL
+                | Self::GUARDIAN
+                | Self::ELDER_GUARDIAN
+                | Self::COD
+                | Self::PUFFERFISH
+                | Self::SALMON
+                | Self::TROPICAL_FISH
+                | Self::DOLPHIN
+                | Self::SQUID
+                | Self::GLOW_SQUID
+                | Self::TADPOLE
+                | Self::NAUTILUS
+                | Self::ZOMBIE_NAUTILUS
+        )
+    }
+}
+
+pub fn exposed_to_sky(world: &dyn WorldAccess, pos: [f64; 3]) -> bool {
+    if world.dimension() != DimensionId::Overworld {
+        return false;
+    }
+    let geometry = world.geometry();
+    let y = pos[1].floor() as i32;
+    geometry.contains_y(y)
+        && (y + 1..geometry.max_y()).all(|y| {
+            world
+                .get_block(BlockPos {
+                    x: pos[0].floor() as i32,
+                    y,
+                    z: pos[2].floor() as i32,
+                })
+                .is_ok_and(|block| blocks::is_air(block) || blocks::propagates_skylight(block))
+        })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2378,6 +2421,8 @@ pub fn default_kind_state(type_id: EntityTypeId) -> EntityKindState {
                 base_damage: 2.0,
                 pierce_level: 0,
                 loyalty: 0,
+                impaling: 0,
+                channeling: false,
                 in_ground: false,
                 pickup_allowed: matches!(kind, ProjectileKind::Arrow | ProjectileKind::Trident),
                 crit: false,
@@ -3884,6 +3929,7 @@ impl EntityShardManager {
             radius_per_tick: f32,
         }
 
+        let mut lightning = Vec::new();
         let mut pending_hits: Vec<DeferredProjHit> = Vec::new();
         let mut pending_splashes: Vec<DeferredSplash> = Vec::new();
         let mut pending_wind_bursts: Vec<DeferredWindBurst> = Vec::new();
@@ -4079,6 +4125,14 @@ impl EntityShardManager {
                     None
                 };
 
+            let trident_target = if type_id == EntityTypeId::TRIDENT {
+                proj_hit
+                    .and_then(|(_, id, _, _)| self.get(id))
+                    .map(|e| (e.type_id, e.pos))
+            } else {
+                None
+            };
+
             let cloud_hits: Vec<(i32, bool)> =
                 if let EntityKindState::AreaEffectCloud(ref cloud) = self.entities[idx].kind {
                     let extra = self.cloud_extra.get(&self_id).cloned().unwrap_or_default();
@@ -4243,18 +4297,28 @@ impl EntityShardManager {
                                             + pre_vel[1] * pre_vel[1]
                                             + pre_vel[2] * pre_vel[2])
                                             .sqrt();
-                                        let base = if proj_mut.kind == ProjectileKind::Trident
-                                            && proj_mut.base_damage <= 2.0
-                                        {
-                                            8.0
-                                        } else {
-                                            proj_mut.base_damage
-                                        };
-                                        let mut dmg = if proj_mut.kind == ProjectileKind::Trident {
-                                            base as f32
-                                        } else {
-                                            (spd * base).ceil() as f32
-                                        };
+                                        let mut dmg =
+                                            if let Some((target, target_pos)) = trident_target {
+                                                if proj_mut.channeling
+                                                    && world.is_thundering()
+                                                    && exposed_to_sky(world, target_pos)
+                                                {
+                                                    lightning.push((dim, target_pos));
+                                                }
+                                                let bonus = if target.sensitive_to_impaling() {
+                                                    2.5 * f32::from(proj_mut.impaling)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let base = if proj_mut.base_damage <= 2.0 {
+                                                    8.0
+                                                } else {
+                                                    proj_mut.base_damage as f32
+                                                };
+                                                base + bonus
+                                            } else {
+                                                (spd * proj_mut.base_damage).ceil() as f32
+                                            };
                                         if proj_mut.crit && dmg > 0.0 {
                                             let bonus = (splitmix64_local(
                                                 u64::from(age) ^ (self_id as u64),
@@ -4739,6 +4803,44 @@ impl EntityShardManager {
             if let Some(c) = self.entities.iter_mut().find(|e| e.id == cid && !e.removed) {
                 c.removed = true;
                 let _ = events.trigger_explosion(cpos, 6.0, false, true);
+            }
+        }
+
+        for (dim, pos) in lightning {
+            if self
+                .spawn_entity(EntityTypeId::LIGHTNING_BOLT, dim, pos)
+                .is_ok()
+            {
+                for e in &mut self.entities {
+                    if e.dimension == dim
+                        && matches!(
+                            e.kind,
+                            EntityKindState::Mob(_)
+                                | EntityKindState::Mount(_)
+                                | EntityKindState::Player { .. }
+                        )
+                        && e.is_alive()
+                        && !e.meta().fire_immune
+                        && (e.pos[0] - pos[0]).abs() <= 3.0
+                        && (e.pos[2] - pos[2]).abs() <= 3.0
+                        && (-3.0..=9.0).contains(&(e.pos[1] - pos[1]))
+                    {
+                        e.fire_ticks = e.fire_ticks.max(160);
+                        if let Some(hit) = pending_hits.iter_mut().find(|hit| hit.target_id == e.id)
+                        {
+                            hit.damage += 5.0;
+                        } else {
+                            pending_hits.push(DeferredProjHit {
+                                target_id: e.id,
+                                damage: 5.0,
+                                src_pos: Some(pos),
+                                knockback: None,
+                                fire_ticks: 160,
+                                effect: None,
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -5809,12 +5911,14 @@ mod tests {
     use std::collections::HashMap;
 
     struct MockWorld {
+        thunder: bool,
         blocks: HashMap<BlockPos, VanillaBlockState>,
     }
 
     impl MockWorld {
         fn flat() -> Self {
             Self {
+                thunder: false,
                 blocks: HashMap::new(),
             }
         }
@@ -5827,6 +5931,9 @@ mod tests {
     }
 
     impl WorldAccess for MockWorld {
+        fn is_thundering(&self) -> bool {
+            self.thunder
+        }
         fn dimension(&self) -> DimensionId {
             DimensionId::Overworld
         }
@@ -5904,6 +6011,59 @@ mod tests {
         fn emit_block_event(&mut self, _pos: BlockPos, _event_id: u8, _param: u8) {}
         fn emit_sound(&mut self, _pos: [f64; 3], _sound_id: u16, _volume: f32, _pitch: f32) {}
         fn emit_level_event(&mut self, _pos: BlockPos, _event_id: u32, _data: i32) {}
+    }
+
+    #[test]
+    fn survival_trident_impaling_and_channeling_at_impact() -> Result<(), String> {
+        assert_eq!(
+            (0..ENTITY_TYPE_COUNT)
+                .filter(|&id| EntityTypeId(id as u16).sensitive_to_impaling())
+                .count(),
+            14
+        );
+        assert!(EntityTypeId::ZOMBIE_NAUTILUS.sensitive_to_impaling());
+        assert!(!EntityTypeId::DROWNED.sensitive_to_impaling());
+        for (target, thunder, roof, expected) in [
+            (EntityTypeId::ZOMBIE, false, false, 8.0),
+            (EntityTypeId::GUARDIAN, false, false, 13.0),
+            (EntityTypeId::GUARDIAN, true, true, 13.0),
+            (EntityTypeId::GUARDIAN, true, false, 18.0),
+        ] {
+            let mut world = MockWorld::flat();
+            world.thunder = thunder;
+            if roof {
+                world
+                    .blocks
+                    .insert(BlockPos { x: 3, y: 69, z: 0 }, VanillaBlockState(1));
+            }
+            let mut mgr = EntityShardManager::new();
+            let id = mgr
+                .spawn_entity(target, DimensionId::Overworld, [3.0, 64.0, 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            let tr = mgr
+                .spawn_entity(
+                    EntityTypeId::TRIDENT,
+                    DimensionId::Overworld,
+                    [1.0, 64.5, 0.5],
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            let ent = mgr.get_mut(tr).ok_or("projectile")?;
+            ent.vel = [2.5, 0.0, 0.0];
+            if let EntityKindState::Projectile(proj) = &mut ent.kind {
+                proj.impaling = 2;
+                proj.channeling = true;
+            }
+            mgr.tick_non_mob_entities(&mut world, &mut MockEntityOps::default());
+            let victim = mgr.get(id).ok_or("victim")?;
+            assert_eq!(victim.max_health - victim.health, expected);
+            assert_eq!(
+                mgr.entities()
+                    .iter()
+                    .any(|e| e.type_id == EntityTypeId::LIGHTNING_BOLT),
+                thunder && !roof
+            );
+        }
+        Ok(())
     }
 
     #[test]

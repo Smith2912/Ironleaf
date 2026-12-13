@@ -672,6 +672,54 @@ pub struct HashedItemClaim {
     pub removed_components: Vec<i32>,
 }
 
+impl HashedItemClaim {
+    /// Predictions are advisory. Only accept a patch if every key and typed
+    /// hash can be verified. Unknown component codecs require a full resync.
+    pub fn matches_stack(&self, stack: &VanillaItemStack) -> bool {
+        use crate::gameplay_inventory as inv;
+        if self.item_id != stack.item_id
+            || self.item_id <= 0
+            || self.count != i32::from(stack.count)
+            || self.added_components.len() != stack.added_components.len()
+            || self.removed_components.len() != stack.removed_components.len()
+        {
+            return false;
+        }
+        let mut seen = [false; inv::VANILLA_DATA_COMPONENT_COUNT as usize];
+        for &id in self
+            .removed_components
+            .iter()
+            .chain(self.added_components.iter().map(|(id, _)| id))
+        {
+            let Some(key) = seen.get_mut(id as usize) else {
+                return false;
+            };
+            if std::mem::replace(key, true) {
+                return false;
+            }
+        }
+        self.removed_components
+            .iter()
+            .all(|id| stack.removed_components.contains(id))
+            && stack.added_components.iter().all(|c| {
+                // HashOps encodes integer values as tag 8 followed by little-endian i32.
+                let value = match c {
+                    ItemDataComponent::Damage(d) | ItemDataComponent::RepairCost(d) => *d,
+                    ItemDataComponent::DyedColor(rgb) => *rgb as u32,
+                    ItemDataComponent::MapId(n)
+                    | ItemDataComponent::MaxDamage(n)
+                    | ItemDataComponent::MaxStackSize(n)
+                    | ItemDataComponent::OminousBottleAmplifier(n) => *n as u32,
+                    _ => return false,
+                };
+                self.added_components.contains(&(
+                    c.component_id(),
+                    crate::play_inventory_request::damage_hash(value),
+                ))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileProperty {
     pub name: String,
@@ -14695,6 +14743,31 @@ pub fn decode_serverbound(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survival_hashed_claim_rejects_bad_values_and_duplicate_keys() {
+        let mut claim = HashedItemClaim {
+            item_id: 10,
+            count: 1,
+            added_components: vec![(3, crate::play_inventory_request::damage_hash(7))],
+            removed_components: vec![4, 6],
+        };
+        let stack = VanillaItemStack {
+            item_id: 10,
+            count: 1,
+            added_components: vec![ItemDataComponent::Damage(7)],
+            removed_components: vec![6, 4],
+        };
+        assert!(claim.matches_stack(&stack));
+        claim.added_components[0].1 ^= 1;
+        assert!(!claim.matches_stack(&stack));
+        claim.added_components[0].1 ^= 1;
+        claim.count = 2;
+        assert!(!claim.matches_stack(&stack));
+        claim.count = 1;
+        claim.removed_components[0] = 6;
+        assert!(!claim.matches_stack(&stack));
+    }
 
     #[test]
     fn clientbound_multiplayer_roundtrips() -> Result<(), MultiplayerPacketError> {

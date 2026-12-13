@@ -53,7 +53,7 @@ cargo test --workspace --offline --locked -j 2
 
 ## Project Completion Checklist (MC Java 26.3 1:1 Parity)
 
-This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`41 / 55` milestone items complete**.
+This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 parity gaps (`⏳ **Todo**`) across all 12 workspace crates against the Minecraft: Java Edition `26.3` server baseline (`protocol 777`, `world_version 5023`) — **`43 / 55` milestone items complete**.
 
 ### Overall Domain Scorecard
 
@@ -64,7 +64,7 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 | 3. Play Codecs, Components & Entity Metadata | 🚧 `7/8` | `ironleaf-java`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | All `122` components have typed codecs and all `161` entity types have metadata layouts. [Specialized gameplay behavior](docs/PLAY_COMPONENTS.md) remains open. |
 | 4. Worldgen, Structures & Lighting (`spec_02`) | ✅ `4/5` *(Static `68/68`)* | `ironleaf-world`, `ironleaf-integration` | **`68/68` static & Rust test parity complete**; live vanilla `.mca` diff gated |
 | 5. Block Updates, Fluids, Ticks & Redstone | ✅ `6/6` | `ironleaf-model`, `ironleaf-world`, `ironleaf-sim`, `ironleaf-integration`, `ironleaf-storage`, `ironleaf-host`, `ironleaf-playtest-host` | Implemented and tested locally. Live parity remains unverified. |
-| 6. Survival Simulation: Combat, Crafting & Loot | 🚧 `3/6` | `ironleaf-sim`, `ironleaf-integration` | `20` containers, `2,042` recipes, `1,447` loot tables & live combat modifiers wired; edge cases open |
+| 6. Survival Simulation: Combat, Crafting, Smelting & Loot | 🚧 `5/6` | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-java`, `ironleaf-playtest-host` | Dynamic recipes, workstation rules, loot and click validation tested. Java combat comparison pending. |
 | 7. Entities, Physics, Mob AI, Villagers & Dragon | ✅ `5/5` *(Rust implementation)* | `ironleaf-sim`, `ironleaf-integration`, `ironleaf-playtest-host` | Movement, vehicles, projectiles, AI, spawning, village life and the dragon fight have Rust tests. Live comparison remains open. |
 | 8. Live Server, Commands & Gameplay Systems | 🚧 `2/5` | `ironleaf-playtest-host`, `ironleaf-integration`, `ironleaf-host` | Core survival/streaming loop, anti-cheat bounds, `KeepAlive` RTT & `59` `GameRules` wired; remaining packets/commands/systems open |
 | 9. Persistence & Save Format | 🚧 `1/3` | `ironleaf-storage` | Binary `ILRG v3` + `IL3X` checkpoints complete; vanilla Anvil `.mca`/`level.dat` unimplemented |
@@ -119,13 +119,13 @@ This living checklist tracks completed work (`✅ **Done**`) vs. remaining 1:1 p
 
 **Verification scope.** Section 5 counts local implementations. The Rust tests cover wire notifications, portal site preference, component transfers, callback ordering, sculk timing and checkpoint restoration. Exact notification order, portal choices, catalyst spread and warning timing still need comparison with a live 26.3 server.
 
-### 6. Survival Simulation: Combat, Crafting, Smelting & Loot (`3/6` Done)
+### 6. Survival Simulation: Combat, Crafting, Smelting & Loot (`5/6` Done)
 - ✅ **Done** — Live `WorldRuntime` combat modifiers (`is_in_water_at`, `is_climbing_at`, armor toughness, shield cooldown/durability, thorns retaliation, `40` status effects, `43` enchantments, Totem of Undying).
 - ✅ **Done** — Static `2,042` crafting/smelting/blasting/smoking/campfire/stonecutting/smithing recipes, `20` live `RuntimeContainerKind`s, all `7` `ContainerClickMode`s (`QuickCraft -999` incl.), and transient menu slot return/drop on close.
 - ✅ **Done** — `1,447` loot tables with fortune/looting/silk-touch, `CopyState`, `CopyComponents`, and `Filtered` loot functions.
-- ⏳ **Todo** — Implement remaining dynamic special crafting recipes (`FireworkRocket`, `FireworkStar`, `TippedArrow`, `MapExtending`/`Cloning`, `ShieldDecoration`, `ShulkerBoxColoring`, `DecoratedPot`, `SuspiciousStew`, `BookCloning`) and Anvil/Grindstone/Smithing edge-case rules. *(Track A partial: dynamic special crafting recipes added in `vanilla_recipes.rs`; Anvil/Grindstone/Smithing edge-case parity still open.)*
-- ⏳ **Todo** — Complete loot `EntryGroup`/`SequentialEntry`/`SlotLoot`, remaining `LootContext` predicates/conditions & functions (`apply_bonus` edge cases), and server-side container `stillValid` / `state_id` resync + `HashedItemClaim` validation. *(Track A partial: server-side container `stillValid` range & `state_id` resync wired; remaining loot entry/context edge cases & `HashedItemClaim` still open.)*
-- ⏳ **Todo** — Verify exact Java parity for `DamageResistance` vs armor/EPF reduction order, Mace smash/Breach/Density/Wind Burst, Trident Channeling/Riptide & `#sensitive_to_impaling`, and broadcast `UpdateAttributes` live. *(Track A partial: live `UpdateAttributes` (`0x86`) broadcast wired on join/armor/effect/respawn; DamageResistance/Mace/Trident parity verification still open.)*
+- ✅ **Done** — Special recipes preserve components for fireworks, tipped arrows, map extending and cloning, shields, shulker boxes, decorated pots, suspicious stew and book cloning. Workstation tests cover anvil costs and conflicts, grindstone curses and XP, smithing trims, blocked furnace outputs and fuel remainders.
+- ✅ **Done** — Loot supports `EntryGroup`, `SequentialEntry`, `SlotLoot`, contextual predicates and `apply_bonus` stack splitting. The server checks container validity, `state_id` and `HashedItemClaim` predictions for changed slots and the cursor. Incorrect claims and unsupported compound hashes trigger an authoritative resync.
+- ⏳ **Todo** — Compare Ironleaf against Java `26.3` for armor → Resistance → EPF, Mace smash, Breach, Density, Wind Burst, Trident Channeling, Riptide and `#sensitive_to_impaling`. Rust tests cover the calculations, impacts and launch behavior. Multiplayer tests check same-dimension `UpdateAttributes` (`0x86`) broadcasts.
 
 ### 7. Entities, Physics, Mob AI, Villagers & Bosses (`5/5` Done — Rust implementation)
 - ✅ **Done** — All `161` registered entity types, pushing and `maxEntityCramming`, `391` villager trades across `68` trade sets, gossip, demand and Hero discounts, plus the dragon’s `11` combat phases, crystal healing, exit podium and `20` gateways.

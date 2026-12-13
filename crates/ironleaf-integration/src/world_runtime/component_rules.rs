@@ -261,9 +261,18 @@ impl RuntimePlayer {
     }
 
     pub(super) fn apply_equipment_modifiers(&self, snapshots: &mut [AttributeSnapshotWire]) {
-        let indices = [usize::from(self.selected_slot.min(8)), 40, 36, 37, 38, 39];
-        for (slot, index) in indices.into_iter().enumerate() {
-            let Some(stack) = &self.slots[index] else {
+        self.apply_modifiers_with_hand(snapshots, self.held_item());
+    }
+
+    fn apply_modifiers_with_hand(
+        &self,
+        snapshots: &mut [AttributeSnapshotWire],
+        held: Option<&RuntimeItemStack>,
+    ) {
+        let equipment =
+            std::iter::once(held).chain([40, 36, 37, 38, 39].map(|i| self.slots[i].as_ref()));
+        for (slot, item) in equipment.enumerate() {
+            let Some(stack) = item else {
                 continue;
             };
             let java = stack.to_java_stack();
@@ -342,7 +351,12 @@ impl RuntimePlayer {
     }
 
     pub fn melee_stats(&self) -> combat_effects::MeleeItemStats {
-        let held = self.held_item();
+        self.melee_stats_for(self.held_item())
+    }
+    pub(super) fn melee_stats_for(
+        &self,
+        held: Option<&RuntimeItemStack>,
+    ) -> combat_effects::MeleeItemStats {
         let mut stats = combat_effects::MeleeItemStats::for_item(held.map(|s| s.item));
         if let Some(stack) = held {
             let java = stack.to_java_stack();
@@ -361,7 +375,7 @@ impl RuntimePlayer {
             base: 0.,
             modifiers: Vec::new(),
         });
-        self.apply_equipment_modifiers(&mut attrs);
+        self.apply_modifiers_with_hand(&mut attrs, held);
         stats.damage = modified(f64::from(stats.damage), &attrs[0].modifiers);
         stats.speed = modified(f64::from(stats.speed), &attrs[1].modifiers);
         stats
