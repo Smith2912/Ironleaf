@@ -7,6 +7,7 @@
 mod chat;
 mod commands;
 mod maps;
+mod movement;
 mod play;
 mod progress;
 mod scoreboard;
@@ -497,6 +498,7 @@ pub(crate) struct PlayerSessionState {
     pub cooldowns: BTreeMap<String, u64>,
     pub pending_disconnect: bool,
     pub pending_teleport_pos: Option<[f64; 3]>,
+    movement: movement::Tracker,
     pub outbound: VecDeque<Vec<u8>>,
 }
 
@@ -674,10 +676,7 @@ pub(crate) struct MultiplayerWorld {
     pub pending_intents: Vec<PlayerTickIntent>,
     pub prev_raining_broadcast: bool,
     pub difficulty: DifficultyWire,
-    pub last_runtime_entity_poses: BTreeMap<(VanillaDimensionId, i32), RuntimeEntityPose>,
 }
-
-type RuntimeEntityPose = ([f64; 3], f32, f32, f32);
 
 struct MachineSyncUpdate {
     eid: i32,
@@ -842,7 +841,6 @@ impl MultiplayerWorld {
             pending_intents: Vec::new(),
             prev_raining_broadcast,
             difficulty: DifficultyWire::Normal,
-            last_runtime_entity_poses: BTreeMap::new(),
             operators: config.operators().cloned(),
             chat_authority: chat::authority()?,
             maps: Vec::new(),
@@ -1190,6 +1188,7 @@ impl MultiplayerWorld {
             cooldowns: BTreeMap::new(),
             pending_disconnect: false,
             pending_teleport_pos: Some(start_pos),
+            movement: movement::Tracker::default(),
             outbound: VecDeque::new(),
         };
 
@@ -1359,6 +1358,7 @@ impl MultiplayerWorld {
             .runtime()
             .list_dimension_entities(active_dim)
         {
+            player.movement.spawn(&snap);
             for frame in encode_entity_spawn_frames(&snap) {
                 player.push_frame(frame);
             }
@@ -5362,17 +5362,6 @@ impl MultiplayerWorld {
         }
     }
 
-    /// Leave headroom in `outbound` for vitals, combat, chunk, and lifecycle packets
-    /// so high-frequency mob movement frames never starve critical updates.
-    fn push_best_effort_frame_to_all(&mut self, frame: Vec<u8>) {
-        let cap = MAX_OUTBOUND_QUEUE_FRAMES / 2;
-        for player in self.players.values_mut() {
-            if player.outbound.len() < cap {
-                player.push_frame(frame.clone());
-            }
-        }
-    }
-
     /// Encode an `AddEntity` Play frame for a mob entity (reusable both for live
     /// spawn broadcasts and for sending existing mobs to joining players).
     pub(crate) fn mob_spawn_frame(spec: &MobSpawnSpec) -> Option<Vec<u8>> {
@@ -5397,7 +5386,7 @@ impl MultiplayerWorld {
         }
     }
 
-    /// Broadcast a mob position + head rotation update (`EntityPositionSync` + `RotateHead`).
+    /// Broadcast a mob movement using each recipient's last queued pose.
     pub(crate) fn broadcast_mob_move(
         &mut self,
         entity_id: i32,
@@ -5407,22 +5396,15 @@ impl MultiplayerWorld {
         head_yaw: f32,
         grounded: bool,
     ) {
-        if let Ok(pos_frame) =
-            encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                entity_id,
-                position,
-                yaw,
-                pitch,
-                on_ground: grounded,
-            })
-        {
-            self.push_best_effort_frame_to_all(pos_frame);
-        }
-        if let Ok(head_frame) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-            entity_id,
+        let pose = movement::Pose {
+            position,
+            yaw,
+            pitch,
             head_yaw,
-        }) {
-            self.push_best_effort_frame_to_all(head_frame);
+            on_ground: grounded,
+        };
+        for player in self.players.values_mut() {
+            player.movement.send(entity_id, pose, &mut player.outbound);
         }
     }
 
@@ -5458,6 +5440,11 @@ impl MultiplayerWorld {
     pub(crate) fn broadcast_mob_remove(&mut self, entity_ids: Vec<i32>) {
         if entity_ids.is_empty() {
             return;
+        }
+        for player in self.players.values_mut() {
+            for id in &entity_ids {
+                player.movement.remove(*id);
+            }
         }
         if let Ok(frame) =
             encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(entity_ids))
@@ -6819,6 +6806,7 @@ impl MultiplayerWorld {
         }
         sort_chunks_by_distance(&mut outer, center_chunk);
 
+        let mut respawn_movement = movement::Tracker::default();
         let mut entity_respawn_frames = Vec::new();
         let mut remove_ids = Vec::new();
         for (&other_id, other) in &self.players {
@@ -6864,6 +6852,7 @@ impl MultiplayerWorld {
             if snap.type_id == EntityTypeId::PLAYER {
                 continue;
             }
+            respawn_movement.spawn(&snap);
             entity_respawn_frames.extend(encode_entity_spawn_frames(&snap));
         }
 
@@ -7007,6 +6996,7 @@ impl MultiplayerWorld {
             return;
         };
         player.dimension = respawn_dim;
+        player.movement = respawn_movement;
         player.dead = false;
         player.health = health;
         player.last_food = food;
@@ -8993,9 +8983,8 @@ impl MultiplayerWorld {
 
         let active_dims: BTreeSet<VanillaDimensionId> =
             self.players.values().map(|p| p.dimension).collect();
-        let mut live_keys = BTreeSet::new();
         for dim in active_dims {
-            let snapshots: Vec<(i32, [f64; 3], f32, f32, f32, bool)> = self
+            let live = self
                 .coordinator
                 .runtime()
                 .dim_runtime(dim)
@@ -9003,57 +8992,23 @@ impl MultiplayerWorld {
                 .entities()
                 .iter()
                 .filter(|e| !e.removed && e.type_id != EntityTypeId::PLAYER)
-                .map(|e| (e.id, e.pos, e.yaw, e.pitch, e.head_yaw, e.on_ground))
+                .map(|e| {
+                    (
+                        e.id,
+                        movement::Pose {
+                            position: e.pos,
+                            yaw: e.yaw,
+                            pitch: e.pitch,
+                            head_yaw: e.head_yaw,
+                            on_ground: e.on_ground,
+                        },
+                    )
+                })
                 .collect();
-            for (eid, pos, yaw, pitch, head_yaw, on_ground) in snapshots {
-                live_keys.insert((dim, eid));
-                let changed = self.last_runtime_entity_poses.get(&(dim, eid)).is_none_or(
-                    |&(lp, ly, lpit, lhy)| {
-                        (pos[0] - lp[0]).abs() > 1e-4
-                            || (pos[1] - lp[1]).abs() > 1e-4
-                            || (pos[2] - lp[2]).abs() > 1e-4
-                            || (yaw - ly).abs() > 0.5
-                            || (pitch - lpit).abs() > 0.5
-                            || (head_yaw - lhy).abs() > 0.5
-                    },
-                );
-                if !changed {
-                    continue;
-                }
-                self.last_runtime_entity_poses
-                    .insert((dim, eid), (pos, yaw, pitch, head_yaw));
-                let cap = MAX_OUTBOUND_QUEUE_FRAMES / 2;
-                if let Ok(pos_frame) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                        entity_id: eid,
-                        position: pos,
-                        yaw,
-                        pitch,
-                        on_ground,
-                    })
-                {
-                    for player in self.players.values_mut() {
-                        if player.dimension == dim && player.outbound.len() < cap {
-                            player.push_frame(pos_frame.clone());
-                        }
-                    }
-                }
-                if let Ok(head_frame) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-                        entity_id: eid,
-                        head_yaw,
-                    })
-                {
-                    for player in self.players.values_mut() {
-                        if player.dimension == dim && player.outbound.len() < cap {
-                            player.push_frame(head_frame.clone());
-                        }
-                    }
-                }
+            for player in self.players.values_mut().filter(|p| p.dimension == dim) {
+                player.movement.sync(&live, &mut player.outbound);
             }
         }
-        self.last_runtime_entity_poses
-            .retain(|k, _| live_keys.contains(k));
         fatal_uuids
     }
 
@@ -9575,8 +9530,10 @@ impl MultiplayerWorld {
                 old_ids.push(other_id);
             }
         }
+        let mut dest_movement = movement::Tracker::default();
         for snap in self.coordinator.runtime().list_dimension_entities(to) {
             if snap.type_id != EntityTypeId::PLAYER {
+                dest_movement.spawn(&snap);
                 dest_entity_frames.extend(encode_entity_spawn_frames(&snap));
             }
         }
@@ -9622,6 +9579,7 @@ impl MultiplayerWorld {
 
         if let Some(player) = self.players.get_mut(&eid) {
             player.dimension = to;
+            player.movement = dest_movement;
             player.position = pos;
             player.last_broadcast_pos = pos;
             player.yaw = yaw;
@@ -10398,8 +10356,14 @@ impl MultiplayerWorld {
                         .entity_snapshot(dimension, entity_id)
                         && snap.type_id != EntityTypeId::PLAYER
                     {
-                        for f in encode_entity_spawn_frames(&snap) {
-                            self.push_frame_to_dim(dimension, f);
+                        let frames = encode_entity_spawn_frames(&snap);
+                        for player in self
+                            .players
+                            .values_mut()
+                            .filter(|p| p.dimension == dimension)
+                        {
+                            player.movement.spawn(&snap);
+                            player.outbound.extend(frames.iter().cloned());
                         }
                     }
                 }
@@ -10407,8 +10371,13 @@ impl MultiplayerWorld {
                     dimension,
                     entity_id,
                 } => {
-                    self.last_runtime_entity_poses
-                        .remove(&(dimension, entity_id));
+                    for player in self
+                        .players
+                        .values_mut()
+                        .filter(|p| p.dimension == dimension)
+                    {
+                        player.movement.remove(entity_id);
+                    }
                     if let Ok(f) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![
                             entity_id,
@@ -10668,6 +10637,52 @@ mod runtime_server {
             maximum_array_bytes: 4000,
             maximum_rest_bytes: 4000,
         }
+    }
+
+    /// Combine already framed packets without waiting for more. The pump
+    /// handles larger chunk frames in segments and retains partial writes.
+    fn take_play_batch(queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
+        let mut batch = queue.pop_front()?;
+        while let Some(next) = queue.front() {
+            if batch.len() + next.len() > SEGMENT {
+                break;
+            }
+            batch.extend_from_slice(next);
+            queue.pop_front();
+        }
+        Some(batch)
+    }
+
+    #[test]
+    fn movement_batches_preserve_frame_order_and_large_packets() -> Result<(), String> {
+        let mut queue = VecDeque::new();
+        for entity_id in 1..=512 {
+            queue.push_back(encode_multiplayer_frame(
+                &ClientboundMultiplayer::MoveEntityPos {
+                    entity_id,
+                    delta: [100, 0, 0],
+                    on_ground: true,
+                },
+            )?);
+        }
+        let expected: Vec<u8> = queue.iter().flatten().copied().collect();
+        let large = vec![42; SEGMENT + 1];
+        queue.push_back(large.clone());
+        queue.push_back(vec![1, 2]);
+        let mut received = Vec::new();
+        let mut batches = 0;
+        while received.len() < expected.len() {
+            let bytes = take_play_batch(&mut queue).ok_or("missing batch")?;
+            assert!(bytes.len() <= SEGMENT);
+            received.extend(bytes);
+            batches += 1;
+        }
+        assert!(batches <= 2);
+        assert_eq!(received, expected);
+        assert_eq!(take_play_batch(&mut queue), Some(large));
+        assert_eq!(take_play_batch(&mut queue), Some(vec![1, 2]));
+        assert_eq!(take_play_batch(&mut queue), None);
+        Ok(())
     }
 
     struct OutboundPump {
@@ -11171,7 +11186,7 @@ mod runtime_server {
                 .poll_flush(&mut session, || {
                     let mut w = world.borrow_mut();
                     let p = w.players.get_mut(&entity_id)?;
-                    p.outbound.pop_front()
+                    take_play_batch(&mut p.outbound)
                 })
                 .map_err(|_| "play write failed")?
             {
@@ -11233,7 +11248,7 @@ mod runtime_server {
                     let _ = pump.poll_flush(&mut session, || {
                         let mut w = world.borrow_mut();
                         let p = w.players.get_mut(&entity_id)?;
-                        p.outbound.pop_front()
+                        take_play_batch(&mut p.outbound)
                     });
                     let done = pump.is_drained()
                         && world
@@ -11253,6 +11268,8 @@ mod runtime_server {
 
             if progressed {
                 last_activity = Instant::now();
+                // Continuous inbound traffic must also let the world and other clients run.
+                tokio::task::yield_now().await;
             } else {
                 let pause = if last_activity.elapsed() < Duration::from_millis(50) {
                     IO_POLL_BURST
@@ -11335,6 +11352,9 @@ mod runtime_server {
         let tick_world = world.clone();
         local.spawn_local(async move {
             let mut interval = tokio::time::interval(TICK_INTERVAL);
+            // Replaying missed ticks back-to-back on this single thread would
+            // starve socket writes and deliver movement in bursts.
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 if let Err(err) = tick_world.borrow_mut().step_world_tick()
@@ -11342,6 +11362,7 @@ mod runtime_server {
                 {
                     eprintln!("multiplayer world tick warning: {err}");
                 }
+                tokio::task::yield_now().await;
             }
         });
 
@@ -11457,7 +11478,9 @@ mod tests {
         .map_err(|e| format!("{e:?}"))
     }
 
-    fn decode_all_outbound(queue: &mut VecDeque<Vec<u8>>) -> Result<Vec<(i32, Vec<u8>)>, String> {
+    pub(super) fn decode_all_outbound(
+        queue: &mut VecDeque<Vec<u8>>,
+    ) -> Result<Vec<(i32, Vec<u8>)>, String> {
         let mut out = Vec::new();
         while let Some(frame_bytes) = queue.pop_front() {
             let parsed =
@@ -13338,6 +13361,71 @@ mod tests {
             assert!(saw_remove);
         }
 
+        // Exercise the production tick path too. Starting above the terrain
+        // keeps every mob moving regardless of its random idle decisions.
+        let origin = world.players[&e1].position;
+        let mut positions = BTreeMap::new();
+        for (i, ty) in [
+            EntityTypeId::PIG,
+            EntityTypeId::COW,
+            EntityTypeId::SHEEP,
+            EntityTypeId::ZOMBIE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = [origin[0] + i as f64 * 2.0, origin[1] + 32.0, origin[2]];
+            let id = world
+                .coordinator
+                .runtime_mut()
+                .spawn_mob(VanillaDimensionId::Overworld, ty, pos)
+                .map_err(|e| e.to_string())?;
+            positions.insert(id, pos);
+        }
+        world.flush_all_runtime_events();
+        world.players.get_mut(&e1).ok_or("viewer")?.outbound.clear();
+        for _ in 0..16 {
+            world.step_world_tick()?;
+            let frames =
+                decode_all_outbound(&mut world.players.get_mut(&e1).ok_or("viewer")?.outbound)?;
+            for (id, bytes) in frames {
+                match decode_clientbound(id, &bytes) {
+                    Ok(
+                        ClientboundMultiplayer::MoveEntityPos {
+                            entity_id, delta, ..
+                        }
+                        | ClientboundMultiplayer::MoveEntityPosRot {
+                            entity_id, delta, ..
+                        },
+                    ) => {
+                        if let Some(pos) = positions.get_mut(&entity_id) {
+                            for axis in 0..3 {
+                                pos[axis] += f64::from(delta[axis]) / 4096.0;
+                            }
+                        }
+                    }
+                    Ok(ClientboundMultiplayer::EntityPositionSync { entity_id, .. })
+                        if positions.contains_key(&entity_id) =>
+                    {
+                        return Err("unexpected mob correction".into());
+                    }
+                    _ => {}
+                }
+            }
+            for (&id, client) in &positions {
+                let server = world
+                    .coordinator
+                    .runtime()
+                    .overworld
+                    .entities
+                    .get(id)
+                    .ok_or("mob")?;
+                for (a, b) in client.iter().zip(server.pos) {
+                    assert!((a - b).abs() <= 1.0 / 4096.0, "mob {id} drifted");
+                }
+            }
+        }
+
         let _ = world.coordinator.shutdown();
         Ok(())
     }
@@ -13410,6 +13498,41 @@ mod tests {
         for eid in [e1, e2] {
             if let Some(p) = world.players.get_mut(&eid) {
                 p.outbound.clear();
+            }
+        }
+
+        // Alice saw the spawn live and Bob joined later. Back up Bob's queue
+        // for one tick and verify the next delta uses his own spawn baseline.
+        world
+            .players
+            .get_mut(&e2)
+            .ok_or("Bob")?
+            .outbound
+            .resize(MAX_OUTBOUND_QUEUE_FRAMES / 2, Vec::new());
+        for step in 1..=2 {
+            world
+                .coordinator
+                .runtime_mut()
+                .overworld
+                .entities
+                .get_mut(pig_id)
+                .ok_or("missing pig")?
+                .pos[0] += 0.125;
+            world.sync_runtime_entities_and_player_damage();
+            for eid in [e1, e2] {
+                let queue = &mut world.players.get_mut(&eid).ok_or("viewer")?.outbound;
+                if eid == e2 && step == 1 {
+                    assert_eq!(queue.len(), MAX_OUTBOUND_QUEUE_FRAMES / 2);
+                    queue.clear();
+                    continue;
+                }
+                let expected = if eid == e2 { 1024 } else { 512 };
+                let moves = decode_all_outbound(queue)?;
+                assert!(moves.iter().any(|(id, bytes)| matches!(
+                    decode_clientbound(*id, bytes),
+                    Ok(ClientboundMultiplayer::MoveEntityPos { entity_id, delta, .. })
+                        if entity_id == pig_id && delta == [expected, 0, 0]
+                )));
             }
         }
 
