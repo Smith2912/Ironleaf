@@ -390,6 +390,7 @@ pub(crate) enum ActiveUseKind {
     Food,
     Drink,
     Bow,
+    Trident,
     Shield,
 }
 
@@ -1688,6 +1689,35 @@ impl MultiplayerWorld {
                     self.handle_command_suggestion(entity_id, id, &command);
                 }
             }
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID => {
+                if let Some(p) = self.players.get(&entity_id)
+                    && !p.dead
+                    && p.op_level >= 2
+                    && p.game_mode == GameModeWire::Creative
+                    && self.coordinator.runtime().rule_bool("command_blocks_work")
+                    && let Ok(ServerboundMultiplayer::SetCommandMinecart {
+                        entity_id: cart,
+                        command,
+                        track_output,
+                    }) = multiplayer_packets::decode_serverbound(packet_id, payload)
+                {
+                    let shard = &mut self
+                        .coordinator
+                        .runtime_mut()
+                        .dim_runtime_mut(p.dimension)
+                        .entities;
+                    if shard.get(cart).is_some_and(|e| {
+                        e.pos
+                            .iter()
+                            .zip(p.position)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f64>()
+                            <= 36.0
+                    }) {
+                        shard.configure_command_cart(cart, command, track_output);
+                    }
+                }
+            }
             multiplayer_packets::SERVERBOUND_SET_GAME_RULE_ID => {
                 if let Ok(ServerboundMultiplayer::SetGameRule { entries }) =
                     multiplayer_packets::decode_serverbound(packet_id, payload)
@@ -2078,10 +2108,33 @@ impl MultiplayerWorld {
                         self.disconnect_player(entity_id, "Invalid move vehicle packet received");
                         return;
                     }
-                    if let Some(p) = self.players.get_mut(&entity_id) {
-                        p.position = position;
-                        p.yaw = y_rot;
-                        p.pitch = x_rot;
+                    if let Some(p) = self.players.get_mut(&entity_id)
+                        && let Some(rider) = self.coordinator.runtime().players.get(&p.uuid)
+                    {
+                        let shard = &self
+                            .coordinator
+                            .runtime()
+                            .dim_runtime(rider.dimension)
+                            .entities;
+                        let Some(vehicle) = shard
+                            .get(rider.entity_id)
+                            .and_then(|e| e.riding_entity_id)
+                            .and_then(|id| shard.get(id))
+                            .filter(|e| e.passenger_ids.first() == Some(&rider.entity_id))
+                        else {
+                            return;
+                        };
+                        let discrepancy = vehicle
+                            .pos
+                            .iter()
+                            .zip(position)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f64>();
+                        let (position, y_rot, x_rot) = if discrepancy > 4.0 {
+                            (vehicle.pos, vehicle.yaw, vehicle.pitch)
+                        } else {
+                            (position, y_rot, x_rot)
+                        };
                         if let Ok(mv_frame) =
                             encode_multiplayer_frame(&ClientboundMultiplayer::MoveVehicle {
                                 position,
@@ -2100,12 +2153,14 @@ impl MultiplayerWorld {
                     && let Some((uuid, dim)) =
                         self.players.get(&entity_id).map(|p| (p.uuid, p.dimension))
                 {
-                    let _ = self.coordinator.runtime_mut().step_player_mount_or_boat(
+                    if !self.coordinator.runtime_mut().step_player_mount_or_boat(
                         uuid,
                         RiderVehicleInput::default(),
                         Some(left),
                         Some(right),
-                    );
+                    ) {
+                        return;
+                    }
                     let boat_eid = self
                         .coordinator
                         .runtime()
@@ -4103,6 +4158,20 @@ impl MultiplayerWorld {
                     rp.shield_blocking = false;
                 }
                 if let Some(au) = active_use
+                    && au.kind == ActiveUseKind::Trident
+                    && !dead
+                    && self.coordinator.runtime_mut().release_trident(
+                        uuid,
+                        au.slot_idx,
+                        self.world_tick.saturating_sub(au.start_tick).min(72000) as u32,
+                    )
+                {
+                    self.coordinator.mark_dirty();
+                    self.flush_runtime_events_for_player(uuid);
+                    self.send_player_inventory_slot(entity_id, au.slot_idx);
+                    self.broadcast_equipment_in_dim(entity_id);
+                }
+                if let Some(au) = active_use
                     && au.kind == ActiveUseKind::Bow
                     && !dead
                 {
@@ -5649,7 +5718,13 @@ impl MultiplayerWorld {
                         }
                         self.broadcast_player_shared_flags_if_changed(entity_id);
                     }
-                } else if item_name == "bow" {
+                } else if item_name == "ender_eye" {
+                    if self.coordinator.runtime_mut().launch_eye(uuid, slot_idx) {
+                        self.coordinator.mark_dirty();
+                        self.flush_runtime_events_for_player(uuid);
+                        self.send_player_inventory_slot(entity_id, slot_idx);
+                    }
+                } else if matches!(item_name, "bow" | "trident") {
                     if let Some(p) = self.players.get_mut(&entity_id) {
                         p.active_use = Some(ActiveUseItem {
                             hand,
@@ -5657,7 +5732,11 @@ impl MultiplayerWorld {
                             slot_idx,
                             start_tick,
                             duration_ticks: 72_000,
-                            kind: ActiveUseKind::Bow,
+                            kind: if item_name == "trident" {
+                                ActiveUseKind::Trident
+                            } else {
+                                ActiveUseKind::Bow
+                            },
                         });
                     }
                     self.broadcast_player_shared_flags_if_changed(entity_id);
@@ -8412,6 +8491,18 @@ impl MultiplayerWorld {
             .coordinator
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
+        let runtime = self.coordinator.runtime();
+        for p in self.players.values_mut() {
+            if let Some(rider) = runtime.players.get(&p.uuid)
+                && runtime
+                    .dim_runtime(rider.dimension)
+                    .entities
+                    .get(rider.entity_id)
+                    .is_some_and(|e| e.riding_entity_id.is_some())
+            {
+                p.position = rider.position;
+            }
+        }
         let mut handled_fatal_uuids: Vec<[u8; 16]> = Vec::new();
         for ev in &report.vitals_events {
             if ev.dead
@@ -8974,6 +9065,84 @@ impl MultiplayerWorld {
         self.flush_all_runtime_events();
     }
 
+    // Cart commands have no player identity. Only dispatch world actions with
+    // an explicit cart origin and a loaded destination. Never impersonate a rider.
+    fn run_command_cart(&mut self, dim: VanillaDimensionId, id: i32) {
+        let rt = self.coordinator.runtime();
+        if !rt.rule_bool("command_blocks_work") {
+            return;
+        }
+        let shard = &rt.dim_runtime(dim).entities;
+        let Some((raw, _track)) = shard.cart_command(id) else {
+            return;
+        };
+        let Some(cart) = shard.get(id).filter(|e| !e.removed) else {
+            return;
+        };
+        let origin = cart.pos;
+        let loaded = |pos: [f64; 3]| {
+            pos.iter().all(|v| v.is_finite() && v.abs() <= 29_999_984.0)
+                && (-64.0..320.0).contains(&pos[1])
+                && rt.dimensions.dimension(dim).store().is_loaded(ChunkPos {
+                    x: (pos[0].floor() as i32).div_euclid(16),
+                    z: (pos[2].floor() as i32).div_euclid(16),
+                })
+        };
+        match parse_command(raw) {
+            Ok(ParsedCommand::Say { message }) => {
+                if let Ok(frame) = encode_system_chat_frame(format!("[@] {message}")) {
+                    self.push_frame_to_all(frame);
+                }
+            }
+            Ok(ParsedCommand::Summon { entity, x, y, z }) => {
+                let pos = [
+                    x.map_or(origin[0], |c| c.resolve(origin[0])),
+                    y.map_or(origin[1], |c| c.resolve(origin[1])),
+                    z.map_or(origin[2], |c| c.resolve(origin[2])),
+                ];
+                if loaded(pos)
+                    && entity.trim_start_matches("minecraft:") != "player"
+                    && self
+                        .coordinator
+                        .runtime_mut()
+                        .summon_entity_by_name(dim, &entity, pos)
+                        .is_ok()
+                {
+                    self.coordinator.mark_dirty();
+                }
+            }
+            Ok(ParsedCommand::SetBlock {
+                x,
+                y,
+                z,
+                block,
+                mode,
+            }) if mode != SetBlockMode::Destroy => {
+                let pos = [
+                    x.resolve(origin[0]),
+                    y.resolve(origin[1]),
+                    z.resolve(origin[2]),
+                ];
+                if !loaded(pos) {
+                    return;
+                }
+                let [x, y, z] = pos.map(|v| v.floor() as i32);
+                let at = BlockPos { x, y, z };
+                if (mode != SetBlockMode::Keep
+                    || rt.get_block(dim, at).is_ok_and(vanilla_blocks::is_air))
+                    && self
+                        .coordinator
+                        .runtime_mut()
+                        .set_block_by_name(dim, at, &block)
+                        .is_ok()
+                {
+                    self.coordinator.mark_dirty();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn flush_all_runtime_events(&mut self) {
         let events = self.coordinator.runtime_mut().drain_events();
         let mut dirty_light_chunks: BTreeSet<(VanillaDimensionId, ChunkPos)> = BTreeSet::new();
@@ -9230,6 +9399,26 @@ impl MultiplayerWorld {
                         self.broadcast_equipment_in_dim(eid);
                     }
                 }
+                RuntimeEvent::CommandMinecartActivated {
+                    dimension,
+                    entity_id,
+                    ..
+                } => self.run_command_cart(dimension, entity_id),
+                RuntimeEvent::PearlTeleport { player_uuid, pos } => {
+                    if let Some((&eid, p)) =
+                        self.players.iter().find(|(_, p)| p.uuid == player_uuid)
+                    {
+                        self.teleport_player_to(
+                            eid,
+                            p.dimension,
+                            pos[0],
+                            pos[1],
+                            pos[2],
+                            p.yaw,
+                            p.pitch,
+                        );
+                    }
+                }
                 RuntimeEvent::PlayerExperienceChanged { player_uuid } => {
                     if let Some(&eid) = self.uuid_to_entity.get(&player_uuid)
                         && let Some(rp) = self.coordinator.runtime().players.get(&player_uuid)
@@ -9332,6 +9521,11 @@ impl MultiplayerWorld {
                             })
                         {
                             player.push_frame(of);
+                        }
+                        if let Some(slots) = self.coordinator.runtime().open_cart_slots(player_uuid)
+                        {
+                            player.open_machine_slots = slots;
+                            self.resync_container_state(eid, player_uuid, i32::from(container_id));
                         }
                     }
                 }
@@ -15325,6 +15519,76 @@ mod tests {
         );
 
         let _ = world.coordinator.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn command_cart_checks_operator_mode_and_dispatches_from_cart() -> Result<(), String> {
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 1, 0)?;
+        let player = world.admit_player([1; 16], "Operator".to_owned(), Vec::new())?;
+        send_accept_tp(&mut world, player)?;
+        let p = world.players.get(&player).ok_or("player")?;
+        let (dim, pos) = (p.dimension, p.position);
+        let cart = world
+            .coordinator
+            .runtime_mut()
+            .spawn_mob(dim, EntityTypeId::COMMAND_BLOCK_MINECART, pos)
+            .map_err(|e| format!("{e:?}"))?;
+        let packet =
+            multiplayer_packets::encode_serverbound(&ServerboundMultiplayer::SetCommandMinecart {
+                entity_id: cart,
+                command: "say test".to_owned(),
+                track_output: true,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        world.set_player_game_mode(player, GameModeWire::Creative);
+        world.set_player_op_level(player, 0);
+        world.handle_client_packet(
+            player,
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID,
+            &packet,
+        );
+        assert!(
+            world
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .cart_command(cart)
+                .is_none()
+        );
+        world.set_player_op_level(player, 2);
+        world.handle_client_packet(
+            player,
+            multiplayer_packets::SERVERBOUND_SET_COMMAND_MINECART_ID,
+            &packet,
+        );
+        assert_eq!(
+            world
+                .coordinator
+                .runtime()
+                .dim_runtime(dim)
+                .entities
+                .cart_command(cart),
+            Some(("say test", true))
+        );
+        world
+            .players
+            .get_mut(&player)
+            .ok_or("player")?
+            .outbound
+            .clear();
+        world.run_command_cart(dim, cart);
+        assert!(
+            !world
+                .players
+                .get(&player)
+                .ok_or("player")?
+                .outbound
+                .is_empty()
+        );
         Ok(())
     }
 
