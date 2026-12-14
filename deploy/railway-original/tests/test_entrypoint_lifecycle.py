@@ -7,10 +7,13 @@ Rust's separate durable tests prove storage; these tests prove parent sequencing
 import json
 import os
 from pathlib import Path
+import select
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -90,6 +93,18 @@ if command == ['--advance-session-epoch']:
     sys.exit(0)
 if command != expected_serve or not valid or not valid_mode or (paired and epoch == str(2**64-1)):
     sys.exit(78)
+if 'shutdown' in plan:
+    import signal, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print('ready', flush=True)
+    deadline = time.monotonic() + 18
+    while not (stage / '.ironleaf-shutdown').exists():
+        if time.monotonic() > deadline:
+            sys.exit(79)
+        time.sleep(0.01)
+    print('marker', flush=True)
+    time.sleep(plan['shutdown'])
+    sys.exit(plan['codes'][0])
 counter = stage / 'counter'
 index = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(index + 1))
@@ -133,6 +148,45 @@ sys.exit(codes[index] if index < len(codes) else 78)
         source = source.replace('sleep 1', ':')
         self.entry = self.stage / 'entrypoint.sh'
         self.entry.write_text(source)
+
+    def check_shutdown(self, delay, worker_exit, expected_exit, message=b'', marker_failure=False):
+        self.plan.write_text(json.dumps({'codes': [worker_exit], 'shutdown': delay}))
+        if marker_failure:
+            (self.stage / '.ironleaf-shutdown').mkdir()
+        env = {'PATH': '/usr/bin:/bin', 'IRONLEAF_WORLD_MODE': 'overworld-multiplayer',
+               'IRONLEAF_ALLOWED_UUID': '01010101-0101-0101-0101-010101010101',
+               'IRONLEAF_REGION_SAVE_DIR': str(self.stage)}
+        with subprocess.Popen(['/bin/sh', str(self.entry)], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+            self.assertEqual(process.stdout.readline().strip(), b'ready')
+            process.send_signal(signal.SIGTERM)
+            output, errors = process.communicate(timeout=15)
+            if not marker_failure:
+                self.assertIn(b'marker', output)
+            self.assertEqual(process.returncode, expected_exit, errors)
+            self.assertIn(message, errors)
+
+    def test_platform_configs_leave_time_for_the_supervisor(self):
+        for config in (ROOT / 'railway.toml', SOURCE.with_name('railway.toml')):
+            with self.subTest(path=config):
+                deploy = tomllib.loads(config.read_text())['deploy']
+                self.assertEqual(int(deploy['drainingSeconds']), 15)
+
+    def test_confirmed_shutdown(self):
+        self.check_shutdown(0, 0, 0)
+
+    def test_slow_checkpoint_can_finish(self):
+        self.check_shutdown(3, 0, 0)
+
+    def test_shutdown_propagates_write_failure(self):
+        self.check_shutdown(0, 78, 78, b'final save failed')
+
+    def test_shutdown_enforces_deadline_even_if_worker_ignores_term(self):
+        self.check_shutdown(18, 0, 124, b'timed out')
+
+    def test_shutdown_marker_failure(self):
+        self.check_shutdown(0, 0, 78, b'marker failed', marker_failure=True)
 
     def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
                   world_mode=None, session_policy=None, region_save_dir=None,

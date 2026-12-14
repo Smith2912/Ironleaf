@@ -45,6 +45,7 @@ pub enum RegionIoStage {
     TargetOpenedMetadata,
     TargetRead,
     TargetRename,
+    TargetDirectorySync,
     SafetyPublish,
     SafetySync,
     RecoveryPublish,
@@ -213,6 +214,7 @@ pub struct RegionStore {
     root: PathBuf,
     _lock: File,
     current_generation: u64,
+    pub(super) committed_bytes: usize,
 }
 
 impl RegionStore {
@@ -317,6 +319,7 @@ impl RegionStore {
                     root: canonical_root,
                     _lock: lock_file,
                     current_generation: 0,
+                    committed_bytes: 0,
                 },
                 None,
             ));
@@ -329,6 +332,7 @@ impl RegionStore {
                 root: canonical_root,
                 _lock: lock_file,
                 current_generation,
+                committed_bytes: bytes.len(),
             },
             Some(checkpoint),
         ))
@@ -346,6 +350,7 @@ impl RegionStore {
                     root: canonical_root,
                     _lock: lock_file,
                     current_generation: 0,
+                    committed_bytes: 0,
                 },
                 None,
             ));
@@ -359,6 +364,7 @@ impl RegionStore {
                 root: canonical_root,
                 _lock: lock_file,
                 current_generation,
+                committed_bytes: bytes.len(),
             },
             Some(checkpoint),
         ))
@@ -378,6 +384,7 @@ impl RegionStore {
                     root: canonical_root,
                     _lock: lock_file,
                     current_generation: 0,
+                    committed_bytes: 0,
                 },
                 None,
             ));
@@ -391,6 +398,7 @@ impl RegionStore {
                 root: canonical_root,
                 _lock: lock_file,
                 current_generation,
+                committed_bytes: bytes.len(),
             },
             Some(checkpoint),
         ))
@@ -672,10 +680,15 @@ impl RegionStore {
         let target_path = self.root.join(TARGET_FILENAME);
         fs::rename(&temp_path, &target_path)
             .map_err(|error| io_err(RegionIoStage::TargetRename, error))?;
-        // Commit point passed: never turn directory sync uncertainty into failure
-        // (and Windows reports DirectoryUnconfirmed), matching HostStore::replace_record.
-        let _durability = super::directory_durability(&self.root);
+        // The rename is already visible. Never roll it back or reuse its
+        // generation if the directory sync fails. Report uncertainty to the
+        // Railway worker so the supervisor cannot acknowledge a clean stop.
         self.current_generation = generation;
+        self.committed_bytes = encoded.len();
+        #[cfg(unix)]
+        File::open(&self.root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| io_err(RegionIoStage::TargetDirectorySync, error))?;
         Ok(generation)
     }
 }

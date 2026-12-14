@@ -4,7 +4,9 @@
 //! durable completion of the newest pending generation on `flush()` or `Drop`.
 
 use super::region::{RegionStore, RegionStoreError};
-use crate::region_checkpoint::{RegionCheckpointV1, RegionCheckpointV2, RegionCheckpointV3};
+use crate::region_checkpoint::{
+    RegionCheckpointError, RegionCheckpointV1, RegionCheckpointV2, RegionCheckpointV3,
+};
 use ironleaf_model::BlockState;
 use std::{
     io,
@@ -14,6 +16,7 @@ use std::{
         mpsc::{SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone)]
@@ -41,6 +44,18 @@ pub struct AsyncRegionStatus {
     pub committed_count: u64,
     pub collapsed_count: u64,
     pub has_error: bool,
+    pub failed_generation: Option<u64>,
+    pub validation_error: Option<RegionCheckpointError>,
+    /// Entire committed file, including framing.
+    pub committed_bytes: usize,
+    /// Same generation as committed_bytes. None for an existing file
+    /// until this writer has committed its first V3 snapshot.
+    pub committed_deltas: Option<usize>,
+    pub commit_duration: Duration,
+    /// Time since the last successful commit or load in this process.
+    pub durable_age: Duration,
+    /// Time since a write became outstanding, excluding idle time.
+    pub outstanding_age: Option<Duration>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -68,7 +83,13 @@ struct SharedState {
     committed_count: u64,
     collapsed_count: u64,
     last_error: Option<AsyncRegionError>,
-    last_validation_error: Option<AsyncRegionError>,
+    last_validation_error: Option<RegionCheckpointError>,
+    failed_generation: Option<u64>,
+    committed_bytes: usize,
+    committed_deltas: Option<usize>,
+    commit_duration: Duration,
+    durable_at: Instant,
+    outstanding_since: Option<Instant>,
     closing: bool,
     worker_exited: bool,
     #[cfg(test)]
@@ -173,6 +194,12 @@ impl AsyncRegionWriter {
             collapsed_count: 0,
             last_error: None,
             last_validation_error: None,
+            failed_generation: None,
+            committed_bytes: store.committed_bytes,
+            committed_deltas: None,
+            commit_duration: Duration::ZERO,
+            durable_at: Instant::now(),
+            outstanding_since: None,
             closing: false,
             worker_exited: false,
             #[cfg(test)]
@@ -264,7 +291,7 @@ impl AsyncRegionWriter {
                 });
             }
             state.last_enqueued_generation = generation;
-            state.last_validation_error = None;
+            state.outstanding_since.get_or_insert_with(Instant::now);
             let previous = state.pending.replace(checkpoint);
             if previous.is_some() {
                 state.collapsed_count = state.collapsed_count.saturating_add(1);
@@ -278,6 +305,15 @@ impl AsyncRegionWriter {
 
     /// Non-blocking check for any background commit error.
     pub fn poll_error(&self) -> Result<(), AsyncRegionError> {
+        let state = self
+            .shared
+            .lock()
+            .map_err(|_| AsyncRegionError::WorkerPanicked)?;
+        Self::finish_result(&state).map(|_| ())
+    }
+
+    /// Only fatal errors should stop simulation and suppress retries.
+    pub fn poll_fatal_error(&self) -> Result<(), AsyncRegionError> {
         let state = self
             .shared
             .lock()
@@ -305,7 +341,14 @@ impl AsyncRegionWriter {
             queued_generation: state.pending.as_ref().map(PendingCheckpoint::generation),
             committed_count: state.committed_count,
             collapsed_count: state.collapsed_count,
-            has_error: state.last_error.is_some(),
+            has_error: state.last_error.is_some() || state.last_validation_error.is_some(),
+            failed_generation: state.failed_generation,
+            validation_error: state.last_validation_error,
+            committed_bytes: state.committed_bytes,
+            committed_deltas: state.committed_deltas,
+            commit_duration: state.commit_duration,
+            durable_age: state.durable_at.elapsed(),
+            outstanding_age: state.outstanding_since.map(|at| at.elapsed()),
         })
     }
 
@@ -315,7 +358,9 @@ impl AsyncRegionWriter {
             .shared
             .lock()
             .map_err(|_| AsyncRegionError::WorkerPanicked)?;
-        Ok(state.last_validation_error.clone())
+        Ok(state
+            .last_validation_error
+            .map(|error| RegionStoreError::Codec(error).into()))
     }
 
     /// Wait until all currently queued and in-flight checkpoints are durably synced.
@@ -332,7 +377,7 @@ impl AsyncRegionWriter {
                 .wait(state)
                 .map_err(|_| AsyncRegionError::WorkerPanicked)?;
         }
-        Self::finish_result(&mut state)
+        Self::finish_result(&state)
     }
 
     /// Flush the newest pending checkpoint, stop the background thread cleanly,
@@ -341,7 +386,12 @@ impl AsyncRegionWriter {
         self.shutdown_inner()
     }
 
-    fn finish_result(state: &mut SharedState) -> Result<u64, AsyncRegionError> {
+    pub fn shutdown_with_status(mut self) -> Result<AsyncRegionStatus, AsyncRegionError> {
+        self.shutdown_inner()?;
+        self.status()
+    }
+
+    fn finish_result(state: &SharedState) -> Result<u64, AsyncRegionError> {
         if let Some(err) = &state.last_error {
             return Err(err.clone());
         }
@@ -349,8 +399,8 @@ impl AsyncRegionWriter {
         {
             return Err(AsyncRegionError::WorkerPanicked);
         }
-        if let Some(validation_err) = state.last_validation_error.take() {
-            return Err(validation_err);
+        if let Some(validation_err) = state.last_validation_error {
+            return Err(RegionStoreError::Codec(validation_err).into());
         }
         Ok(state.last_committed_generation)
     }
@@ -369,11 +419,11 @@ impl AsyncRegionWriter {
         {
             return Err(AsyncRegionError::WorkerPanicked);
         }
-        let mut state = self
+        let state = self
             .shared
             .lock()
             .map_err(|_| AsyncRegionError::WorkerPanicked)?;
-        Self::finish_result(&mut state)
+        Self::finish_result(&state)
     }
 
     #[cfg(test)]
@@ -446,6 +496,7 @@ fn worker_loop(
             commit_gate.before_commit();
         }
 
+        let started = Instant::now();
         let commit_result = match &checkpoint {
             PendingCheckpoint::V1(cp1) => store.commit_monotonic(cp1),
             PendingCheckpoint::V2(cp2) => store.commit_v2_monotonic(cp2),
@@ -461,20 +512,31 @@ fn worker_loop(
                 state.last_committed_generation = committed_gen;
                 state.committed_count = state.committed_count.saturating_add(1);
                 state.last_validation_error = None;
+                state.failed_generation = None;
+                state.committed_bytes = store.committed_bytes;
+                state.committed_deltas = match &checkpoint {
+                    PendingCheckpoint::V3(cp) => {
+                        Some(cp.dimensions.iter().map(|dim| dim.block_deltas.len()).sum())
+                    }
+                    _ => None,
+                };
+                state.durable_at = Instant::now();
+                state.commit_duration = state.durable_at.duration_since(started);
+                state.outstanding_since = state.pending.as_ref().map(|_| state.durable_at);
                 idle_cv.notify_all();
             }
             Err(RegionStoreError::Codec(codec_err)) => {
-                // Transient validation/codec error on this snapshot: never latch or halt
-                // the background worker, and preserve any newer pending snapshot.
-                state.last_validation_error = Some(AsyncRegionError::Store(Arc::new(
-                    RegionStoreError::Codec(codec_err),
-                )));
+                // Keep the failure visible during retries without stopping the worker.
+                state.failed_generation = Some(checkpoint.generation());
+                state.last_validation_error = Some(codec_err);
                 idle_cv.notify_all();
             }
             Err(err) => {
                 // Fail-closed for I/O, lock, corruption, or generation errors:
                 // discard any pending snapshot and halt further commits.
                 state.pending = None;
+                state.failed_generation = Some(checkpoint.generation());
+                state.last_validation_error = None;
                 state.last_error = Some(AsyncRegionError::Store(Arc::new(err)));
                 state.worker_exited = true;
                 idle_cv.notify_all();
@@ -802,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn transient_validation_error_does_not_latch_or_halt_future_saves() -> Result<(), String> {
+    fn rejection_stays_visible_until_newer_checkpoint_commits() -> Result<(), String> {
         let base = TempDir::new("transient-codec")?;
         let (writer, _) = AsyncRegionWriter::open_or_init(&base.0).map_err(show)?;
         let cp1 = sample_checkpoint(1);
@@ -815,7 +877,27 @@ mod tests {
             (BlockPos { x: 1, y: 64, z: 0 }, BlockState(1)),
         ];
         writer.enqueue(invalid_cp2).map_err(show)?;
-
+        let start = Instant::now();
+        while !writer.status().map_err(show)?.has_error {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        let failed = writer.status().map_err(show)?;
+        assert_eq!(failed.failed_generation, Some(2));
+        assert_eq!(
+            failed.validation_error,
+            Some(RegionCheckpointError::UnsortedBlockDeltas)
+        );
+        assert_eq!(failed.last_committed_generation, 1);
+        assert_eq!(
+            failed.committed_bytes as u64,
+            fs::metadata(base.0.join("region.ilrg"))
+                .map_err(show)?
+                .len()
+        );
+        assert!(failed.outstanding_age.is_some());
+        assert!(writer.poll_error().is_err());
+        writer.poll_fatal_error().map_err(show)?;
         let flush_err = writer.flush();
         assert!(matches!(
             flush_err,
@@ -825,11 +907,22 @@ mod tests {
                     RegionStoreError::Codec(RegionCheckpointError::UnsortedBlockDeltas)
                 )
         ));
-        // Prior committed checkpoint stays intact on disk, while poll_error and future saves stay unblocked.
-        writer.poll_error().map_err(show)?;
+        assert!(writer.flush().is_err());
+        let gate = Arc::new(TestCommitGate::new_paused());
+        writer.set_test_commit_gate(Arc::clone(&gate))?;
         let cp3 = sample_checkpoint(3);
         writer.enqueue(cp3.clone()).map_err(show)?;
+        gate.wait_until_entered(1)?;
+        let pending = writer.status().map_err(show)?;
+        gate.release()?;
+        assert_eq!(pending.failed_generation, Some(2));
+        assert_eq!(pending.in_flight_generation, Some(3));
+        assert!(pending.has_error);
         assert_eq!(writer.flush().map_err(show)?, 3);
+        let recovered = writer.status().map_err(show)?;
+        assert!(!recovered.has_error);
+        assert_eq!(recovered.failed_generation, None);
+        assert_eq!(recovered.outstanding_age, None);
         writer.poll_error().map_err(show)?;
         drop(writer);
 

@@ -40,3 +40,56 @@ jobs:
 
       - name: Compile all workspace tests
         run: cargo test --workspace --no-run --jobs 2
+
+      - name: Test release qualification and the shutdown supervisor
+        run: python3 -B -m unittest discover -s deploy/railway-original/tests -v
+
+  native-smoke:
+    name: Railway native smoke
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: Smith2912/Ironleaf
+          ref: ace4854e0521d2fcb4497851bd274a294733784a
+          path: native-controls
+          persist-credentials: false
+      - name: Exercise native admission and persistent shutdown
+        shell: bash
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git -C native-controls rev-parse HEAD)" = ace4854e0521d2fcb4497851bd274a294733784a
+          native="$PWD/native-controls/.github/ironleaf-m2-fresh-cefb0a"
+          printf '%s  %s\n' \
+            '0a5a0bd8db2a50eb312dd3dc0f6de5f7abb3444d81eb6e4d0a915a0753527726' "$native/bootstrap_openssl359.sh" \
+            | sha256sum --strict --check
+          export STORAGE_OWNED
+          STORAGE_OWNED=$(mktemp -d "$RUNNER_TEMP/ironleaf-smoke.XXXXXXXX")
+          bash "$native/bootstrap_openssl359.sh" build
+          bash "$native/bootstrap_openssl359.sh" install
+          export IRONLEAF_OPENSSL_359_PREFIX="$STORAGE_OWNED/openssl"
+          export OPENSSL_DIR="$IRONLEAF_OPENSSL_359_PREFIX"
+          export OPENSSL_NO_VENDOR=1
+          export LD_LIBRARY_PATH="$OPENSSL_DIR/lib"
+          export OPENSSL_CONF=/dev/null
+          export OPENSSL_MODULES="$LD_LIBRARY_PATH/ossl-modules"
+          "$OPENSSL_DIR/bin/openssl" version | grep -E '^OpenSSL 3\.5\.9 '
+          cd source
+          rustup toolchain install 1.99.0 --profile minimal
+          for smoke in \
+            session_loop::admission_preparation_tests::native64_measurement_fixture::real_hello_take_restore_refusal_cancel_and_first_error_frames \
+            multiplayer_server::tests::multiplayer_shutdown_reports_failed_save_and_keeps_last_checkpoint
+          do
+            cargo +1.99.0 test --locked --jobs 2 -p ironleaf-playtest-host --features railway-playtest --lib -- --exact "$smoke" \
+              | tee "$STORAGE_OWNED/result"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$STORAGE_OWNED/result"
+          done

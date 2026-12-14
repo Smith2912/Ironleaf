@@ -15,6 +15,8 @@ pub const REGION_CHECKPOINT_V2_MAGIC: &[u8; 5] = b"ILRG\x02";
 pub const REGION_CHECKPOINT_V3_MAGIC: &[u8; 5] = b"ILRG\x03";
 pub const MAX_REGION_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REGION_DELTAS: usize = 262_144;
+/// Three signed coordinates and one unsigned state in an ILRG v3 delta.
+pub const REGION_V3_DELTA_BYTES: usize = 4 * 4;
 pub const MAX_REGION_GROUND_ITEMS: usize = 256;
 pub const MAX_REGION_V2_PLAYERS: usize = 256;
 pub const MAX_REGION_V2_CONTAINERS: usize = 4096;

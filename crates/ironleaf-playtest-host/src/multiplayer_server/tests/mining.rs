@@ -1,5 +1,7 @@
 use super::*;
 
+mod phase1;
+
 const PLAYER: [u8; 16] = [1; 16];
 const DIM: VanillaDimensionId = VanillaDimensionId::Overworld;
 const TARGET: BlockPos = BlockPos { x: 7, y: 135, z: 8 };

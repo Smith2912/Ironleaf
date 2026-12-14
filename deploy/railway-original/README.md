@@ -1,5 +1,7 @@
 # Fixed 60-second Railway playtest candidate
 
+For persistent multiplayer, see [save recovery and release checks](PHASE1.md).
+
 The current candidate selects the explicit Railway60 profile before authentication.
 It permits up to60s after actual readiness within a predeclared78s whole lifetime,
 with coordinated fixed frame/model/cipher/rate budgets. Authentication remains10s;
