@@ -50,6 +50,201 @@ fn reopen(
 }
 
 #[test]
+fn actor_first_restore_keeps_mounts_and_targets_linked_by_identity() -> TestResult {
+    use ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD as LIMIT;
+
+    let mut world = WorldRuntime::new(config())?;
+    let dim = DimensionId::Overworld;
+    let pos = [0.5, 115.0, 0.5];
+    // Loot starts ahead of both ends of the mount. At 513 records it
+    // moves behind the actors, changing all their runtime IDs.
+    world.spawn_item_stack_entity(dim, pos, tool())?;
+    let boat = world.spawn_mob(dim, EntityTypeId::OAK_BOAT, pos)?;
+    let rider = world.spawn_mob(dim, EntityTypeId::COW, pos)?;
+    let arrow = world.spawn_mob(dim, EntityTypeId::ARROW, pos)?;
+    let shard = &mut world.overworld.entities;
+    shard
+        .mount_entity(rider, boat)
+        .map_err(|e| format!("{e:?}"))?;
+    let boat_uuid = shard.get(boat).ok_or("boat")?.uuid;
+    let cow = shard.get_mut(rider).ok_or("rider")?;
+    let rider_uuid = cow.uuid;
+    let EntityKindState::Mob(brain) = &mut cow.kind else {
+        return Err("expected mob".into());
+    };
+    brain.target_entity_id = Some(arrow);
+    let EntityKindState::Projectile(shot) = &mut shard.get_mut(arrow).ok_or("arrow")?.kind else {
+        return Err("expected projectile".into());
+    };
+    shot.owner_id = Some(rider);
+    shot.target_id = Some(boat);
+    for _ in shard.non_player_count()..LIMIT {
+        world.spawn_mob(dim, EntityTypeId::PIG, pos)?;
+    }
+    world.spawn_item_stack_entity(dim, pos, tool())?;
+
+    for generation in 1..=2 {
+        world = reopen(&world, generation)?;
+        let shard = &world.overworld.entities;
+        assert_eq!(shard.persisted_entities().count(), LIMIT + 1);
+        let vehicle = shard
+            .entities()
+            .iter()
+            .find(|e| e.uuid == boat_uuid)
+            .ok_or("lost boat")?;
+        let cow = shard
+            .entities()
+            .iter()
+            .find(|e| e.uuid == rider_uuid)
+            .ok_or("lost rider")?;
+        let arrow = shard
+            .entities()
+            .iter()
+            .find(|e| e.type_id == EntityTypeId::ARROW)
+            .ok_or("lost arrow")?;
+        assert_ne!(vehicle.id, boat);
+        assert_eq!(cow.riding_entity_id, Some(vehicle.id));
+        assert_eq!(vehicle.passenger_ids, [cow.id]);
+        let EntityKindState::Mob(brain) = &cow.kind else {
+            return Err("lost mob state".into());
+        };
+        assert_eq!(brain.target_entity_id, Some(arrow.id));
+        let EntityKindState::Projectile(shot) = &arrow.kind else {
+            return Err("lost projectile state".into());
+        };
+        assert_eq!(shot.owner_id, Some(cow.id));
+        assert_eq!(shot.target_id, Some(vehicle.id));
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_restore_remaps_bobber_metadata_and_drops_unresolvable_player_links() -> TestResult {
+    let mut world = WorldRuntime::new(config())?;
+    let dim = DimensionId::Overworld;
+    let pos = [0.5, 115.0, 0.5];
+    let player = world.admit_or_get_player(UUID, "Rider".into()).entity_id;
+    let boat = world.spawn_mob(dim, EntityTypeId::OAK_BOAT, pos)?;
+    let bobber = world.spawn_mob(dim, EntityTypeId::FISHING_BOBBER, pos)?;
+    let tnt = world.spawn_mob(dim, EntityTypeId::TNT, pos)?;
+    let shard = &mut world.overworld.entities;
+    shard
+        .mount_entity(player, boat)
+        .map_err(|e| format!("{e:?}"))?;
+    let EntityKindState::FishingBobber(line) = &mut shard.get_mut(bobber).ok_or("bobber")?.kind
+    else {
+        return Err("expected bobber".into());
+    };
+    line.owner_id = player;
+    line.hooked_entity = Some(boat);
+    let EntityKindState::PrimedTnt(fuse) = &mut shard.get_mut(tnt).ok_or("tnt")?.kind else {
+        return Err("expected primed tnt".into());
+    };
+    fuse.owner_id = Some(boat);
+
+    let restored = reopen(&world, 1)?;
+    let [vehicle, hook, explosive, ..] = restored.overworld.entities.entities() else {
+        return Err("missing entities".into());
+    };
+    assert_eq!(vehicle.type_id, EntityTypeId::OAK_BOAT);
+    assert_eq!(vehicle.id, player);
+    assert!(vehicle.passenger_ids.is_empty());
+    let EntityKindState::FishingBobber(line) = &hook.kind else {
+        return Err("lost bobber".into());
+    };
+    assert_eq!(line.owner_id, 0);
+    assert_eq!(line.hooked_entity, Some(vehicle.id));
+    assert_eq!(
+        hook.data.get(data_idx::FISHING_TARGET),
+        Some(&EntityDataValue::Int(vehicle.id + 1))
+    );
+    assert!(
+        matches!(&explosive.kind, EntityKindState::PrimedTnt(fuse) if fuse.owner_id == Some(vehicle.id))
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_only_drops_cannot_inherit_a_players_mount() -> TestResult {
+    let mut world = WorldRuntime::new(config())?;
+    let boat = world.spawn_mob(
+        DimensionId::Overworld,
+        EntityTypeId::OAK_BOAT,
+        [0.5, 115., 0.5],
+    )?;
+    let rider = world.admit_or_get_player(UUID, "Rider".into()).entity_id;
+    world
+        .overworld
+        .entities
+        .mount_entity(rider, boat)
+        .map_err(|e| format!("{e:?}"))?;
+    // The player owns the next ID after the boat. A full inventory forces
+    // the open crafting input into a snapshot-only item after the boat.
+    let player = world.players.get_mut(&UUID).ok_or("player")?;
+    player.slots[..36].fill(Some(stack("stone", 64)));
+    player.cursor = Some(tool());
+    world.click_container(UUID, 0, 1, 0, ContainerClickMode::Pickup, false)?;
+
+    let restored = reopen(&world, 1)?;
+    let shard = &restored.overworld.entities;
+    assert_eq!(restored.overworld.dropped_stacks.get(&rider), Some(&tool()));
+    assert!(shard.get(boat).ok_or("boat")?.passenger_ids.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ritual_links_reject_unknown_ambiguous_and_unallocated_ids() -> TestResult {
+    let mut ids = RestoredEntityIds::default();
+    for (saved, live) in [(10, 1), (11, 2), (11, 3), (0, 4)] {
+        ids.record(saved, live);
+    }
+    let mut fight = EndDragonFight::new(303);
+    fight.respawn = Some(DragonRespawnState::new([10, 11, 12, 0]));
+    ids.remap_fight(&mut fight);
+    assert_eq!(
+        fight.respawn.ok_or("lost ritual")?.crystal_ids,
+        [1, 0, 0, 0]
+    );
+    Ok(())
+}
+
+#[test]
+fn end_fight_uses_the_restored_dragon_and_crystal_ids() -> TestResult {
+    let mut world = WorldRuntime::new(config())?;
+    let dim = DimensionId::End;
+    let pos = [0.5, 88.0, 0.5];
+    // A player is omitted from the persisted shard, shifting both live IDs.
+    let player = world.end.entities.spawn_player(UUID, dim, pos);
+    let crystal = world.spawn_mob(dim, EntityTypeId::END_CRYSTAL, pos)?;
+    let dragon = world
+        .dragon_fight
+        .spawn_dragon(&mut world.end.entities)
+        .map_err(|e| format!("{e:?}"))?;
+    world.dragon_arena_initialized = true;
+    let fight = world.dragon_fight.dragon.as_mut().ok_or("no dragon")?;
+    fight.nearest_crystal_id = Some(crystal);
+    fight.target_player_id = Some(player);
+
+    let restored = reopen(&world, 1)?;
+    let fight = restored.dragon_fight.dragon.as_ref().ok_or("lost fight")?;
+    let entities = &restored.end.entities;
+    assert_ne!(fight.entity_id, dragon);
+    assert_eq!(
+        entities.get(fight.entity_id).ok_or("lost dragon")?.type_id,
+        EntityTypeId::ENDER_DRAGON
+    );
+    assert_eq!(
+        entities
+            .get(fight.nearest_crystal_id.ok_or("no crystal")?)
+            .ok_or("lost crystal")?
+            .type_id,
+        EntityTypeId::END_CRYSTAL
+    );
+    assert_eq!(fight.target_player_id, None);
+    Ok(())
+}
+
+#[test]
 fn item_entities_are_the_only_new_ground_records_in_all_dimensions() -> TestResult {
     let mut world = WorldRuntime::new(config())?;
     world.admit_or_get_player(UUID, "Saver".into());

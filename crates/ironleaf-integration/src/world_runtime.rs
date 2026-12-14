@@ -3585,7 +3585,8 @@ impl WorldRuntime {
         let entity = shard
             .get_mut(id)
             .ok_or_else(|| WorldRuntimeError::Storage("missing restored creature".into()))?;
-        hydrate_saved_entity(entity, record);
+        // A single recovered creature has no trustworthy ID mapping into this save.
+        hydrate_saved_entity(entity, record, &RestoredEntityIds::default());
         Ok(id)
     }
 
@@ -12312,6 +12313,8 @@ impl WorldRuntime {
             || !stored_dim.redstone.pending_ticks.is_empty()
             || !stored_dim.ground.entries.is_empty()
             || has_player;
+        // ensure_dimension_adapter can create a fresh arena whose IDs are already live.
+        let saved_arena = dim == DimensionId::End && self.dragon_arena_initialized;
         self.dim_runtime_mut(dim).center = stored_dim.center;
         if dim == DimensionId::Overworld || has_state {
             self.ensure_dimension_adapter(dim, stored_dim.center)?;
@@ -12573,6 +12576,10 @@ impl WorldRuntime {
                     EntityTypeId::ITEM | EntityTypeId::EXPERIENCE_ORB
                 )
         };
+        // Allocate the entire shard before resolving forward or backward links.
+        // Even below the cap, removed entities and players leave holes in saved IDs.
+        let mut ids = RestoredEntityIds::default();
+        let mut allocated = Vec::new();
         for ent in stored_dim
             .entities
             .iter()
@@ -12584,10 +12591,20 @@ impl WorldRuntime {
                 .dim_runtime_mut(dim)
                 .entities
                 .spawn_loot(tid, dim, ent.position)?;
+            if let Some(instance) = &ent.instance {
+                ids.record(instance.entity_id, eid);
+            }
+            allocated.push((eid, ent));
+        }
+        if saved_arena {
+            ids.remap_fight(&mut self.dragon_fight);
+        }
+        for (eid, ent) in allocated {
+            let tid = EntityTypeId(ent.type_id);
             {
                 let mut dropped_restore: Option<RuntimeItemStack> = None;
                 if let Some(inst) = self.dim_runtime_mut(dim).entities.initializing_entity(eid) {
-                    hydrate_saved_entity(inst, ent);
+                    hydrate_saved_entity(inst, ent, &ids);
                     if let EntityKindState::Projectile(proj) = &mut inst.kind
                         && proj.kind == ProjectileKind::Trident
                         && let Some((damage, components_nbt)) =
@@ -12625,6 +12642,10 @@ impl WorldRuntime {
                             });
                         }
                     }
+                } else {
+                    return Err(WorldRuntimeError::Storage(
+                        "missing allocated entity".into(),
+                    ));
                 }
                 if tid == EntityTypeId::ZOMBIE_VILLAGER
                     && ent.payload.len() == 24
@@ -16222,24 +16243,19 @@ fn snapshot_menu_drop(
     if dim.entities.len() >= MAX_NON_PLAYER_ENTITIES_PER_SHARD + MAX_PENDING_LOOT_PER_SHARD {
         return Err(WorldError::Capacity.into());
     }
-    let id = dim
-        .entities
-        .iter()
-        .filter_map(|e| e.instance.as_ref().map(|i| i.entity_id))
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or(WorldError::Capacity)?;
+    let ordinal = u32::try_from(dim.entities.len()).map_err(|_| WorldError::Capacity)?;
     let mut uuid = player.uuid;
     // Distinct from the owner, deterministic across repeated snapshots.
     uuid[0] ^= 0x80;
-    uuid[12..].copy_from_slice(&id.to_be_bytes());
+    uuid[12..].copy_from_slice(&ordinal.to_be_bytes());
     while dim.entities.iter().any(|e| e.uuid == uuid) {
         let suffix = u32::from_be_bytes([uuid[12], uuid[13], uuid[14], uuid[15]]);
         uuid[12..].copy_from_slice(&suffix.wrapping_add(1).to_be_bytes());
     }
+    // No live entity ever had this item as a target. Zero keeps it out of
+    // the restore map, even when the next positive ID belonged to a player.
     let mut entity = EntityInstance::new(
-        id,
+        0,
         uuid,
         EntityTypeId::ITEM,
         player.dimension,
@@ -16531,19 +16547,61 @@ fn entity_instance_to_stored_v3_with_stack(
     }
 }
 
-fn hydrate_saved_entity(inst: &mut EntityInstance, ent: &StoredEntityRecord) {
+/// Runtime IDs are local to a dimension. Missing or ambiguous IDs must never
+/// attach a saved link to an unrelated entity that reused the same number.
+#[derive(Default)]
+struct RestoredEntityIds(BTreeMap<i32, Option<i32>>);
+
+impl RestoredEntityIds {
+    fn record(&mut self, saved: i32, live: i32) {
+        if saved > 0 {
+            self.0
+                .entry(saved)
+                .and_modify(|id| *id = None)
+                .or_insert(Some(live));
+        }
+    }
+
+    fn resolve(&self, saved: i32) -> Option<i32> {
+        self.0.get(&saved).copied().flatten()
+    }
+
+    fn remap_fight(&self, fight: &mut EndDragonFight) {
+        if let Some(dragon) = &mut fight.dragon {
+            dragon.entity_id = self.resolve(dragon.entity_id).unwrap_or(0);
+            dragon.nearest_crystal_id = dragon.nearest_crystal_id.and_then(|id| self.resolve(id));
+            // Player records carry UUIDs but no previous runtime IDs.
+            dragon.target_player_id = None;
+        }
+        if let Some(respawn) = &mut fight.respawn {
+            // Zero is never allocated. A missing crystal aborts the ritual on its next tick.
+            respawn.crystal_ids = respawn.crystal_ids.map(|id| self.resolve(id).unwrap_or(0));
+        }
+    }
+}
+
+fn hydrate_saved_entity(
+    inst: &mut EntityInstance,
+    ent: &StoredEntityRecord,
+    ids: &RestoredEntityIds,
+) {
     inst.uuid = ent.uuid;
     inst.vel = ent.velocity;
     inst.yaw = ent.rotation[0];
     inst.pitch = ent.rotation[1];
     inst.health = ent.health;
     inst.data.set_health(ent.health);
-    restore_entity_from_stored_v3(inst, ent);
+    restore_entity_from_stored_v3(inst, ent, ids);
     inst.sync_spawn_metadata();
 }
 
 #[inline(never)]
-fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRecord) {
+fn restore_entity_from_stored_v3(
+    ent: &mut EntityInstance,
+    rec: &StoredEntityRecord,
+    ids: &RestoredEntityIds,
+) {
+    let resolve = |saved| ids.resolve(saved).filter(|&live| live != ent.id);
     if let Some(ref si) = rec.instance {
         ent.head_yaw = si.head_yaw;
         ent.max_health = si.max_health;
@@ -16560,8 +16618,13 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
         ent.age_ticks = si.age_ticks;
         ent.no_gravity = si.no_gravity;
         ent.silent = si.silent;
-        ent.riding_entity_id = si.riding_entity_id;
-        ent.passenger_ids = si.passenger_ids.clone();
+        ent.riding_entity_id = si.riding_entity_id.and_then(resolve);
+        ent.passenger_ids = si
+            .passenger_ids
+            .iter()
+            .copied()
+            .filter_map(resolve)
+            .collect();
         let pose = EntityPose::from_raw(si.pose).unwrap_or(EntityPose::Standing);
         ent.pose = pose;
         ent.data.set_pose(pose);
@@ -16655,7 +16718,7 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
             let brain = MobBrainState {
                 is_baby: sb.is_baby,
                 age_ticks: sb.age_ticks,
-                target_entity_id: sb.target_entity_id,
+                target_entity_id: sb.target_entity_id.and_then(resolve),
                 anger_ticks: sb.anger_ticks,
                 anger_target_uuid: sb.anger_target_uuid,
                 attack_cooldown: sb.attack_cooldown,
@@ -16753,8 +16816,8 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
             ent.kind = EntityKindState::Projectile(ProjectileState {
                 extra_effects: restore_extra_effects(&rec.payload),
                 kind: projectile_kind_from_u8(sp.kind),
-                owner_id: sp.owner_id,
-                target_id: sp.target_id,
+                owner_id: sp.owner_id.and_then(resolve),
+                target_id: sp.target_id.and_then(resolve),
                 base_damage: sp.base_damage,
                 pierce_level: sp.pierce_level,
                 loyalty: sp.loyalty,
@@ -16814,7 +16877,7 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
         } => {
             ent.kind = EntityKindState::PrimedTnt(ironleaf_sim::entities::PrimedTntState {
                 fuse: *fuse,
-                owner_id: *owner_id,
+                owner_id: owner_id.and_then(resolve),
                 block_state: VanillaBlockState(*block_state),
             });
         }
@@ -16892,8 +16955,8 @@ fn restore_entity_from_stored_v3(ent: &mut EntityInstance, rec: &StoredEntityRec
             biting,
         } => {
             ent.kind = EntityKindState::FishingBobber(ironleaf_sim::entities::FishingBobberState {
-                owner_id: *owner_id,
-                hooked_entity: *hooked_entity,
+                owner_id: resolve(*owner_id).unwrap_or(0),
+                hooked_entity: hooked_entity.and_then(resolve),
                 biting: *biting,
             });
         }
@@ -20942,7 +21005,7 @@ mod tests {
         assert!(proj.potion_effect_id.is_some());
         assert_eq!(proj.extra_effects.len(), 1);
         let stored = entity_instance_to_stored_v3_with_stack(&ent, None);
-        restore_entity_from_stored_v3(&mut restored, &stored);
+        restore_entity_from_stored_v3(&mut restored, &stored, &RestoredEntityIds::default());
         assert_eq!(restored.kind, ent.kind);
         Ok(())
     }
