@@ -469,6 +469,70 @@ fn bucket_packets_preserve_opposite_hand_and_target_every_face() -> Result<(), S
 }
 
 #[test]
+fn bucket_use_collects_the_source_at_eye_level_before_the_next_source() -> Result<(), String> {
+    let (mut w, id) = flat_mob_arena()?;
+    let origin = BlockPos { x: 4, y: 136, z: 8 };
+    let ahead = CardinalDirection::South.offset(origin);
+    let water = block("water")?;
+    prepare(&mut w, id, block("stone")?, Some("bucket"))?;
+    replace(&mut w, origin, water)?;
+    replace(&mut w, ahead, water)?;
+    send(
+        &mut w,
+        id,
+        ServerboundGameplay::UseItem(gameplay::UseItem {
+            hand: 0,
+            sequence: 1,
+            rotation: [0.0; 2],
+        }),
+    )?;
+    assert_eq!(item(&w, 3), "water_bucket");
+    assert_eq!(
+        w.current_block_at_in_dim(DIM, origin),
+        Some(VanillaBlockState::AIR)
+    );
+    assert_eq!(w.current_block_at_in_dim(DIM, ahead), Some(water));
+    Ok(())
+}
+
+#[test]
+fn bucket_raycast_only_collects_sources_in_the_eye_cell() -> Result<(), String> {
+    let eye = [-0.25, 12.0, -1.0];
+    let origin = BlockPos {
+        x: -1,
+        y: 12,
+        z: -1,
+    };
+    let dir = [0.0, 0.0, -1.0];
+    let next = CardinalDirection::North.offset(origin);
+    let water = block("water")?;
+    let stone = block("stone")?;
+    let wet_slab = vanilla_blocks::with_waterlogged(block("oak_slab")?, true).ok_or("slab")?;
+    for source in [water, block("lava")?, wet_slab] {
+        let hit = bucket_hit(eye, dir, true, |p| {
+            assert_eq!(p, origin);
+            Some(source)
+        });
+        assert_eq!(hit.map(|(pos, _)| pos), Some(origin));
+        let hit = bucket_hit(eye, dir, false, |p| {
+            Some(if p == origin { source } else { stone })
+        });
+        assert_eq!(hit, Some((next, CardinalDirection::South)));
+    }
+    for state in [
+        vanilla_blocks::with_property(water, "level", "1").ok_or("flowing")?,
+        vanilla_blocks::with_property(water, "level", "8").ok_or("falling")?,
+        block("seagrass")?,
+    ] {
+        let hit = bucket_hit(eye, dir, true, |p| {
+            Some(if p == origin { state } else { water })
+        });
+        assert_eq!(hit, Some((next, CardinalDirection::South)));
+    }
+    Ok(())
+}
+
+#[test]
 fn bucket_raycast_tracks_the_entered_face_and_stops_at_solid_blocks() -> Result<(), String> {
     let water = block("water")?;
     let stone = block("stone")?;
@@ -489,7 +553,9 @@ fn bucket_raycast_tracks_the_entered_face_and_stops_at_solid_blocks() -> Result<
             assert_eq!(hit, Some((TARGET, face)));
         }
         assert!(
-            bucket_hit(eye, dir, true, |p| Some(if p == TARGET {
+            bucket_hit(eye, dir, true, |p| Some(if p == pos {
+                VanillaBlockState::AIR
+            } else if p == TARGET {
                 stone
             } else {
                 water

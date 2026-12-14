@@ -313,7 +313,24 @@ fn bucket_hit(
     empty: bool,
     mut block: impl FnMut(BlockPos) -> Option<VanillaBlockState>,
 ) -> Option<(BlockPos, CardinalDirection)> {
+    let position = |[x, y, z]: [i32; 3]| BlockPos { x, y, z };
+    let collectible = |state| {
+        matches!(vanilla_blocks::fluid_at(state), Some((_, 8, false)))
+            && (vanilla_blocks::is_waterlogged(state)
+                || matches!(
+                    vanilla_blocks::state_to_block(state)
+                        .and_then(vanilla_blocks::block_meta)
+                        .map(|meta| meta.name),
+                    Some("water" | "lava")
+                ))
+    };
     let mut cell = eye.map(|v| v.floor() as i32);
+    // The eye cell has no entry face. Pickup uses the cell itself, while
+    // placement still needs the actual face of the first solid hit.
+    let origin = position(cell);
+    if empty && block(origin).is_some_and(collectible) {
+        return Some((origin, CardinalDirection::Up));
+    }
     let step = direction.map(|v| if v > 0.0 { 1 } else { -1 });
     let delta = direction.map(|v| v.abs().recip());
     let mut next = [f64::INFINITY; 3];
@@ -339,20 +356,15 @@ fn bucket_hit(
             (2, 1) => CardinalDirection::North,
             _ => CardinalDirection::South,
         };
-        let pos = BlockPos {
-            x: cell[0],
-            y: cell[1],
-            z: cell[2],
-        };
+        let pos = position(cell);
         let state = block(pos)?;
         if vanilla_blocks::is_air(state) {
             continue;
         }
-        let fluid = vanilla_blocks::fluid_at(state);
-        if empty && matches!(fluid, Some((_, 8, false))) {
+        if empty && collectible(state) {
             return Some((pos, face));
         }
-        if fluid.is_some() && !vanilla_blocks::is_waterlogged(state) {
+        if vanilla_blocks::fluid_at(state).is_some() && !vanilla_blocks::is_waterlogged(state) {
             continue;
         }
         if !vanilla_blocks::is_replaceable(state) {
