@@ -127,19 +127,40 @@ exec_clean() {
 (exec_clean /usr/local/bin/ironleaf-railway-playtest --check-config) || exit 78
 worker=''
 stop() {
-    trap - TERM INT
-    if [ -n "$worker" ]; then
-        if [ "$has_region_save" -eq 1 ]; then
-            : > "$region_save_dir/.ironleaf-shutdown" 2>/dev/null || :
+    trap '' TERM INT
+    [ -n "$worker" ] || exit 0
+    if [ "$world_mode" = overworld-multiplayer ] && [ "$has_region_save" -eq 1 ]; then
+        # The service requests 15 seconds. Reserve time for signals, reaping
+        # and a bounded forced stop. Only the Rust worker can confirm a save.
+        if (set -C; : > "$region_save_dir/.ironleaf-shutdown") 2>/dev/null; then
             i=0
-            while [ "$i" -lt 20 ] && kill -0 "$worker" 2>/dev/null; do
+            while [ "$i" -lt 100 ] && kill -0 "$worker" 2>/dev/null; do
                 sleep 0.1
                 i=$((i + 1))
             done
+            if ! kill -0 "$worker" 2>/dev/null; then
+                if wait "$worker"; then exit 0; else status=$?; fi
+                echo "Ironleaf final save failed (worker exit $status)" >&2
+                exit "$status"
+            fi
+            echo 'Ironleaf final save timed out, durability unconfirmed' >&2
+            status=124
+        else
+            echo 'Ironleaf shutdown marker failed, durability unconfirmed' >&2
+            status=78
         fi
         kill -TERM "$worker" 2>/dev/null || :
+        i=0
+        while [ "$i" -lt 10 ] && kill -0 "$worker" 2>/dev/null; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        kill -KILL "$worker" 2>/dev/null || :
         wait "$worker" 2>/dev/null || :
+        exit "$status"
     fi
+    kill -TERM "$worker" 2>/dev/null || :
+    wait "$worker" 2>/dev/null || :
     exit 0
 }
 trap stop TERM INT

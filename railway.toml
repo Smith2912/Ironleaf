@@ -1,0 +1,4 @@
+# Default Railway path for services configured via the dashboard. Keep in
+# sync with deploy/railway-original/railway.toml for explicitly selected paths.
+[deploy]
+drainingSeconds = "15"

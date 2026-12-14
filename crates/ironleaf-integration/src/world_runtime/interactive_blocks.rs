@@ -171,7 +171,7 @@ impl WorldRuntime {
                 });
                 Ok(true)
             }
-            _ => self.interact_block_with_face(uuid, pos, item, face),
+            _ => self.interact_block_in_hand(uuid, pos, item, face, slot),
         }
     }
 

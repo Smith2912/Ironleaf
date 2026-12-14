@@ -140,7 +140,8 @@ fn async_writer_recovers_after_transient_validation_error_and_saves_worn_v3_stac
         Err(AsyncRegionError::Store(ref err))
             if matches!(**err, RegionStoreError::Codec(RegionCheckpointError::UnsortedBlockDeltas))
     ));
-    writer.poll_error().map_err(|e| format!("{e:?}"))?;
+    assert!(writer.poll_error().is_err());
+    writer.poll_fatal_error().map_err(|e| format!("{e:?}"))?;
 
     // Subsequent valid V3 checkpoint still succeeds and persists durably.
     let mut cp3 = cp1;

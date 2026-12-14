@@ -27,6 +27,9 @@ use std::collections::HashMap;
 use villager_trades::{VillagerBiomeType, VillagerProfession};
 
 pub const MAX_NON_PLAYER_ENTITIES_PER_SHARD: usize = 512;
+/// Non-simulated, FIFO overflow for earned loot. Never evict a living
+/// entity to make room. The host serializes these as ordinary ILRG records.
+pub const MAX_PENDING_LOOT_PER_SHARD: usize = 512;
 pub const MAX_FALLING_BLOCKS_PER_SHARD: usize = 256;
 pub const MAX_PATHFIND_NODES_PER_MOB_PER_TICK: usize = 200;
 
@@ -3466,6 +3469,8 @@ pub struct EntityShardManager {
     /// Items with additional runtime components cannot enter plain cart slots.
     pub protected_items: std::collections::HashSet<i32>,
     entities: Vec<EntityInstance>,
+    pending_loot: std::collections::VecDeque<EntityInstance>,
+    reserved_loot: usize,
     next_entity_id: i32,
     non_player_count: usize,
     falling_block_count: usize,
@@ -3489,6 +3494,8 @@ impl EntityShardManager {
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
+            pending_loot: Default::default(),
+            reserved_loot: 0,
             next_entity_id: 1,
             max_minecart_speed: 8,
             max_entity_cramming: DEFAULT_MAX_ENTITY_CRAMMING,
@@ -3847,10 +3854,9 @@ impl EntityShardManager {
         // allocated ID can therefore reproduce a surviving animal's UUID.
         // Vary only the high prefix on a collision, preserving version and
         // variant bits, network IDs and deterministic allocation.
-        if self.entities.iter().any(|e| e.uuid == uuid) {
+        if self.persisted_entities().any(|e| e.uuid == uuid) {
             let used: std::collections::BTreeSet<_> = self
-                .entities
-                .iter()
+                .persisted_entities()
                 .filter(|e| e.uuid[4..] == uuid[4..])
                 .map(|e| [e.uuid[0], e.uuid[1], e.uuid[2], e.uuid[3]])
                 .collect();
@@ -3900,6 +3906,77 @@ impl EntityShardManager {
         }
         self.entities.push(inst);
         Ok(id)
+    }
+
+    /// Enumerate durable records without exposing queued items to AI,
+    /// physics, pickup, tracking or despawn timers.
+    pub fn persisted_entities(&self) -> impl Iterator<Item = &EntityInstance> {
+        self.entities.iter().chain(&self.pending_loot)
+    }
+
+    pub fn loot_capacity(&self) -> usize {
+        MAX_NON_PLAYER_ENTITIES_PER_SHARD.saturating_sub(self.non_player_count)
+            + MAX_PENDING_LOOT_PER_SHARD
+                .saturating_sub(self.pending_loot.len() + self.reserved_loot)
+    }
+
+    /// Hold spill space across a mutation, including automatic menu close.
+    /// Only the pending queue can guarantee space if mobs fill active slots.
+    pub fn reserve_loot(&mut self, count: usize) -> Result<(), EntityManagerError> {
+        if count
+            > MAX_PENDING_LOOT_PER_SHARD
+                .saturating_sub(self.pending_loot.len() + self.reserved_loot)
+        {
+            return Err(EntityManagerError::ShardEntityCap);
+        }
+        self.reserved_loot += count;
+        Ok(())
+    }
+
+    pub fn release_loot(&mut self, count: usize) {
+        debug_assert!(self.reserved_loot >= count);
+        self.reserved_loot = self.reserved_loot.saturating_sub(count);
+    }
+
+    /// Use only for earned items and XP. Voluntary actions must check the
+    /// active cap before taking anything from the player.
+    pub fn spawn_loot(
+        &mut self,
+        kind: EntityTypeId,
+        dim: DimensionId,
+        pos: [f64; 3],
+    ) -> Result<i32, EntityManagerError> {
+        if !matches!(kind, EntityTypeId::ITEM | EntityTypeId::EXPERIENCE_ORB)
+            || self.non_player_count < MAX_NON_PLAYER_ENTITIES_PER_SHARD
+        {
+            return self.spawn_entity(kind, dim, pos);
+        }
+        if self.pending_loot.len() + self.reserved_loot >= MAX_PENDING_LOOT_PER_SHARD {
+            return Err(EntityManagerError::ShardEntityCap);
+        }
+        let (id, uuid) = self.alloc_id_and_uuid();
+        self.pending_loot
+            .push_back(EntityInstance::new(id, uuid, kind, dim, pos));
+        Ok(id)
+    }
+
+    /// Only construction and deserialization may initialize a queued entity.
+    pub fn initializing_entity(&mut self, id: i32) -> Option<&mut EntityInstance> {
+        self.entities
+            .iter_mut()
+            .chain(&mut self.pending_loot)
+            .find(|e| e.id == id && !e.removed)
+    }
+
+    pub fn activate_next_loot(&mut self) -> Option<i32> {
+        if self.non_player_count >= MAX_NON_PLAYER_ENTITIES_PER_SHARD {
+            return None;
+        }
+        let next = self.pending_loot.pop_front()?;
+        let id = next.id;
+        self.non_player_count += 1;
+        self.entities.push(next);
+        Some(id)
     }
 
     pub fn get(&self, id: i32) -> Option<&EntityInstance> {

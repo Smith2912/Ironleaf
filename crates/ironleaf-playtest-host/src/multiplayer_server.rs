@@ -305,6 +305,75 @@ fn wrap_degrees(mut degrees: f32) -> f32 {
     degrees
 }
 
+/// Walk voxel boundaries so UseItem (which carries no face) hits the
+/// first solid surface or collectible source within reach.
+fn bucket_hit(
+    eye: [f64; 3],
+    direction: [f64; 3],
+    empty: bool,
+    mut block: impl FnMut(BlockPos) -> Option<VanillaBlockState>,
+) -> Option<(BlockPos, CardinalDirection)> {
+    let position = |[x, y, z]: [i32; 3]| BlockPos { x, y, z };
+    let collectible = |state| {
+        matches!(vanilla_blocks::fluid_at(state), Some((_, 8, false)))
+            && (vanilla_blocks::is_waterlogged(state)
+                || matches!(
+                    vanilla_blocks::state_to_block(state)
+                        .and_then(vanilla_blocks::block_meta)
+                        .map(|meta| meta.name),
+                    Some("water" | "lava")
+                ))
+    };
+    let mut cell = eye.map(|v| v.floor() as i32);
+    // The eye cell has no entry face. Pickup uses the cell itself, while
+    // placement still needs the actual face of the first solid hit.
+    let origin = position(cell);
+    if empty && block(origin).is_some_and(collectible) {
+        return Some((origin, CardinalDirection::Up));
+    }
+    let step = direction.map(|v| if v > 0.0 { 1 } else { -1 });
+    let delta = direction.map(|v| v.abs().recip());
+    let mut next = [f64::INFINITY; 3];
+    for axis in 0..3 {
+        if direction[axis] != 0.0 {
+            let edge = f64::from(cell[axis]) + if step[axis] > 0 { 1.0 } else { 0.0 };
+            next[axis] = (edge - eye[axis]) / direction[axis];
+        }
+    }
+    // Five blocks on a normalized ray cross at most 12 voxel boundaries.
+    for _ in 0..12 {
+        let axis = (0..3).min_by(|&a, &b| next[a].total_cmp(&next[b]))?;
+        if next[axis] > 5.0 {
+            break;
+        }
+        cell[axis] = cell[axis].checked_add(step[axis])?;
+        next[axis] += delta[axis];
+        let face = match (axis, step[axis]) {
+            (0, 1) => CardinalDirection::West,
+            (0, _) => CardinalDirection::East,
+            (1, 1) => CardinalDirection::Down,
+            (1, _) => CardinalDirection::Up,
+            (2, 1) => CardinalDirection::North,
+            _ => CardinalDirection::South,
+        };
+        let pos = position(cell);
+        let state = block(pos)?;
+        if vanilla_blocks::is_air(state) {
+            continue;
+        }
+        if empty && collectible(state) {
+            return Some((pos, face));
+        }
+        if vanilla_blocks::fluid_at(state).is_some() && !vanilla_blocks::is_waterlogged(state) {
+            continue;
+        }
+        if !vanilla_blocks::is_replaceable(state) {
+            return (!empty).then_some((pos, face));
+        }
+    }
+    None
+}
+
 fn block_aabb_distance_sq(eye_pos: [f64; 3], block: BlockPos) -> f64 {
     let cx = eye_pos[0].clamp(f64::from(block.x), f64::from(block.x) + 1.0);
     let cy = eye_pos[1].clamp(f64::from(block.y), f64::from(block.y) + 1.0);
@@ -2703,11 +2772,15 @@ impl MultiplayerWorld {
         };
 
         if slot == -1 {
-            if let Some(st) = runtime_stack {
-                let _ = self
+            if let Some(st) = runtime_stack
+                && self.coordinator.runtime().can_drop_now(dim)
+                && self
                     .coordinator
                     .runtime_mut()
-                    .spawn_item_stack_entity(dim, ppos, st);
+                    .spawn_item_stack_entity(dim, ppos, st)
+                    .is_ok()
+            {
+                self.coordinator.mark_dirty();
                 self.flush_runtime_events_for_player(uuid);
             }
             return;
@@ -4140,6 +4213,11 @@ impl MultiplayerWorld {
             .coordinator
             .runtime()
             .permits_break_at(uuid, pos, cur_vs)
+            || self
+                .coordinator
+                .runtime_mut()
+                .preflight_break(player_dim, pos)
+                .is_err()
         {
             return false;
         }
@@ -4164,9 +4242,6 @@ impl MultiplayerWorld {
         {
             self.ensure_structure_container_hydrated_in_dim(player_dim, pos, cur_vs);
             self.close_all_viewers_at(pos);
-            if player_dim == VanillaDimensionId::Overworld {
-                let _ = self.coordinator.break_container(pos);
-            }
         } else if vanilla_blocks::state_to_block(cur_vs)
             .and_then(vanilla_blocks::block_meta)
             .is_some_and(|m| m.name.ends_with("shulker_box"))
@@ -4233,42 +4308,26 @@ impl MultiplayerWorld {
                 if !dead {
                     let drop_all = action.action == 4;
                     let slot_idx = usize::from(selected_slot.min(8));
-                    let dropped = {
-                        let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) else {
-                            return;
-                        };
-                        if let Some(ref mut cur) = rp.slots[slot_idx] {
-                            if drop_all || cur.count <= 1 {
-                                rp.slots[slot_idx].take()
-                            } else {
-                                cur.count -= 1;
-                                let mut one = cur.clone();
-                                one.count = 1;
-                                Some(one)
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(stack) = dropped {
-                        let yaw_rad = self
-                            .players
-                            .get(&entity_id)
-                            .map_or(0.0_f64, |p| f64::from(p.yaw).to_radians());
-                        let drop_pos = [
-                            ppos[0] - yaw_rad.sin() * 0.6,
-                            ppos[1] + 1.3,
-                            ppos[2] + yaw_rad.cos() * 0.6,
-                        ];
-                        let _ = self
-                            .coordinator
-                            .runtime_mut()
-                            .spawn_item_stack_entity(player_dim, drop_pos, stack);
+                    let yaw_rad = self
+                        .players
+                        .get(&entity_id)
+                        .map_or(0.0_f64, |p| f64::from(p.yaw).to_radians());
+                    let drop_pos = [
+                        ppos[0] - yaw_rad.sin() * 0.6,
+                        ppos[1] + 1.3,
+                        ppos[2] + yaw_rad.cos() * 0.6,
+                    ];
+                    let dropped = self
+                        .coordinator
+                        .runtime_mut()
+                        .throw_player_stack(uuid, Some(slot_idx), drop_all, drop_pos)
+                        .unwrap_or(false);
+                    if dropped {
                         self.coordinator.mark_dirty();
                         self.flush_runtime_events_for_player(uuid);
-                        self.send_player_inventory_slot(entity_id, slot_idx);
                         self.broadcast_equipment_in_dim(entity_id);
                     }
+                    self.send_player_inventory_slot(entity_id, slot_idx);
                 }
             }
             6 => {
@@ -4532,8 +4591,8 @@ impl MultiplayerWorld {
             z: packed.z,
         };
         let (dx, dy, dz, cardinal_face) = match use_on.face {
-            0 => (0, -1, 0, CardinalDirection::North),
-            1 => (0, 1, 0, CardinalDirection::North),
+            0 => (0, -1, 0, CardinalDirection::Down),
+            1 => (0, 1, 0, CardinalDirection::Up),
             2 => (0, 0, -1, CardinalDirection::North),
             3 => (0, 0, 1, CardinalDirection::South),
             4 => (-1, 0, 0, CardinalDirection::West),
@@ -4597,6 +4656,28 @@ impl MultiplayerWorld {
                 });
         let suppress_using_block = crouching && (main_non_empty || off_non_empty);
 
+        if !dead
+            && !spectator
+            && in_reach
+            && suppress_using_block
+            && self
+                .coordinator
+                .runtime_mut()
+                .use_bucket_in_slot(uuid, clicked, active_slot_idx, cardinal_face)
+                .unwrap_or(false)
+        {
+            self.coordinator.mark_dirty();
+            self.flush_runtime_events_for_player(uuid);
+            self.send_player_inventory_slot(entity_id, active_slot_idx);
+            self.broadcast_equipment_in_dim(entity_id);
+            if let Some(player) = self.players.get_mut(&entity_id)
+                && let Ok(ack) =
+                    encode_gameplay_frame(&ClientboundGameplay::Acknowledgement(use_on.sequence))
+            {
+                player.push_frame(ack);
+            }
+            return;
+        }
         if !dead && in_reach && !suppress_using_block {
             if let Some(c_vs) = clicked_vs {
                 self.ensure_structure_container_hydrated_in_dim(player_dim, clicked, c_vs);
@@ -6294,36 +6375,19 @@ impl MultiplayerWorld {
                     let pitch_r = f64::from(pitch).to_radians();
                     let cp = pitch_r.cos();
                     let dir = [-yaw_r.sin() * cp, -pitch_r.sin(), yaw_r.cos() * cp];
-                    let eye = [ppos[0], ppos[1] + 1.62, ppos[2]];
-                    let mut hit = None;
-                    for step in 1..=20 {
-                        let t = f64::from(step) * 0.25;
-                        let bp = BlockPos {
-                            x: (eye[0] + dir[0] * t).floor() as i32,
-                            y: (eye[1] + dir[1] * t).floor() as i32,
-                            z: (eye[2] + dir[2] * t).floor() as i32,
-                        };
-                        if let Some(vs) = self.current_block_at_in_dim(player_dim, bp) {
-                            let has_fluid =
-                                vanilla_blocks::fluid_at(vs).is_some_and(|(_, lvl, _)| lvl == 0);
-                            if (item_name == "bucket" && has_fluid)
-                                || (item_name != "bucket" && !vanilla_blocks::is_air(vs))
-                            {
-                                hit = Some(bp);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(hit_pos) = hit
+                    let eye = [
+                        ppos[0],
+                        ppos[1] + self.player_eye_height(entity_id),
+                        ppos[2],
+                    ];
+                    if let Some((hit_pos, face)) =
+                        bucket_hit(eye, dir, item_name == "bucket", |pos| {
+                            self.current_block_at_in_dim(player_dim, pos)
+                        })
                         && self
                             .coordinator
                             .runtime_mut()
-                            .interact_block_with_face(
-                                uuid,
-                                hit_pos,
-                                Some(item_id),
-                                CardinalDirection::North,
-                            )
+                            .use_bucket_in_slot(uuid, hit_pos, slot_idx, face)
                             .unwrap_or(false)
                     {
                         self.coordinator.mark_dirty();
@@ -8191,9 +8255,9 @@ impl MultiplayerWorld {
         let max_y = p1.y.max(p2.y);
         let min_z = p1.z.min(p2.z);
         let max_z = p1.z.max(p2.z);
-        let vol = i64::from(max_x - min_x + 1)
-            .saturating_mul(i64::from(max_y - min_y + 1))
-            .saturating_mul(i64::from(max_z - min_z + 1));
+        let vol = (i64::from(max_x) - i64::from(min_x) + 1)
+            .saturating_mul(i64::from(max_y) - i64::from(min_y) + 1)
+            .saturating_mul(i64::from(max_z) - i64::from(min_z) + 1);
         let cap = i64::from(
             self.coordinator
                 .runtime()
@@ -8203,7 +8267,13 @@ impl MultiplayerWorld {
         if vol > cap {
             return Err(format!("fill volume {vol} exceeds cap {cap}"));
         }
-        let mut count = 0_usize;
+        let geom = dim.geometry();
+        if min_y < geom.min_y || max_y >= geom.max_y() {
+            return Err("fill outside dimension bounds".to_string());
+        }
+        let state = ironleaf_integration::world_runtime::parse_block_spec(block)
+            .ok_or_else(|| format!("Unknown block '{block}'"))?;
+        let mut changes = Vec::new();
         for y in min_y..=max_y {
             for z in min_z..=max_z {
                 for x in min_x..=max_x {
@@ -8214,47 +8284,37 @@ impl MultiplayerWorld {
                         || y == max_y
                         || z == min_z
                         || z == max_z;
-                    match mode {
-                        FillMode::Keep => {
+                    let replacement = match mode {
+                        FillMode::Keep
                             if self
                                 .current_block_at_in_dim(dim, bpos)
-                                .is_some_and(|vs| !vanilla_blocks::is_air(vs))
-                            {
-                                continue;
-                            }
-                        }
-                        FillMode::Destroy => {
-                            let _ = self
-                                .coordinator
-                                .runtime_mut()
-                                .break_block_by_player(actor_uuid, bpos);
-                        }
-                        FillMode::Outline if !is_shell => continue,
-                        FillMode::Hollow if !is_shell => {
-                            if self
-                                .coordinator
-                                .runtime_mut()
-                                .set_block_by_name(dim, bpos, "air")
-                                .is_ok()
-                            {
-                                count += 1;
-                            }
+                                .is_some_and(|vs| !vanilla_blocks::is_air(vs)) =>
+                        {
                             continue;
                         }
-                        _ => {}
-                    }
-                    if self
-                        .coordinator
-                        .runtime_mut()
-                        .set_block_by_name(dim, bpos, block)
-                        .is_ok()
-                    {
-                        count += 1;
-                    } else {
-                        return Err(format!("Unknown block '{block}'"));
-                    }
+                        FillMode::Outline if !is_shell => continue,
+                        FillMode::Hollow if !is_shell => VanillaBlockState::AIR,
+                        _ => state,
+                    };
+                    changes.push((bpos, replacement));
                 }
             }
+        }
+        let runtime = self.coordinator.runtime_mut();
+        runtime
+            .preflight_batch(dim, changes.iter().copied())
+            .map_err(|e| format!("fill refused before editing {e:?}"))?;
+        let mut count = 0_usize;
+        for (pos, replacement) in changes {
+            if mode == FillMode::Destroy {
+                runtime
+                    .break_block_by_player(actor_uuid, pos)
+                    .map_err(|e| e.to_string())?;
+            }
+            runtime
+                .set_block(dim, pos, replacement)
+                .map_err(|e| e.to_string())?;
+            count += 1;
         }
         Ok(count)
     }
@@ -8472,8 +8532,7 @@ impl MultiplayerWorld {
             let mut chorus_cooldown_used = false;
             let mut world_effects = Vec::new();
             let mut cooldown = None;
-            let mut overflow = None;
-            if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
+            if let Some(rp) = self.coordinator.runtime().players.get(&uuid)
                 && let Some(stack) = rp.slots.get(au.slot_idx).and_then(|s| s.clone())
                 && stack.item == au.item
             {
@@ -8482,6 +8541,58 @@ impl MultiplayerWorld {
                 let java = stack.to_java_stack();
                 cooldown = stack.use_cooldown();
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
+                let replacement_item = if item_name == "milk_bucket" {
+                    vanilla_items::item_from_name("bucket")
+                } else if matches!(item_name, "potion" | "honey_bottle" | "ominous_bottle") {
+                    vanilla_items::item_from_name("glass_bottle")
+                } else if matches!(
+                    item_name,
+                    "mushroom_stew" | "rabbit_stew" | "beetroot_soup" | "suspicious_stew"
+                ) {
+                    vanilla_items::item_from_name("bowl")
+                } else {
+                    None
+                };
+                let remainder =
+                    match java.component(gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) {
+                        Some(gameplay_inventory::ItemDataComponent::UseRemainder(stack)) => {
+                            RuntimeItemStack::from_java_stack(stack)
+                        }
+                        _ if java
+                            .removed_components
+                            .contains(&gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) =>
+                        {
+                            None
+                        }
+                        _ => replacement_item.map(|rep| RuntimeItemStack::new(rep, 1)),
+                    };
+                // A stacked drink can leave a bottle with no free slot.
+                // Prepare the transfer before granting any effects.
+                let planned = if !rp.creative
+                    && stack.count > 1
+                    && let Some(replacement) = &remainder
+                {
+                    let mut after = rp.clone();
+                    if let Some(cur) = &mut after.slots[au.slot_idx] {
+                        cur.count -= 1;
+                    }
+                    if let Some(spill) = after.give_stack(replacement.clone())
+                        && self
+                            .coordinator
+                            .runtime_mut()
+                            .spawn_item_stack_entity(dim, after.position, spill)
+                            .is_err()
+                    {
+                        self.send_player_inventory_slot(eid, au.slot_idx);
+                        continue;
+                    }
+                    Some(after.slots)
+                } else {
+                    None
+                };
+                let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) else {
+                    continue;
+                };
                 match au.kind {
                     ActiveUseKind::Food => {
                         if item_name == "chorus_fruit"
@@ -8591,18 +8702,6 @@ impl MultiplayerWorld {
                     }
                     _ => {}
                 }
-                let replacement_item = if item_name == "milk_bucket" {
-                    vanilla_items::item_from_name("bucket")
-                } else if matches!(item_name, "potion" | "honey_bottle" | "ominous_bottle") {
-                    vanilla_items::item_from_name("glass_bottle")
-                } else if matches!(
-                    item_name,
-                    "mushroom_stew" | "rabbit_stew" | "beetroot_soup" | "suspicious_stew"
-                ) {
-                    vanilla_items::item_from_name("bowl")
-                } else {
-                    None
-                };
                 if let Some(gameplay_inventory::ItemDataComponent::Consumable(data)) =
                     java.component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
                 {
@@ -8648,27 +8747,13 @@ impl MultiplayerWorld {
                 if before != (rp.health, rp.food, rp.saturation) {
                     previous_health = Some(before.0);
                 }
-                let remainder =
-                    match java.component(gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) {
-                        Some(gameplay_inventory::ItemDataComponent::UseRemainder(stack)) => {
-                            RuntimeItemStack::from_java_stack(stack)
-                        }
-                        _ if java
-                            .removed_components
-                            .contains(&gameplay_inventory::DATA_COMPONENT_USE_REMAINDER) =>
-                        {
-                            None
-                        }
-                        _ => replacement_item.map(|rep| RuntimeItemStack::new(rep, 1)),
-                    };
-                if !rp.creative
+                if let Some(slots) = planned {
+                    rp.slots = slots;
+                } else if !rp.creative
                     && let Some(cur) = rp.slots[au.slot_idx].as_mut()
                 {
                     if cur.count > 1 {
                         cur.count -= 1;
-                        if let Some(rep) = remainder {
-                            overflow = rp.give_stack(rep).map(|s| (rp.position, s));
-                        }
                     } else {
                         rp.slots[au.slot_idx] = remainder;
                     }
@@ -8717,12 +8802,6 @@ impl MultiplayerWorld {
                         .pending_events
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
                     self.flush_runtime_events_for_player(uuid);
-                }
-                if let Some((pos, stack)) = overflow {
-                    let _ = self
-                        .coordinator
-                        .runtime_mut()
-                        .spawn_item_stack_entity(dim, pos, stack);
                 }
                 if let Some((group, ticks)) = cooldown {
                     let _ = self
@@ -11225,6 +11304,64 @@ mod runtime_server {
         Ok(true)
     }
 
+    use ironleaf_storage::host::async_region::AsyncRegionStatus;
+
+    /// Check even when the last player has logged out. A quiet world with no
+    /// outstanding save is healthy regardless of the age of its checkpoint.
+    #[derive(Default)]
+    pub(super) struct SaveMonitor {
+        alerted: Option<u64>,
+        reported: Option<u64>,
+    }
+
+    impl SaveMonitor {
+        pub(super) fn observe(
+            &mut self,
+            status: AsyncRegionStatus,
+            sample: bool,
+        ) -> Option<&'static str> {
+            let durable = status.last_committed_generation;
+            let stalled = status
+                .outstanding_age
+                .is_some_and(|age| age >= Duration::from_secs(30));
+            if status.has_error || stalled {
+                let generation = status
+                    .failed_generation
+                    .unwrap_or(status.last_enqueued_generation);
+                let changed = self.alerted.replace(generation) != Some(generation);
+                return (changed || sample).then_some(if status.has_error {
+                    "failed"
+                } else {
+                    "stalled"
+                });
+            }
+            if self.alerted.is_some_and(|bad| durable >= bad) {
+                self.alerted = None;
+                self.reported = Some(durable);
+                return Some("recovered");
+            }
+            if sample && self.reported.replace(durable) != Some(durable) {
+                return Some("durable");
+            }
+            None
+        }
+    }
+
+    fn report_save(event: &str, status: AsyncRegionStatus) {
+        let near_limit = status.committed_bytes
+            >= ironleaf_storage::region_checkpoint::MAX_REGION_CHECKPOINT_BYTES * 9 / 10;
+        eprintln!(
+            "Ironleaf persistence={event} durable_generation={} bytes={} write_ms={} durable_age_s={} outstanding_s={} failed_generation={:?} validation_error={:?} near_byte_limit={near_limit}",
+            status.last_committed_generation,
+            status.committed_bytes,
+            status.commit_duration.as_millis(),
+            status.durable_age.as_secs(),
+            status.outstanding_age.unwrap_or_default().as_secs(),
+            status.failed_generation,
+            status.validation_error
+        );
+    }
+
     pub(super) fn finish_world(world: &mut MultiplayerWorld) -> Result<(), RailwayError> {
         // The last logout already queued a snapshot. Avoid rewriting a loaded,
         // untouched save on an idle restart. Always drain outstanding writes,
@@ -11237,11 +11374,13 @@ mod runtime_server {
         if !world.players.is_empty() || never_saved {
             world.coordinator.mark_dirty();
         }
-        let generation = world
+        let status = world
             .coordinator
-            .shutdown_in_place()
+            .shutdown_with_status()
             .map_err(|_| RailwayError::Setup("final multiplayer checkpoint failed"))?;
-        if let Some(generation) = generation {
+        if let Some(status) = status {
+            report_save("shutdown", status);
+            let generation = status.last_committed_generation;
             let sample = sample_animals(&world.coordinator);
             println!(
                 "Ironleaf save complete generation={generation} animals={} matched_animals={}",
@@ -11411,6 +11550,7 @@ mod runtime_server {
             let mut max_tick = Duration::ZERO;
             let mut max_gap = Duration::ZERO;
             let mut first_sample = true;
+            let mut saves = SaveMonitor::default();
             loop {
                 interval.tick().await;
                 let start = Instant::now();
@@ -11434,7 +11574,16 @@ mod runtime_server {
                     ticks += 1;
                     max_tick = max_tick.max(start.elapsed());
                     let elapsed = since.elapsed();
-                    if elapsed >= Duration::from_secs(15) {
+                    let sample_due = elapsed >= Duration::from_secs(15);
+                    if let Some(status) = w.coordinator.persistence_status()
+                        && let Some(event) = saves.observe(status, sample_due)
+                    {
+                        report_save(event, status);
+                    }
+                    if sample_due {
+                        if let Some(([overworld, nether, end], bytes, refused)) = w.coordinator.runtime().edit_pressure() {
+                            eprintln!("Ironleaf save_capacity_warning overworld_edits={overworld} nether_edits={nether} end_edits={end} estimated_bytes={bytes} refused_edits={refused}");
+                        }
                         let s = &w.streams;
                         if first_sample || active_ticks > 0 || errors != 0 || s.sent != 0 {
                             first_sample = false;

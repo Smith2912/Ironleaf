@@ -730,10 +730,22 @@ fn challenger_fluids_nether_bucket_anvil_and_tick_caps() -> Result<(), String> {
         VanillaBlockState::AIR,
     )
     .map_err(dbg_err)?;
+    let floor = BlockPos { x: 2, y: 64, z: 2 };
+    // A caller-supplied item hint is not ownership of a bucket.
+    assert!(
+        !rt.interact_block(uuid, floor, Some(water_bucket))
+            .map_err(dbg_err)?
+    );
+    let player = rt.players.get_mut(&uuid).ok_or("missing player")?;
+    player.slots[0] = Some(RuntimeItemStack::new(water_bucket, 1));
     let interacted = rt
-        .interact_block(uuid, BlockPos { x: 2, y: 64, z: 2 }, Some(water_bucket))
+        .interact_block(uuid, floor, Some(water_bucket))
         .map_err(dbg_err)?;
     assert!(interacted);
+    assert_eq!(
+        rt.players[&uuid].slots[0],
+        Some(RuntimeItemStack::new(empty_bucket, 1))
+    );
     assert_eq!(
         rt.get_block(DimensionId::Nether, BlockPos { x: 2, y: 65, z: 2 })
             .map_err(dbg_err)?,
