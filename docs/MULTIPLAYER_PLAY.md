@@ -62,6 +62,8 @@ The `ILG1` marker in `ILS1` identifies the terrain decoration order. Four adjace
 All 59 recognized rules round-trip. `GameRuleMap::has_runtime_effect` lists the 30 with gameplay consumers. A command warns when a rule is stored only. The following distinctions matter when testing changes.
 
 - `spawn_mobs` gates natural spawning. Peaceful and `spawn_monsters=false` suppress new natural monsters while ordinary animals stay eligible. Only active local creatures count toward the animal cap. Dormant herds still occupy saved entity slots.
+- `pvp=false` rejects melee hits between players before charging an attack delay or wearing down equipment. An out-of-reach swing also leaves both inventories unchanged. Player and mob hits share a ten-tick immunity window. A valid shield block can still use shield durability.
+- `fall_damage=false` prevents landing damage. With the rule enabled, water and remaining absorption can protect a Survival player even when the fall crosses a chunk boundary. Health and absorption come from the same player record that is saved on logout.
 - `block_drops` controls mined and support-loss loot. `mob_drops` controls mob loot. Neither setting deletes items already on the ground.
 - `allow_entering_nether_using_portals` controls entry and leaves a return route. `players_nether_portal_default_delay` and `players_nether_portal_creative_delay` count contact ticks. A zero delay allows travel on first contact.
 - Time freeze and resume change `advance_time`. Changing a rule takes effect through the same runtime used to restore it.

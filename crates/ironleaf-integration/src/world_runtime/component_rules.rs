@@ -396,30 +396,115 @@ impl RuntimePlayer {
         stats.speed = modified(f64::from(stats.speed), &attrs[1].modifiers);
         stats
     }
+}
+
+fn spend_durability(
+    slot: &mut Option<RuntimeItemStack>,
+    cost: u16,
+    armor: bool,
+    rng: &mut JavaLcg,
+) -> bool {
+    let Some(stack) = slot.as_mut() else {
+        return false;
+    };
+    let max = stack.max_damage();
+    if max == 0 || cost == 0 {
+        return false;
+    }
+    let level = stack
+        .enchantments()
+        .into_iter()
+        .find_map(|(id, level)| (id == EnchantmentId::UNBREAKING).then_some(level))
+        .unwrap_or(0);
+    let before = stack.damage;
+    if level == 0 {
+        stack.damage = before.saturating_add(cost);
+    } else {
+        // The component width bounds the total rolls. Stop on breakage.
+        for _ in 0..cost {
+            if should_consume_durability(armor, level, rng.next_float()) {
+                stack.damage = stack.damage.saturating_add(1);
+                if stack.damage >= max {
+                    break;
+                }
+            }
+        }
+    }
+    let changed = before != stack.damage;
+    if stack.damage >= max {
+        *slot = None;
+        return true;
+    }
+    changed
+}
+
+impl RuntimePlayer {
+    /// Apply wear after mitigation has used the intact pieces. An accepted
+    /// hit can spend absorption without lowering red hearts.
+    pub(super) fn wear_armor_for_hit(&mut self, impact: f32, seed: u64) -> bool {
+        if self.creative || self.spectator || !impact.is_finite() || impact <= 0. {
+            return false;
+        }
+        let cost = ((impact / 4.) as u16).max(1);
+        let mut rng = JavaLcg::new(mob_behaviors::splitmix64(seed ^ self.entity_id as u64) as i64);
+        let mut changed = false;
+        for (slot, place) in self.slots[36..40].iter_mut().zip([
+            EquipSlot::Feet,
+            EquipSlot::Legs,
+            EquipSlot::Chest,
+            EquipSlot::Head,
+        ]) {
+            let Some(stack) = slot.as_ref() else {
+                continue;
+            };
+            if stack.equip_slot() != Some(place) {
+                continue;
+            }
+            let wear = match stack
+                .to_java_stack()
+                .component(c::DATA_COMPONENT_EQUIPPABLE)
+            {
+                Some(C::Equippable(item)) => item.damage_on_hurt,
+                _ => items::item_meta(stack.item).is_some_and(|m| m.armor > 0.),
+            };
+            if wear {
+                changed |= spend_durability(slot, cost, true, &mut rng);
+            }
+        }
+        changed
+    }
 
     pub fn damage_held_weapon(&mut self) -> bool {
-        if self.creative {
+        use ironleaf_model::items::ToolKind;
+        if self.creative || self.spectator {
             return false;
         }
         let index = usize::from(self.selected_slot.min(8));
-        let Some(stack) = self.slots[index].as_mut() else {
+        let Some(stack) = self.slots[index].as_ref() else {
             return false;
         };
+        // Stacks encode differences from the item prototype. A missing
+        // override and an explicit removal have different meanings.
         let java = stack.to_java_stack();
-        let Some(C::Weapon(weapon)) = java.component(c::DATA_COMPONENT_WEAPON) else {
-            return false;
+        let cost = match java.component(c::DATA_COMPONENT_WEAPON) {
+            Some(C::Weapon(weapon)) => {
+                weapon.damage_per_attack.clamp(0, i32::from(u16::MAX)) as u16
+            }
+            _ if java.removed_components.contains(&c::DATA_COMPONENT_WEAPON) => 0,
+            _ => match items::item_meta(stack.item).and_then(|m| m.tool_kind) {
+                Some(ToolKind::Sword | ToolKind::Mace | ToolKind::Trident | ToolKind::Spear) => 1,
+                Some(ToolKind::Pickaxe | ToolKind::Axe | ToolKind::Shovel | ToolKind::Hoe) => 2,
+                _ => 0,
+            },
         };
-        let max = stack.max_damage();
-        if max == 0 || weapon.damage_per_attack == 0 {
-            return false;
-        }
-        stack.damage = stack
-            .damage
-            .saturating_add(u16::try_from(weapon.damage_per_attack).unwrap_or(u16::MAX));
-        if stack.damage >= max {
-            self.slots[index] = None;
-        }
-        true
+        let seed =
+            mob_behaviors::splitmix64(self.last_attack_tick.unwrap_or(0) ^ self.entity_id as u64);
+        spend_durability(
+            &mut self.slots[index],
+            cost,
+            false,
+            &mut JavaLcg::new(seed as i64),
+        )
     }
 }
 

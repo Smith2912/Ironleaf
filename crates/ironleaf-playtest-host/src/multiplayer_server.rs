@@ -5028,10 +5028,12 @@ impl MultiplayerWorld {
                 return;
             }
             let def_uuid = defender.uuid;
+            // Validate coordinator reach, mode and PvP policy before even
+            // starting an attack delay or spending a shield charge.
             if self
                 .coordinator
-                .player(&def_uuid)
-                .is_none_or(|p| self.coordinator.world_tick() < p.invulnerable_until_tick || p.dead)
+                .check_pvp_attack(attacker_uuid, target_id)
+                .is_err()
             {
                 return;
             }
@@ -5111,20 +5113,14 @@ impl MultiplayerWorld {
                     kb_res,
                 )
             };
+            let world_tick = self.coordinator.runtime().world_tick;
             let outcome = {
-                let world_tick = self.coordinator.runtime().world_tick;
-                let Some(att) = self
-                    .coordinator
-                    .runtime_mut()
-                    .players
-                    .get_mut(&attacker_uuid)
-                else {
+                let Some(att) = self.coordinator.runtime().players.get(&attacker_uuid) else {
                     return;
                 };
                 let ticks_since = att.last_attack_tick.map_or(100, |t| {
                     u32::try_from(world_tick.saturating_sub(t)).unwrap_or(u32::MAX)
                 });
-                att.last_attack_tick = Some(world_tick);
                 let ayaw = att.yaw.to_radians();
                 let apitch = att.pitch.to_radians();
                 let acos = apitch.cos();
@@ -5180,6 +5176,18 @@ impl MultiplayerWorld {
                     ),
                 )
             };
+            if !outcome.final_damage.is_finite() || !outcome.armor_impact.is_finite() {
+                return;
+            }
+            // A shield block is a valid attack, even when all damage is blocked.
+            if let Some(att) = self
+                .coordinator
+                .runtime_mut()
+                .players
+                .get_mut(&attacker_uuid)
+            {
+                att.last_attack_tick = Some(world_tick);
+            }
             if outcome.blocked_by_shield {
                 let mut disabled_ticks = 0_u32;
                 if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&def_uuid) {
@@ -5212,23 +5220,24 @@ impl MultiplayerWorld {
                     return;
                 }
             }
-            if outcome.final_damage > 0.
-                && let Some(att) = self
-                    .coordinator
-                    .runtime_mut()
-                    .players
-                    .get_mut(&attacker_uuid)
-                && att.damage_held_weapon()
-            {
-                let slot = usize::from(att.selected_slot.min(8));
-                self.send_player_inventory_slot(attacker_id, slot);
-                self.broadcast_equipment_in_dim(attacker_id);
-            }
-            if let Ok(event) = self.coordinator.apply_pvp_attack_with_damage(
+            if let Ok(event) = self.coordinator.commit_pvp_attack(
                 attacker_uuid,
                 target_id,
                 Some(outcome.final_damage),
+                Some(outcome.armor_impact),
             ) {
+                if outcome.final_damage > 0.
+                    && let Some(att) = self
+                        .coordinator
+                        .runtime_mut()
+                        .players
+                        .get_mut(&attacker_uuid)
+                    && att.damage_held_weapon()
+                {
+                    let slot = usize::from(att.selected_slot.min(8));
+                    self.send_player_inventory_slot(attacker_id, slot);
+                    self.broadcast_equipment_in_dim(attacker_id);
+                }
                 self.coordinator
                     .runtime_mut()
                     .finish_smash(attacker_uuid, &outcome);
@@ -5517,12 +5526,14 @@ impl MultiplayerWorld {
                     .map(|a| (aid, a.position, a.name.clone()))
             });
 
-        let (food, saturation) = self
+        let (food, saturation, absorption) = self
             .coordinator
             .runtime()
             .players
             .get(&victim_uuid)
-            .map_or((20, 5.), |p| (i32::from(p.food), p.saturation));
+            .map_or((20, 5., 0.), |p| {
+                (i32::from(p.food), p.saturation, p.absorption)
+            });
 
         let Some((victim_name, attacker_yaw)) = (|| {
             let target = self.players.get_mut(&target_id)?;
@@ -5552,6 +5563,7 @@ impl MultiplayerWorld {
             target.last_food = food;
             target.last_saturation = saturation;
             target.push_frame(health_frame);
+            target.sync_absorption(absorption, false);
             if knockback.iter().any(|v| v.abs() > 1e-4)
                 && let Ok(kb_frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityMotion {

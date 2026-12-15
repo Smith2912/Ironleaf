@@ -3,6 +3,8 @@ use super::fixtures::*;
 use super::*;
 use ClientboundMultiplayer as Msg;
 
+mod combat;
+
 fn appearance(events: &[Msg], actor: i32, spawn: bool, flags: u8, pose: EntityPose, living: u8) {
     let mut adds = Vec::new();
     let mut updates = Vec::new();

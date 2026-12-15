@@ -57,7 +57,7 @@ use std::{
 
 const PVP_REACH_BLOCKS: f64 = 4.0;
 mod fall_recovery;
-const PVP_IFRAME_TICKS: u64 = 10;
+const PVP_IFRAME_TICKS: u64 = ironleaf_sim::entities::DEFAULT_IFRAME_TICKS as u64;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
 const KNOCKBACK_VERTICAL: f64 = 0.4;
 const DEFAULT_PLAYER_AIR_TICKS: i16 = 300;
@@ -2149,6 +2149,58 @@ impl MultiplayerWorldCoordinator {
         })
     }
 
+    /// Validate both call paths before touching a cooldown, shield or item.
+    /// The runtime tracks mob hits and the coordinator tracks peer hits.
+    pub(crate) fn check_pvp_attack(
+        &self,
+        attacker_uuid: [u8; 16],
+        target_entity_id: i32,
+    ) -> Result<(&MultiplayerPlayerState, &MultiplayerPlayerState), CombatRefusal> {
+        let attacker = self
+            .player(&attacker_uuid)
+            .ok_or(CombatRefusal::AttackerNotFound)?;
+        let source = self
+            .runtime
+            .players
+            .get(&attacker_uuid)
+            .ok_or(CombatRefusal::AttackerNotFound)?;
+        if attacker.dead || source.health <= 0. {
+            return Err(CombatRefusal::AttackerDead);
+        }
+        let target = self
+            .player_by_entity_id(target_entity_id)
+            .ok_or(CombatRefusal::TargetNotFound)?;
+        if target.uuid == attacker_uuid {
+            return Err(CombatRefusal::SelfAttack);
+        }
+        let defender = self
+            .runtime
+            .players
+            .get(&target.uuid)
+            .ok_or(CombatRefusal::TargetNotFound)?;
+        if target.dead || defender.health <= 0. {
+            return Err(CombatRefusal::TargetDead);
+        }
+        let dx = target.position[0] - attacker.position[0];
+        let dy = target.position[1] - attacker.position[1];
+        let dz = target.position[2] - attacker.position[2];
+        let distance_sq = dx * dx + dy * dy + dz * dz;
+        if source.dimension != defender.dimension
+            || !distance_sq.is_finite()
+            || distance_sq > PVP_REACH_BLOCKS * PVP_REACH_BLOCKS
+        {
+            return Err(CombatRefusal::OutOfReach);
+        }
+        if source.spectator
+            || target.invulnerable
+            || self.world_tick < target.invulnerable_until_tick
+            || !self.runtime.can_receive_player_melee(target.uuid)
+        {
+            return Err(CombatRefusal::Invulnerable);
+        }
+        Ok((attacker, target))
+    }
+
     /// Authoritative melee PvP attack validated by reach (`<= 4.0` blocks),
     /// alive status, and 10-tick invulnerability frames.
     pub fn apply_pvp_attack(
@@ -2166,6 +2218,16 @@ impl MultiplayerWorldCoordinator {
         target_entity_id: i32,
         melee_damage_override: Option<f32>,
     ) -> Result<CombatEvent, MultiplayerError> {
+        self.commit_pvp_attack(attacker_uuid, target_entity_id, melee_damage_override, None)
+    }
+
+    pub(crate) fn commit_pvp_attack(
+        &mut self,
+        attacker_uuid: [u8; 16],
+        target_entity_id: i32,
+        melee_damage_override: Option<f32>,
+        armor_impact: Option<f32>,
+    ) -> Result<CombatEvent, MultiplayerError> {
         if let Some(dmg) = melee_damage_override
             && (!dmg.is_finite() || dmg < 0.0)
         {
@@ -2173,37 +2235,8 @@ impl MultiplayerWorldCoordinator {
                 "invalid melee damage override",
             ));
         }
-        let attacker = self
-            .player(&attacker_uuid)
-            .ok_or(CombatRefusal::AttackerNotFound)?
-            .clone();
-        if attacker.dead {
-            return Err(CombatRefusal::AttackerDead.into());
-        }
-        let target_uuid = *self
-            .entity_uuids
-            .get(&target_entity_id)
-            .ok_or(CombatRefusal::TargetNotFound)?;
-        if target_uuid == attacker_uuid {
-            return Err(CombatRefusal::SelfAttack.into());
-        }
-        let target = self
-            .player(&target_uuid)
-            .ok_or(CombatRefusal::TargetNotFound)?
-            .clone();
-        if target.dead {
-            return Err(CombatRefusal::TargetDead.into());
-        }
-        let dx = target.position[0] - attacker.position[0];
-        let dy = target.position[1] - attacker.position[1];
-        let dz = target.position[2] - attacker.position[2];
-        if dx * dx + dy * dy + dz * dz > PVP_REACH_BLOCKS * PVP_REACH_BLOCKS {
-            return Err(CombatRefusal::OutOfReach.into());
-        }
-        if self.world_tick < target.invulnerable_until_tick {
-            return Err(CombatRefusal::Invulnerable.into());
-        }
-
+        let (attacker, target) = self.check_pvp_attack(attacker_uuid, target_entity_id)?;
+        let target_uuid = target.uuid;
         let damage = match melee_damage_override.or(attacker.melee_damage_override) {
             Some(override_dmg) => override_dmg,
             None => melee_damage_for_item(
@@ -2221,7 +2254,7 @@ impl MultiplayerWorldCoordinator {
         let keep_inv = self.runtime.keep_inventory();
         let health = self
             .runtime
-            .apply_resolved_melee(target_uuid, damage)
+            .apply_resolved_melee(target_uuid, damage, armor_impact.unwrap_or(damage))
             .map_err(MultiplayerError::Runtime)?;
         let (remaining_health, died, drops) = {
             let target_mut = self
