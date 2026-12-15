@@ -78,7 +78,7 @@ use ironleaf_sim::{
         travel_nether_portal, try_ignite_nether_portal,
     },
     redstone::{ContainerSlot, ContainerState, CopperBulbBlock, RedstoneEngine},
-    survival_mechanics::SurvivalVitals,
+    survival_mechanics::{AirChange, SurvivalVitals},
     vanilla_recipes::{
         BLAZE_POWDER_FUEL_POINTS, BrewingBottle, BrewingStandState, CraftingGrid, CraftingOutput,
         CraftingSlotItem, RECIPE_INDEX, RecipeType, SHAPED_RECIPES, SHAPELESS_INGREDIENTS,
@@ -1037,6 +1037,10 @@ pub struct RuntimePlayer {
     pub saturation: f32,
     pub exhaustion: f32,
     pub air_ticks: i16,
+    // Transient, consumed once. The socket host already sampled the
+    // player's pose, water column and Respiration for this tick.
+    survival_input: Option<(AirChange, bool)>,
+    pub last_survival_damage: Option<DamageKind>,
     pub xp_level: u32,
     pub xp_progress: f32,
     pub xp_total: u32,
@@ -1120,6 +1124,8 @@ impl RuntimePlayer {
             saturation: 5.0,
             exhaustion: 0.0,
             air_ticks: 300,
+            survival_input: None,
+            last_survival_damage: None,
             xp_level: 0,
             xp_progress: 0.0,
             xp_total: 0,
@@ -1183,6 +1189,12 @@ impl RuntimePlayer {
 
     pub fn held_item_id(&self) -> Option<VanillaItemId> {
         self.held_item().map(|s| s.item)
+    }
+
+    /// Provide the host's breathing and regeneration decisions for
+    /// the next tick. Runtime game rules still take precedence.
+    pub fn prepare_survival_tick(&mut self, air: AirChange, regenerate: bool) {
+        self.survival_input = Some((air, regenerate));
     }
 
     // A duration refresh preserves spent hearts. A newly granted or
@@ -1404,6 +1416,8 @@ impl RuntimePlayer {
             saturation: stored.saturation,
             exhaustion: stored.exhaustion,
             air_ticks: stored.air_ticks,
+            survival_input: None,
+            last_survival_damage: None,
             xp_level: stored.xp_level,
             xp_progress: stored.xp_progress,
             xp_total: stored.xp_total,
@@ -7642,6 +7656,8 @@ impl WorldRuntime {
             let mut vitals_changed_flag = false;
 
             if let Some(player) = self.players.get_mut(&uuid) {
+                let survival_input = player.survival_input.take();
+                player.last_survival_damage = None;
                 let expired_cd = player.item_cooldowns.tick(uuid);
                 self.pending_cooldown_notifications.extend(expired_cd);
 
@@ -7754,11 +7770,25 @@ impl WorldRuntime {
                         starve_timer: player.starve_timer,
                         drown_timer: player.drown_timer,
                     };
-                    let v_out =
-                        vitals.tick_with_regeneration(eyes_in_water && !can_breathe, natural_regen);
-                    if !drowning_damage && v_out.drowned {
-                        vitals.health = player.health;
-                    }
+                    let terrain_air = if eyes_in_water {
+                        AirChange::Drain
+                    } else {
+                        AirChange::Refill
+                    };
+                    let (air, regenerate) = survival_input.unwrap_or((terrain_air, true));
+                    let v_out = vitals.tick_with_absorption(
+                        if can_breathe { AirChange::Refill } else { air },
+                        natural_regen && regenerate,
+                        drowning_damage,
+                        &mut player.absorption,
+                    );
+                    player.last_survival_damage = if v_out.drowned {
+                        Some(DamageKind::Drown)
+                    } else if v_out.starved {
+                        Some(DamageKind::Starve)
+                    } else {
+                        None
+                    };
                     let hp_diff = vitals.health - player.health;
                     player.health = vitals.health.min(player.max_health);
                     player.food = vitals.food;
@@ -9243,6 +9273,7 @@ impl WorldRuntime {
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
             player.health = 0.0;
             player.effects = EffectSet::new();
+            player.absorption = 0.0;
             player.shield_blocking = false;
             player.riptide_ticks = 0;
             player.riptide_stack = None;
@@ -9375,6 +9406,12 @@ impl WorldRuntime {
         p.saturation = 5.0;
         p.exhaustion = 0.0;
         p.air_ticks = 300;
+        p.regen_timer = 0;
+        p.starve_timer = 0;
+        p.drown_timer = 0;
+        p.absorption = 0.0;
+        p.survival_input = None;
+        p.last_survival_damage = None;
         p.fall_distance = 0.0;
         p.effects = EffectSet::new();
         p.open_container = None;

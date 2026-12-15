@@ -94,6 +94,8 @@ The server requests sounds by name from the connected client. Listeners within 1
 
 The sound routing uses names checked against the [Java 26.3 sound event registry](https://github.com/misode/mcmeta/blob/26.3-registries/sound_event/data.json). The client supplies the audio. Some species share a voice or have no idle call. This covers common interactions and does not reproduce every material, age, equipment or voice variant.
 
+One runtime now applies regeneration, hunger, drowning and combat damage for each connected player. A fresh absorption effect grants its allowance. A stronger effect adds the increase in capacity. Extending its duration leaves spent hearts spent. Milk, expiry and death clear the remaining hearts. Respiration can delay air loss without refilling the air supply.
+
 Player hit immunity counts down once per simulation tick. The host resolves a recorded hit against equipment, effects, absorption and death protection before sending health changes. Healing alone never creates a hit. Mob explosions check cover before block destruction. `entity_hits` counts hits that reduced player health, excluding fully absorbed damage. Tests cover repeated melee and ranged hits, the creeper warning and damage sequence, shields, armor, creative immunity and totem use.
 
 ### One-time recovery of animals that fell through unloaded terrain

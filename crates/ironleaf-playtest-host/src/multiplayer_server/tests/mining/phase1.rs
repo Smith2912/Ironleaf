@@ -81,6 +81,15 @@ enum FatalHit {
     Fall,
     Mob,
     Pvp,
+    Drowning,
+}
+
+#[test]
+fn drowning_spends_the_final_heart_and_settles_inventory_only_once() -> Result<(), String> {
+    for keep in [false, true] {
+        death_round_trip(FatalHit::Drowning, keep)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -179,6 +188,41 @@ fn death_round_trip(cause: FatalHit, keep: bool) -> Result<(), String> {
             w.players.get_mut(&id).ok_or("session")?.health = 1.;
             ticks(&mut w, 1)?;
             assert!(w.players[&id].dead);
+        }
+        FatalHit::Drowning => {
+            rt.apply_status_effect_by_name(PLAYER, "absorption", 120, 0, false, true)
+                .map_err(|e| format!("{e:?}"))?;
+            let rp = rt.players.get_mut(&PLAYER).ok_or("player")?;
+            rp.health = 1.;
+            rp.absorption = 1.;
+            rp.air_ticks = 0;
+            rp.drown_timer = 19;
+            rp.food = 10;
+            w.coordinator
+                .sync_runtime_player_vitals_to_coordinator(PLAYER);
+            w.players.get_mut(&id).ok_or("session")?.health = 1.;
+            replace(&mut w, BlockPos { x: 4, y: 136, z: 8 }, block("water")?)?;
+            frames(&mut w, id)?;
+            ticks(&mut w, 1)?;
+            assert!(w.players[&id].dead);
+            assert_eq!(w.coordinator.runtime().players[&PLAYER].absorption, 0.);
+            let replies = frames(&mut w, id)?;
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|p| matches!(p,
+                ClientboundMultiplayer::SetHealth {health, ..} if *health == 0.))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|p| matches!(p,
+                ClientboundMultiplayer::EntityEvent {entity_id, event_id:67} if *entity_id == id))
+                    .count(),
+                1
+            );
         }
         FatalHit::Fall => {
             at(&mut w, 163.)?;

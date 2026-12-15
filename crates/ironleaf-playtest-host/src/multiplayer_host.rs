@@ -31,8 +31,10 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     BlockCommand, BlockOutcome,
+    combat_effects::DamageKind as SimDamageKind,
     inventory::{Inventory, Stack, ToolWear},
     mob_ai::{MobDropKind, MobEntity, MobKind, PlayerTarget, apply_mob_hit, splitmix64, tick_mob},
+    survival_mechanics::AirChange,
 };
 use ironleaf_storage::{
     actors::{StoredStack, StoredToolWear},
@@ -1208,6 +1210,75 @@ impl MultiplayerWorldCoordinator {
         self.dirty_since_enqueue = true;
     }
 
+    // Streaming sockets use the runtime for every health change. The
+    // coordinator mirrors final vitals for admission and the next turn,
+    // and only supplies feedback for real drowning or starvation hits.
+    // The runtime emits its own health/air and inventory packets.
+    fn project_survival_hits(
+        &mut self,
+        events: &mut Vec<VitalsEvent>,
+    ) -> Result<(), MultiplayerError> {
+        for shard in self.shards.values_mut() {
+            for player in &mut shard.players {
+                let Some(rp) = self.runtime.players.get(&player.uuid) else {
+                    continue;
+                };
+                if player.dead {
+                    continue;
+                }
+                let vitals = (
+                    rp.health,
+                    i32::from(rp.food),
+                    rp.saturation,
+                    rp.air_ticks,
+                    rp.exhaustion,
+                );
+                let current = (
+                    player.health,
+                    player.food,
+                    player.saturation,
+                    player.air_ticks,
+                    player.exhaustion,
+                );
+                if current != vitals || rp.last_survival_damage.is_some() {
+                    (
+                        player.health,
+                        player.food,
+                        player.saturation,
+                        player.air_ticks,
+                        player.exhaustion,
+                    ) = vitals;
+                    self.dirty_since_enqueue = true;
+                }
+                let cause = match rp.last_survival_damage {
+                    Some(SimDamageKind::Drown) => VitalsCause::Drowning,
+                    Some(SimDamageKind::Starve) => VitalsCause::Starvation,
+                    _ => continue,
+                };
+                player.dead = player.health <= 0.;
+                if player.dead {
+                    self.open_containers.remove(&player.uuid);
+                    self.runtime
+                        .handle_player_death(player.uuid)
+                        .map_err(MultiplayerError::Runtime)?;
+                }
+                events.push(VitalsEvent {
+                    player_uuid: player.uuid,
+                    entity_id: player.entity_id,
+                    health: player.health,
+                    food: player.food,
+                    saturation: player.saturation,
+                    air_ticks: player.air_ticks,
+                    exhaustion: player.exhaustion,
+                    cause,
+                    dead: player.dead,
+                    drops: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty_since_enqueue = true;
     }
@@ -1976,6 +2047,11 @@ impl MultiplayerWorldCoordinator {
             return Err(CombatRefusal::PlayerDead.into());
         }
         player.exhaustion = (player.exhaustion + amount).min(FOOD_MAX_EXHAUSTION);
+        if self.editor_radius.is_none()
+            && let Some(rp) = self.runtime.players.get_mut(&uuid)
+        {
+            rp.exhaustion = (rp.exhaustion + amount).min(FOOD_MAX_EXHAUSTION);
+        }
         self.dirty_since_enqueue = true;
         Ok(())
     }
@@ -2595,8 +2671,7 @@ impl MultiplayerWorldCoordinator {
                 player.head_in_water = in_water;
             }
             if v.exhaustion_delta > 0.0 {
-                player.exhaustion =
-                    (player.exhaustion + v.exhaustion_delta).min(FOOD_MAX_EXHAUSTION);
+                self.add_player_exhaustion(v.player_uuid, v.exhaustion_delta)?;
             }
         }
 
@@ -2663,6 +2738,7 @@ impl MultiplayerWorldCoordinator {
             }
         }
 
+        let natural_regeneration = self.natural_regeneration();
         let tick_for_breath = self.world_tick;
         for shard in self.shards.values_mut() {
             for player in &mut shard.players {
@@ -2708,10 +2784,20 @@ impl MultiplayerWorldCoordinator {
                 let roll = (splitmix64(seed) as f64) / (u64::MAX as f64);
                 player.skip_air_decrement_this_tick =
                     respiration_lvl > 0 && roll >= 1.0 / (f64::from(respiration_lvl) + 1.0);
+                if self.editor_radius.is_none()
+                    && let Some(rp) = self.runtime.players.get_mut(&player.uuid)
+                {
+                    let air = if player.water_breathing_active || !player.head_in_water {
+                        AirChange::Refill
+                    } else if player.skip_air_decrement_this_tick {
+                        AirChange::Hold
+                    } else {
+                        AirChange::Drain
+                    };
+                    rp.prepare_survival_tick(air, natural_regeneration);
+                }
             }
         }
-
-        let natural_regeneration = self.natural_regeneration();
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
         let worker_threads = if shard_count <= 1 {
@@ -2901,6 +2987,9 @@ impl MultiplayerWorldCoordinator {
         self.runtime
             .step_tick()
             .map_err(MultiplayerError::Runtime)?;
+        if self.editor_radius.is_none() {
+            self.project_survival_hits(&mut vitals_events)?;
+        }
         if self.daylight_frozen() {
             self.runtime.day_time = frozen_day_time.max(0) as u64;
         } else {
@@ -3438,8 +3527,10 @@ fn step_single_shard(
         player.ticks_stepped = player.ticks_stepped.saturating_add(1);
     }
 
+    // Only standalone shards own a second, legacy food and air model.
+    // Socket shards project WorldRuntime after its single survival tick.
     for player in &mut shard.players {
-        if player.dead {
+        if shard.editor.is_none() || player.dead {
             continue;
         }
         let eye_pos = BlockPos {

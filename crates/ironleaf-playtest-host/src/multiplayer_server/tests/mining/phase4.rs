@@ -1214,3 +1214,80 @@ fn golden_apples_grant_absorption_once_and_milk_clears_saved_hearts() -> Result<
     assert_eq!(rp.absorption, 0.);
     Ok(())
 }
+
+#[test]
+fn survival_damage_spends_hearts_once_and_cannot_replay_a_stale_health_value() -> Result<(), String>
+{
+    let root = SaveDir::new("phase4-vitals")?;
+    let mut w = root.open()?;
+    let id = join(&mut w, PLAYER, "Keeper")?;
+    ticks(&mut w, 1)?;
+    let pos = w.players[&id].position;
+    let head = BlockPos {
+        x: pos[0].floor() as i32,
+        y: (pos[1] + 1.62).floor() as i32,
+        z: pos[2].floor() as i32,
+    };
+    replace(&mut w, head, block("water")?)?;
+    w.coordinator
+        .runtime_mut()
+        .apply_status_effect_by_name(PLAYER, "absorption", 600, 0, false, true)
+        .map_err(|e| format!("{e:?}"))?;
+    w.flush_all_runtime_events();
+    frames(&mut w, id)?;
+    let test_hit = |w: &mut MultiplayerWorld,
+                    water: bool,
+                    starve: bool,
+                    damage: bool,
+                    hearts: f32,
+                    hp: f32|
+     -> Result<(), String> {
+        w.handle_command(id, &format!("gamerule drowning_damage {damage}"));
+        assert_eq!(w.coordinator.runtime().rule_bool("drowning_damage"), damage);
+        let rp = w
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&PLAYER)
+            .ok_or("runtime")?;
+        rp.air_ticks = 0;
+        rp.drown_timer = 19;
+        rp.food = if starve { 0 } else { 10 };
+        rp.saturation = 0.;
+        rp.starve_timer = if starve { 79 } else { 0 };
+        w.coordinator
+            .sync_runtime_player_vitals_to_coordinator(PLAYER);
+        frames(w, id)?;
+        ticks(w, 1)?;
+        let rp = &w.coordinator.runtime().players[&PLAYER];
+        assert_eq!(w.players[&id].block_head_in_water, water);
+        assert_eq!((rp.absorption, rp.health), (hearts, hp));
+        assert_eq!(w.coordinator.player(&PLAYER).ok_or("mirror")?.health, hp);
+        assert_eq!(w.players[&id].health, hp);
+        let mut drown_events = 0;
+        for frame in frames(w, id)? {
+            match frame {
+                ClientboundMultiplayer::SetHealth { health, .. } => assert_eq!(health, hp),
+                ClientboundMultiplayer::EntityEvent {
+                    entity_id,
+                    event_id: 67,
+                } if entity_id == id => drown_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(drown_events, usize::from(water && damage));
+        Ok(())
+    };
+    test_hit(&mut w, true, false, false, 4., 20.)?;
+    test_hit(&mut w, true, false, true, 2., 20.)?;
+    replace(&mut w, head, block("air")?)?;
+    test_hit(&mut w, false, true, true, 1., 20.)?;
+    replace(&mut w, head, block("water")?)?;
+    test_hit(&mut w, true, false, true, 0., 19.)?;
+    save(w)?;
+    let mut w = root.open()?;
+    join(&mut w, PLAYER, "Keeper")?;
+    let rp = &w.coordinator.runtime().players[&PLAYER];
+    assert_eq!((rp.absorption, rp.health), (0., 19.));
+    Ok(())
+}

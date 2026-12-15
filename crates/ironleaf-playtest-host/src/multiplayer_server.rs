@@ -8908,16 +8908,8 @@ impl MultiplayerWorld {
             else {
                 continue;
             };
-            let prev_air = self.coordinator.player(&uuid).map(|cp| cp.air_ticks);
             self.coordinator
                 .sync_runtime_player_vitals_to_coordinator(uuid);
-            if let Some(air) = prev_air
-                && air < 0
-                && let Some(cp) = self.coordinator.player_mut(&uuid)
-                && cp.air_ticks == 0
-            {
-                cp.air_ticks = air;
-            }
             // PlayerVitalsChanged drives SetHealth and death handling when
             // events are drained. Do not overwrite it with older shard vitals.
             resolved.push(uuid);
