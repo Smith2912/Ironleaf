@@ -298,3 +298,101 @@ fn initial_permission_counts_and_chat_match_the_configured_policy() -> Result<()
     }));
     Ok(())
 }
+
+#[test]
+fn straight_and_diagonal_grass_steps_keep_two_moving_players_in_sync() -> Result<(), String> {
+    let mut w =
+        MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 4, 1)?;
+    let ids = [
+        join(&mut w, PLAYER, "Walker")?,
+        join(&mut w, [2; 16], "Sprinter")?,
+    ];
+    ticks(&mut w, 1)?;
+    descend_after_stream(&mut w, ids)
+}
+
+// Also run at the end of each full-view benchmark, after the timings
+// have been captured. Cross the x edge and x/z corner together and
+// check the next forty ticks in both overlap and separated layouts.
+pub(super) fn descend_after_stream(w: &mut MultiplayerWorld, ids: [i32; 2]) -> Result<(), String> {
+    let floor = block("grass_block")?;
+    let origins = ids.map(|id| w.players[&id].center_chunk.x * 16);
+    let corrections = w.streams.corrections;
+    for (i, id) in ids.into_iter().enumerate() {
+        let base = origins[i];
+        let state = w.coordinator.runtime_mut().dimensions.dimension_mut(DIM);
+        for x in 14..=24 {
+            let lane = if i == 0 { 3..=3 } else { x - 1..=x + 1 };
+            for z in lane {
+                state
+                    .set_block_raw(
+                        BlockPos {
+                            x: base + x,
+                            y: 134 - (x - 14) / 2,
+                            z,
+                        },
+                        floor,
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        w.teleport_player_to(
+            id,
+            DIM,
+            f64::from(base) + 15.85,
+            135.,
+            if i == 0 { 3.5 } else { 15.85 },
+            0.,
+            0.,
+        );
+        send_accept_tp(w, id)?;
+        input(w, id, false, i == 1)?;
+        frames(w, id)?;
+    }
+    let drops = [0., 0.0784, 0.233632, 0.46416, 0.76848, 1., 1., 1., 1., 1.];
+    for step in 0..4 {
+        for (tick, drop) in drops.into_iter().enumerate() {
+            let d = 16.05 + f64::from(step) * 2. + tick as f64 * 0.2;
+            let y = 135. - f64::from(step) - drop;
+            let positions = [
+                [f64::from(origins[0]) + d, y, 3.5],
+                [f64::from(origins[1]) + d, y, d],
+            ];
+            for (id, pos) in ids.into_iter().zip(positions) {
+                send(
+                    w,
+                    id,
+                    ServerboundGameplay::Move(Movement {
+                        position: Some(pos),
+                        rotation: None,
+                        flags: u8::from(drop == 0. || drop == 1.),
+                    }),
+                )?;
+            }
+            w.step_world_tick()?;
+            for (id, pos) in ids.into_iter().zip(positions) {
+                let p = &w.players[&id];
+                assert_eq!(p.position, pos, "session {id}, step {step}, tick {tick}");
+                assert!(!p.dead && !p.pending_disconnect && p.pending_teleport_id.is_none());
+                let rp = &w.coordinator.runtime().players[&p.uuid];
+                assert_eq!(rp.position, pos);
+                assert_eq!(rp.health, 20.);
+                assert_eq!(w.coordinator.player(&p.uuid).ok_or("shard")?.position, pos);
+            }
+            w.poll_chunk_streams()?;
+            for id in ids {
+                let p = w.players.get_mut(&id).ok_or("session")?;
+                p.outbound.clear();
+                if p.waiting_chunk_batch_ack {
+                    w.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+                }
+            }
+        }
+    }
+    assert_eq!(w.streams.corrections, corrections);
+    println!(
+        "paired_descent ticks=40 corrections=0 separation_blocks={}",
+        origins[1] - origins[0]
+    );
+    Ok(())
+}

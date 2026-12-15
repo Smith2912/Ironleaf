@@ -176,6 +176,7 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
                 }
             }
         }
+        assert_eq!(p.position, player_positions[ix]);
         assert_eq!(p.simulation_distance, 10);
         assert_eq!(p.sent_chunks.len(), 625);
         assert_eq!(inner, 0);
@@ -195,6 +196,7 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
         );
     }
     assert_eq!(w.streams.corrections, 0);
+    super::phase5::descend_after_stream(&mut w, ids)?;
     w.coordinator.shutdown().map_err(|e| format!("{e:?}"))?;
     Ok(())
 }
