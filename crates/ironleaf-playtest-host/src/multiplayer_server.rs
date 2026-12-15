@@ -4,6 +4,7 @@
 //! checkpoints, cached `stage_single_editor_chunk_compressed_cached` chunk streaming,
 //! remote player visibility, PvP combat, fall damage, and chat/commands.
 #![forbid(unsafe_code)]
+mod appearance;
 mod chat;
 mod commands;
 mod maps;
@@ -410,43 +411,6 @@ fn is_climbable_block_state(vs: VanillaBlockState) -> bool {
         })
 }
 
-fn encode_player_shared_flags_frame(
-    entity_id: i32,
-    on_fire: bool,
-    crouching: bool,
-    sprinting: bool,
-    swimming: bool,
-    fall_flying: bool,
-    living_flags: u8,
-) -> Option<Vec<u8>> {
-    let pose = if crouching {
-        EntityPose::Crouching
-    } else if swimming {
-        EntityPose::Swimming
-    } else if fall_flying {
-        EntityPose::FallFlying
-    } else {
-        EntityPose::Standing
-    };
-    encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityData {
-        entity_id,
-        entries: vec![
-            EntityDataEntry::entity_flags(
-                on_fire,
-                crouching,
-                sprinting,
-                swimming,
-                false,
-                false,
-                fall_flying,
-            ),
-            EntityDataEntry::pose(pose),
-            EntityDataEntry::living_flags(living_flags),
-        ],
-    })
-    .ok()
-}
-
 fn villager_offer_to_wire(offer: &VillagerOffer) -> MerchantOfferWire {
     let mut result_stack = RuntimeItemStack::new(offer.result_item, offer.result_count.max(1));
     if let Some(eid) = offer.enchantment_id
@@ -556,8 +520,7 @@ pub(crate) struct PlayerSessionState {
     pub dragon_boss_bar_visible: bool,
     pub mining: Option<ActiveMiningState>,
     pub active_use: Option<ActiveUseItem>,
-    pub last_shared_flags: u8,
-    pub last_living_flags: u8,
+    last_appearance: Option<appearance::Appearance>,
     pub block_head_in_water: bool,
     pub game_mode: GameModeWire,
     pub op_level: u8,
@@ -1267,8 +1230,7 @@ impl MultiplayerWorld {
             dragon_boss_bar_visible: false,
             mining: None,
             active_use: None,
-            last_shared_flags: 0,
-            last_living_flags: 0,
+            last_appearance: None,
             block_head_in_water: false,
             game_mode,
             op_level: match &self.operators {
@@ -1410,12 +1372,12 @@ impl MultiplayerWorld {
         // Inform the joining player of existing online players (same-dim for entity spawns) and vice versa.
         let mut tab_entries = Vec::with_capacity(self.players.len() + 1);
         tab_entries.push(player.info_entry());
+        self.prepare_player_snapshots(active_dim, player.entity_id);
         let mut existing_spawn_frames = Vec::new();
         for existing in self.players.values() {
             tab_entries.push(existing.info_entry());
             if existing.dimension == active_dim {
-                existing_spawn_frames
-                    .push(encode_multiplayer_frame(&existing.add_entity_packet())?);
+                existing_spawn_frames.extend(self.player_spawn(existing)?.frames);
                 if let Some(frame) = self.player_attribute_frame(existing.entity_id, existing.uuid)
                 {
                     existing_spawn_frames.push(frame);
@@ -1473,7 +1435,8 @@ impl MultiplayerWorld {
                     | PLAYER_INFO_UPDATE_HAT,
                 entries: vec![player.info_entry()],
             })?;
-        let join_entity_frame = encode_multiplayer_frame(&player.add_entity_packet())?;
+        let spawn = self.player_spawn(&player)?;
+        player.last_appearance = Some(spawn.appearance);
         let join_attributes = self.player_attribute_frame(player.entity_id, player.uuid);
         let join_sync_frame =
             encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
@@ -1489,7 +1452,9 @@ impl MultiplayerWorld {
         for other in self.players.values_mut() {
             other.push_frame(join_info_frame.clone());
             if other.dimension == active_dim {
-                other.push_frame(join_entity_frame.clone());
+                for frame in &spawn.frames {
+                    other.push_frame(frame.clone());
+                }
                 other.push_frame(join_sync_frame.clone());
                 other.push_frame(join_equip_frame.clone());
                 if let Some(frame) = &join_attributes {
@@ -4024,68 +3989,6 @@ impl MultiplayerWorld {
             return;
         };
         if let Ok(frame) = encode_multiplayer_frame(&pkt) {
-            for (&other_id, other) in &mut self.players {
-                if other_id != entity_id && other.dimension == dim {
-                    other.push_frame(frame.clone());
-                }
-            }
-        }
-    }
-
-    fn broadcast_player_shared_flags_if_changed(&mut self, entity_id: i32) {
-        let Some((uuid, dim, active_use, fall_flying, prev_shared, prev_living)) =
-            self.players.get(&entity_id).map(|p| {
-                (
-                    p.uuid,
-                    p.dimension,
-                    p.active_use,
-                    p.fall_flying,
-                    p.last_shared_flags,
-                    p.last_living_flags,
-                )
-            })
-        else {
-            return;
-        };
-        let Some((crouching, sprinting, on_fire, spinning)) =
-            self.coordinator.runtime().players.get(&uuid).map(|rp| {
-                let fire = self
-                    .coordinator
-                    .runtime()
-                    .dim_runtime(dim)
-                    .entities
-                    .get(rp.entity_id)
-                    .is_some_and(|e| e.fire_ticks > 0);
-                (rp.crouching, rp.sprinting, fire, rp.riptide_ticks > 0)
-            })
-        else {
-            return;
-        };
-        let shared = u8::from(on_fire)
-            | (u8::from(crouching) << 1)
-            | (u8::from(sprinting) << 3)
-            | (u8::from(fall_flying) << 7);
-        let living = match active_use {
-            Some(u) if u.hand == Hand::Off => 0x03,
-            Some(_) => 0x01,
-            None => 0x00,
-        } | (u8::from(spinning) << 2);
-        if shared == prev_shared && living == prev_living {
-            return;
-        }
-        if let Some(p) = self.players.get_mut(&entity_id) {
-            p.last_shared_flags = shared;
-            p.last_living_flags = living;
-        }
-        if let Some(frame) = encode_player_shared_flags_frame(
-            entity_id,
-            on_fire,
-            crouching,
-            sprinting,
-            false,
-            fall_flying,
-            living,
-        ) {
             for (&other_id, other) in &mut self.players {
                 if other_id != entity_id && other.dimension == dim {
                     other.push_frame(frame.clone());
@@ -6853,6 +6756,7 @@ impl MultiplayerWorld {
         }
         sort_chunks_by_distance(&mut outer, center_chunk);
 
+        self.prepare_player_snapshots(respawn_dim, entity_id);
         let mut entity_respawn_frames = Vec::new();
         let mut remove_ids: Vec<i32> = self
             .players
@@ -6869,8 +6773,8 @@ impl MultiplayerWorld {
                 }
                 continue;
             }
-            if let Ok(add) = encode_multiplayer_frame(&other.add_entity_packet()) {
-                entity_respawn_frames.push(add);
+            if let Ok(spawn) = self.player_spawn(other) {
+                entity_respawn_frames.extend(spawn.frames);
                 if let Some(frame) = self.player_attribute_frame(other.entity_id, other.uuid) {
                     entity_respawn_frames.push(frame);
                 }
@@ -7077,20 +6981,11 @@ impl MultiplayerWorld {
                     }
                 }
             }
-            if let Some(p) = self.players.get(&entity_id)
-                && let Ok(add_f) = encode_multiplayer_frame(&p.add_entity_packet())
-                && let Ok(eq_f) = encode_multiplayer_frame(&self.equipment_packet_for(p))
-            {
-                for (&other_id, other) in &mut self.players {
-                    if other_id != entity_id && other.dimension == respawn_dim {
-                        other.push_frame(add_f.clone());
-                        other.push_frame(eq_f.clone());
-                    }
-                }
-            }
+            self.broadcast_player_arrival(entity_id);
+        } else {
+            self.broadcast_player_shared_flags_if_changed(entity_id);
+            self.broadcast_equipment_in_dim(entity_id);
         }
-        self.broadcast_player_shared_flags_if_changed(entity_id);
-        self.broadcast_equipment_in_dim(entity_id);
         self.emit_player_attributes(entity_id);
 
         self.pending_intents.push(PlayerTickIntent {
@@ -7176,6 +7071,7 @@ impl MultiplayerWorld {
         death_text: String,
     ) {
         self.count_score(entity_id, "deathCount");
+        self.broadcast_player_shared_flags_if_changed(entity_id);
         let state_id = self
             .players
             .get_mut(&entity_id)
@@ -8856,13 +8752,8 @@ impl MultiplayerWorld {
             if session_dead {
                 continue;
             }
-            if self
-                .players
-                .get(&eid)
-                .is_some_and(|p| p.last_living_flags & 4 != 0)
-            {
-                self.broadcast_player_shared_flags_if_changed(eid);
-            }
+            // Fire, sleeping, effects and spin can change without input.
+            self.broadcast_player_shared_flags_if_changed(eid);
             let Some(rp) = self.coordinator.runtime().players.get(&uuid) else {
                 continue;
             };
@@ -9458,14 +9349,15 @@ impl MultiplayerWorld {
             .get(&eid)
             .map(|p| p.view.ids().collect())
             .unwrap_or_default();
+        self.prepare_player_snapshots(to, eid);
         let mut dest_entity_frames = Vec::new();
         for (&other_id, other) in &self.players {
             if other_id == eid {
                 continue;
             }
             if other.dimension == to {
-                if let Ok(add) = encode_multiplayer_frame(&other.add_entity_packet()) {
-                    dest_entity_frames.push(add);
+                if let Ok(spawn) = self.player_spawn(other) {
+                    dest_entity_frames.extend(spawn.frames);
                     if let Some(frame) = self.player_attribute_frame(other.entity_id, other.uuid) {
                         dest_entity_frames.push(frame);
                     }
@@ -9582,18 +9474,7 @@ impl MultiplayerWorld {
             {
                 self.push_frame_to_dim(from, rem);
             }
-            if let Some(p) = self.players.get(&eid)
-                && let Ok(add_f) = encode_multiplayer_frame(&p.add_entity_packet())
-                && let Ok(eq_f) = encode_multiplayer_frame(&self.equipment_packet_for(p))
-            {
-                for (&other_id, other) in &mut self.players {
-                    if other_id != eid && other.dimension == to {
-                        other.push_frame(add_f.clone());
-                        other.push_frame(eq_f.clone());
-                    }
-                }
-            }
-            self.broadcast_player_shared_flags_if_changed(eid);
+            self.broadcast_player_arrival(eid);
             self.emit_player_attributes(eid);
         }
     }
