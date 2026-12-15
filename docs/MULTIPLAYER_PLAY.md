@@ -15,6 +15,8 @@ The level-4 command tree has 46 root names including aliases and the upstream `s
 
 By default every allowlisted player starts at level 2. For separate administrator and player permissions, set `IRONLEAF_OPERATOR_UUIDS` to a comma-separated list of up to 128 hyphenated UUIDs already on the multiplayer allowlist. Listed players join at level 4 and everyone else joins at level 0. The host rejects empty, invalid or unlisted entries. Changes through `/op` and `/deop` last until the target disconnects. The original list applies again on reconnect. With `IRONLEAF_WORLD_MODE=overworld-multiplayer`, the worker validates operator membership during `--check-config`. The same preflight checks the public report URL, the optional chat authority and the diagnostics flag. The launcher forwards these settings to the worker. Removing an account denies admission while preserving its saved progress for reinstatement.
 
+A checkpoint holds up to 256 distinct player UUIDs across the active and offline rosters. A first join reserves a slot immediately. At capacity, the server refuses new identities before loading a player. Returning players can still use their own slots if the allowlist and online limit permit it. Disconnecting a player or removing them from the allowlist preserves their slot and inventory.
+
 Rich text arguments currently display literal text. Player targets use the host's simple selectors or names. The particle command supports `angry_villager` and `dust`.
 
 For a two-player smoke test, run these commands as a level-2 player. A late joiner should see the objective and team.
