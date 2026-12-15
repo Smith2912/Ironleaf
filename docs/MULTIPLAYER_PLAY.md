@@ -86,7 +86,9 @@ Random ticks follow a 3×3 area around each living, nonspectating player. Overla
 
 World spawn and its lighting neighbors use at most 25 additional slots. When a respawn needs more terrain, the streaming worker prepares it while the player remains dead. The server waits for the first batch and its lighting neighbors before spending an anchor charge or sending the respawn. Duplicate requests share one pending operation per session. Leaving cancels the request. The log counts completed `respawns` and queued `cold_respawns` separately. The two counts can fall in different samples. `max_respawn_ms` measures the final synchronous work after terrain is ready.
 
-Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. Empty socket shards release their player lists. The standalone coordinator retains its editors for legacy block commands.
+Each dimension can have one terrain job in flight. The worker validates the block snapshot and packs the sections in a private store with room for one chunk. The main thread rechecks the destination before accepting the result. If the chunk has already loaded, the late result is discarded. Saved edits are replayed before lighting begins.
+
+Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. The tick thread steps player-only shards in order. Empty socket shards release their player lists. The standalone coordinator can still process independent regions with local editors or mobs in parallel.
 
 The `saved_animals` count comes from the startup checkpoint. Each matching live identity, species and dimension contributes at most once to `matched_animals`. Normal gameplay can change these counts. Ordinary wild animals count toward the natural spawn cap, which scales up to ten per player at full coverage. Spawn attempts occur every 400 ticks. The cap never removes existing animals.
 
