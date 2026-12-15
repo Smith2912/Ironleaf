@@ -208,6 +208,9 @@ impl VanillaChunkGenerator {
                 out.apply(&writes.fragments[slot], &mut owners, group as u8 + 1);
             }
         }
+        if self.dimension == DimensionId::Overworld {
+            crate::vanilla_features::check_surface_flora(&mut out.blocks_y_fast, self.gen_height);
+        }
         out.deduplicate();
         Ok(out)
     }

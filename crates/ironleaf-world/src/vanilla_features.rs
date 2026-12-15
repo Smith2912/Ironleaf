@@ -1273,6 +1273,82 @@ fn is_sturdy_support(state: VanillaBlockState) -> bool {
         && blocks::fluid_at(state).is_none()
 }
 
+/// A feature can replace the support of a plant placed by another
+/// feature source. Re-evaluate ground plants in the final columns, before
+/// lighting and before the runtime overlays any saved player changes.
+/// Walk upward so losing a lower half also removes its upper half.
+pub(crate) fn check_surface_flora(blocks_y_fast: &mut [VanillaBlockState], height: usize) {
+    // One bounded table per process. Avoid per-cell registry searches
+    // through stone, air, liquids and leaves on the generation path.
+    static FLORA: OnceLock<Vec<bool>> = OnceLock::new();
+    let flora = FLORA.get_or_init(|| {
+        let mut table = vec![false; ironleaf_model::MAX_VANILLA_BLOCK_STATE as usize + 1];
+        for block in &blocks::BLOCKS {
+            if matches!(
+                block.name,
+                "short_grass"
+                    | "tall_grass"
+                    | "fern"
+                    | "large_fern"
+                    | "bush"
+                    | "firefly_bush"
+                    | "leaf_litter"
+                    | "pink_petals"
+                    | "wildflowers"
+                    | "dandelion"
+                    | "poppy"
+                    | "blue_orchid"
+                    | "allium"
+                    | "azure_bluet"
+                    | "red_tulip"
+                    | "orange_tulip"
+                    | "white_tulip"
+                    | "pink_tulip"
+                    | "oxeye_daisy"
+                    | "cornflower"
+                    | "lily_of_the_valley"
+                    | "sunflower"
+                    | "lilac"
+                    | "rose_bush"
+                    | "peony"
+                    | "closed_eyeblossom"
+                    | "open_eyeblossom"
+            ) {
+                let start = block.state_start as usize;
+                table[start..start + usize::from(block.state_count)].fill(true);
+            }
+        }
+        table
+    });
+    for column in blocks_y_fast.chunks_exact_mut(height.max(1)) {
+        for y in 0..column.len() {
+            let plant = column[y];
+            if flora.get(plant.0 as usize) != Some(&true) {
+                continue;
+            }
+            let below = if y == 0 {
+                VanillaBlockState::AIR
+            } else {
+                column[y - 1]
+            };
+            let supported = match blocks::get_property(plant, "half") {
+                Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
+                Some("lower") => {
+                    is_supports_vegetation(below)
+                        && column.get(y + 1).is_some_and(|&top| {
+                            blocks::with_property(plant, "half", "upper") == Some(top)
+                        })
+                }
+                _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
+                _ => is_supports_vegetation(below),
+            };
+            if !supported {
+                column[y] = VanillaBlockState::AIR;
+            }
+        }
+    }
+}
+
 pub(crate) fn eval_would_survive(
     state: VanillaBlockState,
     region: &dyn WorldGenRegion,
@@ -2761,6 +2837,44 @@ mod tests {
             }
         }
         assert!(found_bone);
+        Ok(())
+    }
+
+    #[test]
+    fn composed_flora_keeps_supported_pairs_and_respects_column_edges() -> Result<(), String> {
+        let air = VanillaBlockState::AIR;
+        let grass = blocks::default_state_by_name("grass_block").ok_or("missing grass_block")?;
+        let water = blocks::default_state_by_name("water").ok_or("missing water")?;
+        let short = blocks::default_state_by_name("short_grass").ok_or("missing short_grass")?;
+        let tall = blocks::default_state_by_name("tall_grass").ok_or("missing tall_grass")?;
+        let lower = blocks::with_property(tall, "half", "lower").ok_or("missing lower half")?;
+        let upper = blocks::with_property(tall, "half", "upper").ok_or("missing upper half")?;
+        let cave = blocks::default_state_by_name("cave_air").ok_or("missing cave_air")?;
+        let leaves = blocks::default_state_by_name("oak_leaves").ok_or("missing leaves")?;
+        let mut columns = [
+            [grass, lower, upper],
+            [water, lower, upper],
+            [cave, short, air],
+            [grass, short, upper],
+            [leaves, short, air],
+            [air, grass, lower],
+            [upper, grass, short],
+            [grass, lower, leaves],
+        ];
+        check_surface_flora(columns.as_flattened_mut(), 3);
+        assert_eq!(
+            columns,
+            [
+                [grass, lower, upper],
+                [water, air, air],
+                [cave, air, air],
+                [grass, short, air],
+                [leaves, air, air],
+                [air, grass, air],
+                [air, grass, short],
+                [grass, air, leaves],
+            ]
+        );
         Ok(())
     }
 
