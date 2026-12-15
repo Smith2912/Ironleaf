@@ -16,22 +16,6 @@ pub(super) fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-// A server-controlled trust anchor, never supplied by a connecting player.
-pub(super) fn authority() -> Result<Option<Vec<u8>>, String> {
-    let Some(path) = std::env::var_os("IRONLEAF_CHAT_AUTHORITY_DER") else {
-        return Ok(None);
-    };
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(1025).read_to_end(&mut bytes))
-        .map_err(|e| format!("Cannot read chat authority: {e}"))?;
-    if !(256..=1024).contains(&bytes.len()) || bytes.first() != Some(&0x30) {
-        return Err("Expected a PKCS#1 DER chat authority public key".into());
-    }
-    Ok(Some(bytes))
-}
-
 impl MultiplayerWorld {
     pub(super) fn process_chat(
         &mut self,

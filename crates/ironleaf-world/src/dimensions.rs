@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use ironleaf_model::{
@@ -120,7 +120,7 @@ pub struct DimensionState {
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
     chunk_lru: VecDeque<ChunkPos>,
-    viewer_centers: Vec<ChunkPos>,
+    simulation_chunks: BTreeSet<ChunkPos>,
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
     biome_grids: BTreeMap<ChunkPos, Arc<VanillaBiomeGrid>>,
     light_chunks: BTreeMap<ChunkPos, Arc<ChunkLightData>>,
@@ -167,7 +167,7 @@ impl DimensionState {
             generator,
             terrain_worker: None,
             chunk_lru: VecDeque::new(),
-            viewer_centers: Vec::new(),
+            simulation_chunks: BTreeSet::new(),
             chunk_status: BTreeMap::new(),
             biome_grids: BTreeMap::new(),
             light_chunks: BTreeMap::new(),
@@ -204,18 +204,57 @@ impl DimensionState {
         &mut self.store
     }
 
-    /// Prefer nearby chunks and their light halo, using age to break ties.
-    /// Keep the immediate 3x3 around each viewer through subsequent inserts.
-    /// Even 64 disjoint views use at most 576 of the 1024 slots for this.
+    /// Budget even completely disjoint player squares. Leave space for a
+    /// 5x5 spawn halo and two cold join/respawn batches (including light).
+    pub fn simulation_radius(&self, viewers: usize, view_radius: u32) -> u32 {
+        let slots = self.max_chunks.saturating_sub(75) / viewers.max(1);
+        (1..=view_radius.min(10))
+            .rev()
+            .find(|r| (2 * r + 1).pow(2) as usize <= slots)
+            .unwrap_or(0)
+    }
+
+    /// Small standalone callers can request only footing protection.
     pub fn prioritize_visible_chunks(&mut self, centers: &[ChunkPos], view_radius: u32) {
-        self.viewer_centers.clear();
-        if centers.is_empty() {
-            return;
+        let radius = u32::from(centers.len() <= self.max_chunks.saturating_sub(9) / 9);
+        self.prioritize_simulation_chunks(centers, view_radius, radius, None);
+    }
+
+    /// Protect the entire simulation area on every insert, including
+    /// chunks still being generated. Outer view data remains disposable.
+    /// Return cold positions for nonblocking preparation by the host.
+    pub fn prioritize_simulation_chunks(
+        &mut self,
+        centers: &[ChunkPos],
+        view_radius: u32,
+        simulation_radius: u32,
+        spawn: Option<ChunkPos>,
+    ) -> Vec<ChunkPos> {
+        self.simulation_chunks.clear();
+        let mut missing = Vec::new();
+        let radius = simulation_radius.min(10) as i32;
+        for (center, r) in centers
+            .iter()
+            .map(|c| (*c, radius))
+            .chain(spawn.map(|c| (c, 2)))
+        {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let pos = ChunkPos {
+                        x: center.x.saturating_add(dx),
+                        z: center.z.saturating_add(dz),
+                    };
+                    if self.simulation_chunks.len() < self.max_chunks.saturating_sub(1)
+                        && self.simulation_chunks.insert(pos)
+                        && !self.store.is_loaded(pos)
+                    {
+                        missing.push(pos);
+                    }
+                }
+            }
         }
-        // Leave at least one more 3x3 available for a streaming request.
-        // Very small test stores can fall back to distance ordering alone.
-        if centers.len() <= self.max_chunks.saturating_sub(9) / 9 {
-            self.viewer_centers.extend_from_slice(centers);
+        if centers.is_empty() {
+            return missing;
         }
         let outer = view_radius.saturating_add(2);
         self.chunk_lru.make_contiguous().sort_by_cached_key(|p| {
@@ -226,6 +265,14 @@ impl DimensionState {
                 .unwrap_or(outer);
             outer.saturating_sub(distance)
         });
+        missing.sort_by_cached_key(|p| {
+            centers
+                .iter()
+                .map(|c| c.x.abs_diff(p.x).max(c.z.abs_diff(p.z)))
+                .min()
+                .unwrap_or(outer)
+        });
+        missing
     }
 
     #[inline]
@@ -507,16 +554,12 @@ impl DimensionState {
                 // Simultaneous joins can fill the cache after the last
                 // priority refresh. Move protected entries to the back once
                 // instead of walking the same prefix for every insertion.
-                if !self.viewer_centers.is_empty() {
-                    let skip = self.chunk_lru.iter().position(|p| {
-                        !self
-                            .viewer_centers
-                            .iter()
-                            .any(|c| c.x.abs_diff(p.x) <= 1 && c.z.abs_diff(p.z) <= 1)
-                    });
-                    if let Some(count) = skip {
-                        self.chunk_lru.rotate_left(count);
-                    }
+                if let Some(count) = self
+                    .chunk_lru
+                    .iter()
+                    .position(|p| !self.simulation_chunks.contains(p))
+                {
+                    self.chunk_lru.rotate_left(count);
                 }
                 let victim = self
                     .chunk_lru

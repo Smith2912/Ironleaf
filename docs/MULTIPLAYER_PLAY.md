@@ -13,7 +13,7 @@ The level-4 command tree has 46 root names including aliases and the upstream `s
 | 3 | `kick`, `op`, `deop` |
 | 4 | `save-all` |
 
-By default every allowlisted player starts at level 2. For separate administrator and player permissions, set `IRONLEAF_OPERATOR_UUIDS` to a comma-separated list of up to 128 hyphenated UUIDs already on the multiplayer allowlist. Listed players join at level 4 and everyone else joins at level 0. The host rejects empty, invalid or unlisted entries. Changes through `/op` and `/deop` last until the target disconnects. The original list applies again on reconnect. With `IRONLEAF_WORLD_MODE=overworld-multiplayer`, the worker validates operator membership during `--check-config`. The chat authority is read later when opening the world.
+By default every allowlisted player starts at level 2. For separate administrator and player permissions, set `IRONLEAF_OPERATOR_UUIDS` to a comma-separated list of up to 128 hyphenated UUIDs already on the multiplayer allowlist. Listed players join at level 4 and everyone else joins at level 0. The host rejects empty, invalid or unlisted entries. Changes through `/op` and `/deop` last until the target disconnects. The original list applies again on reconnect. With `IRONLEAF_WORLD_MODE=overworld-multiplayer`, the worker validates operator membership during `--check-config`. The same preflight checks the public report URL, the optional chat authority and the diagnostics flag. The launcher forwards these settings to the worker. Removing an account denies admission while preserving its saved progress for reinstatement.
 
 Rich text arguments currently display literal text. Player targets use the host's simple selectors or names. The particle command supports `angry_villager` and `dust`.
 
@@ -34,7 +34,7 @@ Objectives support `dummy`, `deathCount` and `playerKillCount`. Only dummy score
 
 ## Chat
 
-Set `IRONLEAF_CHAT_AUTHORITY_DER` to a file containing a trusted profile-signing **public** RSA key in PKCS#1 DER form, up to 1,024 bytes. Obtain the public key through the operator's trusted distribution process. The server reads it when opening the world. There is no automatic authority discovery or rotation.
+Set `IRONLEAF_CHAT_AUTHORITY_DER` to a file containing a trusted profile-signing **public** RSA key in PKCS#1 DER form, up to 1,024 bytes. Obtain the public key through the operator's trusted distribution process. Use an absolute path to a regular file. The Railway launcher and worker validate the configured public key before opening the world. There is no automatic authority discovery or rotation.
 
 The session certificate binds the UUID, expiry and encoded public key. Signed messages bind content, timestamp, salt, sender, session ID, index and acknowledged history. Session updates and signing use the existing `ring` dependency. The server permits five minutes of clock skew, tracks 20 history slots and limits outstanding signatures to 4,096 per recipient. Invalid signatures, replayed messages and impossible acknowledgements disconnect the sender. The signed command paths verify the `message` argument for `say`, private messages, emotes and team messages. Command replies still use system chat.
 
@@ -44,12 +44,14 @@ Without a configured authority the server accepts unsigned chat. It ignores sess
 
 - Late joiners receive scoreboard definitions, display slots, scores and team memberships. Recipe preferences, selected advancement tab, tags and statistics are retained in memory for up to 128 disconnected players.
 - The original advancement tree uses `ironleaf:welcome`, `ironleaf:excavation`, `ironleaf:builder`, `ironleaf:traveller` and `ironleaf:author`. Progress follows joining, breaking a block, placing a block, changing dimensions and signing a book. The roadmap's 1,866 definitions, 59 triggers and 87 custom statistics remain outside this implementation. Statistics currently cover play ticks, mined blocks and placed items.
-- Scale-zero maps sample resident chunks one tile at a time. The server holds up to 256 maps. Map pixels, ID allocation, scoreboards, progress, templates and encounter bookkeeping are process-local. A restart can invalidate an old map or reuse its ID, and vault claims reset.
+- Scale-zero maps sample resident chunks one tile at a time. ILRG stores up to 256 surveys with fixed-size images, origin and dimension. New IDs start at 256 and stay allocated. IDs 0 through 255 belong to older builds that never saved their pixels. The server retains these items and explains missing survey data to the holder once per session. Copies share a survey and each holder has a separate marker. Scoreboards, progress, templates and encounter bookkeeping are process-local. Vault claims reset on restart.
 - Beacon menus accept one payment item and recheck range, pyramid and effects. Submerged conduits check their surrounding water and frame every 40 ticks. Jukebox discs use the existing small-container storage. Respawn anchors spend a charge only after locating a clear Nether spawn. Lodestone compasses use the item tracker component.
 - Encounters use loaded areas. Raid activation uses a bell, a nearby villager and an omen. Patrols use a periodic spawn check. Trial spawners track a local group and cooldown. Vaults roll the existing loot tables with a per-player claim limit. Wave composition, despawn handling, patrol AI, rewards and timings still need comparison with external clients.
 - Editor writes require a living creative operator near the matching block or minecart. Stationary command blocks store text without executing it. Command minecarts use the limited command dispatcher and the `command_blocks_work` rule. Structure saves support 32 named in-memory templates of up to 512 blocks each. Loads are unrotated, unmirrored and full integrity. Jigsaws can attach one named template. Entity queries return a limited projection. Unsolicited configuration acknowledgements disconnect the sender because the host does not initiate reconfiguration. Cookie, pack, debug, test and custom-action workflows remain limited or unsupported.
 
 ## Multiplayer ticks and saved regions
+
+A checkpoint containing a survey has a bounded, checksummed extension. This server reads saves without it. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
 
 Players receive entity metadata immediately after joining, sometimes before the first simulation tick. A restored entity uses the same metadata layout as a newly spawned entity of its type. For example, a dropped item and an experience orb each end at index 8. Sending health at index 9 for either one can disconnect every joining client. A wandering trader shares trading state with a villager but has no profession fields.
 
@@ -61,7 +63,9 @@ The first performance sample and subsequent active samples report `scheduler_hz`
 
 When a player steps down past a full block, the first position below its top may overlap its lip by up to 1/16 block. The player must cross from above, move away from the edge and descend by at most one block per move. This also covers a player still airborne from the previous step. `edge_descents` counts accepted departures. When the player collides with a solid block, the server resends that block to the affected player if the client already received its chunk. `block_corrections` and `downhill_corrections` are overlapping subsets of `corrections`. These aggregate counts omit names and coordinates.
 
-When a view moves, the shared chunk cache favors terrain close to any player in that dimension, including the extra ring used for lighting. The cache keeps each player's immediate 3×3 area resident during streaming. Even 64 widely separated players need at most 576 of the 1,024 slots for these areas. A moving view requests any missing nearby chunks again, even if the client previously received them. Distant terrain can still leave the cache.
+The server protects the simulation area around each viewer. It recalculates the distance per dimension on membership changes and sends that distance to the affected players. With a 12-chunk view, two players can each keep a 10-chunk simulation radius. At 64 players the guaranteed radius is one chunk. Newly requested terrain loads asynchronously, including previously sent chunks that have left the cache. The server treats unknown terrain as unavailable until installation. A distant chunk can remain visible on the client after leaving server memory.
+
+Random ticks follow a 3×3 area around each living, nonspectating player. Overlapping areas share one set of samples. The limit is 16,384 samples per dimension per tick. Unloaded block timers wait for resident terrain.
 
 World spawn and its lighting neighbors use at most 25 additional slots. When a respawn needs more terrain, the streaming worker prepares it while the player remains dead. The server waits for the first batch and its lighting neighbors before spending an anchor charge or sending the respawn. Duplicate requests share one pending operation per session. Leaving cancels the request. The log counts completed `respawns` and queued `cold_respawns` separately. The two counts can fall in different samples. `max_respawn_ms` measures the final synchronous work after terrain is ready.
 
@@ -101,6 +105,8 @@ cargo test -p ironleaf-playtest-host --test track_a_play_parity --jobs 2 -- --te
 cargo test -p ironleaf-storage --lib --jobs 2 -- safety_copy --test-threads=2
 cargo test -p ironleaf-storage --lib --jobs 2 -- recovery_fence --test-threads=1
 cargo test -p ironleaf-world --lib --jobs 2 -- moving_views_keep --test-threads=1
+cargo test -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- phase2:: revocation_preserves --test-threads=2
+cargo test --release -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- simulation_separate_views simulation_overlap_views stream_full_ sprint_two_clients --ignored --nocapture --test-threads=1
 cargo test -p ironleaf-sim --lib --jobs 2 -- idle_walkers_avoid a_dense_restart --test-threads=1
 cargo test -p ironleaf-sim --lib --jobs 2 -- dry_walkers mob_blast free_horse --test-threads=1
 cargo test -p ironleaf-playtest-host --lib --jobs 2 -- multiplayer_server::mob_sounds multiplayer_server::tests::mob_ cold_respawn streaming_migrations --test-threads=1

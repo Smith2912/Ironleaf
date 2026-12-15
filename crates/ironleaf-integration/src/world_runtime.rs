@@ -1244,6 +1244,9 @@ pub struct RuntimePlayer {
     pub cursor: Option<RuntimeItemStack>,
     pub portal_tracker: PlayerPortalTracker,
     pub open_container: Option<(u8, RuntimeContainerKind, Option<BlockPos>)>,
+    // Per connection. Closing a menu must not immediately recycle the
+    // window ID for late clicks or another viewer's slot updates.
+    next_window_id: u8,
     pub ledger: StoredRegionLedger,
     pub last_attack_tick: Option<u64>,
     pub fall_distance: f32,
@@ -1323,6 +1326,7 @@ impl RuntimePlayer {
             cursor: None,
             portal_tracker: PlayerPortalTracker::default(),
             open_container: None,
+            next_window_id: 1,
             ledger: zero_stored_ledger(),
             last_attack_tick: None,
             fall_distance: 0.0,
@@ -1374,6 +1378,16 @@ impl RuntimePlayer {
 
     pub fn held_item_id(&self) -> Option<VanillaItemId> {
         self.held_item().map(|s| s.item)
+    }
+
+    // All callers must finish armor/Resistance calculations before spending
+    // absorption. Return the actual health loss, including the lethal cap.
+    fn spend_health(&mut self, damage: f32) -> f32 {
+        let absorbed = self.absorption.min(damage.max(0.));
+        self.absorption -= absorbed;
+        let before = self.health;
+        self.health = (before - (damage - absorbed).max(0.)).max(0.);
+        before - self.health
     }
 
     pub fn add_xp(&mut self, amount: u32) {
@@ -1560,6 +1574,7 @@ impl RuntimePlayer {
             cursor: stored.cursor.as_ref().map(RuntimeItemStack::from_stored_v3),
             portal_tracker: PlayerPortalTracker::default(),
             open_container: None,
+            next_window_id: 1,
             ledger: stored.ledger,
             last_attack_tick: None,
             fall_distance: 0.0,
@@ -2376,7 +2391,7 @@ impl WorldAccess for DimWorldBridge<'_> {
         if let Some(&delta) = self.block_deltas.get(&pos) {
             return Ok(delta);
         }
-        Ok(VanillaBlockState(0))
+        Err(WorldError::Unavailable)
     }
 
     fn set_block(
@@ -2541,6 +2556,7 @@ impl WorldAccess for DimWorldBridge<'_> {
 /// Complete Phases A–E multi-dimension gameplay runtime.
 pub struct WorldRuntime {
     edit_budget: EditBudget,
+    pub surveys: Vec<ironleaf_storage::region_checkpoint::StoredSurvey>,
     encounters: encounters::Encounters,
     warnings: BTreeMap<[u8; 16], (u64, u8)>,
     pub timers: ironleaf_sim::timer_queue::TimerQueue,
@@ -2645,6 +2661,7 @@ impl WorldRuntime {
         Ok(Self {
             config: clamped_config,
             edit_budget: EditBudget::default(),
+            surveys: Vec::new(),
             encounters: Default::default(),
             dimensions,
             overworld,
@@ -3013,7 +3030,7 @@ impl WorldRuntime {
         if let Some(&delta) = self.dim_runtime(dim).block_deltas.get(&pos) {
             return Ok(delta);
         }
-        Ok(VanillaBlockState(0))
+        Err(WorldRuntimeError::World(WorldError::Unavailable))
     }
 
     /// Sets a block in `dim`, propagates neighbor updates + redstone + falling/fluid ticks,
@@ -3034,7 +3051,22 @@ impl WorldRuntime {
         new_state: VanillaBlockState,
         owner: Option<[u8; 16]>,
     ) -> Result<Vec<ChunkPos>, WorldRuntimeError> {
-        self.preflight_edits(dim, [pos], new_state)?;
+        self.set_block_pair(dim, pos, new_state, owner, None)
+    }
+
+    fn set_block_pair(
+        &mut self,
+        dim: DimensionId,
+        pos: BlockPos,
+        new_state: VanillaBlockState,
+        owner: Option<[u8; 16]>,
+        partner: Option<(BlockPos, VanillaBlockState)>,
+    ) -> Result<Vec<ChunkPos>, WorldRuntimeError> {
+        self.preflight_edits(
+            dim,
+            std::iter::once(pos).chain(partner.map(|(p, _)| p)),
+            new_state,
+        )?;
         let chunk = ChunkPos {
             x: pos.x.div_euclid(16),
             z: pos.z.div_euclid(16),
@@ -3156,7 +3188,11 @@ impl WorldRuntime {
             )
             .with_weather(is_raining, is_thundering);
             bridge.set_block(pos, new_state)?;
-            if let Some(bname) = block_name(new_state)
+            if let Some((second, state)) = partner {
+                // Both cells and the shared edit budget were checked before
+                // the first write. No neighbor can observe a lone half.
+                bridge.set_block(second, state)?;
+            } else if let Some(bname) = block_name(new_state)
                 && bname.ends_with("_bed")
                 && get_property(new_state, "part") == Some("foot")
                 && let Some(head_pos) = horizontal_offset(get_property(new_state, "facing"), 1, pos)
@@ -3261,6 +3297,7 @@ impl WorldRuntime {
             }
             let edited_end = bridge.edited_positions.len();
             let mut watch_positions = vec![pos];
+            watch_positions.extend(partner.map(|(p, _)| p));
             for &(ep, _) in &bridge.edited_positions[edited_start..edited_end] {
                 watch_positions.push(ep);
             }
@@ -3844,6 +3881,40 @@ impl WorldRuntime {
         Ok(changed)
     }
 
+    fn placement_obstructed(
+        &self,
+        dim: DimensionId,
+        pos: BlockPos,
+        state: VanillaBlockState,
+    ) -> bool {
+        use ironleaf_sim::entities::EntityAabb;
+        let origin = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
+        // The bounded player table avoids scanning entities in every shard.
+        // Test the oriented shape, including thin doors and half slabs.
+        self.players.values().any(|p| {
+            if p.dimension != dim
+                || p.spectator
+                || p.health <= 0.
+                || (p.position[0] - origin[0]).abs() > 2.
+                || (p.position[2] - origin[2]).abs() > 2.
+                || (p.position[1] - origin[1]).abs() > 3.
+            {
+                return false;
+            }
+            let body =
+                EntityAabb::from_pos_size(p.position, 0.6, collision_height_for_pose(p.pose));
+            blocks::collision_shapes(state)
+                .iter()
+                .filter_map(|&i| blocks::shape_box(i))
+                .any(|shape| {
+                    body.intersects(&EntityAabb {
+                        min: std::array::from_fn(|i| origin[i] + f64::from(shape.min[i])),
+                        max: std::array::from_fn(|i| origin[i] + f64::from(shape.max[i])),
+                    })
+                })
+        })
+    }
+
     pub fn place_block_by_player(
         &mut self,
         player_uuid: [u8; 16],
@@ -3957,29 +4028,58 @@ impl WorldRuntime {
                 with_property(clicked_existing, "type", "double").unwrap_or(clicked_existing);
             let double_state =
                 blocks::with_waterlogged(double_state, false).unwrap_or(double_state);
-            let _ = self.set_block_from(dim, clicked_pos, double_state, Some(player_uuid))?;
+            if self.placement_obstructed(dim, clicked_pos, double_state) {
+                return Ok(None);
+            }
+            self.set_block_from(dim, clicked_pos, double_state, Some(player_uuid))?;
             self.consume_player_slot_one(player_uuid, slot_idx);
             return Ok(Some((clicked_pos, double_state)));
         }
 
-        // Two-high door placement check.
-        if bname.ends_with("_door") {
-            let above = BlockPos {
-                x: target_pos.x,
-                y: target_pos.y + 1,
-                z: target_pos.z,
-            };
-            let above_state = self.get_block(dim, above)?;
-            if !blocks::is_air(above_state) && !blocks::is_replaceable(above_state) {
+        let partner = if bname.ends_with("_door") {
+            use ironleaf_world::block_updates::{Direction, is_face_sturdy};
+            let below = CardinalDirection::Down.offset(target_pos);
+            if !self
+                .get_block(dim, below)
+                .is_ok_and(|s| is_face_sturdy(s, Direction::Up))
+            {
                 return Ok(None);
             }
-            self.preflight_edits(dim, [target_pos, above], final_state)?;
-            let lower = with_property(final_state, "half", "lower").unwrap_or(final_state);
-            let upper = with_property(final_state, "half", "upper").unwrap_or(lower);
-            let _ = self.set_block_from(dim, target_pos, lower, Some(player_uuid))?;
-            let _ = self.set_block_from(dim, above, upper, Some(player_uuid))?;
+            let above = CardinalDirection::Up.offset(target_pos);
+            final_state =
+                with_property(final_state, "half", "lower").ok_or(WorldError::Unavailable)?;
+            let upper =
+                with_property(final_state, "half", "upper").ok_or(WorldError::Unavailable)?;
+            Some((above, upper))
+        } else if bname.ends_with("_bed") {
+            final_state =
+                with_property(final_state, "part", "foot").ok_or(WorldError::Unavailable)?;
+            let head = horizontal_offset(get_property(final_state, "facing"), 1, target_pos)
+                .ok_or(WorldError::Unavailable)?;
+            Some((
+                head,
+                with_property(final_state, "part", "head").ok_or(WorldError::Unavailable)?,
+            ))
+        } else {
+            None
+        };
+        if self.placement_obstructed(dim, target_pos, final_state) {
+            return Ok(None);
+        }
+        if let Some((second, state)) = partner {
+            if !self.get_block(dim, second).is_ok_and(placement_can_replace)
+                || !self
+                    .dimensions
+                    .dimension(dim)
+                    .store()
+                    .is_loaded(ironleaf_world::chunk_position(second))
+                || self.placement_obstructed(dim, second, state)
+            {
+                return Ok(None);
+            }
+            self.set_block_pair(dim, target_pos, final_state, Some(player_uuid), partner)?;
             self.consume_player_slot_one(player_uuid, slot_idx);
-            return Ok(Some((target_pos, lower)));
+            return Ok(Some((target_pos, final_state)));
         }
 
         // Waterlogging if placed inside water source.
@@ -5605,15 +5705,7 @@ impl WorldRuntime {
         if let Some(def_uuid) = defender_player_uuid {
             let died = if let Some(def_pl) = self.players.get_mut(&def_uuid) {
                 if final_dmg > 0.0 {
-                    let mut rem = final_dmg;
-                    if def_pl.absorption > 0.0 {
-                        let absorbed = def_pl.absorption.min(rem);
-                        def_pl.absorption -= absorbed;
-                        rem -= absorbed;
-                    }
-                    if rem > 0.0 {
-                        def_pl.health = (def_pl.health - rem).max(0.0);
-                    }
+                    def_pl.spend_health(final_dmg);
                     self.pending_events.push(RuntimeEvent::PlayerVitalsChanged {
                         player_uuid: def_uuid,
                     });
@@ -6325,7 +6417,7 @@ impl WorldRuntime {
         let no_blocks_around =
             self.no_solid_blocks_around_player(dim, [target_x, target_y, target_z], next_height);
 
-        let mut fall_dmg_to_apply = 0.0_f32;
+        let mut landing_distance = 0.0_f32;
         let (pose, kick_flying) = if let Some(p) = self.players.get_mut(&uuid) {
             p.position = [target_x, target_y, target_z];
             p.velocity = [dx, dy, dz];
@@ -6338,20 +6430,17 @@ impl WorldRuntime {
             p.pose = next_pose;
             p.eye_height = eye_height_for_pose(next_pose);
 
-            if on_ground || in_water || is_climbing {
-                if on_ground && p.fall_distance > 0.0 && !creative && !spectator && !in_water {
-                    let jump_bonus = p
-                        .effects
-                        .amplifier(EffectId::JUMP_BOOST)
-                        .map_or(0.0, |a| f32::from(a.saturating_add(1)));
-                    let safe_fall = 3.0 + jump_bonus;
-                    if p.fall_distance > safe_fall {
-                        fall_dmg_to_apply = (p.fall_distance - safe_fall).ceil();
-                    }
+            // Include the final downward segment of the landing packet.
+            // Accumulate only real descents. A teleport resets the tracker.
+            if in_water || is_climbing || p.effects.has(EffectId::SLOW_FALLING) {
+                p.fall_distance = 0.;
+            } else {
+                if dy < 0. {
+                    p.fall_distance += (-dy) as f32;
                 }
-                p.fall_distance = 0.0;
-            } else if dy < 0.0 {
-                p.fall_distance += (-dy) as f32;
+                if on_ground {
+                    landing_distance = std::mem::take(&mut p.fall_distance);
+                }
             }
 
             if dy > 0.0 {
@@ -6438,8 +6527,8 @@ impl WorldRuntime {
                 );
             }
         }
-        if fall_dmg_to_apply > 0.0 {
-            let _ = self.apply_player_damage(uuid, fall_dmg_to_apply, DamageKind::Fall, None);
+        if landing_distance > 3.0 {
+            let _ = self.apply_landing(uuid, landing_distance);
         }
 
         MoveOutcome {
@@ -6448,6 +6537,49 @@ impl WorldRuntime {
             rubber_band: None,
             kick_flying,
         }
+    }
+
+    /// Single landing policy for validated moves and direct host intents.
+    pub fn apply_landing(
+        &mut self,
+        uuid: [u8; 16],
+        distance: f32,
+    ) -> Result<f32, WorldRuntimeError> {
+        let p = self
+            .players
+            .get(&uuid)
+            .ok_or(WorldRuntimeError::PlayerNotFound)?;
+        if !distance.is_finite()
+            || p.creative
+            || p.spectator
+            || p.effects.has(EffectId::SLOW_FALLING)
+            || self.is_in_water_at(p.dimension, p.position, p.entity_id)
+            || self.is_climbing_at(p.dimension, p.position)
+        {
+            return Ok(0.);
+        }
+        let jump_bonus = p
+            .effects
+            .amplifier(EffectId::JUMP_BOOST)
+            .map_or(0.0, |a| f32::from(a.saturating_add(1)));
+        let ground = BlockPos {
+            x: p.position[0].floor() as i32,
+            y: (p.position[1] - 0.01).floor() as i32,
+            z: p.position[2].floor() as i32,
+        };
+        let Ok(state) = self.get_block(p.dimension, ground) else {
+            return Ok(0.);
+        };
+        let multiplier = match block_name(state).unwrap_or("") {
+            "water" | "powder_snow" | "cobweb" => 0.,
+            "slime_block" if !p.crouching => 0.,
+            "hay_block" | "honey_block" => 0.2,
+            name if name.ends_with("_bed") => 0.5,
+            _ => 1.,
+        };
+        // Suppress only roundoff introduced by accumulating f32 deltas.
+        let damage = ((distance - 3. - jump_bonus - 0.00001) * multiplier).ceil();
+        self.apply_player_damage(uuid, damage, DamageKind::Fall, None)
     }
 
     fn player_move_contact(
@@ -7120,6 +7252,31 @@ impl WorldRuntime {
         rescued
     }
 
+    /// Final PvP damage has already passed armor, shield and effect checks.
+    /// The host sends the combat result, so no second health event is needed.
+    pub fn apply_resolved_melee(
+        &mut self,
+        uuid: [u8; 16],
+        damage: f32,
+    ) -> Result<f32, WorldRuntimeError> {
+        let p = self
+            .players
+            .get_mut(&uuid)
+            .ok_or(WorldRuntimeError::PlayerNotFound)?;
+        if !damage.is_finite() || damage < 0. || p.creative || p.spectator || p.health <= 0. {
+            return Ok(p.health);
+        }
+        p.spend_health(damage);
+        if p.health <= 0. {
+            self.try_totem_rescue_player(uuid, false);
+        }
+        self.sync_player_entity_metadata(uuid);
+        self.players
+            .get(&uuid)
+            .map(|p| p.health)
+            .ok_or(WorldRuntimeError::PlayerNotFound)
+    }
+
     /// Applies damage of `kind` to `player_uuid` with full armor, toughness, enchant EPF,
     /// Resistance, absorption, Totem of Undying rescue, and Thorns retaliation.
     pub fn apply_player_damage(
@@ -7171,7 +7328,7 @@ impl WorldRuntime {
             } else {
                 combat_effects::calculate_epf(&ench_slices, kind)
             };
-            let mut rem = combat_effects::mitigate_damage(
+            let rem = combat_effects::mitigate_damage(
                 raw_damage,
                 kind,
                 if force_bypass_armor { 0.0 } else { armor },
@@ -7180,16 +7337,9 @@ impl WorldRuntime {
                 &p.effects,
                 epf,
             );
-            let mut abs_changed = false;
-            if p.absorption > 0.0 && rem > 0.0 {
-                let absorbed = rem.min(p.absorption);
-                p.absorption -= absorbed;
-                rem -= absorbed;
-                abs_changed = true;
-            }
-            let before = p.health;
-            p.health = (p.health - rem).max(0.0);
-            let lost = (before - p.health).max(0.0);
+            let absorption = p.absorption;
+            let lost = p.spend_health(rem);
+            let abs_changed = p.absorption != absorption;
             (p.dimension, lost, p.health <= 0.0, enchants, abs_changed)
         };
         let bypasses_invuln = kind == DamageKind::Void;
@@ -7883,6 +8033,31 @@ impl WorldRuntime {
         Ok(report)
     }
 
+    fn random_tick_chunks(&self, dim: DimensionId) -> BTreeSet<ChunkPos> {
+        let ds = self.dimensions.dimension(dim);
+        let mut chunks = BTreeSet::new();
+        for player in self
+            .players
+            .values()
+            .filter(|p| p.dimension == dim && p.health > 0. && !p.spectator)
+        {
+            let cx = (player.position[0].floor() as i32).div_euclid(16);
+            let cz = (player.position[2].floor() as i32).div_euclid(16);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = ChunkPos {
+                        x: cx + dx,
+                        z: cz + dz,
+                    };
+                    if ds.store().is_loaded(pos) && ds.light_data(pos).is_some() {
+                        chunks.insert(pos);
+                    }
+                }
+            }
+        }
+        chunks
+    }
+
     fn step_single_dimension(
         &mut self,
         dim: DimensionId,
@@ -7900,22 +8075,27 @@ impl WorldRuntime {
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
 
-        // Snapshot center chunk env before mutably borrowing DimensionState
-        let center = self.dim_runtime(dim).center;
+        // One 3x3 neighborhood per living player, with overlapping chunks
+        // sampled exactly once. Only loaded terrain participates. The hard
+        // section budget also bounds snapshot memory for large player lists.
         let geom = dim.geometry();
         let mut env_snapshots = Vec::new();
         if random_tick_speed > 0 {
             let ds = self.dimensions.dimension(dim);
-            for dz in -1..=1_i32 {
-                for dx in -1..=1_i32 {
-                    let cpos = ChunkPos {
-                        x: center.x + dx,
-                        z: center.z + dz,
-                    };
-                    if ds.light_data(cpos).is_some() {
-                        env_snapshots.push((cpos, EnvSnapshot::for_chunk(ds, cpos, geom)));
-                    }
-                }
+            let chunks = self.random_tick_chunks(dim);
+            let limit = MAX_RANDOM_TICKS_PER_DIM_TICK as usize / geom.section_count;
+            let offset = if chunks.len() > limit {
+                world_tick as usize % chunks.len()
+            } else {
+                0
+            };
+            for &pos in chunks
+                .iter()
+                .cycle()
+                .skip(offset)
+                .take(limit.min(chunks.len()))
+            {
+                env_snapshots.push((pos, EnvSnapshot::for_chunk(ds, pos, geom)));
             }
         }
 
@@ -8102,10 +8282,30 @@ impl WorldRuntime {
                 let due = rt
                     .scheduled_ticks
                     .drain_due_ticks(world_tick, MAX_WORLD_TICKS_PER_STEP);
-                report.scheduled_ticks += due.len();
                 for tick in due {
                     rt.scheduled_ticks_shadow
                         .remove(&(tick.pos, tick.kind, tick.trigger_tick));
+                    // A scheduled block can be evicted while its timer runs.
+                    // Retain the work without reading unknown terrain as air
+                    // or synchronously generating it on the tick thread.
+                    if !bridge.is_position_loaded(tick.pos) {
+                        if geom.contains_y(tick.pos.y) {
+                            schedule_tick_parts(
+                                ScheduledTickSink {
+                                    queue: &mut rt.scheduled_ticks,
+                                    shadow: &mut rt.scheduled_ticks_shadow,
+                                    next_seq: &mut rt.next_scheduled_seq,
+                                },
+                                tick.pos,
+                                tick.kind,
+                                20,
+                                world_tick,
+                                tick.priority,
+                            );
+                        }
+                        continue;
+                    }
+                    report.scheduled_ticks += 1;
                     match tick.kind {
                         TickKind::Block => {
                             let mut local_q = ScheduledTickQueue::new();
@@ -8784,7 +8984,14 @@ impl WorldRuntime {
         }) else {
             return Ok(());
         };
-        let block = self.get_block(dim, pos)?;
+        // A cold teleport may precede the terrain worker by several
+        // ticks. Never infer a portal transition or abort other players'
+        // simulation while waiting for the destination.
+        let block = match self.get_block(dim, pos) {
+            Ok(state) => state,
+            Err(WorldRuntimeError::World(WorldError::Unavailable)) => return Ok(()),
+            Err(err) => return Err(err),
+        };
         let name = block_name(block).unwrap_or("");
         if name == "nether_portal" && matches!(dim, DimensionId::Overworld | DimensionId::Nether) {
             let dest_dim = if dim == DimensionId::Overworld {
@@ -9247,23 +9454,19 @@ impl WorldRuntime {
         Ok(respawn_info)
     }
 
-    fn allocate_player_container_id(&self, player_uuid: [u8; 16]) -> u8 {
-        let prev = self
-            .players
-            .get(&player_uuid)
-            .and_then(|p| p.open_container.as_ref().map(|(cid, _, _)| *cid))
-            .unwrap_or(0);
-        if prev >= 100 || prev == 0 {
-            1
-        } else {
-            prev + 1
-        }
+    fn allocate_player_container_id(&mut self, player_uuid: [u8; 16]) -> u8 {
+        let Some(player) = self.players.get_mut(&player_uuid) else {
+            return 1;
+        };
+        let cid = player.next_window_id;
+        player.next_window_id = if cid >= 100 { 1 } else { cid + 1 };
+        cid
     }
 
     pub fn open_block_container(
         &mut self,
         player_uuid: [u8; 16],
-        pos: BlockPos,
+        mut pos: BlockPos,
     ) -> Result<Option<OpenedContainerInfo>, WorldRuntimeError> {
         let dim = self
             .players
@@ -9278,9 +9481,13 @@ impl WorldRuntime {
             "crafting_table" => RuntimeContainerKind::CraftingTable,
             "chest" | "trapped_chest" => {
                 if let Some(partner) = self.find_double_chest_partner(dim, pos, state, bname) {
-                    RuntimeContainerKind::DoubleChest {
-                        partner_pos: partner,
+                    // Menu slots 0..27 always address the left half,
+                    // independent of which lid opened this viewer's window.
+                    let mut partner_pos = partner;
+                    if get_property(state, "type") == Some("right") {
+                        std::mem::swap(&mut pos, &mut partner_pos);
                     }
+                    RuntimeContainerKind::DoubleChest { partner_pos }
                 } else {
                     RuntimeContainerKind::Chest
                 }
@@ -9591,6 +9798,10 @@ impl WorldRuntime {
                             });
                 }
                 block_matches_container_kind(name, kind)
+                    && (!matches!(kind, RuntimeContainerKind::Chest)
+                        || self
+                            .find_double_chest_partner(p.dimension, bp, state, name)
+                            .is_none())
             }
         }
     }
@@ -10919,8 +11130,10 @@ impl WorldRuntime {
             z: pos.z + offset.1,
         };
         let pstate = self.get_block(dim, cand).ok()?;
-        (block_name(pstate) == Some(bname) && get_property(pstate, "facing") == Some(facing))
-            .then_some(cand)
+        (block_name(pstate) == Some(bname)
+            && get_property(pstate, "facing") == Some(facing)
+            && get_property(pstate, "type") == Some(if ctype == "left" { "right" } else { "left" }))
+        .then_some(cand)
     }
 
     fn count_nearby_bookshelves(&self, dim: DimensionId, pos: BlockPos) -> u8 {
@@ -11939,12 +12152,9 @@ impl WorldRuntime {
         {
             for (&uid, p) in &self.players {
                 if p.dimension == dim
-                    && let Some((_, _, Some(open_p))) = p.open_container
-                    && (open_p == target_pos
-                        || matches!(
-                            kind,
-                            RuntimeContainerKind::DoubleChest { partner_pos } if open_p == *partner_pos
-                        ))
+                    && let Some((_, ref open_kind, Some(open_p))) = p.open_container
+                    && open_p == target_pos
+                    && open_kind == kind
                 {
                     viewer_uuids.push(uid);
                 }
@@ -12249,6 +12459,7 @@ impl WorldRuntime {
         }
 
         Ok(RegionCheckpointV3 {
+            surveys: self.surveys.clone(),
             tick_snapshot: Some(Box::new(
                 ironleaf_storage::region_checkpoint::TickSnapshot {
                     warnings: self.warnings.clone(),
@@ -12861,6 +13072,8 @@ impl WorldRuntime {
         if let Some(snapshot) = &checkpoint.tick_snapshot {
             runtime.warnings.clone_from(&snapshot.warnings);
         }
+        runtime.surveys.clone_from(&checkpoint.surveys);
+        runtime.set_survey_budget();
         runtime.pending_events.clear();
         Ok(*runtime)
     }
@@ -12874,7 +13087,7 @@ impl WorldRuntime {
     ) -> Result<Self, WorldRuntimeError> {
         let cp3 = decode_region_checkpoint_v3_boxed(bytes)?;
         let mut world = Self::from_checkpoint_v3(config, &cp3)?;
-        world.update_save_budget(cp3.generation, bytes.len(), None, false);
+        world.update_save_budget(cp3.generation, bytes.len(), None, None, false);
         Ok(world)
     }
 
@@ -17129,6 +17342,7 @@ fn is_valid_beacon_primary(levels: u8, effect: EffectId) -> bool {
 #[cfg(test)]
 mod tests {
     mod phase1;
+    mod phase2;
 
     use super::*;
     use ironleaf_storage::region_checkpoint::{

@@ -51,6 +51,7 @@ pub struct AsyncRegionStatus {
     /// Same generation as committed_bytes. None for an existing file
     /// until this writer has committed its first V3 snapshot.
     pub committed_deltas: Option<usize>,
+    pub committed_surveys: Option<usize>,
     pub commit_duration: Duration,
     /// Time since the last successful commit or load in this process.
     pub durable_age: Duration,
@@ -87,6 +88,7 @@ struct SharedState {
     failed_generation: Option<u64>,
     committed_bytes: usize,
     committed_deltas: Option<usize>,
+    committed_surveys: Option<usize>,
     commit_duration: Duration,
     durable_at: Instant,
     outstanding_since: Option<Instant>,
@@ -197,6 +199,7 @@ impl AsyncRegionWriter {
             failed_generation: None,
             committed_bytes: store.committed_bytes,
             committed_deltas: None,
+            committed_surveys: None,
             commit_duration: Duration::ZERO,
             durable_at: Instant::now(),
             outstanding_since: None,
@@ -346,6 +349,7 @@ impl AsyncRegionWriter {
             validation_error: state.last_validation_error,
             committed_bytes: state.committed_bytes,
             committed_deltas: state.committed_deltas,
+            committed_surveys: state.committed_surveys,
             commit_duration: state.commit_duration,
             durable_age: state.durable_at.elapsed(),
             outstanding_age: state.outstanding_since.map(|at| at.elapsed()),
@@ -514,6 +518,10 @@ fn worker_loop(
                 state.last_validation_error = None;
                 state.failed_generation = None;
                 state.committed_bytes = store.committed_bytes;
+                state.committed_surveys = match &checkpoint {
+                    PendingCheckpoint::V3(cp) => Some(cp.surveys.len()),
+                    _ => None,
+                };
                 state.committed_deltas = match &checkpoint {
                     PendingCheckpoint::V3(cp) => {
                         Some(cp.dimensions.iter().map(|dim| dim.block_deltas.len()).sum())

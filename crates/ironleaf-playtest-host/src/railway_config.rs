@@ -17,9 +17,65 @@ pub const WORLD_MODE_ENV: &str = "IRONLEAF_WORLD_MODE";
 pub const BUG_REPORT_URL_ENV: &str = "IRONLEAF_BUG_REPORT_URL";
 pub const WORLD_SEED_ENV: &str = "IRONLEAF_WORLD_SEED";
 pub const RECOVER_FALLEN_ENV: &str = "IRONLEAF_RECOVER_FALLEN_FROM";
+pub const CHAT_AUTHORITY_ENV: &str = "IRONLEAF_CHAT_AUTHORITY_DER";
+pub const VERBOSE_DIAGNOSTICS_ENV: &str = "IRONLEAF_VERBOSE_DIAGNOSTICS";
 pub const OPERATOR_UUIDS_ENV: &str = "IRONLEAF_OPERATOR_UUIDS";
 pub const ALLOWED_UUID_ENV: &str = "IRONLEAF_ALLOWED_UUID";
 pub const ALLOWED_UUIDS_ENV: &str = "IRONLEAF_ALLOWED_UUIDS";
+
+/// Read a bounded server-supplied PKCS#1 public key before opening a world.
+/// Accept only regular files. Configuration errors never reveal the path.
+pub fn load_chat_authority(path: Option<&OsStr>) -> Result<Option<Vec<u8>>, RailwayConfigError> {
+    use std::io::Read;
+    let Some(path) = path.map(std::path::Path::new) else {
+        return Ok(None);
+    };
+    if !path.is_absolute() || !path.is_file() {
+        return Err(RailwayConfigError);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(1025).read_to_end(&mut bytes))
+        .map_err(|_| RailwayConfigError)?;
+    if !valid_authority(&bytes) {
+        return Err(RailwayConfigError);
+    }
+    Ok(Some(bytes))
+}
+
+// Only a sequence of two positive, minimally encoded RSA integers can
+// be a PKCS#1 public key. The existing signature verifier authenticates
+// certificates and messages. Reject malformed trust anchors at preflight.
+fn valid_authority(bytes: &[u8]) -> bool {
+    let [0x30, 0x82, a, b, 0x02, 0x82, c, d, rest @ ..] = bytes else {
+        return false;
+    };
+    if bytes.len() > 1024 || usize::from(u16::from_be_bytes([*a, *b])) != bytes.len() - 4 {
+        return false;
+    }
+    let len = usize::from(u16::from_be_bytes([*c, *d]));
+    let Some((modulus, tail)) = rest.split_at_checked(len) else {
+        return false;
+    };
+    let [0x02, size, exponent @ ..] = tail else {
+        return false;
+    };
+    let significant = modulus.strip_prefix(&[0]).unwrap_or(modulus);
+    let valid_sign = match modulus {
+        [0, first, ..] => *first >= 0x80,
+        [first, ..] => *first < 0x80,
+        [] => false,
+    };
+    valid_sign
+        && (significant.len() > 256 || (significant.len() == 256 && significant[0] >= 0x80))
+        && modulus.last().is_some_and(|b| b % 2 == 1)
+        && usize::from(*size) == exponent.len()
+        && (1..=5).contains(size)
+        && exponent[0] < 0x80
+        && (exponent[0] != 0 || exponent.get(1).is_some_and(|b| *b >= 0x80))
+        && exponent.last().is_some_and(|b| b % 2 == 1)
+        && exponent != [1]
+}
 
 pub fn parse_world_seed(value: Option<&OsStr>) -> Result<i64, RailwayConfigError> {
     match value {
@@ -218,6 +274,7 @@ pub struct RailwayConfig {
     membership: UuidAllowlist,
     multi_membership: MultiUuidAllowlist,
     operators: Option<MultiUuidAllowlist>,
+    pub(crate) chat_authority: Option<Vec<u8>>,
     gameplay: crate::gameplay_mode::GameplayMode,
     yard_policy: YardPolicy,
     session_policy: SessionPolicy,
@@ -269,6 +326,7 @@ impl RailwayConfig {
             membership,
             multi_membership,
             operators: None,
+            chat_authority: None,
             gameplay: Default::default(),
             yard_policy: YardPolicy::default(),
             session_policy: SessionPolicy::Railway60,
@@ -299,6 +357,10 @@ impl RailwayConfig {
             return Err(RailwayConfigError);
         }
         self.operators = Some(operators);
+        Ok(self)
+    }
+    pub fn with_chat_authority(mut self, path: Option<&OsStr>) -> Result<Self, RailwayConfigError> {
+        self.chat_authority = load_chat_authority(path)?;
         Ok(self)
     }
     pub fn operators(&self) -> Option<&MultiUuidAllowlist> {
@@ -620,6 +682,37 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("secret-region-save"));
         assert!(rendered.contains("[redacted]"));
+        Ok(())
+    }
+
+    #[test]
+    fn public_policy_is_checked_without_disclosing_values() -> Result<(), RailwayConfigError> {
+        let key = include_bytes!("../../ironleaf-java/src/signed_chat/authority.bin");
+        assert!(valid_authority(key));
+        assert!(!valid_authority(&key[1..]));
+        assert!(!valid_authority(&key[..key.len() - 1]));
+        assert!(!valid_authority(&[0x30; 1025]));
+        assert!(load_chat_authority(Some(OsStr::new("relative.der"))).is_err());
+        let cfg = || {
+            RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+                .map_err(|_| RailwayConfigError)
+        };
+        for invalid in [
+            "http://example.org",
+            "https://",
+            "https://user@host",
+            "https://a b",
+        ] {
+            assert!(
+                cfg()?
+                    .with_bug_report_url(Some(OsStr::new(invalid)))
+                    .is_err()
+            );
+        }
+        let url = "https://example.org/bugs?a=1&b=2";
+        let valid = cfg()?.with_bug_report_url(Some(OsStr::new(url)))?;
+        assert_eq!(valid.bug_report_url(), Some(url));
+        assert!(!format!("{valid:?}").contains(url));
         Ok(())
     }
 

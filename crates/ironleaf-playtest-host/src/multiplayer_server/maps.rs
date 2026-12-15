@@ -4,12 +4,7 @@ use super::*;
 use gameplay_inventory::ItemDataComponent;
 use multiplayer_packets::{MapDecorationWire, MapPatchWire};
 
-pub(super) struct Survey {
-    dim: VanillaDimensionId,
-    origin: ChunkPos,
-    colors: Vec<u8>,
-    cursor: i32,
-}
+use ironleaf_storage::region_checkpoint::{FIRST_SURVEY_ID, SURVEY_PIXELS, StoredSurvey};
 
 fn map_id(stack: &RuntimeItemStack) -> Option<i32> {
     if vanilla_items::item_name(stack.item) != Some("filled_map") {
@@ -27,7 +22,7 @@ fn map_id(stack: &RuntimeItemStack) -> Option<i32> {
 
 impl MultiplayerWorld {
     pub(super) fn create_map(&mut self, eid: i32, slot: usize) -> Option<()> {
-        if self.maps.len() >= 256 {
+        if !self.coordinator.runtime_mut().can_add_survey() {
             return None;
         }
         let p = self.players.get(&eid)?;
@@ -40,7 +35,7 @@ impl MultiplayerWorld {
         };
         let mut java =
             RuntimeItemStack::new(vanilla_items::item_from_name("filled_map")?, 1).to_java_stack();
-        let id = self.maps.len() as i32;
+        let id = FIRST_SURVEY_ID + self.coordinator.runtime().surveys.len() as i32;
         java.added_components.push(ItemDataComponent::MapId(id));
         let stack = RuntimeItemStack::from_java_stack(&java)?;
         if map_id(&stack) != Some(id)
@@ -52,12 +47,13 @@ impl MultiplayerWorld {
         {
             return None;
         }
-        self.maps.push(Survey {
+        let rt = self.coordinator.runtime_mut();
+        rt.surveys.push(StoredSurvey {
             dim,
             origin,
-            colors: vec![0; 128 * 128],
-            cursor: 0,
+            colors: vec![0; SURVEY_PIXELS],
         });
+        rt.set_survey_budget();
         self.coordinator.mark_dirty();
         self.flush_runtime_events_for_player(uuid);
         self.broadcast_equipment_in_dim(eid);
@@ -65,9 +61,6 @@ impl MultiplayerWorld {
         Some(())
     }
     pub(super) fn update_maps(&mut self) {
-        if self.maps.is_empty() {
-            return;
-        }
         let holders: Vec<_> = self
             .players
             .values()
@@ -89,17 +82,32 @@ impl MultiplayerWorld {
         let Some(p) = self.players.get(&eid) else {
             return;
         };
-        let Some(map) = self.maps.get_mut(id as usize) else {
+        let Some(index) = id
+            .checked_sub(FIRST_SURVEY_ID)
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|&i| i < self.coordinator.runtime().surveys.len())
+        else {
+            if !p.reported_missing_map
+                && let Ok(frame) = encode_system_chat_frame(
+                    "This map has no saved survey. Its item and ID are preserved.",
+                )
+                && let Some(player) = self.players.get_mut(&eid)
+            {
+                player.reported_missing_map = true;
+                player.push_frame(frame);
+            }
             return;
         };
+        let rt = self.coordinator.runtime_mut();
+        let map = &mut rt.surveys[index];
         if p.dimension != map.dim {
             return;
         }
         let tile = if initial {
             p.current_chunk()
         } else {
-            let i = map.cursor;
-            map.cursor = (i + 1) % 64;
+            let i = i32::from(self.map_cursors[index]);
+            self.map_cursors[index] = ((i + 1) % 64) as u8;
             ChunkPos {
                 x: map.origin.x + i % 8,
                 z: map.origin.z + i / 8,
@@ -107,10 +115,11 @@ impl MultiplayerWorld {
         };
         let ox = (tile.x - map.origin.x) * 16;
         let oz = (tile.z - map.origin.z) * 16;
-        if p.sent_chunks.contains(&tile)
-            && let Some(sections) = self
-                .coordinator
-                .runtime()
+        let mut changed = false;
+        if (0..128).contains(&ox)
+            && (0..128).contains(&oz)
+            && p.sent_chunks.contains(&tile)
+            && let Some(sections) = rt
                 .dimensions
                 .dimension(map.dim)
                 .store()
@@ -139,6 +148,7 @@ impl MultiplayerWorld {
                             }
                         }
                     }
+                    changed |= map.colors[index] != color;
                     map.colors[index] = color;
                 }
             }
@@ -159,6 +169,9 @@ impl MultiplayerWorld {
             height: 128,
             map_colors: map.colors.clone(),
         });
+        if changed {
+            self.coordinator.mark_dirty();
+        }
         self.send_packet(
             eid,
             ClientboundMultiplayer::MapItemData {

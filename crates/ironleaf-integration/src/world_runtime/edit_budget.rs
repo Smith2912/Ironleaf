@@ -4,8 +4,8 @@
 
 use super::*;
 use ironleaf_storage::region_checkpoint::{
-    MAX_REGION_CHECKPOINT_BYTES, MAX_REGION_DELTAS, MAX_REGION_V3_BLOCK_ENTITIES,
-    REGION_V3_DELTA_BYTES,
+    MAX_REGION_CHECKPOINT_BYTES, MAX_REGION_DELTAS, MAX_REGION_V3_BLOCK_ENTITIES, MAX_SURVEYS,
+    REGION_V3_DELTA_BYTES, SURVEY_BYTES,
 };
 
 const TRANSIENT_RESERVE: usize = 512 * 1024;
@@ -18,6 +18,7 @@ pub(super) struct EditBudget {
     positions: usize,
     other_bytes: usize,
     reserved_bytes: usize,
+    survey_bytes: usize,
     refused: u64,
     byte_failure: bool,
 }
@@ -28,6 +29,7 @@ impl EditBudget {
             .saturating_mul(REGION_V3_DELTA_BYTES)
             .saturating_add(self.other_bytes)
             .saturating_add(self.reserved_bytes)
+            .saturating_add(self.survey_bytes)
     }
 
     pub(super) fn check(
@@ -88,6 +90,7 @@ impl WorldRuntime {
         generation: u64,
         bytes: usize,
         committed_positions: Option<usize>,
+        committed_surveys: Option<usize>,
         byte_failure: bool,
     ) {
         if self.edit_budget.generation != Some(generation) {
@@ -96,12 +99,33 @@ impl WorldRuntime {
             let budget = &mut self.edit_budget;
             budget.generation = Some(generation);
             budget.positions = live;
-            budget.other_bytes = bytes.saturating_sub(saved.saturating_mul(REGION_V3_DELTA_BYTES));
+            budget.other_bytes = bytes
+                .saturating_sub(saved.saturating_mul(REGION_V3_DELTA_BYTES))
+                .saturating_sub(
+                    committed_surveys
+                        .unwrap_or(self.surveys.len())
+                        .saturating_mul(SURVEY_BYTES),
+                );
             if live == saved {
                 budget.reserved_bytes = 0;
             }
         }
         self.edit_budget.byte_failure = byte_failure;
+    }
+
+    pub fn set_survey_budget(&mut self) {
+        self.edit_budget.survey_bytes = self.surveys.len().saturating_mul(SURVEY_BYTES);
+    }
+
+    // Charge the full 128x128 image before exchanging an empty map.
+    // Byte accounting follows the committed generation even when another
+    // map was created while that save was in flight.
+    pub fn can_add_survey(&mut self) -> bool {
+        self.set_survey_budget();
+        self.surveys.len() < MAX_SURVEYS
+            && self
+                .check_growth(DimensionId::Overworld, std::iter::empty(), SURVEY_BYTES + 8)
+                .is_ok()
     }
 
     /// Counts, estimated bytes and refused mutations for the host dashboard.

@@ -1519,6 +1519,49 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
 // Mob explosions already send their own knockback packet. Sample three
 // heights before the world processes block changes so solid cover still
 // counts. A missing chunk cannot provide an unobstructed path.
+/// Check the short eye-to-eye segment against actual collision boxes.
+/// A missing chunk cannot grant contact. Include the row below the ray
+/// because walls and fences can extend above their block.
+fn melee_clear(world: &dyn WorldAccess, start: [f64; 3], end: [f64; 3]) -> bool {
+    if !start.into_iter().chain(end).all(f64::is_finite) || dist_sq_3d(start, end) > 64. {
+        return false;
+    }
+    let cells = |axis: usize, below: i32| {
+        (start[axis].min(end[axis]).floor() as i32).saturating_sub(below)
+            ..=end[axis].max(start[axis]).floor() as i32
+    };
+    for x in cells(0, 0) {
+        for z in cells(2, 0) {
+            for y in cells(1, 1) {
+                let pos = BlockPos { x, y, z };
+                if !world.geometry().contains_y(y) {
+                    continue;
+                }
+                if !world.is_position_loaded(pos) {
+                    return false;
+                }
+                let Ok(state) = world.get_block(pos) else {
+                    return false;
+                };
+                let origin = [f64::from(x), f64::from(y), f64::from(z)];
+                for shape in blocks::collision_shapes(state)
+                    .iter()
+                    .filter_map(|&i| blocks::shape_box(i))
+                {
+                    let bounds = entities::EntityAabb {
+                        min: std::array::from_fn(|i| origin[i] + f64::from(shape.min[i])),
+                        max: std::array::from_fn(|i| origin[i] + f64::from(shape.max[i])),
+                    };
+                    if entities::ray_intersect_aabb(start, end, &bounds).is_some() {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 fn mob_blast_damage(world: &dyn WorldAccess, origin: [f64; 3], power: f32, feet: [f64; 3]) -> f32 {
     let radius = f64::from(power) * 2.0;
     let distance = dist_sq_3d(origin, feet).sqrt();
@@ -2715,6 +2758,7 @@ pub fn tick_shard_entities(
                     if d2 <= 4.0
                         && let EntityKindState::Mob(ref mut b) = ent.kind
                         && b.attack_cooldown == 0
+                        && melee_clear(world, ent_eye, target.eye)
                     {
                         b.attack_cooldown = 20;
                         let dmg = meta.attack_damage.max(2.0) as f32;
@@ -2753,6 +2797,7 @@ pub fn tick_shard_entities(
                 if d2 <= 6.25
                     && let EntityKindState::Mob(ref mut b) = ent.kind
                     && b.attack_cooldown == 0
+                    && melee_clear(world, ent_eye, target.eye)
                 {
                     b.attack_cooldown = 20;
                     pending_damage.push(PendingMobDamage {
@@ -2970,7 +3015,11 @@ pub fn tick_shard_entities(
                                 b.jump_delay -= 1;
                             }
                         }
-                        if d2 <= 3.0 && b.attack_cooldown == 0 && b.slime_size >= 2 {
+                        if d2 <= 3.0
+                            && b.attack_cooldown == 0
+                            && b.slime_size >= 2
+                            && melee_clear(world, ent_eye, target.eye)
+                        {
                             b.attack_cooldown = 20;
                             let dmg = f32::from(b.slime_size)
                                 + if type_id == EntityTypeId::MAGMA_CUBE {
@@ -3026,6 +3075,7 @@ pub fn tick_shard_entities(
                     && d2 <= reach * reach
                     && let EntityKindState::Mob(ref mut b) = ent.kind
                     && b.attack_cooldown == 0
+                    && melee_clear(world, ent_eye, target.eye)
                 {
                     b.attack_cooldown = 20;
                     let dmg = if type_id == EntityTypeId::IRON_GOLEM {
