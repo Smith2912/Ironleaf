@@ -336,6 +336,116 @@ impl WorldRuntime {
 mod tests {
     use super::*;
     #[test]
+    fn paid_beacon_resumes_both_choices_after_repairs_and_forgets_on_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dim = DimensionId::Overworld;
+        let pos = BlockPos { x: 6, y: 106, z: 6 };
+        let uuid = [9; 16];
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            seed: 903,
+            overworld_radius: 1,
+            secondary_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })?;
+        rt.admit_or_get_player(uuid, "Builder".into());
+        for layer in 1..=4 {
+            rt.fill_blocks_by_name(
+                dim,
+                shifted(pos, -layer, -layer, -layer),
+                shifted(pos, layer, -layer, layer),
+                "iron_block",
+            )?;
+        }
+        rt.set_block_by_name(dim, pos, "beacon")?;
+        let player = rt.players.get_mut(&uuid).ok_or("player")?;
+        player.position = [6.5, 107., 6.5];
+        let menu = rt.open_block_container(uuid, pos)?.ok_or("beacon")?;
+        let diamond = items::item_from_name("diamond").ok_or("diamond")?;
+        rt.players.get_mut(&uuid).ok_or("player")?.cursor = Some(RuntimeItemStack::new(diamond, 1));
+        assert!(
+            rt.click_container(
+                uuid,
+                menu.container_id,
+                0,
+                0,
+                ContainerClickMode::Pickup,
+                false
+            )?
+            .accepted
+        );
+        let primary = Some(EffectId::STRENGTH);
+        let secondary = Some(EffectId::REGENERATION);
+        // Inactive choices must count toward the cap. A refusal leaves
+        // the payment available to the player for a later valid purchase.
+        for n in 0..MAX_TRACKED_BEACONS_PER_DIM {
+            rt.overworld.beacon_selections.insert(
+                shifted(pos, 128 + n as i32, 0, 0),
+                BeaconSelection {
+                    primary: EffectId::HASTE,
+                    secondary: None,
+                },
+            );
+        }
+        assert!(!rt.purchase_beacon_effects(uuid, pos, primary, secondary)?);
+        rt.overworld.beacon_selections.clear();
+        assert!(!rt.purchase_beacon_effects(uuid, pos, primary, Some(EffectId::SPEED))?);
+        assert_eq!(
+            rt.player_menus[&uuid].temp_slots[0]
+                .as_ref()
+                .map(|stack| (stack.item, stack.count)),
+            Some((diamond, 1))
+        );
+        assert!(rt.purchase_beacon_effects(uuid, pos, primary, secondary)?);
+        assert!(!rt.purchase_beacon_effects(uuid, pos, primary, secondary)?);
+        assert!(rt.players[&uuid].cursor.is_none());
+        assert!(rt.player_menus[&uuid].temp_slots[0].is_none());
+        rt.close_container(uuid);
+        for (layer, material, levels) in [
+            (4, "air", 3),
+            (4, "iron_block", 4),
+            (1, "air", 0),
+            (1, "iron_block", 4),
+        ] {
+            rt.set_block_by_name(dim, shifted(pos, layer, -layer, layer), material)?;
+            // Run five normal pulse intervals. Any earlier timed
+            // benefit has expired unless a valid pulse refreshed it.
+            for _ in 0..5 {
+                let effects = &mut rt.players.get_mut(&uuid).ok_or("player")?.effects;
+                for _ in 0..80 {
+                    effects.tick(20., 20., 20);
+                }
+                rt.apply_active_beacon_pulses();
+            }
+            let fx = &rt.players[&uuid].effects;
+            assert_eq!(fx.has(EffectId::STRENGTH), levels >= 3);
+            assert_eq!(fx.has(EffectId::REGENERATION), levels >= 4);
+            assert_eq!(
+                rt.overworld.beacons.get(&pos).map_or(0, |s| s.levels),
+                levels
+            );
+            assert_eq!(rt.overworld.beacon_selections.len(), 1);
+        }
+        // The former selection must not attach to a new block in the
+        // same position, even when both writes occur between pulses.
+        rt.set_block(dim, pos, VanillaBlockState::AIR)?;
+        rt.set_block_by_name(dim, pos, "beacon")?;
+        rt.players.get_mut(&uuid).ok_or("player")?.effects = EffectSet::new();
+        rt.apply_active_beacon_pulses();
+        assert!(!rt.players[&uuid].effects.has(EffectId::STRENGTH));
+        assert!(rt.overworld.beacon_selections.is_empty());
+        assert!(rt.set_beacon_effects(uuid, pos, primary, primary)?);
+        assert_eq!(
+            rt.players[&uuid].effects.amplifier(EffectId::STRENGTH),
+            Some(1)
+        );
+        rt.set_block(dim, shifted(pos, 1, -1, 1), VanillaBlockState::AIR)?;
+        assert!(rt.set_beacon_effects(uuid, pos, None, None)?);
+        assert!(rt.overworld.beacon_selections.is_empty());
+        assert!(rt.overworld.beacons.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn slot_interactions_and_anchor_respawn() -> Result<(), Box<dyn std::error::Error>> {
         let mut rt = WorldRuntime::new(WorldRuntimeConfig {
             overworld_radius: 1,

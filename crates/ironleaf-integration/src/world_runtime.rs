@@ -262,7 +262,15 @@ impl ItemCooldowns {
 
 const MAX_TRACKED_BEACONS_PER_DIM: usize = 256;
 
-/// Active beacon state persisted inside [`DimensionRuntime`].
+/// Paid selection for the lifetime of this beacon in the current session.
+/// A temporary drop in pyramid levels only limits the active effects.
+#[derive(Debug, Clone, Copy)]
+struct BeaconSelection {
+    primary: EffectId,
+    secondary: Option<EffectId>,
+}
+
+/// Active effects on the most recent pulse, also used by the beacon menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RuntimeBeaconState {
     pub levels: u8,
@@ -1784,6 +1792,7 @@ pub struct DimensionRuntime {
     pub entities: EntityShardManager,
     pub crafter_disabled_slots: BTreeMap<BlockPos, u16>,
     pub beacons: BTreeMap<BlockPos, RuntimeBeaconState>,
+    beacon_selections: BTreeMap<BlockPos, BeaconSelection>,
     scheduled_ticks_shadow: BTreeMap<(BlockPos, TickKind, u64), StoredScheduledTickV3>,
     redstone_torch_toggles_shadow: Vec<StoredTorchToggleV3>,
     next_scheduled_seq: u64,
@@ -1829,6 +1838,7 @@ impl DimensionRuntime {
             entities: EntityShardManager::new(),
             crafter_disabled_slots: BTreeMap::new(),
             beacons: BTreeMap::new(),
+            beacon_selections: BTreeMap::new(),
             scheduled_ticks_shadow: BTreeMap::new(),
             redstone_torch_toggles_shadow: Vec::new(),
             next_scheduled_seq: 0,
@@ -2970,13 +2980,6 @@ impl WorldRuntime {
         let day_time = self.day_time;
 
         if old_state != new_state
-            && block_name(old_state) == Some("beacon")
-            && block_name(new_state) != Some("beacon")
-        {
-            self.dim_runtime_mut(dim).beacons.remove(&pos);
-        }
-
-        if old_state != new_state
             && state_to_block(old_state) != state_to_block(new_state)
             && !(block_name(old_state).is_some_and(|n| n.contains("anvil"))
                 && block_name(new_state).is_some_and(|n| n.contains("anvil")))
@@ -3079,6 +3082,10 @@ impl WorldRuntime {
             )
             .with_weather(is_raining, is_thundering);
             bridge.set_block(pos, new_state)?;
+            if block_name(old_state) == Some("beacon") && block_name(new_state) != Some("beacon") {
+                rt.beacons.remove(&pos);
+                rt.beacon_selections.remove(&pos);
+            }
             if let Some((second, state)) = partner {
                 // Both cells and the shared edit budget were checked before
                 // the first write. No neighbor can observe a lone half.
@@ -13672,15 +13679,7 @@ impl WorldRuntime {
             .is_some_and(|s| {
                 s.count == 1 && can_place_in_menu_slot(&RuntimeContainerKind::Beacon, 0, s)
             });
-        if !paid
-            || secondary.is_some_and(|e| {
-                self.compute_beacon_pyramid_levels(p.dimension, pos) < 4
-                    || (e != EffectId::REGENERATION && Some(e) != primary)
-            })
-        {
-            return Ok(false);
-        }
-        if !self.set_beacon_effects(uuid, pos, primary, secondary)? {
+        if !paid || !self.set_beacon_effects(uuid, pos, primary, secondary)? {
             return Ok(false);
         }
         if let Some(s) = self.player_menus.get_mut(&uuid) {
@@ -13705,28 +13704,39 @@ impl WorldRuntime {
         if self.get_block(dim, beacon_pos).ok().and_then(block_name) != Some("beacon") {
             return Ok(false);
         }
-        let levels = self.compute_beacon_pyramid_levels(dim, beacon_pos);
-        if levels == 0 {
-            return Ok(false);
-        }
-        let valid_primary = primary_effect.is_none_or(|e| is_valid_beacon_primary(levels, e));
-        if !valid_primary {
-            return Ok(false);
-        }
         let Some(prim) = primary_effect else {
-            self.dim_runtime_mut(dim).beacons.remove(&beacon_pos);
+            if secondary_effect.is_some() {
+                return Ok(false);
+            }
+            let rt = self.dim_runtime_mut(dim);
+            rt.beacons.remove(&beacon_pos);
+            rt.beacon_selections.remove(&beacon_pos);
             return Ok(true);
         };
-        let sec = if levels >= 4 {
-            secondary_effect.filter(|&e| e == EffectId::REGENERATION || e == prim)
-        } else {
-            None
-        };
-        let beacons = &mut self.dim_runtime_mut(dim).beacons;
-        if !beacons.contains_key(&beacon_pos) && beacons.len() >= MAX_TRACKED_BEACONS_PER_DIM {
+        let levels = self.compute_beacon_pyramid_levels(dim, beacon_pos);
+        if !is_valid_beacon_primary(levels, prim)
+            || secondary_effect
+                .is_some_and(|e| levels < 4 || (e != EffectId::REGENERATION && e != prim))
+        {
             return Ok(false);
         }
-        beacons.insert(
+        let rt = self.dim_runtime_mut(dim);
+        // Dormant selections count too, so repeatedly disabling a base
+        // cannot bypass the per-dimension limit.
+        if !rt.beacon_selections.contains_key(&beacon_pos)
+            && rt.beacon_selections.len() >= MAX_TRACKED_BEACONS_PER_DIM
+        {
+            return Ok(false);
+        }
+        let sec = secondary_effect;
+        rt.beacon_selections.insert(
+            beacon_pos,
+            BeaconSelection {
+                primary: prim,
+                secondary: sec,
+            },
+        );
+        rt.beacons.insert(
             beacon_pos,
             RuntimeBeaconState {
                 levels,
@@ -13784,62 +13794,52 @@ impl WorldRuntime {
     }
 
     fn apply_active_beacon_pulses(&mut self) {
-        let mut active = Vec::new();
         for dim in [
             DimensionId::Overworld,
             DimensionId::Nether,
             DimensionId::End,
         ] {
-            let cached: Vec<(BlockPos, RuntimeBeaconState)> = self
+            let selections: Vec<_> = self
                 .dim_runtime(dim)
-                .beacons
+                .beacon_selections
                 .iter()
-                .map(|(&pos, &st)| (pos, st))
+                .map(|(&pos, &choice)| (pos, choice))
                 .collect();
-            let mut to_remove = Vec::new();
-            let mut to_update = Vec::new();
-            for (pos, st) in cached {
-                if self.get_block(dim, pos).ok().and_then(block_name) != Some("beacon") {
-                    to_remove.push(pos);
+            for (pos, choice) in selections {
+                let chunk = ChunkPos {
+                    x: pos.x >> 4,
+                    z: pos.z >> 4,
+                };
+                if !self.dimensions.dimension(dim).store().is_loaded(chunk) {
+                    self.dim_runtime_mut(dim).beacons.remove(&pos);
                     continue;
                 }
-                let Some(prim) = st.primary else {
-                    to_remove.push(pos);
+                let Ok(block) = self.get_block(dim, pos) else {
                     continue;
                 };
+                if block_name(block) != Some("beacon") {
+                    let rt = self.dim_runtime_mut(dim);
+                    rt.beacons.remove(&pos);
+                    rt.beacon_selections.remove(&pos);
+                    continue;
+                }
                 let levels = self.compute_beacon_pyramid_levels(dim, pos);
-                if levels == 0 || !is_valid_beacon_primary(levels, prim) {
-                    to_remove.push(pos);
+                if !is_valid_beacon_primary(levels, choice.primary) {
+                    self.dim_runtime_mut(dim).beacons.remove(&pos);
                     continue;
                 }
-                let sec = if levels >= 4 {
-                    st.secondary
-                        .filter(|&e| e == EffectId::REGENERATION || e == prim)
-                } else {
-                    None
-                };
-                if levels != st.levels || sec != st.secondary {
-                    to_update.push((
-                        pos,
-                        RuntimeBeaconState {
-                            levels,
-                            primary: Some(prim),
-                            secondary: sec,
-                        },
-                    ));
-                }
-                active.push((dim, pos, levels, Some(prim), sec));
+                let primary = Some(choice.primary);
+                let secondary = choice.secondary.filter(|_| levels >= 4);
+                self.dim_runtime_mut(dim).beacons.insert(
+                    pos,
+                    RuntimeBeaconState {
+                        levels,
+                        primary,
+                        secondary,
+                    },
+                );
+                self.apply_beacon_effects_at(dim, pos, levels, primary, secondary);
             }
-            let beacons = &mut self.dim_runtime_mut(dim).beacons;
-            for pos in to_remove {
-                beacons.remove(&pos);
-            }
-            for (pos, updated) in to_update {
-                beacons.insert(pos, updated);
-            }
-        }
-        for (dim, pos, levels, primary, secondary) in active {
-            self.apply_beacon_effects_at(dim, pos, levels, primary, secondary);
         }
     }
 
