@@ -6267,7 +6267,11 @@ mod tests {
             .windows(4)
             .rposition(|b| b == gameplay::MAGIC)
             .ok_or(RegionCheckpointError::InvalidTag)?;
-        let last = payload.len();
+        let rev = ironleaf_world::vanilla_generator::DECORATION_VERSION;
+        let last = payload.len() - rev.len();
+        assert_eq!(&payload[last..], rev);
+        let old = frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, cp.generation, &payload[..last])?;
+        assert_eq!(decode_region_checkpoint_v3(&old)?, restored);
         // Recompute the checksum to cover the actual decoder.
         for (at, invalid) in [
             (start + 4, 2),
@@ -6279,6 +6283,7 @@ mod tests {
             (last - 6, 2),
             (last - 5, 4),
             (last - 4, 127),
+            (last + 3, b'2'),
         ] {
             let mut bad = payload.to_vec();
             bad[at] = invalid;

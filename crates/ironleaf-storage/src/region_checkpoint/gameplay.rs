@@ -3,6 +3,7 @@
 //! order. Absence is distinct from an explicit zero remaining absorption.
 use super::*;
 use ironleaf_sim::{combat_effects::EffectId, game_rules::GameRuleMap};
+use ironleaf_world::vanilla_generator::DECORATION_VERSION;
 
 pub(super) const MAGIC: &[u8; 4] = b"ILS1";
 const MAX_BYTES: usize = 8192;
@@ -73,6 +74,7 @@ pub(super) fn write(
             push_u32(&mut out, g.absorption.to_bits());
         }
     }
+    out.extend_from_slice(DECORATION_VERSION);
     if out.len() > MAX_BYTES
         || payload.len().saturating_add(out.len()) > MAX_REGION_CHECKPOINT_BYTES
     {
@@ -86,7 +88,9 @@ pub(super) fn read(
     reader: &mut Reader<'_>,
     players: &mut [StoredPlayerV3],
 ) -> Result<Option<StoredWorldSettings>, RegionCheckpointError> {
-    let before = reader.remaining().len();
+    if reader.remaining().len() > MAX_BYTES {
+        return Err(RegionCheckpointError::ByteLimit);
+    }
     if reader.take(4, 4)? != MAGIC {
         return Err(RegionCheckpointError::InvalidTag);
     }
@@ -130,8 +134,10 @@ pub(super) fn read(
             validate_player(player)?;
         }
     }
-    if before - reader.remaining().len() > MAX_BYTES {
-        return Err(RegionCheckpointError::ByteLimit);
+    // A missing marker is the legacy delta-only format. Reject an
+    // unfamiliar generator before replaying edits or opening a writer.
+    if !reader.remaining().is_empty() && reader.take(4, 4)? != DECORATION_VERSION {
+        return Err(RegionCheckpointError::InvalidTag);
     }
     Ok(settings)
 }

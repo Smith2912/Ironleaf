@@ -1,0 +1,524 @@
+//! Carved terrain is immutable. Four adjacent feature sources form a
+//! fixed 2×2 group. Each can see earlier work inside that group, so
+//! placements can depend on a neighbor without unbounded recursion.
+//! Every destination replays all nine sources that can write into it.
+//! Eviction and worker order affect cost only.
+use super::*;
+use crate::vanilla_features::{BlockTagId, block_in_tag};
+use std::collections::BTreeSet;
+
+const MAX_SOURCES: usize = 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct DecorationCache {
+    sources: BTreeMap<ChunkPos, Arc<Decoration>>,
+    order: VecDeque<ChunkPos>,
+    bytes: usize,
+}
+
+struct Decoration {
+    source: ChunkPos,
+    fragments: [Fragment; 9],
+}
+
+struct Fragment {
+    blocks: Box<[(u32, VanillaBlockState)]>,
+    extra: Extras,
+}
+
+#[derive(Default)]
+pub(super) struct Extras {
+    pub(super) fluid_updates: Vec<[i32; 3]>,
+    pub(super) loot_chests: Vec<PlacedLootChestMeta>,
+    pub(super) spawners: Vec<PlacedSpawnerMeta>,
+    pub(super) structure_bes: Vec<PlacedBlockEntityMeta>,
+    pub(super) feature_block_entities: Vec<BlockEntityRecord>,
+    pub(super) entities: Vec<PlacedEntityMeta>,
+}
+
+pub(super) struct Composed {
+    pub(super) blocks_y_fast: Vec<VanillaBlockState>,
+    pub(super) biome_sections: Vec<[i32; 64]>,
+    pub(super) extra: Extras,
+}
+
+impl Decoration {
+    fn slot(&self, target: ChunkPos) -> Option<usize> {
+        let dx = target.x.checked_sub(self.source.x)?;
+        let dz = target.z.checked_sub(self.source.z)?;
+        if (-1..=1).contains(&dx) && (-1..=1).contains(&dz) {
+            Some(((dz + 1) * 3 + dx + 1) as usize)
+        } else {
+            None
+        }
+    }
+
+    fn get_mut(&mut self, target: ChunkPos) -> Option<&mut Extras> {
+        let slot = self.slot(target)?;
+        Some(&mut self.fragments[slot].extra)
+    }
+
+    fn bytes(&self) -> usize {
+        fn allocation<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        let mut n = size_of::<Self>();
+        for fragment in &self.fragments {
+            let extra = &fragment.extra;
+            n += std::mem::size_of_val(&*fragment.blocks)
+                + allocation(&extra.fluid_updates)
+                + allocation(&extra.loot_chests)
+                + allocation(&extra.spawners)
+                + allocation(&extra.structure_bes)
+                + allocation(&extra.feature_block_entities)
+                + allocation(&extra.entities);
+            for be in &extra.feature_block_entities {
+                n += be.nbt_payload.capacity();
+            }
+        }
+        n
+    }
+}
+
+impl DecorationCache {
+    fn remember(&mut self, source: Decoration) -> Arc<Decoration> {
+        let n = source.bytes();
+        let entry = Arc::new(source);
+        // Keep even a very large source complete for its caller. The cache
+        // is optional and does not set a limit on the generated terrain.
+        if n <= MAX_BYTES {
+            while self.bytes + n > MAX_BYTES || self.sources.len() >= MAX_SOURCES {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                if let Some(v) = self.sources.remove(&old) {
+                    self.bytes -= v.bytes();
+                }
+            }
+            self.bytes += n;
+            self.order.push_back(entry.source);
+            self.sources.insert(entry.source, Arc::clone(&entry));
+        }
+        entry
+    }
+}
+
+impl Composed {
+    fn apply(&mut self, fragment: &Fragment, owners: &mut [u8], group: u8) {
+        for &(index, state) in &fragment.blocks {
+            let i = index as usize;
+            let current = &mut self.blocks_y_fast[i];
+            // Writes inside a group already saw their predecessors. A
+            // different group only saw carved terrain: its ore or soil
+            // cannot replace a neighboring fossil, trunk or building.
+            if owners[i] != 0
+                && owners[i] != group
+                && !blocks::is_air(*current)
+                && !blocks::is_replaceable(*current)
+                && !(block_in_tag(*current, BlockTagId::Leaves)
+                    && block_in_tag(state, BlockTagId::Logs))
+                && resolve_block_entity_id(state).is_none()
+            {
+                continue;
+            }
+            owners[i] = group;
+            *current = state;
+        }
+        let extra = &fragment.extra;
+        self.extra
+            .fluid_updates
+            .extend_from_slice(&extra.fluid_updates);
+        self.extra.loot_chests.extend_from_slice(&extra.loot_chests);
+        self.extra.spawners.extend_from_slice(&extra.spawners);
+        self.extra
+            .structure_bes
+            .extend_from_slice(&extra.structure_bes);
+        self.extra
+            .feature_block_entities
+            .extend_from_slice(&extra.feature_block_entities);
+        self.extra.entities.extend_from_slice(&extra.entities);
+    }
+
+    fn deduplicate(&mut self) {
+        let extra = &mut self.extra;
+        let mut ticks = BTreeSet::new();
+        extra.fluid_updates.retain(|&p| ticks.insert(p));
+        // Keep the final source's record on repeated writes to the same
+        // location. Entities need not have distinct coordinates.
+        fn keep_last<T>(records: &mut Vec<T>, pos: impl Fn(&T) -> [i32; 3]) {
+            if records.len() > 1 {
+                let mut seen = BTreeSet::new();
+                records.reverse();
+                records.retain(|v| seen.insert(pos(v)));
+                records.reverse();
+            }
+        }
+        keep_last(&mut extra.loot_chests, |v| v.pos);
+        keep_last(&mut extra.spawners, |v| v.pos);
+        keep_last(&mut extra.structure_bes, |v| v.pos);
+        keep_last(&mut extra.feature_block_entities, |v| {
+            [v.pos.x, v.pos.y, v.pos.z]
+        });
+    }
+}
+
+/// Walk the west column south, then the east column north. Using
+/// parity keeps membership fixed for negative coordinates as well.
+fn source_group(source: ChunkPos) -> [ChunkPos; 4] {
+    let x = source.x & !1;
+    let z = source.z - i32::from(source.z & 1 == 0);
+    [
+        ChunkPos { x, z },
+        ChunkPos { x, z: z + 1 },
+        ChunkPos { x: x + 1, z: z + 1 },
+        ChunkPos { x: x + 1, z },
+    ]
+}
+
+impl VanillaChunkGenerator {
+    pub(super) fn compose(&mut self, chunk: ChunkPos) -> Result<Composed, GeneratorError> {
+        self.ensure_proto_carved_with_pin(chunk, None)?;
+        let base = self
+            .proto_cache
+            .get(&chunk)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut out = Composed {
+            blocks_y_fast: base.blocks_y_fast.clone(),
+            biome_sections: base.biome_sections.clone(),
+            extra: Extras {
+                fluid_updates: base.fluid_updates.clone(),
+                ..Extras::default()
+            },
+        };
+        // A 3×3 source window intersects exactly four disjoint 2×2
+        // groups, identified by its four corners.
+        let mut owners = vec![0; out.blocks_y_fast.len()];
+        for (group, (dx, dz)) in [(-1, -1), (-1, 1), (1, -1), (1, 1)].into_iter().enumerate() {
+            let sources = source_group(ChunkPos {
+                x: chunk.x + dx,
+                z: chunk.z + dz,
+            });
+            for source in sources {
+                if source.x.abs_diff(chunk.x) > 1 || source.z.abs_diff(chunk.z) > 1 {
+                    continue;
+                }
+                let writes = self.decoration(source)?;
+                let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
+                out.apply(&writes.fragments[slot], &mut owners, group as u8 + 1);
+            }
+        }
+        out.deduplicate();
+        Ok(out)
+    }
+
+    fn decoration(&mut self, target: ChunkPos) -> Result<Arc<Decoration>, GeneratorError> {
+        if let Some(writes) = self.decorations.sources.get(&target) {
+            return Ok(Arc::clone(writes));
+        }
+        let mut earlier = Vec::with_capacity(3);
+        for source in source_group(target) {
+            if source == target {
+                return self.evaluate_source(source, &earlier);
+            }
+            earlier.push(match self.decorations.sources.get(&source) {
+                Some(writes) => Arc::clone(writes),
+                None => self.evaluate_source(source, &earlier)?,
+            });
+        }
+        Err(FeatureError::EmptyChunkStorage.into())
+    }
+
+    fn evaluate_source(
+        &mut self,
+        target: ChunkPos,
+        earlier: &[Arc<Decoration>],
+    ) -> Result<Arc<Decoration>, GeneratorError> {
+        let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut window_biomes = [BIOME_PLAINS; 9];
+        let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
+        for dz in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                let npos = ChunkPos {
+                    x: target.x + dx,
+                    z: target.z + dz,
+                };
+                self.ensure_proto_carved_with_pin(npos, Some(target))?;
+                let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+                if let Some(proto) = self.proto_cache.get(&npos) {
+                    window_chunks[slot] = proto.blocks_y_fast.clone();
+                    for source in earlier {
+                        if let Some(i) = source.slot(npos) {
+                            for &(index, state) in &source.fragments[i].blocks {
+                                window_chunks[slot][index as usize] = state;
+                            }
+                        }
+                    }
+                    window_biomes[slot] = proto.surface_biome;
+                    window_biomes_quart[slot] = proto.biomes_quart.clone();
+                }
+            }
+        }
+
+        let center_starts = self
+            .proto_cache
+            .get_mut(&target)
+            .and_then(|p| p.structure_starts.take())
+            .unwrap_or_else(|| self.structure_starts(target));
+
+        let mut region = StagedChunkRegion::from_chunks(
+            self.seed,
+            target,
+            self.gen_min_y,
+            self.gen_height,
+            self.sea_level,
+            window_chunks,
+            window_biomes,
+        )?;
+        for (slot, bq) in window_biomes_quart.into_iter().enumerate() {
+            region.set_chunk_biomes_quart(slot, bq);
+        }
+
+        region.record_writes();
+
+        // Clip structure writes to the source. Features may reach any
+        // cell in the staged region.
+        let writable_area = BoundingBox::from_chunk(
+            target,
+            self.gen_min_y + 1,
+            self.gen_min_y + (self.gen_height as i32) - 1,
+        );
+        let structure_meta = apply_biome_decoration_with_structures(
+            self.seed,
+            &mut region,
+            target,
+            &center_starts,
+            writable_area,
+            &mut self.feature_eval,
+        );
+
+        let mut writes = Decoration {
+            source: target,
+            fragments: std::array::from_fn(|slot| Fragment {
+                blocks: region.recorded_blocks(slot),
+                extra: Extras::default(),
+            }),
+        };
+        let min_y = self.geometry.min_y;
+        let max_y = min_y + i32::from(self.geometry.height);
+        for lc in structure_meta.loot_chests {
+            let cp = ChunkPos {
+                x: lc.pos[0] >> 4,
+                z: lc.pos[2] >> 4,
+            };
+            if let Some(extra) = writes.get_mut(cp) {
+                extra.loot_chests.push(lc);
+            }
+        }
+        for lc in region.loot_chests() {
+            let cp = ChunkPos {
+                x: lc.pos[0] >> 4,
+                z: lc.pos[2] >> 4,
+            };
+            if let Some(extra) = writes.get_mut(cp) {
+                extra.loot_chests.push(PlacedLootChestMeta {
+                    pos: lc.pos,
+                    loot_table: match lc.loot_table {
+                        crate::vanilla_features::LootTableId::SimpleDungeon => {
+                            "minecraft:chests/simple_dungeon"
+                        }
+                        crate::vanilla_features::LootTableId::SpawnBonusChest => {
+                            "minecraft:chests/spawn_bonus_chest"
+                        }
+                    },
+                    seed: lc.seed,
+                });
+            }
+        }
+        for sp in structure_meta.spawners {
+            let cp = ChunkPos {
+                x: sp.pos[0] >> 4,
+                z: sp.pos[2] >> 4,
+            };
+            if let Some(extra) = writes.get_mut(cp) {
+                extra.spawners.push(sp);
+            }
+        }
+        for sp in region.spawners() {
+            let cp = ChunkPos {
+                x: sp.pos[0] >> 4,
+                z: sp.pos[2] >> 4,
+            };
+            if let Some(extra) = writes.get_mut(cp) {
+                extra.spawners.push(PlacedSpawnerMeta {
+                    pos: sp.pos,
+                    entity_id: match sp.entity {
+                        crate::vanilla_features::SpawnerEntity::Skeleton => "minecraft:skeleton",
+                        crate::vanilla_features::SpawnerEntity::Zombie => "minecraft:zombie",
+                        crate::vanilla_features::SpawnerEntity::Spider => "minecraft:spider",
+                        crate::vanilla_features::SpawnerEntity::CaveSpider => {
+                            "minecraft:cave_spider"
+                        }
+                        crate::vanilla_features::SpawnerEntity::Silverfish => {
+                            "minecraft:silverfish"
+                        }
+                        crate::vanilla_features::SpawnerEntity::Blaze => "minecraft:blaze",
+                        crate::vanilla_features::SpawnerEntity::MagmaCube => "minecraft:magma_cube",
+                    },
+                });
+            }
+        }
+        for be_meta in structure_meta.block_entities {
+            let cp = ChunkPos {
+                x: be_meta.pos[0] >> 4,
+                z: be_meta.pos[2] >> 4,
+            };
+            if let Some(extra) = writes.get_mut(cp) {
+                extra.structure_bes.push(be_meta);
+            }
+        }
+        for rec in region.block_entities() {
+            if (min_y..max_y).contains(&rec.pos.y) {
+                let cp = ChunkPos {
+                    x: rec.pos.x >> 4,
+                    z: rec.pos.z >> 4,
+                };
+                if let Some(extra) = writes.get_mut(cp) {
+                    extra.feature_block_entities.push(rec.clone());
+                }
+            }
+        }
+        for e in structure_meta
+            .entities
+            .into_iter()
+            .chain(region.entities().iter().copied())
+        {
+            let ex = e.pos[0].floor() as i32;
+            let ey = e.pos[1].floor() as i32;
+            let ez = e.pos[2].floor() as i32;
+            if (min_y..max_y).contains(&ey) {
+                let cp = ChunkPos {
+                    x: ex >> 4,
+                    z: ez >> 4,
+                };
+                if let Some(extra) = writes.get_mut(cp) {
+                    extra.entities.push(e);
+                }
+            }
+        }
+        for tick in region.scheduled_ticks() {
+            if blocks::has_fluid_flag(tick.state) {
+                let cp = ChunkPos {
+                    x: tick.pos[0] >> 4,
+                    z: tick.pos[2] >> 4,
+                };
+                if let Some(extra) = writes.get_mut(cp) {
+                    extra.fluid_updates.push(tick.pos);
+                }
+            }
+        }
+
+        Ok(self.decorations.remember(writes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vanilla_features::WorldGenRegion;
+
+    #[test]
+    fn groups_cover_each_source_exactly_once_across_the_origin() {
+        for x in -3..=3 {
+            for z in -3..=3 {
+                let at = ChunkPos { x, z };
+                let group = source_group(at);
+                assert!(group.contains(&at));
+                for p in group {
+                    assert_eq!(source_group(p), group);
+                }
+                let mut seen = BTreeSet::new();
+                for (dx, dz) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+                    for p in source_group(ChunkPos {
+                        x: x + dx,
+                        z: z + dz,
+                    }) {
+                        if p.x.abs_diff(x) <= 1 && p.z.abs_diff(z) <= 1 {
+                            assert!(seen.insert(p));
+                        }
+                    }
+                }
+                assert_eq!(seen.len(), 9);
+            }
+        }
+    }
+
+    #[test]
+    fn recorded_writes_include_explicit_air_and_only_the_final_state() -> Result<(), GeneratorError>
+    {
+        let mut region = StagedChunkRegion::new_filled(
+            0,
+            ChunkPos { x: 0, z: 0 },
+            -64,
+            384,
+            63,
+            BLOCK_AIR,
+            BIOME_PLAINS,
+        )?;
+        region.record_writes();
+        assert!(region.set_block(-1, 319, -1, BLOCK_AIR));
+        assert!(region.set_block(16, -64, 16, BLOCK_STONE));
+        assert!(region.set_block(16, -64, 16, BLOCK_END_STONE));
+        assert!(!region.set_block(32, -64, 16, BLOCK_STONE));
+        assert_eq!(&*region.recorded_blocks(0), &[(256 * 384 - 1, BLOCK_AIR)]);
+        assert!(region.recorded_blocks(4).is_empty());
+        assert_eq!(&*region.recorded_blocks(8), &[(0, BLOCK_END_STONE)]);
+        Ok(())
+    }
+
+    #[test]
+    fn source_cache_enforces_both_budgets_and_counts_nested_payloads() {
+        let mut cache = DecorationCache::default();
+        let source = |x, n| {
+            let mut d = Decoration {
+                source: ChunkPos { x, z: 0 },
+                fragments: std::array::from_fn(|_| Fragment {
+                    blocks: Box::default(),
+                    extra: Extras::default(),
+                }),
+            };
+            if n > 0 {
+                d.fragments[4]
+                    .extra
+                    .feature_block_entities
+                    .push(BlockEntityRecord {
+                        pos: BlockPos {
+                            x: x * 16,
+                            y: 0,
+                            z: 0,
+                        },
+                        be_type: BlockEntityTypeId(1),
+                        nbt_payload: Vec::with_capacity(n),
+                    });
+            }
+            d
+        };
+        for x in 0..=MAX_SOURCES {
+            cache.remember(source(x as i32, 0));
+        }
+        assert_eq!(cache.sources.len(), MAX_SOURCES);
+        assert!(!cache.sources.contains_key(&ChunkPos { x: 0, z: 0 }));
+        cache.remember(source(-1, MAX_BYTES / 2));
+        cache.remember(source(-2, MAX_BYTES / 2));
+        assert_eq!(cache.sources.len(), 1);
+        let uncached = cache.remember(source(-3, MAX_BYTES));
+        assert!(uncached.bytes() > MAX_BYTES);
+        assert_eq!(cache.sources.len(), 1);
+        assert!(!cache.sources.contains_key(&uncached.source));
+        assert_eq!(
+            cache.bytes,
+            cache.sources.values().map(|s| s.bytes()).sum::<usize>()
+        );
+        assert!(cache.bytes <= MAX_BYTES);
+    }
+}

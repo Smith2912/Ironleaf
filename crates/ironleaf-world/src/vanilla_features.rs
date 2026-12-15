@@ -518,6 +518,7 @@ pub struct StagedChunkRegion {
     height: usize,
     sea_level: i32,
     chunks: [Vec<VanillaBlockState>; 9],
+    write_mask: [Vec<u64>; 9],
     biomes: [BiomeId; 9],
     biomes_quart: [Option<Vec<BiomeId>>; 9],
     scheduled_ticks: Vec<ScheduledTick>,
@@ -550,6 +551,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes: [fill_biome; 9],
+            write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
             spawners: Vec::new(),
@@ -583,6 +585,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes,
+            write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
             spawners: Vec::new(),
@@ -627,12 +630,37 @@ impl StagedChunkRegion {
         Some(&self.chunks[slot])
     }
 
+    /// Track final values for explicit writes, including a structure clearing
+    /// already empty space. One bit per cell, only during terrain decoration.
+    pub(crate) fn record_writes(&mut self) {
+        self.write_mask = std::array::from_fn(|slot| vec![0; self.chunks[slot].len().div_ceil(64)]);
+    }
+
+    pub(crate) fn recorded_blocks(&self, slot: usize) -> Box<[(u32, VanillaBlockState)]> {
+        let mask = &self.write_mask[slot];
+        let cells = &self.chunks[slot];
+        let count = mask.iter().map(|word| word.count_ones() as usize).sum();
+        let mut out = Vec::with_capacity(count);
+        for (word, &bits) in mask.iter().enumerate() {
+            let mut pending = bits;
+            while pending != 0 {
+                let index = 64 * word + pending.trailing_zeros() as usize;
+                out.push((index as u32, cells[index]));
+                pending &= pending - 1;
+            }
+        }
+        out.into_boxed_slice()
+    }
+
     #[inline]
     pub fn chunk_blocks_mut(&mut self, dx: i32, dz: i32) -> Option<&mut [VanillaBlockState]> {
         if dx.abs() > 1 || dz.abs() > 1 {
             return None;
         }
         let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+        // A mutable slice may change any cell. Every chunk has 256
+        // columns, so the final mask word is always complete.
+        self.write_mask[slot].fill(u64::MAX);
         Some(&mut self.chunks[slot])
     }
 
@@ -705,6 +733,9 @@ impl WorldGenRegion for StagedChunkRegion {
             return false;
         };
         self.chunks[slot][idx] = state;
+        if let Some(word) = self.write_mask[slot].get_mut(idx / 64) {
+            *word |= 1u64 << (idx % 64);
+        }
         true
     }
 

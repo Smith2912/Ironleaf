@@ -1020,3 +1020,144 @@ fn first_join_honors_non_overworld_spawn_dimension_after_restart() -> Result<(),
     assert_eq!(w.coordinator.runtime().players[&PLAYER].dimension, dim);
     Ok(())
 }
+
+const CORNER: [(i32, i32); 4] = [(2, 5), (3, 5), (2, 6), (3, 6)];
+struct Corner {
+    cells: Vec<(VanillaBlockState, u8, u8)>,
+    packets: Vec<Vec<u8>>,
+}
+
+fn stream_corner(w: &mut MultiplayerWorld, reverse: bool) -> Result<(), String> {
+    let rt = w.coordinator.runtime_mut();
+    let mut route = CORNER;
+    if reverse {
+        route.reverse();
+    }
+    let start = Instant::now();
+    for (x, z) in route {
+        let chunk = ChunkPos { x, z };
+        while !rt
+            .prepare_streamed_chunk(DIM, chunk)
+            .map_err(|e| e.to_string())?
+        {
+            if start.elapsed() > Duration::from_secs(180) {
+                return Err(format!("stalled at {chunk:?}"));
+            }
+            if !rt.poll_streamed_chunk(DIM).map_err(|e| e.to_string())? {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn capture_corner(w: &mut MultiplayerWorld) -> Result<Corner, String> {
+    // Capture the incremental light before packet encoding can relight a chunk.
+    let rt = w.coordinator.runtime();
+    let mut cells = Vec::with_capacity(CORNER.len() * 256 * 384);
+    for (cx, cz) in CORNER {
+        let light = rt
+            .dimensions
+            .dimension(DIM)
+            .light_data(ChunkPos { x: cx, z: cz })
+            .ok_or("missing light")?;
+        for z in 0..16_u8 {
+            for x in 0..16_u8 {
+                for y in -64..320 {
+                    let pos = BlockPos {
+                        x: 16 * cx + i32::from(x),
+                        y,
+                        z: 16 * cz + i32::from(z),
+                    };
+                    cells.push((
+                        rt.get_block(DIM, pos).map_err(|e| e.to_string())?,
+                        light.sky_light(x, y, z),
+                        light.block_light(x, y, z),
+                    ));
+                }
+            }
+        }
+    }
+    let mut packets = Vec::new();
+    for (x, z) in CORNER {
+        packets.push(w.stage_chunk_frame_in_dim(DIM, ChunkPos { x, z })?);
+    }
+    Ok(Corner { cells, packets })
+}
+
+fn same_corner(a: &Corner, b: &Corner) {
+    assert_eq!(a.cells.len(), 393_216);
+    assert_eq!(a.cells.len(), b.cells.len());
+    for (i, (left, right)) in a.cells.iter().zip(&b.cells).enumerate() {
+        if left != right {
+            let (cx, cz) = CORNER[i / (256 * 384)];
+            let x = cx * 16 + (i / 384 % 16) as i32;
+            let y = (i % 384) as i32 - 64;
+            let z = cz * 16 + (i / 384 / 16 % 16) as i32;
+            assert_eq!(left, right, "block, sky and block light at {x}, {y}, {z}");
+        }
+    }
+    assert!(a.packets == b.packets, "encoded chunk packets changed");
+}
+
+#[test]
+fn streamed_forest_survives_eviction_and_two_disk_reloads_in_opposite_orders() -> Result<(), String>
+{
+    let dir = SaveDir::new("phase4-forest")?;
+    let cfg = test_config()?
+        .with_region_save_dir(Some(dir.0.clone()))
+        .with_world_seed(0);
+    let open = || MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 4);
+    let mut w = open()?;
+    stream_corner(&mut w, false)?;
+    let edits = [
+        (
+            BlockPos {
+                x: 47,
+                y: 112,
+                z: 95,
+            },
+            "gold_block",
+        ),
+        (
+            BlockPos {
+                x: 48,
+                y: 112,
+                z: 95,
+            },
+            "glowstone",
+        ),
+        (
+            BlockPos {
+                x: 48,
+                y: 24,
+                z: 96,
+            },
+            "air",
+        ),
+    ];
+    let rt = w.coordinator.runtime_mut();
+    for (pos, name) in edits {
+        let block = vanilla_blocks::default_state_by_name(name).ok_or("block")?;
+        rt.set_block(DIM, pos, block).map_err(|e| e.to_string())?;
+        assert_eq!(rt.overworld.block_deltas.get(&pos), Some(&block));
+    }
+    let first = capture_corner(&mut w)?;
+    let rt = w.coordinator.runtime_mut();
+    for (x, z) in CORNER {
+        assert!(rt.dimensions.unload_chunk(DIM, ChunkPos { x, z }));
+    }
+    stream_corner(&mut w, true)?;
+    same_corner(&first, &capture_corner(&mut w)?);
+    save(w)?;
+    for reverse in [false, true] {
+        let mut w = open()?;
+        stream_corner(&mut w, reverse)?;
+        for (pos, name) in edits {
+            assert_eq!(blockname(&w, pos), name);
+        }
+        same_corner(&first, &capture_corner(&mut w)?);
+        save(w)?;
+    }
+    Ok(())
+}

@@ -34,6 +34,13 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
     {
         return Err("seed, dimension count or player count changed".into());
     }
+    if original.spawn_pos != next.spawn_pos
+        || original.spawn_dimension != next.spawn_dimension
+        || original.surveys != next.surveys
+        || (original.settings.is_some() && original.settings != next.settings)
+    {
+        return Err("world spawn, settings or map data changed".into());
+    }
     for player in &original.players {
         let current = next
             .players
@@ -44,8 +51,15 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
             || player.ender_chest != current.ender_chest
             || player.cursor != current.cursor
             || player.xp_total != current.xp_total
+            || player.xp_level != current.xp_level
+            || player.xp_progress != current.xp_progress
         {
             return Err("inventory, cursor, ender chest or XP changed".into());
+        }
+        if player.respawn != current.respawn
+            || (player.gameplay.is_some() && player.gameplay != current.gameplay)
+        {
+            return Err("personal spawn, mode or remaining absorption changed".into());
         }
     }
     for dim in &original.dimensions {
@@ -88,7 +102,7 @@ fn check(bytes: &[u8], seed: i64, generation: u64, expected_animals: usize) -> R
         secondary_radius: 1,
         ..Default::default()
     };
-    let mut current = original.clone();
+    let mut current = original;
     for _ in 0..2 {
         let world = WorldRuntime::from_checkpoint_v3(config.clone(), &current)?;
         let next = current
@@ -97,12 +111,15 @@ fn check(bytes: &[u8], seed: i64, generation: u64, expected_animals: usize) -> R
             .ok_or("generation exhausted")?;
         let encoded = encode_region_checkpoint_v3(&world.to_checkpoint_v3(next)?)
             .map_err(|e| format!("encode failed {e:?}"))?;
-        current =
+        let reopened =
             decode_region_checkpoint_v3(&encoded).map_err(|e| format!("reopen failed {e:?}"))?;
-        if current.generation != next {
+        if reopened.generation != next {
             return Err("generation did not advance".into());
         }
-        reconcile(&original, &current)?;
+        // Compare adjacent checkpoints so defaults supplied for legacy
+        // records are also verified on the second reopen.
+        reconcile(&current, &reopened)?;
+        current = reopened;
         println!(
             "verified in memory generation={next} bytes={} players={} animals={count} dimensions=3",
             encoded.len(),
@@ -158,8 +175,44 @@ fn verifies_two_reopens_and_refuses_mismatched_or_corrupt_input() -> Result<()> 
         blocks::default_state_by_name("chest").ok_or("chest")?,
     )?;
     world.spawn_mob(DimensionId::Overworld, EntityTypeId::HORSE, [4., 115., 4.])?;
-    let mut data = encode_region_checkpoint_v3(&world.to_checkpoint_v3(21)?)
-        .map_err(|e| format!("encode failed {e:?}"))?;
+    world.set_gamerule("keep_inventory", "true")?;
+    world.set_default_spawn(
+        DimensionId::Overworld,
+        BlockPos {
+            x: 25,
+            y: 116,
+            z: 2,
+        },
+    );
+    world.set_difficulty(3)?;
+    world.set_difficulty_locked(true);
+    world.apply_status_effect_by_name(id, "absorption", 120, 0, false, true)?;
+    let p = world.players.get_mut(&id).ok_or("player")?;
+    p.creative = true;
+    p.absorption = 1.;
+    world
+        .surveys
+        .push(ironleaf_storage::region_checkpoint::StoredSurvey {
+            dim: DimensionId::Overworld,
+            origin: ironleaf_model::ChunkPos { x: -4, z: -4 },
+            colors: vec![42; ironleaf_storage::region_checkpoint::SURVEY_PIXELS],
+        });
+    let original = world.to_checkpoint_v3(21)?;
+    let mut altered = original.clone();
+    altered.settings = None;
+    assert!(reconcile(&original, &altered).is_err());
+    altered = original.clone();
+    altered.players[0]
+        .gameplay
+        .as_mut()
+        .ok_or("player state")?
+        .absorption = 4.;
+    assert!(reconcile(&original, &altered).is_err());
+    altered = original.clone();
+    altered.surveys[0].colors[0] = 0;
+    assert!(reconcile(&original, &altered).is_err());
+    let mut data =
+        encode_region_checkpoint_v3(&original).map_err(|e| format!("encode failed {e:?}"))?;
     check(&data, 17, 21, 1)?;
     assert!(check(&data, 17, 21, 2).is_err());
     assert!(check(&data, 17, 22, 1).is_err());
