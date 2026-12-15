@@ -5,9 +5,23 @@ pub(super) struct SaveDir(pub(super) std::path::PathBuf);
 
 impl SaveDir {
     pub(super) fn new(label: &str) -> Result<Self, String> {
-        let dir = std::env::temp_dir().join(format!("ironleaf-{label}-{}", std::process::id()));
-        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        Ok(Self(dir))
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Several tests can exercise the same save scenario concurrently
+        // in one process. Only take ownership of a directory we created.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..32 {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = root.join(format!("ironleaf-{label}-{pid}-{id}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err(format!("no unused test save directory for {label}"))
     }
 
     pub(super) fn open(&self) -> Result<MultiplayerWorld, String> {
@@ -24,6 +38,22 @@ impl Drop for SaveDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn simultaneous_saves_with_the_same_label_are_independent() -> Result<(), String> {
+    let first = SaveDir::new("same-label")?;
+    let second = SaveDir::new("same-label")?;
+    assert_ne!(first.0, second.0);
+    let marker = second.0.join("marker");
+    std::fs::write(&marker, b"second").map_err(|e| e.to_string())?;
+    assert!(!first.0.join("marker").exists());
+    drop(first);
+    assert_eq!(
+        std::fs::read(&marker).map_err(|e| e.to_string())?,
+        b"second"
+    );
+    Ok(())
 }
 
 pub(super) fn save(mut world: MultiplayerWorld) -> Result<u64, String> {
