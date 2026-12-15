@@ -122,6 +122,9 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
     );
     // Forty stationary world ticks allow pending work to settle.
     let mut stationary = Instant::now();
+    // Two full 27×27 lighting footprints need up to 1458 distinct chunks.
+    // Leave headroom for the initial window, teleport and cache turnover.
+    assert!(w.streams.generated <= 1700, "excess terrain reloads");
     let old_generated = w.streams.generated;
     for _ in 0..40 {
         w.step_world_tick()?;

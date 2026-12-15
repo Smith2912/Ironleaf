@@ -396,3 +396,52 @@ pub(super) fn descend_after_stream(w: &mut MultiplayerWorld, ids: [i32; 2]) -> R
     );
     Ok(())
 }
+
+#[test]
+fn separated_windows_reuse_lighting_neighbors_in_positive_and_negative_chunks() {
+    // Of the 1024 slots, two protected 21×21 regions leave 142 for
+    // disposable chunks. Model 64 per viewer, with room for other work.
+    for center in [ChunkPos { x: 32, z: 0 }, ChunkPos { x: -37, z: -9 }] {
+        let mut view = Vec::new();
+        for x in -12..=12 {
+            for z in -12..=12 {
+                view.push(ChunkPos {
+                    x: center.x + x,
+                    z: center.z + z,
+                });
+            }
+        }
+        let mut reversed = view.clone();
+        reversed.reverse();
+        sort_chunks_for_streaming(&mut view, center);
+        sort_chunks_for_streaming(&mut reversed, center);
+        assert_eq!(view, reversed);
+        assert_eq!(view[0], center);
+        let distance = |p: &ChunkPos| (p.x - center.x).pow(2) + (p.z - center.z).pow(2);
+        assert!(
+            view[..49]
+                .windows(2)
+                .all(|pair| distance(&pair[0]) <= distance(&pair[1]))
+        );
+        let mut cache = std::collections::VecDeque::new();
+        let mut installs = 0;
+        for chunk in view {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let x = chunk.x + dx - center.x;
+                    let z = chunk.z + dz - center.z;
+                    if x.abs().max(z.abs()) <= 10 || cache.contains(&(x, z)) {
+                        continue;
+                    }
+                    if cache.len() == 64 {
+                        cache.pop_front();
+                    }
+                    cache.push_back((x, z));
+                    installs += 1;
+                }
+            }
+        }
+        // The 27×27 halo contains 288 positions outside the protected area.
+        assert!((288..=330).contains(&installs), "{installs} outer installs");
+    }
+}

@@ -1365,7 +1365,7 @@ impl MultiplayerWorld {
                 }
             }
         }
-        sort_chunks_by_distance(&mut outer, center_chunk);
+        sort_chunks_for_streaming(&mut outer, center_chunk);
         player.pending_chunks.extend(outer);
 
         // Inform the joining player of existing online players (same-dim for entity spawns) and vice versa.
@@ -1683,7 +1683,7 @@ impl MultiplayerWorld {
                 });
             }
         }
-        sort_chunks_by_distance(&mut inner_chunks, player.center_chunk);
+        sort_chunks_for_streaming(&mut inner_chunks, player.center_chunk);
         for chunk_pos in &inner_chunks {
             let chunk_frame = self.stage_chunk_frame_in_dim(player.dimension, *chunk_pos)?;
             player.sent_chunks.insert(*chunk_pos);
@@ -3831,7 +3831,7 @@ impl MultiplayerWorld {
                 }
             }
         }
-        sort_chunks_by_distance(player.pending_chunks.make_contiguous(), new_center);
+        sort_chunks_for_streaming(player.pending_chunks.make_contiguous(), new_center);
         self.refresh_chunk_priorities(dim);
     }
 
@@ -6730,7 +6730,7 @@ impl MultiplayerWorld {
                 });
             }
         }
-        sort_chunks_by_distance(&mut inner_chunks, center_chunk);
+        sort_chunks_for_streaming(&mut inner_chunks, center_chunk);
         let mut inner_chunk_frames = Vec::with_capacity(inner_chunks.len());
         for &chunk_pos in &inner_chunks {
             let Ok(chunk_frame) = self.stage_chunk_frame_in_dim(respawn_dim, chunk_pos) else {
@@ -6753,7 +6753,7 @@ impl MultiplayerWorld {
                 }
             }
         }
-        sort_chunks_by_distance(&mut outer, center_chunk);
+        sort_chunks_for_streaming(&mut outer, center_chunk);
 
         self.prepare_player_snapshots(respawn_dim, entity_id);
         let mut entity_respawn_frames = Vec::new();
@@ -9341,7 +9341,7 @@ impl MultiplayerWorld {
                 }
             }
         }
-        sort_chunks_by_distance(&mut outer, center);
+        sort_chunks_for_streaming(&mut outer, center);
 
         let mut old_ids: Vec<i32> = self
             .players
@@ -10375,11 +10375,28 @@ impl MultiplayerWorld {
     }
 }
 
-fn sort_chunks_by_distance(chunks: &mut [ChunkPos], center: ChunkPos) {
-    chunks.sort_by_key(|pos| {
-        let dx = i64::from(pos.x) - i64::from(center.x);
-        let dz = i64::from(pos.z) - i64::from(center.z);
-        (dx * dx + dz * dz, pos.x, pos.z)
+/// A staged chunk needs its full 3×3 light neighborhood. Keep the first
+/// 7×7 around the player in nearest-first order, then walk each successive
+/// three-chunk band clockwise. Adjacent requests can reuse their neighbors
+/// instead of crossing the view between every pair of equal distances.
+fn sort_chunks_for_streaming(chunks: &mut [ChunkPos], center: ChunkPos) {
+    chunks.sort_unstable_by_key(|pos| {
+        let x = i64::from(pos.x) - i64::from(center.x);
+        let z = i64::from(pos.z) - i64::from(center.z);
+        let r = x.abs().max(z.abs());
+        if r <= 3 {
+            return (0, x * x + z * z, x, z);
+        }
+        let (side, along) = if z == -r {
+            (0, x)
+        } else if x == r {
+            (1, z)
+        } else if z == r {
+            (2, -x)
+        } else {
+            (3, -z)
+        };
+        ((r - 1) / 3, side, along, r)
     });
 }
 
