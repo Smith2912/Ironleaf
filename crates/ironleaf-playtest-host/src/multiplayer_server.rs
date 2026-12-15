@@ -14277,6 +14277,8 @@ mod tests {
         let e2 = world
             .admit_player([2; 16], "Bob".into(), Vec::new())
             .map_err(str::to_owned)?;
+        send_accept_tp(&mut world, e1)?;
+        world.coordinator.runtime_mut().set_client_loaded([1; 16]);
         world.step_world_tick()?;
         let spawn = world.spawn_pos;
         let pig_id = world
@@ -14313,25 +14315,45 @@ mod tests {
                 )
         }));
 
-        // Kill Alice with fatal fall and send PerformRespawn.
-        world.pending_intents.push(PlayerTickIntent {
-            player_uuid: [1; 16],
-            move_to: Some([spawn[0], spawn[1] + 25.0, spawn[2]]),
-            grounded: Some(false),
-            rotation: None,
-            selected_slot: None,
-            action: None,
-        });
-        world.step_world_tick()?;
-        world.pending_intents.push(PlayerTickIntent {
-            player_uuid: [1; 16],
-            move_to: Some(spawn),
-            grounded: Some(true),
-            rotation: None,
-            selected_slot: None,
-            action: None,
-        });
-        world.step_world_tick()?;
+        // The socket movement handler resolves the fall before it mirrors
+        // positions. Start above a known solid landing and use normal steps.
+        let x = spawn[0].floor() as i32;
+        let z = spawn[2].floor() as i32;
+        let stone = vanilla_blocks::default_state_by_name("stone").ok_or("stone")?;
+        world
+            .coordinator
+            .runtime_mut()
+            .set_block(
+                VanillaDimensionId::Overworld,
+                BlockPos { x, y: 134, z },
+                stone,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let start = [spawn[0], 160.0, spawn[2]];
+        world
+            .coordinator
+            .set_player_position([1; 16], start, [0.0; 2])
+            .map_err(|e| format!("{e:?}"))?;
+        world.players.get_mut(&e1).ok_or("Alice")?.position = start;
+        let mut y = start[1];
+        let mut speed = 0.0;
+        for _ in 0..40 {
+            speed = (speed + 0.08) * 0.98;
+            y = (y - speed).max(135.0);
+            world.handle_movement(
+                e1,
+                Movement {
+                    position: Some([start[0], y, start[2]]),
+                    rotation: None,
+                    flags: u8::from(y == 135.0),
+                },
+            );
+            world.step_world_tick()?;
+            if y == 135.0 {
+                break;
+            }
+        }
+        assert_eq!(world.streams.corrections, 0);
         assert!(world.players.get(&e1).is_some_and(|p| p.dead));
         if let Some(p) = world.players.get_mut(&e1) {
             p.outbound.clear();
