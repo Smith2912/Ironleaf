@@ -190,7 +190,7 @@ sys.exit(codes[index] if index < len(codes) else 78)
 
     def run_entry(self, codes, root=None, epoch=None, yard_profile=None,
                   world_mode=None, session_policy=None, region_save_dir=None,
-                  allowed_uuids=None, include_single_uuid=True, recovery=None):
+                  allowed_uuids=None, include_single_uuid=True, recovery=None, settings=None):
         self.plan.write_text(json.dumps({'codes': codes}))
         if self.limits.exists():
             self.limits.unlink()
@@ -200,6 +200,7 @@ sys.exit(codes[index] if index < len(codes) else 78)
             'HTTPS_PROXY': 'http://invalid.test:1',
             'OPENSSL_CONF': '/must-not-reach-worker',
         }
+        environment.update(settings or {})
         if include_single_uuid:
             environment['IRONLEAF_ALLOWED_UUID'] = '01010101-0101-0101-0101-010101010101'
         if allowed_uuids is not None:
@@ -516,6 +517,36 @@ sys.exit(codes[index] if index < len(codes) else 78)
                         self.assertNotIn('IRONLEAF_REGION_SAVE_DIR', event['environment'])
                     else:
                         self.assertEqual(event['environment']['IRONLEAF_REGION_SAVE_DIR'], save_dir)
+
+    def test_multiplayer_policy_reaches_both_clean_launches(self):
+        key = self.stage / 'authority key.der'
+        key.write_bytes((ROOT / 'crates/ironleaf-java/src/signed_chat/authority.bin').read_bytes())
+        settings = {
+            'IRONLEAF_OPERATOR_UUIDS': '01010101-0101-0101-0101-010101010101',
+            'IRONLEAF_CHAT_AUTHORITY_DER': str(key),
+            'IRONLEAF_BUG_REPORT_URL': 'https://example.org/report?project=one&test=2',
+            'IRONLEAF_VERBOSE_DIAGNOSTICS': '1',
+        }
+        result, events = self.run_entry([78], world_mode='overworld-multiplayer',
+                                        allowed_uuids='02020202-0202-0202-0202-020202020202',
+                                        settings=settings)
+        self.assertEqual([e['command'][0] for e in events],
+                         ['--check-config', '--serve-overworld-multiplayer'])
+        for event in events:
+            for name, value in settings.items():
+                self.assertEqual(event['environment'][name], value)
+                if len(value) > 1:
+                    self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_unreadable_policy_and_invalid_diagnostics_stop_before_check(self):
+        for settings in [{'IRONLEAF_CHAT_AUTHORITY_DER': str(self.stage / 'absent')},
+                         {'IRONLEAF_CHAT_AUTHORITY_DER': str(self.stage)},
+                         {'IRONLEAF_CHAT_AUTHORITY_DER': 'relative'},
+                         {'IRONLEAF_VERBOSE_DIAGNOSTICS': 'yes'}]:
+            result, events = self.run_entry([78], world_mode='overworld-multiplayer',
+                                            settings=settings)
+            self.assertEqual(result.returncode, 78)
+            self.assertEqual(events, [])
 
     def test_fall_recovery_is_scoped_to_one_multiplayer_save_generation(self):
         mode = 'overworld-multiplayer'

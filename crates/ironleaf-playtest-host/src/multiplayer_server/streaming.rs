@@ -16,6 +16,7 @@ const DIMENSIONS: [VanillaDimensionId; 3] = [
 #[derive(Default)]
 pub(super) struct StreamState {
     last_player: Option<i32>,
+    cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -32,34 +33,74 @@ pub(super) struct StreamState {
 }
 
 impl MultiplayerWorld {
-    /// Account for stationary players too. The order only changes on a
-    /// view transition, never on each terrain lookup or simulation tick.
-    pub(super) fn refresh_chunk_priorities(&mut self, dim: VanillaDimensionId) {
-        let mut centers: Vec<_> = self
+    pub(super) fn simulation_distance(&self, dim: VanillaDimensionId, joining: bool) -> i32 {
+        let viewers = self
             .players
             .values()
             .filter(|p| p.dimension == dim && !p.pending_disconnect)
-            .map(|p| p.center_chunk)
-            .collect();
-        let rt = self.coordinator.runtime();
-        if dim == rt.default_spawn_dim {
-            // Four overlapping 3x3 neighborhoods cover the spawn batch
-            // and its lighting halo. This reserves at most 25 extra slots.
-            let center = ironleaf_world::chunk_position(rt.default_spawn_pos);
-            for dx in [-1, 1] {
-                for dz in [-1, 1] {
-                    centers.push(ChunkPos {
-                        x: center.x + dx,
-                        z: center.z + dz,
-                    });
+            .count()
+            + usize::from(joining);
+        self.coordinator
+            .runtime()
+            .dimensions
+            .dimension(dim)
+            .simulation_radius(viewers, self.streaming_radius.max(0) as u32) as i32
+    }
+
+    /// Publish the same radius we protect. Resizing a dimension must also
+    /// refresh stationary viewers and players returning from another world.
+    pub(super) fn refresh_chunk_priorities(&mut self, dim: VanillaDimensionId) {
+        let distance = self.simulation_distance(dim, false);
+        let mut centers = Vec::new();
+        for player in self
+            .players
+            .values_mut()
+            .filter(|p| p.dimension == dim && !p.pending_disconnect)
+        {
+            centers.push(player.center_chunk);
+            if player.simulation_distance != distance {
+                if let Ok(frame) =
+                    encode_multiplayer_frame(&ClientboundMultiplayer::SetSimulationDistance {
+                        simulation_distance: distance,
+                    })
+                {
+                    player.push_frame(frame);
+                    player.simulation_distance = distance;
                 }
             }
         }
-        self.coordinator
-            .runtime_mut()
+        let rt = self.coordinator.runtime_mut();
+        let spawn = (dim == rt.default_spawn_dim)
+            .then(|| ironleaf_world::chunk_position(rt.default_spawn_pos));
+        let cold = rt
             .dimensions
             .dimension_mut(dim)
-            .prioritize_visible_chunks(&centers, self.streaming_radius.max(0) as u32);
+            .prioritize_simulation_chunks(
+                &centers,
+                self.streaming_radius.max(0) as u32,
+                distance as u32,
+                spawn,
+            );
+        self.streams.cold.insert(dim, cold.into());
+    }
+
+    // A client may request a smaller view or already hold a previously
+    // evicted outer chunk. Neither case generates a new wire request.
+    fn prepare_simulation(&mut self, dim: VanillaDimensionId) -> Result<(), &'static str> {
+        let Some(cold) = self.streams.cold.get_mut(&dim) else {
+            return Ok(());
+        };
+        let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
+        while let Some(&pos) = cold.front() {
+            if !state.store().is_loaded(pos) {
+                state
+                    .request_chunk(pos)
+                    .map_err(|_| "simulation terrain request failed")?;
+                break;
+            }
+            cold.pop_front();
+        }
+        Ok(())
     }
 
     /// A saved player can be well outside the boot area. Finish generating
@@ -222,6 +263,11 @@ impl MultiplayerWorld {
                 self.streams.sent += sent;
                 self.streams.last_player = Some(id);
                 break;
+            }
+        }
+        if start.elapsed() < STREAM_SLICE {
+            for dim in DIMENSIONS {
+                self.prepare_simulation(dim)?;
             }
         }
         self.streams.max_slice = self.streams.max_slice.max(start.elapsed());

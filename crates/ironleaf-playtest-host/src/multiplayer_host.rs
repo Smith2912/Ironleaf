@@ -42,9 +42,9 @@ use ironleaf_storage::{
     },
     region_checkpoint::{
         DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION,
-        MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, REGION_INVENTORY_SLOTS,
-        StoredContainerKind, StoredPlayerRecord, StoredRegionGround, StoredRegionGroundItem,
-        StoredRegionLedger, StoredRegionMotion,
+        MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, MAX_REGION_V2_PLAYERS,
+        REGION_INVENTORY_SLOTS, StoredContainerKind, StoredPlayerRecord, StoredRegionGround,
+        StoredRegionGroundItem, StoredRegionLedger, StoredRegionMotion,
     },
 };
 use ironleaf_world::chunk_position;
@@ -58,7 +58,6 @@ mod fall_recovery;
 const PVP_IFRAME_TICKS: u64 = 10;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
 const KNOCKBACK_VERTICAL: f64 = 0.4;
-const FALL_SAFE_DISTANCE: f64 = 3.0;
 const DEFAULT_PLAYER_AIR_TICKS: i16 = 300;
 const PLAYER_EYE_HEIGHT: f64 = 1.62;
 const FOOD_MAX_EXHAUSTION: f32 = 40.0;
@@ -744,15 +743,8 @@ impl MultiplayerWorldCoordinator {
                 )
                 .map_err(AsyncRegionError::from)?;
                 if let Some(ref checkpoint) = loaded {
-                    if checkpoint
-                        .players
-                        .iter()
-                        .any(|player| !config.allows_uuid(&player.player_uuid))
-                    {
-                        return Err(MultiplayerError::Configuration(
-                            "region checkpoint player UUID disagrees with allowlist",
-                        ));
-                    }
+                    // Membership gates admission, never retention of offline
+                    // records. The decoder has already validated the roster.
                     if checkpoint.seed != config.world_seed() {
                         return Err(MultiplayerError::Configuration(
                             "region checkpoint seed mismatch",
@@ -1184,6 +1176,25 @@ impl MultiplayerWorldCoordinator {
         self.saved_players_v3.contains_key(uuid) || self.saved_players.contains_key(uuid)
     }
 
+    // Match capture_checkpoint_v3's UUID union. Count other identities so
+    // returning players can reuse a slot, even when the roster is full.
+    // Stop after at most MAX_REGION_V2_PLAYERS distinct borrowed keys.
+    pub(crate) fn has_player_save_slot(&self, uuid: &[u8; 16]) -> bool {
+        let mut other = BTreeSet::new();
+        for id in self
+            .saved_players
+            .keys()
+            .chain(self.saved_players_v3.keys())
+            .chain(self.player_shards.keys())
+            .chain(self.runtime.players.keys())
+        {
+            if id != uuid && other.insert(id) && other.len() == MAX_REGION_V2_PLAYERS {
+                return false;
+            }
+        }
+        true
+    }
+
     #[cfg(feature = "railway-playtest")]
     pub(crate) fn saved_location(&self, uuid: &[u8; 16]) -> Option<(DimensionId, [f64; 3])> {
         let stored = self.saved_players_v3.get(uuid)?;
@@ -1263,6 +1274,7 @@ impl MultiplayerWorldCoordinator {
             status.last_committed_generation,
             status.committed_bytes,
             status.committed_deltas,
+            status.committed_surveys,
             status.validation_error
                 == Some(ironleaf_storage::region_checkpoint::RegionCheckpointError::ByteLimit),
         );
@@ -1341,7 +1353,9 @@ impl MultiplayerWorldCoordinator {
         if self.player_shards.contains_key(&uuid) {
             return Err(MultiplayerAdmissionError::AlreadyActive.into());
         }
-        if self.player_shards.len() >= self.max_players {
+        // Recheck after login. Another admission can take the final slot
+        // between the network preflight and this mutation.
+        if self.player_shards.len() >= self.max_players || !self.has_player_save_slot(&uuid) {
             return Err(MultiplayerAdmissionError::WorldFull.into());
         }
         if username.is_empty() || username.len() > 16 {
@@ -1906,6 +1920,49 @@ impl MultiplayerWorldCoordinator {
         Ok(())
     }
 
+    /// Project one already resolved landing. No second damage calculation.
+    pub(crate) fn finish_landing(&mut self, uuid: [u8; 16], before: f32) -> Option<CombatEvent> {
+        let health = self.runtime.players.get(&uuid)?.health;
+        if health >= before {
+            return None;
+        }
+        let damage = before - health;
+        let keep = self.runtime.keep_inventory();
+        let until = self.world_tick.saturating_add(PVP_IFRAME_TICKS);
+        self.sync_runtime_player_vitals_to_coordinator(uuid);
+        let p = self.player_mut(&uuid)?;
+        p.invulnerable_until_tick = until;
+        let id = p.entity_id;
+        if health <= 0.0 {
+            let drops = if keep {
+                Vec::new()
+            } else {
+                drain_player_drops(p)
+            };
+            self.open_containers.remove(&uuid);
+            let _ = self.runtime.handle_player_death(uuid);
+            Some(CombatEvent::Death {
+                victim_uuid: uuid,
+                victim_entity_id: id,
+                attacker_uuid: None,
+                damage,
+                knockback: [0.; 3],
+                drops,
+                source: DamageKind::Fall,
+            })
+        } else {
+            Some(CombatEvent::Damage {
+                victim_uuid: uuid,
+                victim_entity_id: id,
+                attacker_uuid: None,
+                damage,
+                remaining_health: health,
+                knockback: [0.; 3],
+                source: DamageKind::Fall,
+            })
+        }
+    }
+
     pub fn set_player_health_dead(
         &mut self,
         uuid: [u8; 16],
@@ -1919,6 +1976,8 @@ impl MultiplayerWorldCoordinator {
             player.dead = true;
             self.open_containers.remove(&uuid);
             let _ = self.runtime.handle_player_death(uuid);
+        } else if let Some(rp) = self.runtime.players.get_mut(&uuid) {
+            rp.health = health;
         }
         self.dirty_since_enqueue = true;
         Ok(())
@@ -2104,11 +2163,15 @@ impl MultiplayerWorldCoordinator {
         let invuln_until = self.world_tick.saturating_add(PVP_IFRAME_TICKS);
 
         let keep_inv = self.runtime.keep_inventory();
+        let health = self
+            .runtime
+            .apply_resolved_melee(target_uuid, damage)
+            .map_err(MultiplayerError::Runtime)?;
         let (remaining_health, died, drops) = {
             let target_mut = self
                 .player_mut(&target_uuid)
                 .ok_or(CombatRefusal::TargetNotFound)?;
-            target_mut.health = (target_mut.health - damage).max(0.0);
+            target_mut.health = health;
             target_mut.invulnerable_until_tick = invuln_until;
             target_mut.velocity = knockback;
             let died = target_mut.health <= 0.0;
@@ -2727,6 +2790,7 @@ impl MultiplayerWorldCoordinator {
         let mut migrations = Vec::new();
         let mut migrated_mobs = Vec::new();
         let mut combat_events = Vec::new();
+        let mut landings = Vec::new();
         let mut vitals_events = Vec::new();
         let mut mob_events = Vec::new();
         let mut broken_positions = Vec::new();
@@ -2749,7 +2813,7 @@ impl MultiplayerWorldCoordinator {
             shard_reports.push(outcome.report);
             migrations.extend(outcome.migrated);
             migrated_mobs.extend(outcome.migrated_mobs);
-            combat_events.extend(outcome.combat_events);
+            landings.extend(outcome.landings);
             vitals_events.extend(outcome.vitals_events);
             mob_events.extend(outcome.mob_events);
             broken_positions.extend(outcome.broken_positions);
@@ -2818,6 +2882,15 @@ impl MultiplayerWorldCoordinator {
             dest.players.push(player.clone());
             self.player_shards.insert(player.uuid, dest_shard_id);
             self.dirty_since_enqueue = true;
+        }
+        for (uuid, distance) in landings {
+            let before = self.runtime.players.get(&uuid).map_or(0., |p| p.health);
+            self.runtime
+                .apply_landing(uuid, distance)
+                .map_err(MultiplayerError::Runtime)?;
+            if let Some(event) = self.finish_landing(uuid, before) {
+                combat_events.push(event);
+            }
         }
         if self.editor_radius.is_none() {
             // A traversed socket region has no independent block or mob
@@ -3231,7 +3304,7 @@ struct ShardStepOutcome {
     migrated: Vec<(MultiplayerPlayerState, RegionShardId)>,
     migrated_mobs: Vec<(MobEntity, RegionShardId)>,
     delta_budget: ShardDeltaBudget,
-    combat_events: Vec<CombatEvent>,
+    landings: Vec<([u8; 16], f32)>,
     vitals_events: Vec<VitalsEvent>,
     mob_events: Vec<MobTickEvent>,
     broken_positions: Vec<BlockPos>,
@@ -3252,7 +3325,7 @@ fn step_single_shard(
     let mut player_state_updated = 0_usize;
     let mut broken_delta = 0_u64;
     let mut placed_delta = 0_u64;
-    let mut combat_events = Vec::new();
+    let mut landings = Vec::new();
     let mut vitals_events = Vec::new();
     let mut mob_events = Vec::new();
     let mut broken_positions = Vec::new();
@@ -3283,50 +3356,19 @@ fn step_single_shard(
         }
         let curr_y = player.position[1];
         if let Some(is_grounded) = intent.grounded {
-            if !is_grounded {
-                player.fall_start_y = Some(match player.fall_start_y {
-                    Some(peak) => peak.max(prev_y.max(curr_y)),
-                    None => prev_y.max(curr_y),
-                });
-            } else if let Some(peak_y) = player.fall_start_y.take() {
-                let fall_distance = peak_y - curr_y;
-                if fall_distance > FALL_SAFE_DISTANCE {
-                    let dmg = (fall_distance - FALL_SAFE_DISTANCE).floor() as f32;
-                    if dmg > 0.0 {
-                        player.health = (player.health - dmg).max(0.0);
-                        player.invulnerable_until_tick =
-                            world_tick.saturating_add(PVP_IFRAME_TICKS);
-                        shard.dirty = true;
-                        player_state_updated = player_state_updated.saturating_add(1);
-                        if player.health <= 0.0 {
-                            player.dead = true;
-                            dead_player_uuids.push(player.uuid);
-                            let drops = if keep_inventory {
-                                Vec::new()
-                            } else {
-                                drain_player_drops(player)
-                            };
-                            combat_events.push(CombatEvent::Death {
-                                victim_uuid: player.uuid,
-                                victim_entity_id: player.entity_id,
-                                attacker_uuid: None,
-                                damage: dmg,
-                                knockback: [0.0; 3],
-                                drops,
-                                source: DamageKind::Fall,
-                            });
-                        } else {
-                            combat_events.push(CombatEvent::Damage {
-                                victim_uuid: player.uuid,
-                                victim_entity_id: player.entity_id,
-                                attacker_uuid: None,
-                                damage: dmg,
-                                remaining_health: player.health,
-                                knockback: [0.0; 3],
-                                source: DamageKind::Fall,
-                            });
-                        }
-                    }
+            // Validated socket moves already resolved this landing in the
+            // runtime. Only legacy editor intents need a distance sample.
+            if shard.editor.is_some() {
+                if !is_grounded {
+                    player.fall_start_y = Some(
+                        player
+                            .fall_start_y
+                            .unwrap_or(prev_y)
+                            .max(prev_y)
+                            .max(curr_y),
+                    );
+                } else if let Some(peak) = player.fall_start_y.take() {
+                    landings.push((player.uuid, (peak - curr_y) as f32));
                 }
             }
             player.grounded = is_grounded;
@@ -3598,7 +3640,7 @@ fn step_single_shard(
             broken_delta,
             placed_delta,
         },
-        combat_events,
+        landings,
         vitals_events,
         mob_events,
         broken_positions,
@@ -5347,8 +5389,7 @@ mod tests {
     }
 
     #[test]
-    fn multiplayer_host_failover_rejects_corrupt_locked_and_disallowed_uuid_saves()
-    -> Result<(), String> {
+    fn multiplayer_host_failover_rejects_corrupt_and_locked_saves() -> Result<(), String> {
         let u1_str = "01010101-0101-0101-0101-010101010101";
 
         // 1. Corrupt region.ilrg fails closed without deleting file.
@@ -5405,45 +5446,172 @@ mod tests {
         ));
         first.shutdown().map_err(show)?;
 
-        // 3. Disallowed checkpoint UUID fails closed.
-        let mismatch_dir = TempDir::new("failover-uuid")?;
-        let (_, bootstrap) = assembly::assemble_overworld_streaming_with_radius(
-            1,
-            SessionPolicy::Alpha30,
-            YardPolicy::Material64,
-        )?;
-        let selected = bootstrap.gameplay().selected_slot();
-        let rotation = bootstrap.gameplay().rotation();
-        let wear = bootstrap
-            .gameplay()
-            .host()
-            .resource_wear_totals()
-            .ok_or("wear totals missing")?;
-        let parts = bootstrap.into_session_parts().map_err(show)?;
-        let foreign_cp =
-            assembly::capture_region_checkpoint(1, [0x44; 16], &parts, selected, rotation, wear)?;
-        {
-            let (mut store, _) = RegionStore::open_or_init(&mismatch_dir.0).map_err(show)?;
-            store.commit(&foreign_cp).map_err(show)?;
-        }
-        let mismatch_cfg = RailwayConfig::new(u1_str)
-            .map_err(show)?
-            .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
-            .with_region_save_dir(Some(mismatch_dir.0.clone()));
-        assert!(matches!(
+        Ok(())
+    }
+
+    #[test]
+    fn admission_reserves_a_durable_slot_without_evicting_offline_players() -> Result<(), String> {
+        use ironleaf_storage::region_checkpoint::encode_region_checkpoint_v3;
+
+        let dir = TempDir::new("saved-roster")?;
+        let cfg = RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202,03030303-0303-0303-0303-030303030303"),
+        )
+        .map_err(show)?
+        .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+        .with_region_save_dir(Some(dir.0.clone()));
+        let open = || {
             MultiplayerWorldCoordinator::open_with_radii(
-                &mismatch_cfg,
+                &cfg,
                 SessionPolicy::Alpha30,
                 YardPolicy::Material64,
                 1,
                 0,
                 4,
-            ),
-            Err(MultiplayerError::Configuration(
-                "region checkpoint player UUID disagrees with allowlist"
-            ))
-        ));
-        assert!(!mismatch_dir.0.join("region.ilrg.safety").exists());
+            )
+            .map_err(show)
+        };
+        let mut cp = {
+            let mut host = open()?;
+            host.admit_player([1; 16]).map_err(show)?;
+            let cp = host.capture_checkpoint_v3(8).map_err(show)?;
+            host.shutdown().map_err(show)?;
+            cp
+        };
+        // One returning account and 254 no-longer-allowlisted accounts.
+        let mut stored = cp.players[0].clone();
+        for n in 1..MAX_REGION_V2_PLAYERS - 1 {
+            stored.player_uuid = (n as u128).to_be_bytes();
+            stored.xp_total = u32::try_from(n).map_err(show)?;
+            cp.players.push(stored.clone());
+        }
+        cp.players.sort_unstable_by_key(|p| p.player_uuid);
+        fs::write(
+            dir.0.join("region.ilrg"),
+            encode_region_checkpoint_v3(&cp).map_err(show)?,
+        )
+        .map_err(show)?;
+
+        let refused = |host: &mut MultiplayerWorldCoordinator| -> Result<(), String> {
+            let before = host.capture_checkpoint_v3(9).map_err(show)?;
+            assert_eq!(before.players.len(), MAX_REGION_V2_PLAYERS);
+            let next = host.next_entity_id;
+            assert!(matches!(
+                host.admit_player([3; 16]),
+                Err(MultiplayerError::Admission(
+                    MultiplayerAdmissionError::WorldFull
+                ))
+            ));
+            assert_eq!(host.next_entity_id, next);
+            assert!(!host.player_shards.contains_key(&[3; 16]));
+            assert!(!host.runtime().players.contains_key(&[3; 16]));
+            assert_eq!(host.capture_checkpoint_v3(9).map_err(show)?, before);
+            Ok(())
+        };
+        {
+            let mut host = open()?;
+            host.admit_player([1; 16]).map_err(show)?;
+            // The returning UUID already has a slot. The new one takes the last slot
+            // before the next save, even while its only record is live.
+            host.admit_player([2; 16]).map_err(show)?;
+            host.runtime_mut()
+                .players
+                .get_mut(&[2; 16])
+                .ok_or("new player")?
+                .xp_total = 57;
+            refused(&mut host)?;
+            host.retire_player([2; 16]).map_err(show)?;
+            refused(&mut host)?;
+            host.flush_persistence().map_err(show)?;
+            host.shutdown().map_err(show)?;
+        }
+        let mut host = open()?;
+        refused(&mut host)?;
+        let saved = &host.loaded_checkpoint().ok_or("reopen")?.players;
+        assert_eq!(saved.len(), MAX_REGION_V2_PLAYERS);
+        for offline in cp.players.iter().filter(|p| p.player_uuid != [1; 16]) {
+            assert_eq!(
+                saved.iter().find(|p| p.player_uuid == offline.player_uuid),
+                Some(offline)
+            );
+        }
+        host.admit_player([2; 16]).map_err(show)?;
+        assert_eq!(host.runtime().players[&[2; 16]].xp_total, 57);
+        host.admit_player([1; 16]).map_err(show)?;
+        host.shutdown().map_err(show)?;
+
+        let server = crate::multiplayer_server::MultiplayerWorld::open_test_with_radius(
+            &cfg,
+            YardPolicy::Material64,
+            4,
+            0,
+        )?;
+        assert!(server.can_admit_player(&[2; 16]).is_ok());
+        assert_eq!(
+            server.can_admit_player(&[3; 16]),
+            Err("no free player save slots")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn revocation_preserves_offline_progress_across_a_new_checkpoint() -> Result<(), String> {
+        let dir = TempDir::new("revoked")?;
+        let alice = "01010101-0101-0101-0101-010101010101";
+        let bob = "02020202-0202-0202-0202-020202020202";
+        let open = |allowed: bool| {
+            let cfg = RailwayConfig::from_uuid_sources(Some(alice), allowed.then_some(bob))
+                .map_err(show)?
+                .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+                .with_region_save_dir(Some(dir.0.clone()));
+            MultiplayerWorldCoordinator::open_with_radii(
+                &cfg,
+                SessionPolicy::Alpha30,
+                YardPolicy::Material64,
+                1,
+                0,
+                4,
+            )
+            .map_err(show)
+        };
+        {
+            let mut host = open(true)?;
+            host.admit_player([1; 16]).map_err(show)?;
+            host.admit_player([2; 16]).map_err(show)?;
+            let p = host.runtime_mut().players.get_mut(&[2; 16]).ok_or("Bob")?;
+            p.xp_total = 42;
+            p.slots[6] = Some(RuntimeItemStack::new(
+                ironleaf_model::items::item_from_name("emerald").ok_or("emerald")?,
+                7,
+            ));
+            host.mark_dirty();
+            host.shutdown().map_err(show)?;
+        }
+        {
+            let mut host = open(false)?;
+            host.admit_player([1; 16]).map_err(show)?;
+            assert!(matches!(
+                host.admit_player([2; 16]),
+                Err(MultiplayerError::Admission(
+                    MultiplayerAdmissionError::UuidNotAllowed
+                ))
+            ));
+            assert!(!host.runtime().players.contains_key(&[2; 16]));
+            host.mark_dirty();
+            host.shutdown().map_err(show)?;
+        }
+        let mut host = open(true)?;
+        host.admit_player([2; 16]).map_err(show)?;
+        let p = &host.runtime().players[&[2; 16]];
+        assert_eq!(p.xp_total, 42);
+        let saved = p.slots[6].as_ref().ok_or("missing inventory")?;
+        assert_eq!(
+            ironleaf_model::items::item_name(saved.item),
+            Some("emerald")
+        );
+        assert_eq!(saved.count, 7);
+        host.shutdown().map_err(show)?;
         Ok(())
     }
 

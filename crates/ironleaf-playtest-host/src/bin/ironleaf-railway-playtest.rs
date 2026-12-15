@@ -1,9 +1,10 @@
 //! Fixed headless worker; the existing service's source entrypoint owns restart.
 use ironleaf_playtest_host::{
     railway_config::{
-        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, OPERATOR_UUIDS_ENV,
-        RECOVER_FALLEN_ENV, RailwayConfig, RailwayWorldMode, SESSION_POLICY_ENV, WORLD_MODE_ENV,
-        WORLD_SEED_ENV, parse_world_seed, session_policy_from_option,
+        ALLOWED_UUID_ENV, ALLOWED_UUIDS_ENV, BUG_REPORT_URL_ENV, CHAT_AUTHORITY_ENV,
+        OPERATOR_UUIDS_ENV, RECOVER_FALLEN_ENV, RailwayConfig, RailwayWorldMode,
+        SESSION_POLICY_ENV, VERBOSE_DIAGNOSTICS_ENV, WORLD_MODE_ENV, WORLD_SEED_ENV,
+        parse_world_seed, session_policy_from_option,
     },
     railway_playtest::{self, RailwayError, RailwayOutcome},
     session_lifecycle::{
@@ -134,6 +135,21 @@ fn main() -> ExitCode {
             .and_then(|csv| config.with_operator_uuids_csv(csv).ok())
         else {
             eprintln!("Operator list must contain up to 128 allowlisted UUIDs");
+            return ExitCode::from(78);
+        };
+        config
+    } else {
+        config
+    };
+    if std::env::var_os(VERBOSE_DIAGNOSTICS_ENV).is_some_and(|v| v != "0" && v != "1") {
+        eprintln!("Invalid diagnostics flag");
+        return ExitCode::from(78);
+    }
+    let config = if world_mode == RailwayWorldMode::OverworldMultiplayer {
+        let Ok(config) =
+            config.with_chat_authority(std::env::var_os(CHAT_AUTHORITY_ENV).as_deref())
+        else {
+            eprintln!("Invalid multiplayer chat authority");
             return ExitCode::from(78);
         };
         config

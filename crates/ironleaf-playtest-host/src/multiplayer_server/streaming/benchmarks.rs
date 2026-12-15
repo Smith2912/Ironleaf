@@ -8,6 +8,12 @@ fn stream_cold_view() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "cold 25x25 control with no preexisting herd"]
+fn stream_full_cold_view() -> Result<(), String> {
+    stream_view(0, 625)
+}
+
+#[test]
 #[ignore = "wall-clock chunk streaming benchmark with an existing herd"]
 fn stream_crowded_view() -> Result<(), String> {
     stream_view(300, 201)
@@ -49,6 +55,7 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
     let mut next = start;
     let mut gaps = Vec::new();
     let mut ticks = Vec::new();
+    let mut streams_over_50ms = 0usize;
     let period = Duration::from_millis(50);
     let mut sent = 0;
     while sent < target && start.elapsed() < Duration::from_secs(180) {
@@ -94,7 +101,9 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
                 expected
             );
         }
+        let polled = Instant::now();
         world.poll_chunk_streams()?;
+        streams_over_50ms += usize::from(polled.elapsed() >= Duration::from_millis(50));
         let p = world.players.get_mut(&eid).ok_or("lost player")?;
         assert!(!p.pending_disconnect, "disconnected after {sent} chunks");
         sent = p.sent_chunks.len();
@@ -120,7 +129,7 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
         .entities
         .entities();
     eprintln!(
-        "herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} entities={}",
+        "herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} streams_over_50ms={streams_over_50ms} entities={}",
         start - started,
         n as f64 / elapsed.as_secs_f64(),
         ticks[n / 2],
@@ -199,11 +208,16 @@ fn sprint_two_clients() -> Result<(), String> {
     let mut next = start;
     let mut ack = [start; 2];
     let mut ticks = Vec::new();
+    let mut streams_over_50ms = 0usize;
+    let mut previous = start;
+    let mut longest_gap = Duration::ZERO;
     let mut last = [None; 2];
     let mut windows = [0; 2];
     while start.elapsed() < Duration::from_secs(180) {
         let now = Instant::now();
         if now >= next {
+            longest_gap = longest_gap.max(now.duration_since(previous));
+            previous = now;
             next += TICK_INTERVAL;
             if next <= now {
                 next = now + TICK_INTERVAL;
@@ -255,7 +269,9 @@ fn sprint_two_clients() -> Result<(), String> {
                 }
             }
         }
+        let polled = Instant::now();
         world.poll_chunk_streams()?;
+        streams_over_50ms += usize::from(polled.elapsed() >= Duration::from_millis(50));
         for (i, (id, ..)) in clients.into_iter().enumerate() {
             let p = world.players.get_mut(&id).ok_or("lost player")?;
             assert!(!p.pending_disconnect);
@@ -283,7 +299,7 @@ fn sprint_two_clients() -> Result<(), String> {
     let n = ticks.len();
     assert!(n > 660);
     eprintln!(
-        "sprint wall={elapsed:?} tps={} tick_p50={:?} p99={:?} max={:?} slice_max={:?} total_frames={} corrections={} chunk_windows={windows:?}",
+        "sprint wall={elapsed:?} tps={} tick_p50={:?} p99={:?} max={:?} slice_max={:?} gap_max={longest_gap:?} streams_over_50ms={streams_over_50ms} total_frames={} corrections={} chunk_windows={windows:?}",
         n as f64 / elapsed.as_secs_f64(),
         ticks[n / 2],
         ticks[n * 99 / 100],

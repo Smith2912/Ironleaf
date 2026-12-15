@@ -837,8 +837,24 @@ pub struct TickSnapshot {
     pub sculk: [ironleaf_sim::redstone::sculk::SculkSnapshot; 3],
 }
 
+/// Old servers only allocated 0..256, with no persistent survey data.
+/// Reserve that entire range even for maps in offline or nested inventory.
+/// New IDs are append-only, FIRST_SURVEY_ID plus the vector index.
+pub const FIRST_SURVEY_ID: i32 = 256;
+pub const MAX_SURVEYS: usize = 256;
+pub const SURVEY_PIXELS: usize = 128 * 128;
+pub const SURVEY_BYTES: usize = 9 + SURVEY_PIXELS;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSurvey {
+    pub dim: ironleaf_model::DimensionId,
+    pub origin: ChunkPos,
+    pub colors: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionCheckpointV3 {
+    pub surveys: Vec<StoredSurvey>,
     pub tick_snapshot: Option<Box<TickSnapshot>>,
     pub timers: Vec<(u64, String)>,
     pub generation: u64,
@@ -1218,6 +1234,7 @@ impl RegionCheckpointV3 {
         chest_slots.sort_unstable_by_key(|c| block_pos_key(c.pos));
 
         Self {
+            surveys: Vec::new(),
             tick_snapshot: None,
             timers: Vec::new(),
             generation: v2.generation,
@@ -1613,6 +1630,16 @@ pub(crate) fn validate_entity_kind_v3(
 }
 
 fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionCheckpointError> {
+    if checkpoint.surveys.len() > MAX_SURVEYS
+        || checkpoint.surveys.iter().any(|map| {
+            map.colors.len() != SURVEY_PIXELS
+                || [map.origin.x, map.origin.z]
+                    .iter()
+                    .any(|&v| v.unsigned_abs() > 1_875_004 || v.rem_euclid(8) != 4)
+        })
+    {
+        return Err(RegionCheckpointError::InvalidTag);
+    }
     if let Some(snapshot) = &checkpoint.tick_snapshot
         && (snapshot.warnings.len() > MAX_REGION_V2_PLAYERS
             || snapshot
@@ -3000,6 +3027,25 @@ pub fn encode_region_checkpoint_v3(
                 push_u16(&mut payload, c.remaining);
                 payload.push(u8::from(c.first));
             }
+        }
+    }
+    if !checkpoint.surveys.is_empty() {
+        use ironleaf_model::DimensionId;
+        let growth = 8 + SURVEY_BYTES * checkpoint.surveys.len();
+        if payload.len().saturating_add(growth) > MAX_REGION_CHECKPOINT_BYTES {
+            return Err(RegionCheckpointError::ByteLimit);
+        }
+        payload.extend_from_slice(b"ILM1");
+        push_u32(&mut payload, checkpoint.surveys.len() as u32);
+        for map in &checkpoint.surveys {
+            payload.push(match map.dim {
+                DimensionId::Overworld => 0,
+                DimensionId::Nether => 1,
+                DimensionId::End => 2,
+            });
+            push_i32(&mut payload, map.origin.x);
+            push_i32(&mut payload, map.origin.z);
+            payload.extend_from_slice(&map.colors);
         }
     }
     frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, checkpoint.generation, &payload)
@@ -4641,6 +4687,7 @@ pub fn decode_region_checkpoint_v3(
         });
     }
 
+    let mut surveys = Vec::new();
     let mut tick_snapshot = None;
     let mut timers = Vec::new();
     if !reader.remaining().is_empty() {
@@ -4768,12 +4815,41 @@ pub fn decode_region_checkpoint_v3(
             }
             tick_snapshot = Some(snapshot);
         }
+        if reader.remaining().starts_with(b"ILM1") {
+            use ironleaf_model::DimensionId;
+            reader.take(4, 4)?;
+            let count = read_checked_count(
+                &mut reader,
+                MAX_SURVEYS,
+                SURVEY_BYTES,
+                RegionCheckpointError::InvalidTag,
+            )?;
+            for _ in 0..count {
+                let dim = match read_u8(&mut reader)? {
+                    0 => DimensionId::Overworld,
+                    1 => DimensionId::Nether,
+                    2 => DimensionId::End,
+                    _ => return Err(RegionCheckpointError::InvalidTag),
+                };
+                let origin = ChunkPos {
+                    x: reader.i32_be()?,
+                    z: reader.i32_be()?,
+                };
+                let colors = reader.take(SURVEY_PIXELS, SURVEY_PIXELS)?.to_vec();
+                surveys.push(StoredSurvey {
+                    dim,
+                    origin,
+                    colors,
+                });
+            }
+        }
         if !reader.remaining().is_empty() {
             return Err(RegionCheckpointError::TrailingBytes);
         }
     }
 
     let checkpoint = RegionCheckpointV3 {
+        surveys,
         tick_snapshot,
         timers,
         generation,
@@ -6116,6 +6192,39 @@ mod tests {
             encode_region_checkpoint_v3(&cp),
             Err(RegionCheckpointError::TickLimit)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn survey_extension_is_optional_fixed_size_and_bounded() -> Result<(), RegionCheckpointError> {
+        let mut cp = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        let old = encode_region_checkpoint_v3(&cp)?;
+        assert!(decode_region_checkpoint_v3(&old)?.surveys.is_empty());
+        let sample = StoredSurvey {
+            dim: ironleaf_model::DimensionId::Nether,
+            origin: ChunkPos { x: -12, z: 4 },
+            colors: vec![17; SURVEY_PIXELS],
+        };
+        cp.surveys = vec![sample.clone(); MAX_SURVEYS];
+        let bytes = encode_region_checkpoint_v3(&cp)?;
+        assert_eq!(bytes.len(), old.len() + 8 + SURVEY_BYTES * MAX_SURVEYS);
+        assert_eq!(decode_region_checkpoint_v3(&bytes)?.surveys, cp.surveys);
+        cp.surveys.push(sample);
+        assert!(encode_region_checkpoint_v3(&cp).is_err());
+        cp.surveys.truncate(1);
+        cp.surveys[0].origin.x = i32::MAX;
+        assert!(encode_region_checkpoint_v3(&cp).is_err());
+        cp.surveys[0].origin.x = 4;
+        cp.surveys[0].colors.pop();
+        assert!(encode_region_checkpoint_v3(&cp).is_err());
+        let (_, payload) = verify_and_extract_payload(&bytes, REGION_CHECKPOINT_V3_MAGIC)?;
+        for (index, byte) in [(4, 255), (8, 99)] {
+            let mut invalid = payload.to_vec();
+            let start = invalid.len() - 8 - SURVEY_BYTES * MAX_SURVEYS;
+            invalid[start + index] = byte;
+            let framed = frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, cp.generation, &invalid)?;
+            assert!(decode_region_checkpoint_v3(&framed).is_err());
+        }
         Ok(())
     }
 

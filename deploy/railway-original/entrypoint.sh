@@ -95,6 +95,26 @@ exec_clean() {
     elif [ "${IRONLEAF_ALLOWED_UUIDS+x}" = x ]; then
         set -- IRONLEAF_ALLOWED_UUIDS="$IRONLEAF_ALLOWED_UUIDS" "$@"
     fi
+    # Keep both configuration checks and worker launches on the same
+    # allowlisted settings. UUID membership, URL and key contents are
+    # checked by the worker before it opens the world.
+    if [ "${IRONLEAF_VERBOSE_DIAGNOSTICS+x}" = x ]; then
+        case "$IRONLEAF_VERBOSE_DIAGNOSTICS" in 0|1) ;; *) exit 78 ;; esac
+        set -- IRONLEAF_VERBOSE_DIAGNOSTICS="$IRONLEAF_VERBOSE_DIAGNOSTICS" "$@"
+    fi
+    if [ "$world_mode" = overworld-multiplayer ]; then
+        if [ "${IRONLEAF_OPERATOR_UUIDS+x}" = x ]; then
+            set -- IRONLEAF_OPERATOR_UUIDS="$IRONLEAF_OPERATOR_UUIDS" "$@"
+        fi
+        if [ "${IRONLEAF_CHAT_AUTHORITY_DER+x}" = x ]; then
+            case "$IRONLEAF_CHAT_AUTHORITY_DER" in /*) ;; *) exit 78 ;; esac
+            [ -f "$IRONLEAF_CHAT_AUTHORITY_DER" ] && [ -r "$IRONLEAF_CHAT_AUTHORITY_DER" ] || exit 78
+            set -- IRONLEAF_CHAT_AUTHORITY_DER="$IRONLEAF_CHAT_AUTHORITY_DER" "$@"
+        fi
+        if [ "${IRONLEAF_BUG_REPORT_URL+x}" = x ]; then
+            set -- IRONLEAF_BUG_REPORT_URL="$IRONLEAF_BUG_REPORT_URL" "$@"
+        fi
+    fi
     if [ "${IRONLEAF_WORLD_SEED+x}" = x ]; then
         set -- IRONLEAF_WORLD_SEED="$IRONLEAF_WORLD_SEED" "$@"
     fi

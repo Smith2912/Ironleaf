@@ -496,7 +496,7 @@ fn is_full_sturdy_face(state: VanillaBlockState) -> bool {
 }
 
 #[inline]
-fn is_face_sturdy(state: VanillaBlockState, dir: Direction) -> bool {
+pub fn is_face_sturdy(state: VanillaBlockState, dir: Direction) -> bool {
     !is_air(state) && (blocks::side_flags(state) & dir.side_flag_bit()) != 0
 }
 

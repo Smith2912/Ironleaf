@@ -531,6 +531,8 @@ pub(crate) struct PlayerSessionState {
     last_teleport_id: i32,
     last_teleport_retry: Option<u64>,
     pub center_chunk: ChunkPos,
+    simulation_distance: i32,
+    reported_missing_map: bool,
     pub sent_chunks: BTreeSet<ChunkPos>,
     pub pending_chunks: VecDeque<ChunkPos>,
     pub waiting_chunk_batch_ack: bool,
@@ -714,34 +716,11 @@ fn is_instant_break_block(state: BlockState) -> bool {
     )
 }
 
-fn block_overlaps_player(pos: BlockPos, ppos: [f64; 3]) -> bool {
-    let bx_min = f64::from(pos.x);
-    let bx_max = bx_min + 1.0;
-    let by_min = f64::from(pos.y);
-    let by_max = by_min + 1.0;
-    let bz_min = f64::from(pos.z);
-    let bz_max = bz_min + 1.0;
-
-    let px_min = ppos[0] - 0.3;
-    let px_max = ppos[0] + 0.3;
-    let py_min = ppos[1];
-    let py_max = ppos[1] + 1.8;
-    let pz_min = ppos[2] - 0.3;
-    let pz_max = ppos[2] + 0.3;
-
-    bx_min < px_max
-        && bx_max > px_min
-        && by_min < py_max
-        && by_max > py_min
-        && bz_min < pz_max
-        && bz_max > pz_min
-}
-
 pub(crate) struct MultiplayerWorld {
     editors: play::Editors,
     streams: streaming::StreamState,
     mob_audio: mob_sounds::Tracker,
-    maps: Vec<maps::Survey>,
+    map_cursors: [u8; ironleaf_storage::region_checkpoint::MAX_SURVEYS],
     board: scoreboard::Scoreboard,
     offline_progress: BTreeMap<[u8; 16], progress::Progress>,
     operators: Option<crate::railway_config::MultiUuidAllowlist>,
@@ -923,8 +902,8 @@ impl MultiplayerWorld {
             prev_raining_broadcast,
             difficulty: DifficultyWire::Normal,
             operators: config.operators().cloned(),
-            chat_authority: chat::authority()?,
-            maps: Vec::new(),
+            chat_authority: config.chat_authority.clone(),
+            map_cursors: [0; ironleaf_storage::region_checkpoint::MAX_SURVEYS],
             editors: Default::default(),
             streams: Default::default(),
             mob_audio: Default::default(),
@@ -1022,6 +1001,9 @@ impl MultiplayerWorld {
         }
         if self.players.len() >= self.max_players {
             return Err("multiplayer world is full");
+        }
+        if !self.coordinator.has_player_save_slot(uuid) {
+            return Err("no free player save slots");
         }
         Ok(())
     }
@@ -1235,6 +1217,8 @@ impl MultiplayerWorld {
             last_teleport_id: teleport_id,
             last_teleport_retry: None,
             center_chunk,
+            simulation_distance: self.simulation_distance(active_dim, true),
+            reported_missing_map: false,
             sent_chunks: BTreeSet::new(),
             pending_chunks: VecDeque::new(),
             waiting_chunk_batch_ack: true,
@@ -1546,7 +1530,7 @@ impl MultiplayerWorld {
                     hardcore: false,
                     maximum_players: max_players_i32,
                     chunk_radius: self.streaming_radius.max(1),
-                    simulation_distance: 10,
+                    simulation_distance: player.simulation_distance,
                     reduced_debug_info: false,
                     show_death_screen: true,
                     limited_crafting: false,
@@ -3654,6 +3638,12 @@ impl MultiplayerWorld {
         let cand_pitch = mv
             .rotation
             .map_or(old_pitch, |r| wrap_degrees(r[1]).clamp(-90.0, 90.0));
+        let before = self
+            .coordinator
+            .runtime()
+            .players
+            .get(&uuid)
+            .map_or(0., |p| p.health);
         let outcome = self
             .coordinator
             .runtime_mut()
@@ -3753,6 +3743,9 @@ impl MultiplayerWorld {
             });
         }
 
+        if on_ground && let Some(event) = self.coordinator.finish_landing(uuid, before) {
+            self.emit_combat_event(event);
+        }
         if let Some((old_center, new_center)) = center_changed {
             self.update_player_chunk_window(entity_id, old_center, new_center);
         }
@@ -3825,10 +3818,11 @@ impl MultiplayerWorld {
                     z: new_center.z + dz,
                 };
                 // A shared cache under pressure can evict a stationary
-                // viewer's terrain. Warm and refresh the immediate area
+                // viewer's terrain. Refresh newly simulated chunks
                 // even when the client still has the earlier version.
                 if !player.sent_chunks.contains(&pos)
-                    || (dx.abs() <= 1 && dz.abs() <= 1 && !resident.is_loaded(pos))
+                    || (dx.abs().max(dz.abs()) <= player.simulation_distance
+                        && !resident.is_loaded(pos))
                 {
                     player.pending_chunks.push_back(pos);
                 }
@@ -3910,8 +3904,7 @@ impl MultiplayerWorld {
         expected: BlockState,
         replacement: BlockState,
     ) -> bool {
-        let cur = self.current_block_at(pos).unwrap_or(AIR);
-        if cur != expected {
+        if self.current_block_at(pos) != Some(expected) {
             return false;
         }
         let target_vs = legacy_to_vanilla_block(replacement);
@@ -4823,20 +4816,11 @@ impl MultiplayerWorld {
             let base_name = vanilla_blocks::state_to_block(base_vs)
                 .and_then(vanilla_blocks::block_meta)
                 .map_or("", |m| m.name);
-            let is_non_colliding = matches!(
-                base_name,
-                "torch" | "redstone_torch" | "soul_torch" | "ladder" | "lever"
-            ) || base_name.ends_with("_button")
-                || base_name.ends_with("_pressure_plate")
-                || base_name.ends_with("_carpet")
-                || base_name.ends_with("_sign");
             let is_torch = matches!(base_name, "torch" | "redstone_torch" | "soul_torch");
             let torch_face_valid = !is_torch || replacing || use_on.face != 0;
-            let collides = !is_non_colliding && block_overlaps_player(default_target_pos, ppos);
             let target_in_reach =
                 block_aabb_distance_sq(eye_pos, default_target_pos) <= max_reach_sq;
-            if !collides
-                && torch_face_valid
+            if torch_face_valid
                 && target_in_reach
                 && let Ok(Some((placed_pos, _placed_vs))) = self
                     .coordinator
@@ -4903,21 +4887,41 @@ impl MultiplayerWorld {
         }
         if !placed {
             self.send_player_inventory_slot(entity_id, active_slot_idx);
-            if let Some(current_target) =
-                self.current_block_at_in_dim(player_dim, default_target_pos)
-                && let Ok(packed_target) = packed_position::pack(
-                    default_target_pos.x,
-                    default_target_pos.y,
-                    default_target_pos.z,
-                )
-                && let Ok(restore_frame) =
-                    encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
-                        packed_position: packed_target,
-                        state_id: current_target.0 as i32,
-                    })
-                && let Some(player) = self.players.get_mut(&entity_id)
+            // Reconcile all cells that the client may have predicted,
+            // including the other half of a bed/door or a slab merge.
+            let name = placeable_vs
+                .and_then(vanilla_blocks::state_to_block)
+                .and_then(vanilla_blocks::block_meta)
+                .map_or("", |m| m.name);
+            let also: &[CardinalDirection] = if name.ends_with("_door") {
+                &[CardinalDirection::Up]
+            } else if name.ends_with("_bed") {
+                // A custom item can override the predicted facing.
+                &[
+                    CardinalDirection::North,
+                    CardinalDirection::South,
+                    CardinalDirection::East,
+                    CardinalDirection::West,
+                ]
+            } else {
+                &[]
+            };
+            let merge =
+                (name.ends_with("_slab") && clicked != default_target_pos).then_some(clicked);
+            for pos in std::iter::once(default_target_pos)
+                .chain(merge)
+                .chain(also.iter().map(|dir| dir.offset(default_target_pos)))
             {
-                player.push_frame(restore_frame);
+                if let Some(state) = self.current_block_at_in_dim(player_dim, pos)
+                    && let Ok(packed_position) = packed_position::pack(pos.x, pos.y, pos.z)
+                    && let Ok(frame) = encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                        packed_position,
+                        state_id: state.0 as i32,
+                    })
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                {
+                    player.push_frame(frame);
+                }
             }
         }
         if let Some(player) = self.players.get_mut(&entity_id)
@@ -5038,6 +5042,13 @@ impl MultiplayerWorld {
                 return;
             }
             let def_uuid = defender.uuid;
+            if self
+                .coordinator
+                .player(&def_uuid)
+                .is_none_or(|p| self.coordinator.world_tick() < p.invulnerable_until_tick || p.dead)
+            {
+                return;
+            }
             let def_pos_chk = defender.position;
             let dx = def_pos_chk[0] - attacker_pos[0];
             let dy = def_pos_chk[1] - (attacker_pos[1] + att_eye_h);
@@ -5081,7 +5092,6 @@ impl MultiplayerWorld {
                 def_pos,
                 def_yaw,
                 def_pitch,
-                def_health,
                 def_shield_blocking,
                 def_shield_disable,
                 def_shield_use_ticks,
@@ -5104,7 +5114,6 @@ impl MultiplayerWorld {
                     rp.position,
                     rp.yaw,
                     rp.pitch,
-                    rp.health,
                     rp.shield_blocking,
                     rp.shield_disable_ticks,
                     rp.shield_use_ticks,
@@ -5229,72 +5238,6 @@ impl MultiplayerWorld {
                 self.send_player_inventory_slot(attacker_id, slot);
                 self.broadcast_equipment_in_dim(attacker_id);
             }
-            let rescued = if outcome.final_damage >= def_health {
-                if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&def_uuid) {
-                    rp.health = (rp.health - outcome.final_damage).max(0.0);
-                }
-                let ok = self
-                    .coordinator
-                    .runtime_mut()
-                    .try_totem_rescue_player(def_uuid, false);
-                if !ok && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&def_uuid) {
-                    rp.health = def_health;
-                }
-                ok
-            } else {
-                false
-            };
-            if rescued {
-                self.coordinator
-                    .runtime_mut()
-                    .finish_smash(attacker_uuid, &outcome);
-                self.coordinator
-                    .sync_runtime_player_vitals_to_coordinator(def_uuid);
-                let (h, food, sat, sel, effects) = self
-                    .coordinator
-                    .runtime()
-                    .players
-                    .get(&def_uuid)
-                    .map(|rp| {
-                        (
-                            rp.health,
-                            i32::from(rp.food),
-                            rp.saturation,
-                            usize::from(rp.selected_slot.min(8)),
-                            rp.effects.as_slice().to_vec(),
-                        )
-                    })
-                    .unwrap_or((1.0, 20, 5.0, 0, Vec::new()));
-                if let Some(def_p) = self.players.get_mut(&target_id) {
-                    def_p.health = h;
-                    def_p.dead = false;
-                    if let Ok(hf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
-                        health: h,
-                        food,
-                        saturation: sat,
-                    }) {
-                        def_p.push_frame(hf);
-                    }
-                    for eff in effects {
-                        if let Ok(ef) =
-                            encode_multiplayer_frame(&ClientboundMultiplayer::UpdateMobEffect {
-                                entity_id: target_id,
-                                effect_id: i32::from(eff.id.0),
-                                amplifier: i32::from(eff.amplifier),
-                                duration_ticks: eff.duration,
-                                flags: 0x06,
-                            })
-                        {
-                            def_p.push_frame(ef);
-                        }
-                    }
-                }
-                self.flush_runtime_events_for_player(def_uuid);
-                self.send_player_inventory_slot(target_id, sel);
-                self.send_player_inventory_slot(target_id, 40);
-                self.broadcast_equipment_in_dim(target_id);
-                return;
-            }
             if let Ok(event) = self.coordinator.apply_pvp_attack_with_damage(
                 attacker_uuid,
                 target_id,
@@ -5304,6 +5247,7 @@ impl MultiplayerWorld {
                     .runtime_mut()
                     .finish_smash(attacker_uuid, &outcome);
                 self.emit_combat_event(event);
+                self.flush_runtime_events_for_player(def_uuid);
                 self.flush_runtime_events_for_player(attacker_uuid);
             }
             return;
@@ -5572,13 +5516,12 @@ impl MultiplayerWorld {
                     .map(|a| (aid, a.position, a.name.clone()))
             });
 
-        let (food, saturation) = if died {
-            (0, 0.0)
-        } else {
-            self.coordinator
-                .player(&victim_uuid)
-                .map_or((20, 5.0), |p| (p.food, p.saturation))
-        };
+        let (food, saturation) = self
+            .coordinator
+            .runtime()
+            .players
+            .get(&victim_uuid)
+            .map_or((20, 5.), |p| (i32::from(p.food), p.saturation));
 
         let Some((victim_name, attacker_yaw)) = (|| {
             let target = self.players.get_mut(&target_id)?;
@@ -5715,11 +5658,11 @@ impl MultiplayerWorld {
         pos: Option<BlockPos>,
         info: OpenedContainerInfo,
     ) {
-        let cursor = self
-            .coordinator
-            .runtime()
-            .players
-            .get(&uuid)
+        let rp = self.coordinator.runtime().players.get(&uuid);
+        let pos = rp
+            .and_then(|p| p.open_container.as_ref().and_then(|(_, _, bp)| *bp))
+            .or(pos);
+        let cursor = rp
             .and_then(|rp| rp.cursor.as_ref())
             .map(|c| SlotItemStack::from_vanilla(&c.to_java_stack()));
         let Some(player) = self.players.get_mut(&entity_id) else {
@@ -5797,17 +5740,19 @@ impl MultiplayerWorld {
             let Some(viewer) = self.players.get_mut(&viewer_eid) else {
                 continue;
             };
-            let matches_window = if wire_cid == 0 {
-                *viewer_uuid == actor_uuid
-            } else {
-                viewer
-                    .open_container
-                    .is_some_and(|(active_id, _)| active_id == wire_cid)
-            };
-            if !matches_window {
-                continue;
-            }
             let is_actor = *viewer_uuid == actor_uuid;
+            // Window IDs and state counters belong to each session. The
+            // runtime selected these viewers using the physical pair.
+            let wire_cid = if wire_cid == 0 && is_actor {
+                0
+            } else if let Some((active_id, _)) = viewer.open_container {
+                if is_actor && active_id != wire_cid {
+                    continue;
+                }
+                active_id
+            } else {
+                continue;
+            };
             for (slot_idx, stack_opt) in &res.changed_menu_slots {
                 if !is_actor && *slot_idx >= actor_container_slot_count {
                     continue;
@@ -10397,10 +10342,9 @@ impl MultiplayerWorld {
                         let became_dead =
                             health <= 0.0 && self.players.get(&eid).is_some_and(|p| !p.dead);
                         if let Some(p) = self.players.get_mut(&eid) {
-                            // Preparing drops queues another vitals event in
-                            // a nested flush after the fatal hit was sent.
-                            let repeated_death = health == 0.0
-                                && p.dead
+                            // Combat can already have projected these exact
+                            // vitals before the runtime event is drained.
+                            let repeated_vitals = p.dead == (health <= 0.)
                                 && p.health == health
                                 && p.last_food == food
                                 && p.last_saturation == sat;
@@ -10424,7 +10368,7 @@ impl MultiplayerWorld {
                                     p.push_frame(cf);
                                 }
                             }
-                            if !repeated_death
+                            if !repeated_vitals
                                 && let Ok(hf) =
                                     encode_multiplayer_frame(&ClientboundMultiplayer::SetHealth {
                                         health,
@@ -11564,10 +11508,10 @@ mod runtime_server {
                     }
                     match step_if_occupied(&mut w) {
                         Ok(advanced) => active_ticks += u32::from(advanced),
-                        Err(err) => {
+                        Err(_) => {
                             errors += 1;
-                            if std::env::var_os("IRONLEAF_VERBOSE_DIAGNOSTICS").is_some() {
-                                eprintln!("multiplayer world tick warning: {err}");
+                            if crate::session_diagnostics::verbose_diagnostics_enabled() {
+                                eprintln!("Ironleaf multiplayer tick failed sample_errors={errors}");
                             }
                         }
                     }
@@ -14336,6 +14280,8 @@ mod tests {
         let e2 = world
             .admit_player([2; 16], "Bob".into(), Vec::new())
             .map_err(str::to_owned)?;
+        send_accept_tp(&mut world, e1)?;
+        world.coordinator.runtime_mut().set_client_loaded([1; 16]);
         world.step_world_tick()?;
         let spawn = world.spawn_pos;
         let pig_id = world
@@ -14372,25 +14318,45 @@ mod tests {
                 )
         }));
 
-        // Kill Alice with fatal fall and send PerformRespawn.
-        world.pending_intents.push(PlayerTickIntent {
-            player_uuid: [1; 16],
-            move_to: Some([spawn[0], spawn[1] + 25.0, spawn[2]]),
-            grounded: Some(false),
-            rotation: None,
-            selected_slot: None,
-            action: None,
-        });
-        world.step_world_tick()?;
-        world.pending_intents.push(PlayerTickIntent {
-            player_uuid: [1; 16],
-            move_to: Some(spawn),
-            grounded: Some(true),
-            rotation: None,
-            selected_slot: None,
-            action: None,
-        });
-        world.step_world_tick()?;
+        // The socket movement handler resolves the fall before it mirrors
+        // positions. Start above a known solid landing and use normal steps.
+        let x = spawn[0].floor() as i32;
+        let z = spawn[2].floor() as i32;
+        let stone = vanilla_blocks::default_state_by_name("stone").ok_or("stone")?;
+        world
+            .coordinator
+            .runtime_mut()
+            .set_block(
+                VanillaDimensionId::Overworld,
+                BlockPos { x, y: 134, z },
+                stone,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let start = [spawn[0], 160.0, spawn[2]];
+        world
+            .coordinator
+            .set_player_position([1; 16], start, [0.0; 2])
+            .map_err(|e| format!("{e:?}"))?;
+        world.players.get_mut(&e1).ok_or("Alice")?.position = start;
+        let mut y = start[1];
+        let mut speed = 0.0;
+        for _ in 0..40 {
+            speed = (speed + 0.08) * 0.98;
+            y = (y - speed).max(135.0);
+            world.handle_movement(
+                e1,
+                Movement {
+                    position: Some([start[0], y, start[2]]),
+                    rotation: None,
+                    flags: u8::from(y == 135.0),
+                },
+            );
+            world.step_world_tick()?;
+            if y == 135.0 {
+                break;
+            }
+        }
+        assert_eq!(world.streams.corrections, 0);
         assert!(world.players.get(&e1).is_some_and(|p| p.dead));
         if let Some(p) = world.players.get_mut(&e1) {
             p.outbound.clear();
