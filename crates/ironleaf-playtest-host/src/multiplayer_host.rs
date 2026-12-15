@@ -44,9 +44,9 @@ use ironleaf_storage::{
     },
     region_checkpoint::{
         DEFAULT_PLAYER_FOOD, DEFAULT_PLAYER_HEALTH, DEFAULT_PLAYER_SATURATION,
-        MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, REGION_INVENTORY_SLOTS,
-        StoredContainerKind, StoredPlayerRecord, StoredRegionGround, StoredRegionGroundItem,
-        StoredRegionLedger, StoredRegionMotion,
+        MAX_REGION_GROUND_ITEMS, MAX_REGION_V2_CONTAINERS, MAX_REGION_V2_PLAYERS,
+        REGION_INVENTORY_SLOTS, StoredContainerKind, StoredPlayerRecord, StoredRegionGround,
+        StoredRegionGroundItem, StoredRegionLedger, StoredRegionMotion,
     },
 };
 use ironleaf_world::chunk_position;
@@ -1178,6 +1178,25 @@ impl MultiplayerWorldCoordinator {
         self.saved_players_v3.contains_key(uuid) || self.saved_players.contains_key(uuid)
     }
 
+    // Match capture_checkpoint_v3's UUID union. Count other identities so
+    // returning players can reuse a slot, even when the roster is full.
+    // Stop after at most MAX_REGION_V2_PLAYERS distinct borrowed keys.
+    pub(crate) fn has_player_save_slot(&self, uuid: &[u8; 16]) -> bool {
+        let mut other = BTreeSet::new();
+        for id in self
+            .saved_players
+            .keys()
+            .chain(self.saved_players_v3.keys())
+            .chain(self.player_shards.keys())
+            .chain(self.runtime.players.keys())
+        {
+            if id != uuid && other.insert(id) && other.len() == MAX_REGION_V2_PLAYERS {
+                return false;
+            }
+        }
+        true
+    }
+
     #[cfg(feature = "railway-playtest")]
     pub(crate) fn saved_location(&self, uuid: &[u8; 16]) -> Option<(DimensionId, [f64; 3])> {
         let stored = self.saved_players_v3.get(uuid)?;
@@ -1405,7 +1424,9 @@ impl MultiplayerWorldCoordinator {
         if self.player_shards.contains_key(&uuid) {
             return Err(MultiplayerAdmissionError::AlreadyActive.into());
         }
-        if self.player_shards.len() >= self.max_players {
+        // Recheck after login. Another admission can take the final slot
+        // between the network preflight and this mutation.
+        if self.player_shards.len() >= self.max_players || !self.has_player_save_slot(&uuid) {
             return Err(MultiplayerAdmissionError::WorldFull.into());
         }
         if username.is_empty() || username.len() > 16 {
@@ -5620,6 +5641,112 @@ mod tests {
         ));
         first.shutdown().map_err(show)?;
 
+        Ok(())
+    }
+
+    #[test]
+    fn admission_reserves_a_durable_slot_without_evicting_offline_players() -> Result<(), String> {
+        use ironleaf_storage::region_checkpoint::encode_region_checkpoint_v3;
+
+        let dir = TempDir::new("saved-roster")?;
+        let cfg = RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202,03030303-0303-0303-0303-030303030303"),
+        )
+        .map_err(show)?
+        .with_world_mode(RailwayWorldMode::OverworldMultiplayer)
+        .with_region_save_dir(Some(dir.0.clone()));
+        let open = || {
+            MultiplayerWorldCoordinator::open_with_radii(
+                &cfg,
+                SessionPolicy::Alpha30,
+                YardPolicy::Material64,
+                1,
+                0,
+                4,
+            )
+            .map_err(show)
+        };
+        let mut cp = {
+            let mut host = open()?;
+            host.admit_player([1; 16]).map_err(show)?;
+            let cp = host.capture_checkpoint_v3(8).map_err(show)?;
+            host.shutdown().map_err(show)?;
+            cp
+        };
+        // One returning account and 254 no-longer-allowlisted accounts.
+        let mut stored = cp.players[0].clone();
+        for n in 1..MAX_REGION_V2_PLAYERS - 1 {
+            stored.player_uuid = (n as u128).to_be_bytes();
+            stored.xp_total = u32::try_from(n).map_err(show)?;
+            cp.players.push(stored.clone());
+        }
+        cp.players.sort_unstable_by_key(|p| p.player_uuid);
+        fs::write(
+            dir.0.join("region.ilrg"),
+            encode_region_checkpoint_v3(&cp).map_err(show)?,
+        )
+        .map_err(show)?;
+
+        let refused = |host: &mut MultiplayerWorldCoordinator| -> Result<(), String> {
+            let before = host.capture_checkpoint_v3(9).map_err(show)?;
+            assert_eq!(before.players.len(), MAX_REGION_V2_PLAYERS);
+            let next = host.next_entity_id;
+            assert!(matches!(
+                host.admit_player([3; 16]),
+                Err(MultiplayerError::Admission(
+                    MultiplayerAdmissionError::WorldFull
+                ))
+            ));
+            assert_eq!(host.next_entity_id, next);
+            assert!(!host.player_shards.contains_key(&[3; 16]));
+            assert!(!host.runtime().players.contains_key(&[3; 16]));
+            assert_eq!(host.capture_checkpoint_v3(9).map_err(show)?, before);
+            Ok(())
+        };
+        {
+            let mut host = open()?;
+            host.admit_player([1; 16]).map_err(show)?;
+            // The returning UUID already has a slot. The new one takes the last slot
+            // before the next save, even while its only record is live.
+            host.admit_player([2; 16]).map_err(show)?;
+            host.runtime_mut()
+                .players
+                .get_mut(&[2; 16])
+                .ok_or("new player")?
+                .xp_total = 57;
+            refused(&mut host)?;
+            host.retire_player([2; 16]).map_err(show)?;
+            refused(&mut host)?;
+            host.flush_persistence().map_err(show)?;
+            host.shutdown().map_err(show)?;
+        }
+        let mut host = open()?;
+        refused(&mut host)?;
+        let saved = &host.loaded_checkpoint().ok_or("reopen")?.players;
+        assert_eq!(saved.len(), MAX_REGION_V2_PLAYERS);
+        for offline in cp.players.iter().filter(|p| p.player_uuid != [1; 16]) {
+            assert_eq!(
+                saved.iter().find(|p| p.player_uuid == offline.player_uuid),
+                Some(offline)
+            );
+        }
+        host.admit_player([2; 16]).map_err(show)?;
+        assert_eq!(host.runtime().players[&[2; 16]].xp_total, 57);
+        host.admit_player([1; 16]).map_err(show)?;
+        host.shutdown().map_err(show)?;
+
+        let server = crate::multiplayer_server::MultiplayerWorld::open_test_with_radius(
+            &cfg,
+            YardPolicy::Material64,
+            4,
+            0,
+        )?;
+        assert!(server.can_admit_player(&[2; 16]).is_ok());
+        assert_eq!(
+            server.can_admit_player(&[3; 16]),
+            Err("no free player save slots")
+        );
         Ok(())
     }
 
