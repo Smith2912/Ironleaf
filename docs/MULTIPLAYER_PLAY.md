@@ -55,6 +55,8 @@ ILRG v3 saves the current spawn position and dimension. New players enter there.
 
 Two optional sections share the checkpoint checksum and its existing size limit. `ILM1` holds surveys. `ILS1` adds at most 8 KiB for difficulty, the difficulty lock, typed game rules and each player's mode and remaining absorption. The player entries follow the saved UUID order. Loading a save without those settings uses the configured world defaults, Survival and the active effect's original allowance. An explicit zero keeps spent hearts spent. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
 
+The separate Anvil player adapter round-trips Ironleaf's mode and unspent absorption under `ironleaf:gameplay`. It preserves unrelated tags, including `playerGameType`. A missing Ironleaf field remains distinguishable from zero absorption. Multiplayer uses the region checkpoint for world settings and map data.
+
 The `ILG1` marker in `ILS1` identifies the terrain decoration order. Four adjacent source chunks decorate in a fixed order. Each destination collects all nine sources that can reach it. Their bounded caches can be discarded and rebuilt. Player edits, including intentional air, apply after terrain generation. Older saves contain edits over a seed and cannot reproduce the original order in which players visited untouched terrain. Unedited vegetation and deposits can therefore change on first upgrade. The server refuses an unknown terrain marker.
 
 All 59 recognized rules round-trip. `GameRuleMap::has_runtime_effect` lists the 30 with gameplay consumers. A command warns when a rule is stored only. The following distinctions matter when testing changes.
