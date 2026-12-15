@@ -1185,6 +1185,19 @@ impl RuntimePlayer {
         self.held_item().map(|s| s.item)
     }
 
+    // A duration refresh preserves spent hearts. A newly granted or
+    // stronger effect contributes only the increase in capacity.
+    fn apply_timed_effect(&mut self, effect: ActiveEffect) {
+        if effect.id != EffectId::ABSORPTION {
+            self.effects.apply(effect);
+            return;
+        }
+        let previous = self.effects.absorption_amount();
+        self.effects.apply(effect);
+        let cap = self.effects.absorption_amount();
+        self.absorption = self.absorption.min(previous) + (cap - previous).max(0.);
+    }
+
     // All callers must finish armor/Resistance calculations before spending
     // absorption. Return the actual health loss, including the lethal cap.
     fn spend_health(&mut self, damage: f32) -> f32 {
@@ -7679,10 +7692,6 @@ impl WorldRuntime {
                 } else {
                     player.shield_use_ticks = 0;
                 }
-                let abs_cap = player.effects.absorption_amount();
-                if player.absorption > abs_cap {
-                    player.absorption = abs_cap;
-                }
                 let next_max_hp = 20.0
                     + player
                         .effects
@@ -7696,6 +7705,8 @@ impl WorldRuntime {
                     player
                         .effects
                         .tick(player.health, player.max_health, player.food);
+                // Expiry takes effect before the HUD and save for this tick.
+                player.absorption = player.absorption.min(player.effects.absorption_amount());
                 if !tick_outcome.expired.is_empty() {
                     self.pending_events
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
@@ -7707,7 +7718,7 @@ impl WorldRuntime {
                 }
                 let total_dmg = tick_outcome.damage + tick_outcome.magic_damage;
                 if total_dmg > 0.0 && player.health > 0.0 {
-                    player.health = (player.health - total_dmg).max(0.0);
+                    player.spend_health(total_dmg);
                     fatal_effect = player.health <= 0.0;
                     if !fatal_effect {
                         vitals_changed_flag = true;
@@ -13316,7 +13327,7 @@ impl WorldRuntime {
                 v_changed = true;
             } else if effect_id == EffectId::INSTANT_DAMAGE {
                 let dmg = 6.0 * f32::from(1_u16 << amplifier.min(6));
-                p.health = (p.health - dmg).max(0.0);
+                p.spend_health(dmg);
                 v_changed = true;
             } else if effect_id == EffectId::SATURATION {
                 let lvl = amplifier.saturating_add(1);
@@ -13324,8 +13335,7 @@ impl WorldRuntime {
                 p.saturation = (p.saturation + f32::from(lvl) * 2.0).min(f32::from(p.food));
                 v_changed = true;
             } else {
-                let previous_cap = p.effects.absorption_amount();
-                p.effects.apply(ActiveEffect {
+                p.apply_timed_effect(ActiveEffect {
                     id: effect_id,
                     amplifier,
                     duration: i32::try_from(duration_ticks).unwrap_or(i32::MAX),
@@ -13334,10 +13344,6 @@ impl WorldRuntime {
                     show_icon: true,
                 });
                 if effect_id == EffectId::ABSORPTION {
-                    // Refreshing duration must not refill spent hearts. A new
-                    // or stronger effect grants only its additional capacity.
-                    let gained = (p.effects.absorption_amount() - previous_cap).max(0.);
-                    p.absorption += gained;
                     v_changed = true;
                 }
                 if effect_id == EffectId::HEALTH_BOOST {

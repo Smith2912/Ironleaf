@@ -162,3 +162,36 @@ fn old_records_default_once_and_explicit_zero_stays_spent_on_refresh() -> TestRe
     assert_eq!(rt.players[&PLAYER].absorption, 4.);
     Ok(())
 }
+
+#[test]
+fn consumed_absorption_is_spent_before_health_and_expires_on_the_last_tick() -> TestResult {
+    let mut rt = WorldRuntime::new(config())?;
+    rt.admit_or_get_player(PLAYER, "Keeper".into());
+    let player = rt.players.get_mut(&PLAYER).ok_or("player")?;
+    let grant = |duration, amplifier| ActiveEffect::new(EffectId::ABSORPTION, duration, amplifier);
+    assert!(player.apply_consumed_effect(grant(50, 0)));
+    assert_eq!(player.absorption, 4.);
+    player.apply_consumed_vitals(0., 3.);
+    assert_eq!((player.absorption, player.health), (1., 20.));
+    assert!(player.apply_consumed_effect(grant(75, 0)));
+    assert_eq!(player.absorption, 1.);
+    assert!(player.apply_consumed_effect(grant(90, 1)));
+    assert_eq!(player.absorption, 5.);
+    assert!(!player.apply_consumed_effect(grant(120, 0)));
+    assert_eq!(player.absorption, 5.);
+    let mut rt = reopen(&rt, 1)?;
+    rt.apply_status_effect_by_name(PLAYER, "instant_damage", 1, 0, false, true)?;
+    let player = rt.players.get_mut(&PLAYER).ok_or("player")?;
+    assert_eq!((player.absorption, player.health), (0., 19.));
+    let clear = ironleaf_java::gameplay_inventory::ConsumeEffect::Clear(());
+    assert!(player.consume_effects(&[clear], 0));
+    assert!(player.apply_consumed_effect(grant(1, 0)));
+    assert_eq!(player.absorption, 4.);
+    rt.step_tick()?;
+    let player = &rt.players[&PLAYER];
+    assert!(!player.effects.has(EffectId::ABSORPTION));
+    assert_eq!(player.absorption, 0.);
+    let rt = reopen(&rt, 2)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 0.);
+    Ok(())
+}

@@ -8563,7 +8563,7 @@ impl MultiplayerWorld {
                 && stack.item == au.item
             {
                 consumed_ok = true;
-                let before = (rp.health, rp.food, rp.saturation);
+                let before = (rp.health, rp.food, rp.saturation, rp.absorption);
                 let java = stack.to_java_stack();
                 cooldown = stack.use_cooldown();
                 let item_name = vanilla_items::item_name(au.item).unwrap_or("");
@@ -8650,12 +8650,11 @@ impl MultiplayerWorld {
                                         100,
                                         1,
                                     ));
-                                rp.effects
-                                    .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
-                                        EffectId::ABSORPTION,
-                                        2400,
-                                        0,
-                                    ));
+                                rp.apply_consumed_effect(combat_effects::ActiveEffect::new(
+                                    EffectId::ABSORPTION,
+                                    2400,
+                                    0,
+                                ));
                                 effects_changed = true;
                             } else if java
                                 .component(gameplay_inventory::DATA_COMPONENT_CONSUMABLE)
@@ -8680,19 +8679,18 @@ impl MultiplayerWorld {
                                         6000,
                                         0,
                                     ));
-                                rp.effects
-                                    .apply(ironleaf_sim::combat_effects::ActiveEffect::new(
-                                        EffectId::ABSORPTION,
-                                        2400,
-                                        3,
-                                    ));
+                                rp.apply_consumed_effect(combat_effects::ActiveEffect::new(
+                                    EffectId::ABSORPTION,
+                                    2400,
+                                    3,
+                                ));
                                 effects_changed = true;
                             }
                         }
                     }
                     ActiveUseKind::Drink => {
                         if item_name == "milk_bucket" {
-                            let _ = rp.effects.cure_milk();
+                            rp.consume_effects(&[gameplay_inventory::ConsumeEffect::Clear(())], 0);
                             effects_changed = true;
                         } else if item_name == "potion"
                             && let Some(pid) = stack.potion_id()
@@ -8712,12 +8710,7 @@ impl MultiplayerWorld {
                                 duration_scale,
                                 false,
                             );
-                            if heal > 0.0 {
-                                rp.health = (rp.health + heal).min(rp.max_health);
-                            }
-                            if dmg > 0.0 {
-                                rp.health = (rp.health - dmg).max(0.0);
-                            }
+                            rp.apply_consumed_vitals(heal, dmg);
                             effects_changed = true;
                         } else if item_name == "honey_bottle" {
                             rp.food = rp.food.saturating_add(6).min(20);
@@ -8770,7 +8763,7 @@ impl MultiplayerWorld {
                         }
                     }
                 }
-                if before != (rp.health, rp.food, rp.saturation) {
+                if before != (rp.health, rp.food, rp.saturation, rp.absorption) {
                     previous_health = Some(before.0);
                 }
                 if let Some(slots) = planned {

@@ -1161,3 +1161,56 @@ fn streamed_forest_survives_eviction_and_two_disk_reloads_in_opposite_orders() -
     }
     Ok(())
 }
+
+#[test]
+fn golden_apples_grant_absorption_once_and_milk_clears_saved_hearts() -> Result<(), String> {
+    let root = SaveDir::new("phase4-apple")?;
+    let mut w = root.open()?;
+    let id = join(&mut w, PLAYER, "Keeper")?;
+    ticks(&mut w, 1)?;
+    let consume = |w: &mut MultiplayerWorld, id, name: &str| -> Result<(), String> {
+        frames(w, id)?;
+        let slot = usize::from(w.players[&id].selected_slot);
+        let rp = w
+            .coordinator
+            .runtime_mut()
+            .players
+            .get_mut(&PLAYER)
+            .ok_or("player")?;
+        rp.slots[slot] = Some(stack(name, 1)?);
+        rp.food = 12;
+        w.handle_use_item(id, Hand::Main, 1);
+        assert!(w.players[&id].active_use.is_some(), "use {name}");
+        w.world_tick += 40;
+        w.sync_open_machines_and_active_actions();
+        assert!(w.players[&id].active_use.is_none());
+        assert_ne!(item(w, slot), name);
+        Ok(())
+    };
+    consume(&mut w, id, "golden_apple")?;
+    assert_eq!(w.coordinator.runtime().players[&PLAYER].absorption, 4.);
+    assert_eq!(hearts_on_wire(&mut w, PLAYER)?, Some(4.));
+    w.coordinator
+        .runtime_mut()
+        .apply_player_damage(PLAYER, 3., SimDamageKind::Melee, None)
+        .map_err(|e| format!("{e:?}"))?;
+    consume(&mut w, id, "golden_apple")?;
+    assert_eq!(w.coordinator.runtime().players[&PLAYER].absorption, 1.);
+    consume(&mut w, id, "enchanted_golden_apple")?;
+    assert_eq!(w.coordinator.runtime().players[&PLAYER].absorption, 13.);
+    assert_eq!(hearts_on_wire(&mut w, PLAYER)?, Some(13.));
+    save(w)?;
+    let mut w = root.open()?;
+    let id = join(&mut w, PLAYER, "Keeper")?;
+    assert_eq!(hearts_on_wire(&mut w, PLAYER)?, Some(13.));
+    consume(&mut w, id, "milk_bucket")?;
+    assert_eq!(w.coordinator.runtime().players[&PLAYER].absorption, 0.);
+    assert_eq!(hearts_on_wire(&mut w, PLAYER)?, Some(0.));
+    save(w)?;
+    let mut w = root.open()?;
+    join(&mut w, PLAYER, "Keeper")?;
+    let rp = &w.coordinator.runtime().players[&PLAYER];
+    assert!(!rp.effects.has(EffectId::ABSORPTION));
+    assert_eq!(rp.absorption, 0.);
+    Ok(())
+}
