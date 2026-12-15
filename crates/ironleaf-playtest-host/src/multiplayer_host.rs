@@ -2659,8 +2659,8 @@ impl MultiplayerWorldCoordinator {
         }
     }
 
-    /// Execute one simulation tick in parallel across all active spatially
-    /// disjoint region shards using `std::thread::scope`.
+    /// Step active regions in order. Standalone regions with local simulation
+    /// work can run in parallel before their results are reconciled.
     pub fn step_tick(
         &mut self,
         intents: &[PlayerTickIntent],
@@ -2835,7 +2835,13 @@ impl MultiplayerWorldCoordinator {
         }
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
-        let worker_threads = if shard_count <= 1 {
+        // WorldRuntime owns blocks and entities on the socket path. For
+        // player-only regions, creating and joining threads every 50 ms
+        // costs more than stepping the players on the tick thread.
+        let players_only = shard_refs
+            .iter()
+            .all(|shard| shard.editor.is_none() && shard.mobs.is_empty());
+        let worker_threads = if shard_count <= 1 || players_only {
             1
         } else {
             thread::available_parallelism().map_or(1, |n| n.get().min(shard_count))
@@ -4938,6 +4944,65 @@ mod tests {
             expected
         );
         loaded.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_player_shards_step_inline_and_migrate_in_order() -> Result<(), String> {
+        let config = RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202"),
+        )
+        .map_err(show)?
+        .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut server = MultiplayerWorldCoordinator::open_for_streaming(
+            &config,
+            YardPolicy::Material64,
+            1,
+            1,
+            2,
+        )
+        .map_err(show)?;
+        server.admit_player([1; 16]).map_err(show)?;
+        server.admit_player([2; 16]).map_err(show)?;
+        server.runtime_mut().set_gamerule("spawn_mobs", "false")?;
+        // Cross the positive and negative boundaries, then reunite.
+        for (step, (x, regions, migrations)) in [
+            (520.5, 2, 1),
+            (521.0, 2, 0),
+            (-503.5, 2, 1),
+            (-504.0, 2, 0),
+            (10.5, 1, 1),
+            (11.0, 1, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before: Vec<_> = server.shards.keys().copied().collect();
+            let moves = [(2, x), (1, 8.5)].map(|(id, px)| PlayerTickIntent {
+                player_uuid: [id; 16],
+                move_to: Some([px, 135.0, 8.5]),
+                grounded: Some(true),
+                rotation: None,
+                selected_slot: None,
+                action: None,
+            });
+            let report = server.step_tick(&moves).map_err(show)?;
+            assert_eq!(report.worker_threads_used, 1);
+            assert!(report.shard_reports.iter().map(|r| r.shard_id).eq(before));
+            assert_eq!(report.players_migrated, migrations);
+            assert_eq!(server.active_shard_count(), regions);
+            for intent in moves {
+                let player = server.player(&intent.player_uuid).ok_or("missing player")?;
+                assert_eq!(player.ticks_stepped, step as u64 + 1);
+                assert_eq!(Some(player.position), intent.move_to);
+                assert_eq!(
+                    player.position,
+                    server.runtime().players[&intent.player_uuid].position
+                );
+            }
+        }
+        server.shutdown().map_err(show)?;
         Ok(())
     }
 
