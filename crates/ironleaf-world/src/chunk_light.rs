@@ -2210,6 +2210,18 @@ impl LayerStorage {
         self.columns_with_sources.contains(&chunk)
     }
 
+    // Neighboring chunks retain light-only sections even if this column
+    // has never been installed or has been evicted. Those values describe
+    // different terrain. Keep the shared layer allocations and section
+    // counts, but start a new column with no inherited light.
+    fn clear_column_light(&mut self, chunk: ChunkPos) {
+        for sy in self.min_light_section_y..self.max_light_section_y_excl {
+            if let Some(layer) = self.layers.get_mut(&(chunk.x, sy, chunk.z)) {
+                layer.fill(0);
+            }
+        }
+    }
+
     #[inline]
     fn light_on_in_section(&self, sec: SectionKey) -> bool {
         self.light_on_in_column(ChunkPos { x: sec.0, z: sec.2 })
@@ -2817,7 +2829,14 @@ impl ChunkLightEngine {
         let Some(sections) = store.chunk_section_views(chunk) else {
             return;
         };
-        self.loaded_chunks.insert(chunk);
+        if self.loaded_chunks.insert(chunk) {
+            // Clear before allocating lower sections that copy the bottom
+            // row from above. Border seeds will reintroduce valid light.
+            self.block.storage.clear_column_light(chunk);
+            if let Some(sky) = &mut self.sky {
+                sky.storage.clear_column_light(chunk);
+            }
+        }
         for (idx, &view) in sections.iter().enumerate() {
             let sy = self.min_section_y + idx as i32;
             let empty = matches!(view, ChunkSectionView::SingleValue(s) if s.0 == 0);
@@ -4400,17 +4419,15 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn streamed_sources_cross_all_four_faces_and_shadow_negative_columns()
-    -> Result<(), ironleaf_model::WorldError> {
-        let center = ChunkPos { x: -1, z: -1 };
-        let mut store = ChunkStore::new(AIR, 5, 98_304);
+    fn illuminate_neighbors(
+        store: &mut ChunkStore,
+        engine: &mut ChunkLightEngine,
+    ) -> Result<Vec<(ChunkPos, BlockPos)>, ironleaf_model::WorldError> {
         let block = |name| {
             ironleaf_model::blocks::default_state_by_name(name)
                 .map(|s| BlockState(s.0))
                 .ok_or(ironleaf_model::WorldError::Unavailable)
         };
-        let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
         // Exercise all four face indices and both ends of the local Y range.
         let mut inside = Vec::new();
         for (x, y, z, dx, dz) in [
@@ -4423,13 +4440,26 @@ mod tests {
             let face = crate::chunk_position(source);
             store.load_chunk(face)?;
             store.set_block(source, block("glowstone")?)?;
-            engine.load_chunk(&store, face, vanilla_light_shape_props);
-            inside.push(BlockPos {
-                x: x + dx,
-                y,
-                z: z + dz,
-            });
+            engine.load_chunk(store, face, vanilla_light_shape_props);
+            inside.push((
+                face,
+                BlockPos {
+                    x: x + dx,
+                    y,
+                    z: z + dz,
+                },
+            ));
         }
+        Ok(inside)
+    }
+
+    #[test]
+    fn streamed_sources_cross_all_four_faces_and_shadow_negative_columns()
+    -> Result<(), ironleaf_model::WorldError> {
+        let center = ChunkPos { x: -1, z: -1 };
+        let mut store = ChunkStore::new(AIR, 5, 98_304);
+        let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        let inside = illuminate_neighbors(&mut store, &mut engine)?;
         // Stream a new chunk into an already illuminated neighborhood.
         store.load_chunk(center)?;
         let roof = BlockPos {
@@ -4437,14 +4467,16 @@ mod tests {
             y: 32,
             z: -7,
         };
-        store.set_block(roof, block("stone")?)?;
+        let stone = ironleaf_model::blocks::default_state_by_name("stone")
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        store.set_block(roof, BlockState(stone.0))?;
         engine.initialize_chunk(&store, center, &vanilla_light_shape_props);
         engine.propagate_light_sources(&store, center, &vanilla_light_shape_props);
         assert!((0..8192).any(|_| engine.advance_stream_light(&store, 127).is_some()));
         let exported = engine
             .export_chunk_light(center)
             .ok_or(ironleaf_model::WorldError::Unavailable)?;
-        for pos in inside {
+        for (_, pos) in inside {
             assert_eq!(engine.block_light(pos), 14, "{pos:?}");
             assert_eq!(
                 exported.block_light((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8),
@@ -4454,6 +4486,85 @@ mod tests {
         assert_eq!(exported.sky_light(8, 33, 9), 15);
         assert_eq!(exported.sky_light(8, 32, 9), 0);
         assert_eq!(exported.sky_light(8, 31, 9), 14);
+        Ok(())
+    }
+
+    #[test]
+    fn opaque_blocks_and_neighbor_light_survive_preload_and_eviction()
+    -> Result<(), ironleaf_model::WorldError> {
+        use ironleaf_model::WorldError;
+
+        #[derive(Debug, Clone, Copy)]
+        enum Order {
+            Stream,
+            Preload,
+            Reload,
+        }
+
+        fn load(order: Order, height: i32) -> Result<Vec<ChunkLightData>, WorldError> {
+            let center = ChunkPos { x: -1, z: -1 };
+            let mut store = ChunkStore::new(AIR, 5, 98_304);
+            let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+            let roof = BlockPos {
+                x: -8,
+                y: height,
+                z: -7,
+            };
+            let beside_lamp = BlockPos {
+                x: -16,
+                y: -48,
+                z: -12,
+            };
+            let stone = ironleaf_model::blocks::default_state_by_name("stone")
+                .map(|s| BlockState(s.0))
+                .ok_or(WorldError::Unavailable)?;
+            let insert = |store: &mut ChunkStore| -> Result<(), WorldError> {
+                store.load_chunk(center)?;
+                store.set_block(roof, stone)?;
+                store.set_block(beside_lamp, stone)?;
+                Ok(())
+            };
+            match order {
+                Order::Preload => insert(&mut store)?,
+                Order::Reload => {
+                    store.load_chunk(center)?;
+                }
+                Order::Stream => {}
+            }
+            let faces = illuminate_neighbors(&mut store, &mut engine)?;
+            if matches!(order, Order::Reload) {
+                // Retained light-only sections can still contain full sun
+                // and light from the adjacent lamp after eviction.
+                engine.load_chunk(&store, center, vanilla_light_shape_props);
+                assert_eq!(engine.sky_light(roof), 15);
+                assert_eq!(engine.block_light(beside_lamp), 14);
+                engine.unload_chunk(center);
+                assert!(store.unload_chunk(center));
+            }
+            if !matches!(order, Order::Preload) {
+                insert(&mut store)?;
+            }
+            engine.initialize_chunk(&store, center, &vanilla_light_shape_props);
+            engine.propagate_light_sources(&store, center, &vanilla_light_shape_props);
+            assert!((0..8192).any(|_| engine.advance_stream_light(&store, 127).is_some()));
+            let all = std::iter::once(center).chain(faces.into_iter().map(|(at, _)| at));
+            let exported: Vec<_> = all
+                .map(|at| engine.export_chunk_light(at).ok_or(WorldError::Unavailable))
+                .collect::<Result<_, _>>()?;
+            assert_eq!(exported[0].sky_light(8, height, 9), 0, "{order:?}");
+            assert_eq!(exported[0].sky_light(8, height - 1, 9), 14, "{order:?}");
+            assert_eq!(exported[0].block_light(0, -48, 4), 0, "{order:?}");
+            Ok(exported)
+        }
+        for y in [32, 48, 64] {
+            let fresh = load(Order::Stream, y)?;
+            for order in [Order::Preload, Order::Reload] {
+                let alternate = load(order, y)?;
+                for (i, (a, b)) in fresh.iter().zip(&alternate).enumerate() {
+                    assert!(a == b, "{order:?} at Y {y}, light differed in chunk {i}");
+                }
+            }
+        }
         Ok(())
     }
 
