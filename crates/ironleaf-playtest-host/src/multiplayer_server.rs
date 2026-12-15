@@ -50,7 +50,7 @@ use ironleaf_integration::{
         region_terrain_state_id, resolve_structure_chest_loot, vanilla_to_legacy_block_state,
     },
     world_runtime::{
-        ContainerClickResult, MoveContact, OpenedContainerInfo, RuntimeContainerKind,
+        ContainerClickResult, GameRuleMap, MoveContact, OpenedContainerInfo, RuntimeContainerKind,
         RuntimeEntitySnapshot, RuntimeEvent, RuntimeItemStack, damage_player_shield, melee_guard,
     },
 };
@@ -1893,6 +1893,7 @@ impl MultiplayerWorld {
                         .is_some_and(|p| p.op_level >= 2)
                 {
                     let mut any_changed = false;
+                    let mut inactive = None;
                     for (key, value) in entries {
                         if self
                             .coordinator
@@ -1901,10 +1902,22 @@ impl MultiplayerWorld {
                             .is_ok()
                         {
                             any_changed = true;
+                            if !GameRuleMap::has_runtime_effect(&key) {
+                                inactive.get_or_insert(key);
+                            }
                         }
                     }
                     if any_changed {
                         self.sync_gamerules_side_effects_and_broadcast();
+                    }
+                    // One notice per batch, even for a full settings screen.
+                    if let Some(key) = inactive
+                        && let Ok(frame) = encode_system_chat_frame(format!(
+                            "Setting {key} is stored but has no gameplay effect yet."
+                        ))
+                        && let Some(p) = self.players.get_mut(&entity_id)
+                    {
+                        p.push_frame(frame);
                     }
                 }
             }
@@ -2622,6 +2635,13 @@ impl MultiplayerWorld {
     }
 
     pub(crate) fn set_player_game_mode(&mut self, entity_id: i32, mode: GameModeWire) {
+        if self
+            .players
+            .get(&entity_id)
+            .is_some_and(|p| p.game_mode != mode)
+        {
+            self.cancel_mining(entity_id);
+        }
         let (uuid, invuln, mayfly, flying, instabuild, info_entry) = {
             let Some(player) = self.players.get_mut(&entity_id) else {
                 return;
@@ -3827,6 +3847,15 @@ impl MultiplayerWorld {
         self.refresh_chunk_priorities(dim);
     }
 
+    fn cancel_mining(&mut self, entity_id: i32) {
+        if let Some(p) = self.players.get_mut(&entity_id)
+            && let Some(previous) = p.mining.take()
+        {
+            let dim = p.dimension;
+            self.broadcast_block_destruction_in_dim(dim, entity_id, previous.pos, 255);
+        }
+    }
+
     fn handle_selected_slot(&mut self, entity_id: i32, slot: u8) {
         let (uuid, dim, changed);
         {
@@ -3853,6 +3882,7 @@ impl MultiplayerWorld {
             cp.selected_slot = slot;
         }
         if changed {
+            self.cancel_mining(entity_id);
             self.emit_player_attributes(entity_id);
         }
         self.broadcast_player_shared_flags_if_changed(entity_id);
@@ -4483,8 +4513,43 @@ impl MultiplayerWorld {
                     vanilla_blocks::hardness(vs) == 0.0
                         || current_legacy.is_some_and(is_instant_break_block)
                 });
+                let creative = self
+                    .coordinator
+                    .runtime()
+                    .players
+                    .get(&uuid)
+                    .is_some_and(|p| p.creative);
                 if action.action == 0 {
-                    if !dead
+                    self.cancel_mining(entity_id);
+                    if creative {
+                        // Creative completes on START. A trailing STOP only
+                        // acknowledges its sequence, even if someone has
+                        // already placed another block in this cell.
+                        let broken = !dead
+                            && in_reach
+                            && breakable_vs
+                            && current_vs.is_some_and(|state| {
+                                self.complete_runtime_block_break(
+                                    entity_id,
+                                    uuid,
+                                    player_dim,
+                                    pos,
+                                    state,
+                                    selected_slot,
+                                )
+                            });
+                        if !broken
+                            && let Some(state) = current_vs
+                            && let Ok(frame) =
+                                encode_gameplay_frame(&ClientboundGameplay::BlockUpdate {
+                                    packed_position: action.packed_position,
+                                    state_id: state.0 as i32,
+                                })
+                            && let Some(p) = self.players.get_mut(&entity_id)
+                        {
+                            p.push_frame(frame);
+                        }
+                    } else if !dead
                         && in_reach
                         && breakable_vs
                         && let Some(cur_vs) = current_vs
@@ -4518,7 +4583,7 @@ impl MultiplayerWorld {
                             player.mining = Some(mining);
                         }
                     }
-                } else {
+                } else if !creative {
                     let prev_mining = self
                         .players
                         .get_mut(&entity_id)
@@ -4529,9 +4594,14 @@ impl MultiplayerWorld {
                         && breakable_vs
                         && let Some(cur_vs) = current_vs
                         && (instant_break
-                            || prev_mining
-                                .is_some_and(|m| m.can_finish(pos, cur_vs, self.world_tick)))
-                    {
+                            || prev_mining.is_some_and(|m| {
+                                self.coordinator
+                                    .runtime()
+                                    .players
+                                    .get(&uuid)
+                                    .is_some_and(|rp| m.same_tool(rp))
+                                    && m.can_finish(pos, cur_vs, self.world_tick)
+                            })) {
                         self.complete_runtime_block_break(
                             entity_id,
                             uuid,
@@ -7718,33 +7788,40 @@ impl MultiplayerWorld {
                 self.flush_all_runtime_events();
                 send_reply(self, entity_id, msg.to_owned());
             }
-            ParsedCommand::GameRule { rule, value } => match value {
-                None => match self.coordinator.runtime().get_gamerule(&rule) {
-                    Some(val) => {
-                        send_reply(
-                            self,
-                            entity_id,
-                            format!("Gamerule {rule} is currently set to: {val}"),
-                        );
-                    }
-                    None => {
-                        send_reply(self, entity_id, format!("Unknown gamerule '{rule}'"));
-                    }
-                },
-                Some(val) => match self.coordinator.runtime_mut().set_gamerule(&rule, &val) {
-                    Ok(formatted) => {
-                        self.sync_gamerules_side_effects_and_broadcast();
-                        send_reply(
-                            self,
-                            entity_id,
-                            format!("Gamerule {rule} has been updated to {formatted}"),
-                        );
-                    }
-                    Err(err) => {
-                        send_reply(self, entity_id, err);
-                    }
-                },
-            },
+            ParsedCommand::GameRule { rule, value } => {
+                let note = if GameRuleMap::has_runtime_effect(&rule) {
+                    ""
+                } else {
+                    " (stored but has no gameplay effect yet)"
+                };
+                match value {
+                    None => match self.coordinator.runtime().get_gamerule(&rule) {
+                        Some(val) => {
+                            send_reply(
+                                self,
+                                entity_id,
+                                format!("Gamerule {rule} is currently set to {val}{note}"),
+                            );
+                        }
+                        None => {
+                            send_reply(self, entity_id, format!("Unknown gamerule '{rule}'"));
+                        }
+                    },
+                    Some(val) => match self.coordinator.runtime_mut().set_gamerule(&rule, &val) {
+                        Ok(formatted) => {
+                            self.sync_gamerules_side_effects_and_broadcast();
+                            send_reply(
+                                self,
+                                entity_id,
+                                format!("Gamerule {rule} has been updated to {formatted}{note}"),
+                            );
+                        }
+                        Err(err) => {
+                            send_reply(self, entity_id, err);
+                        }
+                    },
+                }
+            }
             ParsedCommand::Kill { target } => {
                 if target.as_deref() == Some("@e") {
                     let rt_eids: Vec<i32> = self
@@ -8263,7 +8340,6 @@ impl MultiplayerWorld {
         let mut machine_updates: Vec<MachineSyncUpdate> = Vec::new();
         let mut mining_updates: Vec<(i32, VanillaDimensionId, BlockPos, u8)> = Vec::new();
         let mut finished_uses: Vec<(i32, [u8; 16], ActiveUseItem)> = Vec::new();
-        let mut lit_updates: Vec<(VanillaDimensionId, BlockPos, VanillaBlockState)> = Vec::new();
 
         for (&eid, p) in &mut self.players {
             if let Some((cid, Some(pos))) = p.open_container {
@@ -8324,18 +8400,6 @@ impl MultiplayerWorld {
                                             frames.push(sf);
                                         }
                                     }
-                                }
-                                if let Ok(cur_vs) =
-                                    self.coordinator.runtime().get_block(p.dimension, pos)
-                                    && vanilla_blocks::get_property(cur_vs, "lit")
-                                        != Some(if f.burn_time > 0 { "true" } else { "false" })
-                                    && let Some(lit_vs) = vanilla_blocks::with_property(
-                                        cur_vs,
-                                        "lit",
-                                        if f.burn_time > 0 { "true" } else { "false" },
-                                    )
-                                {
-                                    lit_updates.push((p.dimension, pos, lit_vs));
                                 }
                                 if !frames.is_empty() {
                                     machine_updates.push(MachineSyncUpdate {
@@ -8418,11 +8482,16 @@ impl MultiplayerWorld {
                 }
             }
             if let Some(m) = &mut p.mining
-                && !p.dead
                 && let Some(rp) = self.coordinator.runtime().players.get(&p.uuid)
-                && let Some(stage) = m.tick(rp, self.world_tick, p.grounded, p.block_head_in_water)
             {
-                mining_updates.push((eid, p.dimension, m.pos, stage));
+                if p.dead || !m.same_tool(rp) {
+                    mining_updates.push((eid, p.dimension, m.pos, 255));
+                    p.mining = None;
+                } else if let Some(stage) =
+                    m.tick(rp, self.world_tick, p.grounded, p.block_head_in_water)
+                {
+                    mining_updates.push((eid, p.dimension, m.pos, stage));
+                }
             }
             if let Some(au) = p.active_use
                 && !p.dead
@@ -8433,9 +8502,6 @@ impl MultiplayerWorld {
             }
         }
 
-        for (dim, pos, lit_vs) in lit_updates {
-            let _ = self.coordinator.runtime_mut().set_block(dim, pos, lit_vs);
-        }
         for MachineSyncUpdate {
             eid,
             data: cur_data,

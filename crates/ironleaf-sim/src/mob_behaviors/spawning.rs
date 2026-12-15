@@ -14,11 +14,18 @@ impl LocalMobCapCalculator {
         (player[0] - pos[0]).hypot(player[2] - pos[2]) <= 128.0
     }
     pub fn add(&mut self, pos: [f64; 3], cat: EntityCategory) {
+        self.track_nearby(pos, cat);
+    }
+    // A shared mob spends one global slot even if two players can see it.
+    pub(super) fn track_nearby(&mut self, pos: [f64; 3], cat: EntityCategory) -> bool {
+        let mut active = false;
         for (player, counts) in &mut self.caps {
             if Self::nearby(*player, pos) {
                 counts[category_index(cat)] += 1;
+                active = true;
             }
         }
+        active
     }
     pub fn permits(&self, pos: [f64; 3], cat: EntityCategory) -> bool {
         self.caps.iter().any(|(p, n)| {

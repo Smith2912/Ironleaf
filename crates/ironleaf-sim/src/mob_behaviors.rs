@@ -3968,17 +3968,64 @@ pub use spawning::{LocalMobCapCalculator, PotentialCalculator};
 
 pub struct NaturalSpawner;
 
+/// Scope of this dimension's natural spawning pass. The global entity
+/// storage limit is independent and includes dormant saved animals.
+#[derive(Clone, Copy)]
+pub struct NaturalSpawnRules {
+    pub spawnable_chunks: usize,
+    pub allow_monsters: bool,
+}
+
 impl NaturalSpawner {
-    /// Counts mobs that consume a natural spawn slot, including wild animals.
-    pub fn category_counts(shard: &EntityShardManager) -> [usize; 8] {
-        let mut counts = [0_usize; 8];
-        for ent in shard.entities() {
-            if ent.removed || !ent.meta().mob || exempt_from_spawn_cap(ent) {
+    /// Counts the same loaded, nearby population as a real spawn pass.
+    /// A shared animal spends one global slot and a slot near each player.
+    pub fn category_counts(shard: &EntityShardManager, world: &dyn WorldAccess) -> [usize; 8] {
+        let players = Self::player_positions(shard, world.dimension());
+        Self::active_population(shard, world, None, &players).0
+    }
+
+    fn player_positions(shard: &EntityShardManager, dim: DimensionId) -> Vec<[f64; 3]> {
+        shard
+            .entities()
+            .iter()
+            .filter(|e| !e.removed && e.type_id == EntityTypeId::PLAYER && e.dimension == dim)
+            .map(|e| e.pos)
+            .collect()
+    }
+
+    fn active_population(
+        shard: &EntityShardManager,
+        world: &dyn WorldAccess,
+        biomes: Option<&dyn BiomeLookup>,
+        players: &[[f64; 3]],
+    ) -> ([usize; 8], LocalMobCapCalculator, PotentialCalculator) {
+        let dim = world.dimension();
+        let mut counts = [0; 8];
+        let mut local = LocalMobCapCalculator::new(players);
+        let mut potential = PotentialCalculator::default();
+        for e in shard.entities().iter().filter(|e| {
+            !e.removed && e.dimension == dim && e.meta().mob && !exempt_from_spawn_cap(e)
+        }) {
+            let cat = e.meta().category;
+            let [x, y, z] = e.pos.map(|c| c.floor() as i32);
+            if !world.is_position_loaded(BlockPos { x, y, z }) || !local.track_nearby(e.pos, cat) {
                 continue;
             }
-            counts[category_index(ent.meta().category)] += 1;
+            counts[category_index(cat)] += 1;
+            if matches!(
+                e.type_id,
+                EntityTypeId::SKELETON
+                    | EntityTypeId::GHAST
+                    | EntityTypeId::ENDERMAN
+                    | EntityTypeId::STRIDER
+            ) && let Some((charge, _)) = biomes
+                .and_then(|b| b.biome_at(BlockPos { x, y, z }))
+                .and_then(|b| PotentialCalculator::cost(b, e.type_id))
+            {
+                potential.add(e.pos, charge);
+            }
         }
-        counts
+        (counts, local, potential)
     }
 
     /// Checks whether `category` is below its scaled MC 26.3 global cap (`cap * chunks / 289`).
@@ -4023,13 +4070,32 @@ impl NaturalSpawner {
         spawnable_chunk_count: usize,
         seed: u64,
     ) -> Vec<i32> {
+        Self::spawn_for_positions_with_rules(
+            shard,
+            world,
+            biomes,
+            light,
+            candidate_positions,
+            NaturalSpawnRules {
+                spawnable_chunks: spawnable_chunk_count,
+                allow_monsters: true,
+            },
+            seed,
+        )
+    }
+
+    pub fn spawn_for_positions_with_rules(
+        shard: &mut EntityShardManager,
+        world: &dyn WorldAccess,
+        biomes: Option<&dyn BiomeLookup>,
+        light: Option<&dyn LightLookup>,
+        candidate_positions: &[BlockPos],
+        rules: NaturalSpawnRules,
+        seed: u64,
+    ) -> Vec<i32> {
+        let spawnable_chunk_count = rules.spawnable_chunks;
         let dim = world.dimension();
-        let players: Vec<[f64; 3]> = shard
-            .entities()
-            .iter()
-            .filter(|e| !e.removed && e.type_id == EntityTypeId::PLAYER && e.dimension == dim)
-            .map(|e| e.pos)
-            .collect();
+        let players = Self::player_positions(shard, dim);
         if players.is_empty() || candidate_positions.is_empty() {
             return Vec::new();
         }
@@ -4058,30 +4124,8 @@ impl NaturalSpawner {
             EntityCategory::WaterAmbient,
         ];
 
-        let mut counts = [0; 8];
-        let mut local = LocalMobCapCalculator::new(&players);
-        let mut potential = PotentialCalculator::default();
-        for e in shard.entities().iter().filter(|e| {
-            !e.removed && e.dimension == dim && e.meta().mob && !exempt_from_spawn_cap(e)
-        }) {
-            let cat = e.meta().category;
-            counts[category_index(cat)] += 1;
-            local.add(e.pos, cat);
-            let [x, y, z] = e.pos.map(|c| c.floor() as i32);
-            if matches!(
-                e.type_id,
-                EntityTypeId::SKELETON
-                    | EntityTypeId::GHAST
-                    | EntityTypeId::ENDERMAN
-                    | EntityTypeId::STRIDER
-            ) && world.is_position_loaded(BlockPos { x, y, z })
-                && let Some((charge, _)) = biomes
-                    .and_then(|b| b.biome_at(BlockPos { x, y, z }))
-                    .and_then(|b| PotentialCalculator::cost(b, e.type_id))
-            {
-                potential.add(e.pos, charge);
-            }
-        }
+        let (mut counts, mut local, mut potential) =
+            Self::active_population(shard, world, biomes, &players);
         let mut spawned = Vec::new();
 
         for (c_idx, &anchor) in candidate_positions.iter().take(289).enumerate() {
@@ -4112,7 +4156,9 @@ impl NaturalSpawner {
                 .unwrap_or(default_biome);
 
             for (cat_ord, &cat) in CATEGORIES.iter().enumerate() {
-                if cat == EntityCategory::Creature && !spawn_creatures {
+                if (cat == EntityCategory::Monster && !rules.allow_monsters)
+                    || (cat == EntityCategory::Creature && !spawn_creatures)
+                {
                     continue;
                 }
                 if !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count) {
@@ -4222,13 +4268,29 @@ impl NaturalSpawner {
         spawnable_chunk_count: usize,
         seed: u64,
     ) -> Vec<i32> {
+        Self::spawn_around_players_with_rules(
+            shard,
+            world,
+            biomes,
+            light,
+            NaturalSpawnRules {
+                spawnable_chunks: spawnable_chunk_count,
+                allow_monsters: true,
+            },
+            seed,
+        )
+    }
+
+    pub fn spawn_around_players_with_rules(
+        shard: &mut EntityShardManager,
+        world: &dyn WorldAccess,
+        biomes: Option<&dyn BiomeLookup>,
+        light: Option<&dyn LightLookup>,
+        rules: NaturalSpawnRules,
+        seed: u64,
+    ) -> Vec<i32> {
         let dim = world.dimension();
-        let player_positions: Vec<[f64; 3]> = shard
-            .entities()
-            .iter()
-            .filter(|e| !e.removed && e.type_id == EntityTypeId::PLAYER && e.dimension == dim)
-            .map(|e| e.pos)
-            .collect();
+        let player_positions = Self::player_positions(shard, dim);
         if player_positions.is_empty() {
             return Vec::new();
         }
@@ -4283,15 +4345,7 @@ impl NaturalSpawner {
                 }
             }
         }
-        Self::spawn_for_positions(
-            shard,
-            world,
-            biomes,
-            light,
-            &candidates,
-            spawnable_chunk_count,
-            seed,
-        )
+        Self::spawn_for_positions_with_rules(shard, world, biomes, light, &candidates, rules, seed)
     }
 }
 
@@ -5350,6 +5404,80 @@ mod tests {
     }
 
     #[test]
+    fn dormant_animals_keep_their_identity_without_using_active_spawn_slots() -> Result<(), String>
+    {
+        for scenario in ["control", "dormant", "active"] {
+            let mut world = TestWorld::flat();
+            world.day_time = 6_000;
+            world.unloaded_from_x = Some(96);
+            let grass = blocks::default_state_by_name("grass_block").ok_or("grass")?;
+            for x in 28..83 {
+                for z in -21..22 {
+                    world.blocks.insert(BlockPos { x, y: 63, z }, grass);
+                }
+            }
+            let points: Vec<_> = (40..70)
+                .step_by(5)
+                .map(|x| BlockPos { x, y: 64, z: 0 })
+                .collect();
+            let mut shard = EntityShardManager::new();
+            let dim = DimensionId::Overworld;
+            shard.spawn_player([1; 16], dim, [0.0, 64.0, 0.0]);
+            let mut cows = Vec::new();
+            if scenario != "control" {
+                let x = if scenario == "dormant" { 800.0 } else { 32.0 };
+                for i in 0..10 {
+                    let eid = shard
+                        .spawn_entity(EntityTypeId::COW, dim, [x + f64::from(i), 64.0, 0.0])
+                        .map_err(|e| format!("{e:?}"))?;
+                    cows.push(eid);
+                    assert_eq!(
+                        shard.get(eid).ok_or("missing cow")?.can_tick(&world),
+                        scenario == "active"
+                    );
+                }
+            }
+            let mut created = 0;
+            for cycle in 1..=9 {
+                world.world_tick = cycle * CREATURE_SPAWN_INTERVAL;
+                let new_ids = NaturalSpawner::spawn_for_positions_with_rules(
+                    &mut shard,
+                    &world,
+                    None,
+                    None,
+                    &points,
+                    NaturalSpawnRules {
+                        spawnable_chunks: 1024,
+                        allow_monsters: false,
+                    },
+                    cycle,
+                );
+                created += new_ids
+                    .iter()
+                    .filter(|&&id| {
+                        shard
+                            .get(id)
+                            .is_some_and(|e| e.meta().category == EntityCategory::Creature)
+                    })
+                    .count();
+            }
+            let expected = if scenario == "active" { 0 } else { 10 };
+            assert_eq!(created, expected, "{scenario}");
+            assert_eq!(
+                NaturalSpawner::category_counts(&shard, &world)
+                    [category_index(EntityCategory::Creature)],
+                10
+            );
+            for eid in cows {
+                let cow = shard.get(eid).ok_or("cow disappeared")?;
+                assert!(!cow.removed);
+                assert_eq!(cow.type_id, EntityTypeId::COW);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn wild_animals_count_across_spawn_cycles_without_despawning() -> Result<(), String> {
         let mut world = TestWorld::flat();
         world.day_time = 6000;
@@ -5370,8 +5498,8 @@ mod tests {
             .step_by(5)
             .map(|x| BlockPos { x, y: 64, z: 0 })
             .collect();
-        let count = |s: &EntityShardManager| {
-            NaturalSpawner::category_counts(s)[category_index(EntityCategory::Creature)]
+        let count = |s: &EntityShardManager, world: &TestWorld| {
+            NaturalSpawner::category_counts(s, world)[category_index(EntityCategory::Creature)]
         };
         for cycle in 0..10 {
             world.world_tick = if cycle == 0 {
@@ -5383,11 +5511,11 @@ mod tests {
                 &mut shard, &world, None, None, &anchors, 1024, cycle,
             );
             if cycle == 0 {
-                assert_eq!(count(&shard), 0);
+                assert_eq!(count(&shard, &world), 0);
             }
-            assert!(count(&shard) <= 10);
+            assert!(count(&shard, &world) <= 10);
         }
-        assert_eq!(count(&shard), 10);
+        assert_eq!(count(&shard, &world), 10);
         assert_eq!(
             shard
                 .entities()

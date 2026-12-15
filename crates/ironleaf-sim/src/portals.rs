@@ -1032,6 +1032,11 @@ impl PlayerPortalTracker {
     /// Advances one server tick for a player, returning `true` when the player is ready to
     /// transfer through the Nether portal (`80` ticks survival, `1` tick creative).
     pub fn tick(&mut self, standing_in_portal: bool, is_creative: bool) -> bool {
+        self.tick_with_delay(standing_in_portal, Self::required_wait_ticks(is_creative))
+    }
+
+    /// A configured zero delay transfers on the first occupied tick.
+    pub fn tick_with_delay(&mut self, standing_in_portal: bool, delay: u32) -> bool {
         if self.portal_cooldown > 0 {
             self.portal_cooldown -= 1;
             self.inside_nether_portal = standing_in_portal;
@@ -1048,8 +1053,7 @@ impl PlayerPortalTracker {
         }
 
         self.in_portal_ticks = self.in_portal_ticks.saturating_add(1);
-        let threshold = Self::required_wait_ticks(is_creative);
-        if self.in_portal_ticks >= threshold {
+        if self.in_portal_ticks >= delay.max(1) {
             self.in_portal_ticks = 0;
             self.portal_cooldown = DEFAULT_PORTAL_COOLDOWN_TICKS;
             true

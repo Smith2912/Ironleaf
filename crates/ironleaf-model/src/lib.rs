@@ -430,6 +430,11 @@ pub trait WorldAccess {
     ) -> bool {
         false
     }
+    /// Whether a broken block generates new loot. Pre-existing contents are
+    /// transferred independently of this switch.
+    fn block_drops_enabled(&self) -> bool {
+        true
+    }
     fn fire_spread_enabled(&self) -> bool {
         true
     }

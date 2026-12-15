@@ -499,6 +499,9 @@ pub fn drop_block_loot(
     state: VanillaBlockState,
 ) -> usize {
     use crate::loot_tables::{LootContext, evaluate_loot_table_by_name};
+    if !world.block_drops_enabled() {
+        return 0;
+    }
     let Some(bid) = state_to_block(state) else {
         return 0;
     };
@@ -1431,7 +1434,8 @@ impl SpongeBlock {
                         false
                     }
                 } else if is_water_plant {
-                    if let Some(bid) = state_to_block(state)
+                    if world.block_drops_enabled()
+                        && let Some(bid) = state_to_block(state)
                         && let Some(item) = washed_block_drop_item(bid)
                     {
                         let _ = entities.spawn_item(
