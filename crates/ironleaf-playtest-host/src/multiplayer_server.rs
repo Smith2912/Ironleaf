@@ -13596,7 +13596,7 @@ mod tests {
 
         let cfg = test_config()?;
         let mut world =
-            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 8, 0)?;
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 8, 1)?;
         let e1 = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
         let e2 = world.admit_player([2; 16], "Bob".into(), Vec::new())?;
         for eid in [e1, e2] {
@@ -13736,7 +13736,17 @@ mod tests {
 
         // Exercise the production tick path too. Starting above the terrain
         // keeps every mob moving regardless of its random idle decisions.
+        // The last spawn crosses into the adjacent chunk. The first
+        // observer has that terrain. Model a second client that has
+        // only received its center chunk and must not see the horse.
         let origin = world.players[&e1].position;
+        let center = visibility::chunk(origin);
+        world
+            .players
+            .get_mut(&e2)
+            .ok_or("second viewer")?
+            .sent_chunks
+            .retain(|c| *c == center);
         let mut positions = BTreeMap::new();
         for (i, ty) in [
             EntityTypeId::PIG,
@@ -13754,10 +13764,32 @@ mod tests {
                 .runtime_mut()
                 .spawn_mob(VanillaDimensionId::Overworld, ty, pos)
                 .map_err(|e| e.to_string())?;
+            assert!(world.players[&e1].received_terrain(pos));
             positions.insert(id, pos);
         }
         world.flush_all_runtime_events();
-        world.players.get_mut(&e1).ok_or("viewer")?.outbound.clear();
+        for viewer in [e1, e2] {
+            let mut received = BTreeMap::new();
+            let p = world.players.get_mut(&viewer).ok_or("viewer")?;
+            for (id, bytes) in decode_all_outbound(&mut p.outbound)? {
+                if let ClientboundMultiplayer::AddEntity {
+                    entity_id,
+                    position,
+                    ..
+                } = decode_clientbound(id, &bytes).map_err(|e| format!("{e:?}"))?
+                    && positions.contains_key(&entity_id)
+                {
+                    assert!(received.insert(entity_id, position).is_none());
+                }
+            }
+            assert_eq!(received.len(), if viewer == e1 { 5 } else { 4 });
+            for (&id, &pos) in &positions {
+                assert_eq!(
+                    received.get(&id).copied(),
+                    p.received_terrain(pos).then_some(pos)
+                );
+            }
+        }
         for _ in 0..16 {
             world.step_world_tick()?;
             let frames =
