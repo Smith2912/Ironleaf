@@ -16,6 +16,7 @@ const DIMENSIONS: [VanillaDimensionId; 3] = [
 #[derive(Default)]
 pub(super) struct StreamState {
     last_player: Option<i32>,
+    next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
@@ -216,7 +217,9 @@ impl MultiplayerWorld {
     /// terrain does not block other players with resident chunks.
     pub(super) fn poll_chunk_streams(&mut self) -> Result<(), &'static str> {
         let start = Instant::now();
-        for dim in DIMENSIONS {
+        for _ in 0..DIMENSIONS.len() {
+            let dim = DIMENSIONS[self.streams.next_dimension];
+            self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
             if self
                 .coordinator
                 .runtime_mut()
@@ -224,10 +227,12 @@ impl MultiplayerWorld {
                 .map_err(|_| "terrain generation or installation failed")?
             {
                 self.streams.generated += 1;
-                if start.elapsed() >= STREAM_SLICE {
-                    self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
-                    return Ok(());
-                }
+            }
+            // A slice of lighting can use this poll even if no generation
+            // result arrived. Resume with the next dimension next time.
+            if start.elapsed() >= STREAM_SLICE {
+                self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
+                return Ok(());
             }
         }
         // Advance at most one respawn per poll. A cold destination does

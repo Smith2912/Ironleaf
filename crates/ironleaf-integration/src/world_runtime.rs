@@ -2880,7 +2880,9 @@ impl WorldRuntime {
             for (pos, state) in chunk_deltas {
                 let _ = dim_state.set_block_raw(pos, state);
             }
-            dim_state.recompute_light_with_neighbors(chunk);
+            if dim_state.pending_stream_light() != Some(chunk) {
+                dim_state.recompute_light_with_neighbors(chunk);
+            }
         }
         let dimension = self.dimensions.dimension(dim);
         let listeners: Vec<_> = dimension
@@ -2933,7 +2935,9 @@ impl WorldRuntime {
                 }
             }
         }
-        Ok(true)
+        // We can schedule subsequent generation while lighting runs, but
+        // staging a packet must wait for the completed neighborhood.
+        Ok(state.pending_stream_light().is_none())
     }
 
     pub fn ensure_chunk(

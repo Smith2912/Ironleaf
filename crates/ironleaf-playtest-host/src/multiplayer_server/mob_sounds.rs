@@ -2,9 +2,9 @@
 //! There is one transient motion history per simulated mob, independent of
 //! the number of listeners. Audio never competes with a busy terrain queue.
 use super::{
-    BTreeMap, ChunkPos, ClientboundMultiplayer, EntityKindState, EntityTypeId,
-    MAX_OUTBOUND_QUEUE_FRAMES, PlayerSessionState, SoundHolder, SoundSource,
-    VanillaDimensionId as Dim, encode_multiplayer_frame,
+    BTreeMap, ClientboundMultiplayer, EntityKindState, EntityTypeId, MAX_OUTBOUND_QUEUE_FRAMES,
+    PlayerSessionState, SoundHolder, SoundSource, VanillaDimensionId as Dim,
+    encode_multiplayer_frame,
 };
 use ironleaf_integration::world_runtime::WorldRuntime;
 use ironleaf_sim::{
@@ -55,13 +55,6 @@ struct Track {
     primed: bool,
     ranged: u16,
     melee: u8,
-}
-
-fn chunk([x, _, z]: [f64; 3]) -> ChunkPos {
-    ChunkPos {
-        x: (x.floor() as i32).div_euclid(16),
-        z: (z.floor() as i32).div_euclid(16),
-    }
 }
 
 impl Track {
@@ -219,6 +212,7 @@ fn location(ty: EntityTypeId, cue: Cue) -> Option<String> {
 }
 
 struct Event {
+    entity_id: i32,
     dimension: Dim,
     position: [f64; 3],
     ty: EntityTypeId,
@@ -259,7 +253,6 @@ impl Event {
     fn send(self, players: &mut BTreeMap<i32, PlayerSessionState>, tick: u64) -> usize {
         let mut sent = 0;
         let mut frame = None;
-        let pos = chunk(self.position);
         for p in players.values_mut() {
             if p.dimension != self.dimension
                 || p.pending_disconnect
@@ -271,9 +264,9 @@ impl Event {
             if dx * dx + dy * dy + dz * dz > 16.0 * 16.0 {
                 continue;
             }
-            let center = p.current_chunk();
-            if (pos.x.abs_diff(center.x) > 1 || pos.z.abs_diff(center.z) > 1)
-                && !p.sent_chunks.contains(&pos)
+            if !p.received_terrain(self.position)
+                || !(p.view.knows(self.entity_id)
+                    || (self.cue == Cue::Death && p.view.just_removed(self.entity_id)))
             {
                 continue;
             }
@@ -285,9 +278,10 @@ impl Event {
                 let Some(encoded) = self.frame() else { break };
                 frame = Some(encoded);
             }
-            if let Some(encoded) = &frame {
-                *next = tick.saturating_add(interval);
-                p.push_frame(encoded.clone());
+            if let Some(encoded) = &frame
+                && p.push_entity_frame(encoded)
+            {
+                *p.sound_limits.channel(self.cue).0 = tick.saturating_add(interval);
                 sent += 1;
             }
         }
@@ -311,8 +305,9 @@ impl Tracker {
                 continue;
             }
             let shard = &rt.dim_runtime(dim).entities;
-            for &(ty, position) in shard.mob_deaths() {
+            for &(entity_id, ty, position) in shard.mob_deaths() {
                 sent += Event {
+                    entity_id,
                     dimension: dim,
                     ty,
                     position,
@@ -326,7 +321,7 @@ impl Tracker {
                 if !mob.is_alive()
                     || mob.silent
                     || !mob.meta().mob
-                    || !store.is_loaded(chunk(mob.pos))
+                    || !store.is_loaded(super::visibility::chunk(mob.pos))
                 {
                     continue;
                 }
@@ -343,6 +338,7 @@ impl Tracker {
                 });
                 if let Some(cue) = track.observe(mob, tick, seed) {
                     sent += Event {
+                        entity_id: mob.id,
                         dimension: dim,
                         ty: mob.type_id,
                         position: mob.pos,
@@ -354,6 +350,9 @@ impl Tracker {
             }
         }
         self.tracks.retain(|_, track| track.tick == tick);
+        for p in players.values_mut() {
+            p.view.finish_audio();
+        }
         sent
     }
 }

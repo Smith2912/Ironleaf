@@ -3465,7 +3465,7 @@ pub struct EntityShardManager {
     bullets: HashMap<i32, flight::BulletFlight>,
     returned_tridents: Vec<(i32, i32, [f64; 3])>,
     pearl_teleports: Vec<(i32, [f64; 3])>,
-    mob_deaths: Vec<(EntityTypeId, [f64; 3])>,
+    mob_deaths: Vec<(i32, EntityTypeId, [f64; 3])>,
     /// Items with additional runtime components cannot enter plain cart slots.
     pub protected_items: std::collections::HashSet<i32>,
     entities: Vec<EntityInstance>,
@@ -4093,7 +4093,7 @@ impl EntityShardManager {
 
     /// Audible deaths from the last tick only, bounded by the shard limit.
     /// Despawns and ordinary removal must never produce a death cue.
-    pub fn mob_deaths(&self) -> &[(EntityTypeId, [f64; 3])] {
+    pub fn mob_deaths(&self) -> &[(i32, EntityTypeId, [f64; 3])] {
         &self.mob_deaths
     }
 
@@ -5335,7 +5335,7 @@ impl EntityShardManager {
         self.mob_deaths.clear();
         for ent in self.purge_removed() {
             if !ent.silent && ent.health <= 0.0 && ent.max_health > 0.0 && ent.meta().mob {
-                self.mob_deaths.push((ent.type_id, ent.pos));
+                self.mob_deaths.push((ent.id, ent.type_id, ent.pos));
             }
         }
     }

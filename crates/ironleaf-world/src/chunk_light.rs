@@ -2157,7 +2157,9 @@ struct LayerStorage {
     min_light_section_y: i32,
     max_light_section_y_excl: i32,
     section_states: HashMap<SectionKey, u8>,
-    layers: HashMap<SectionKey, DataLayer>,
+    // Table growth must move only pointers. Inline 2 KiB layers made a
+    // single insert copy tens of MiB when a large view crossed a threshold.
+    layers: HashMap<SectionKey, Box<DataLayer>>,
     columns_with_sources: HashSet<ChunkPos>,
     to_add: Vec<SectionKey>,
     to_remove: HashSet<SectionKey>,
@@ -2280,7 +2282,7 @@ impl LayerStorage {
                 continue;
             }
             let layer = self.create_data_layer(sec);
-            self.layers.insert(sec, layer);
+            self.layers.insert(sec, Box::new(layer));
             if self.is_sky {
                 self.on_sky_node_added(sec);
             }
@@ -2622,6 +2624,32 @@ pub struct ChunkLightEngine {
     sky: Option<LightChannelState>,
     sky_sources: HashMap<ChunkPos, ChunkSkyLightSources>,
     loaded_chunks: HashSet<ChunkPos>,
+}
+
+enum PropagationBudget {
+    Unlimited,
+    Slice {
+        left: usize,
+        started: std::time::Instant,
+    },
+}
+
+impl PropagationBudget {
+    #[inline]
+    fn pop<T>(&mut self, queue: &mut VecDeque<T>) -> Option<T> {
+        if let Self::Slice { left, started } = self {
+            if *left == 0
+                || (*left % 256 == 0 && started.elapsed() >= std::time::Duration::from_millis(2))
+            {
+                *left = 0;
+                return None;
+            }
+            if !queue.is_empty() {
+                *left -= 1;
+            }
+        }
+        queue.pop_front()
+    }
 }
 
 impl ChunkLightEngine {
@@ -3072,24 +3100,59 @@ impl ChunkLightEngine {
             if let Some(sky) = &mut self.sky
                 && sky.storage.light_on_in_column(n_chunk)
             {
-                for y in min_y..max_y {
-                    for offset in 0..16_i32 {
-                        let pos = if fixed_x {
-                            BlockPos {
-                                x: n_min_x + fixed_coord,
-                                y,
-                                z: n_min_z + offset,
+                // Only stored sources can propagate. Above the terrain
+                // both sides normally have full sky already. Skip whole
+                // missing layers and faces where every step is a no-op.
+                // A queued decrease can reopen a face, so preserve all
+                // candidates while edits are pending.
+                let stable = sky.decrease_queue.is_empty()
+                    && sky.block_nodes_to_check.is_empty()
+                    && sky.storage.to_add.is_empty()
+                    && sky.storage.to_remove.is_empty();
+                let (dx, _, dz) = dir_into_new.delta();
+                for sy in (min_y >> 4)..(max_y >> 4) {
+                    let src = sky.storage.layers.get(&(n_chunk.x, sy, n_chunk.z));
+                    let dst = sky.storage.layers.get(&(chunk.x, sy, chunk.z));
+                    if stable && (src.is_none() || dst.is_none()) {
+                        continue;
+                    }
+                    for y in (sy << 4)..((sy + 1) << 4) {
+                        for offset in 0..16_i32 {
+                            let pos = if fixed_x {
+                                BlockPos {
+                                    x: n_min_x + fixed_coord,
+                                    y,
+                                    z: n_min_z + offset,
+                                }
+                            } else {
+                                BlockPos {
+                                    x: n_min_x + offset,
+                                    y,
+                                    z: n_min_z + fixed_coord,
+                                }
+                            };
+                            let lvl = if let (true, Some(src), Some(dst)) = (stable, src, dst) {
+                                let local = |n: i32| (n & 15) as usize;
+                                let source = src.get(local(pos.x), local(y), local(pos.z));
+                                if source <= 1
+                                    || dst.get(local(pos.x + dx), local(y), local(pos.z + dz))
+                                        >= source - 1
+                                {
+                                    continue;
+                                }
+                                source
+                            } else {
+                                sky.storage.get_light_value(pos)
+                            };
+                            if lvl > 1 {
+                                sky.increase_queue.push_back(IncreaseQueueEntry {
+                                    pos,
+                                    target_level: lvl,
+                                    dir_mask,
+                                    from_empty_shape: false,
+                                    from_emission: false,
+                                });
                             }
-                        } else {
-                            BlockPos {
-                                x: n_min_x + offset,
-                                y,
-                                z: n_min_z + fixed_coord,
-                            }
-                        };
-                        let lvl = sky.storage.get_light_value(pos);
-                        if lvl > 1 {
-                            sky.enqueue_increase(pos, lvl, dir_mask, false, false);
                         }
                     }
                 }
@@ -3195,9 +3258,57 @@ impl ChunkLightEngine {
         store: &ChunkStore,
         props_fn: impl Fn(BlockState) -> BlockLightShapeProps,
     ) -> Vec<ChunkPos> {
+        self.advance_updates(store, &props_fn, &mut PropagationBudget::Unlimited);
+        self.take_affected_chunks()
+    }
+
+    // A streaming install enqueues a single chunk's initial sources. Drain
+    // those queues in slices. Keep dirty sections until BOTH channels settle.
+    // No old copy can overwrite an intervening edit: all work uses this
+    // engine on the world thread, and edits feed the very same queues.
+    pub(crate) fn advance_stream_light(
+        &mut self,
+        store: &ChunkStore,
+        limit: usize,
+    ) -> Option<Vec<ChunkPos>> {
+        let mut budget = PropagationBudget::Slice {
+            left: limit,
+            started: std::time::Instant::now(),
+        };
+        self.advance_updates(store, &vanilla_light_shape_props, &mut budget);
+        if self.has_light_work() {
+            None
+        } else {
+            Some(self.take_affected_chunks())
+        }
+    }
+
+    fn advance_updates(
+        &mut self,
+        store: &ChunkStore,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        budget: &mut PropagationBudget,
+    ) {
+        self.run_block_updates(store, props_fn, budget);
+        if self.block.decrease_queue.is_empty() && self.block.increase_queue.is_empty() {
+            self.run_sky_updates(store, props_fn, budget);
+        }
+    }
+
+    fn take_affected_chunks(&mut self) -> Vec<ChunkPos> {
         let mut affected_chunks = Vec::new();
-        self.run_block_updates(store, &props_fn, &mut affected_chunks);
-        self.run_sky_updates(store, &props_fn, &mut affected_chunks);
+        collect_affected_chunks(
+            &mut self.block.storage.affected_sections,
+            &self.loaded_chunks,
+            &mut affected_chunks,
+        );
+        if let Some(sky) = &mut self.sky {
+            collect_affected_chunks(
+                &mut sky.storage.affected_sections,
+                &self.loaded_chunks,
+                &mut affected_chunks,
+            );
+        }
         affected_chunks
     }
 
@@ -3205,7 +3316,7 @@ impl ChunkLightEngine {
         &mut self,
         store: &ChunkStore,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
-        affected_chunks: &mut Vec<ChunkPos>,
+        budget: &mut PropagationBudget,
     ) {
         self.block.storage.materialize_added_sections();
         let nodes: Vec<BlockPos> = self.block.block_nodes_to_check.drain().collect();
@@ -3240,7 +3351,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate decreases.
-        while let Some(entry) = self.block.decrease_queue.pop_front() {
+        while let Some(entry) = budget.pop(&mut self.block.decrease_queue) {
             let old_from_level = entry.old_level;
             for dir in LightDirection::ALL {
                 if (entry.dir_mask & dir.bit()) == 0 {
@@ -3296,7 +3407,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate increases.
-        while let Some(entry) = self.block.increase_queue.pop_front() {
+        while let Some(entry) = budget.pop(&mut self.block.increase_queue) {
             let mut from_level = self.block.storage.get_stored_level(entry.pos);
             if entry.from_emission && from_level < entry.target_level {
                 self.block
@@ -3357,18 +3468,13 @@ impl ChunkLightEngine {
         }
 
         self.block.storage.flush_removed_sections();
-        collect_affected_chunks(
-            &mut self.block.storage.affected_sections,
-            &self.loaded_chunks,
-            affected_chunks,
-        );
     }
 
     fn run_sky_updates(
         &mut self,
         store: &ChunkStore,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
-        affected_chunks: &mut Vec<ChunkPos>,
+        budget: &mut PropagationBudget,
     ) {
         let Some(mut sky) = self.sky.take() else {
             return;
@@ -3416,7 +3522,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate sky decreases.
-        while let Some(entry) = sky.decrease_queue.pop_front() {
+        while let Some(entry) = budget.pop(&mut sky.decrease_queue) {
             let empty_below = count_empty_sections_below_if_at_border(&sky.storage, entry.pos);
             let old_from_level = entry.old_level;
             for dir in LightDirection::ALL {
@@ -3457,7 +3563,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate sky increases.
-        while let Some(entry) = sky.increase_queue.pop_front() {
+        while let Some(entry) = budget.pop(&mut sky.increase_queue) {
             let from_level = sky.storage.get_stored_level(entry.pos);
             if from_level != entry.target_level || from_level <= 1 {
                 continue;
@@ -3521,11 +3627,6 @@ impl ChunkLightEngine {
         }
 
         sky.storage.flush_removed_sections();
-        collect_affected_chunks(
-            &mut sky.storage.affected_sections,
-            &self.loaded_chunks,
-            affected_chunks,
-        );
         self.sky = Some(sky);
     }
 
@@ -4287,6 +4388,65 @@ mod tests {
         assert_eq!(light.block_layer_light(top_layer, 9, 0, 8), 12);
         assert_eq!(light.block_layer_light(top_layer, 10, 0, 8), 11);
         assert_eq!(light.block_light(10, 255, 8), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn sliced_light_matches_full_updates_with_border_edits()
+    -> Result<(), ironleaf_model::WorldError> {
+        let left = ChunkPos { x: -1, z: 0 };
+        let right = ChunkPos { x: 0, z: 0 };
+        let mut store = ChunkStore::new(AIR, 4, 98_304);
+        for pos in [left, right] {
+            store.load_chunk(pos)?;
+        }
+        let block = |name| {
+            ironleaf_model::blocks::default_state_by_name(name)
+                .map(|s| BlockState(s.0))
+                .ok_or(ironleaf_model::WorldError::Unavailable)
+        };
+        for x in -8..8 {
+            for z in 1..15 {
+                store.set_block(BlockPos { x, y: 72, z }, block("stone")?)?;
+            }
+        }
+        let lamp = BlockPos { x: -1, y: 68, z: 8 };
+        let neighbor = BlockPos { x: 0, ..lamp };
+        let mut full = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        full.load_chunk(&store, left, vanilla_light_shape_props);
+        let mut sliced = full.clone();
+        full.load_chunk(&store, right, vanilla_light_shape_props);
+        sliced.initialize_chunk(&store, right, &vanilla_light_shape_props);
+        sliced.propagate_light_sources(&store, right, &vanilla_light_shape_props);
+        assert!(sliced.advance_stream_light(&store, 1).is_none());
+        // An edit while another chunk is under construction must win.
+        for (pos, state) in [
+            (lamp, block("glowstone")?),
+            (BlockPos { x: 0, y: 72, z: 8 }, AIR),
+            (lamp, AIR),
+        ] {
+            store.set_block(pos, state)?;
+            for engine in [&mut full, &mut sliced] {
+                engine.on_block_changed(&store, pos, vanilla_light_shape_props);
+            }
+            full.run_light_updates(&store, vanilla_light_shape_props);
+            let mut passes = 0;
+            while sliced.advance_stream_light(&store, 127).is_none() {
+                passes += 1;
+                assert!(passes < 8192, "lighting did not settle");
+            }
+            assert!(!sliced.has_light_work());
+            for chunk in [left, right] {
+                assert_eq!(
+                    sliced.export_chunk_light(chunk),
+                    full.export_chunk_light(chunk)
+                );
+            }
+            assert_eq!(
+                sliced.block_light(neighbor),
+                if store.block(lamp)? == AIR { 0 } else { 14 }
+            );
+        }
         Ok(())
     }
 

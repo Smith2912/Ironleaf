@@ -14,6 +14,7 @@ mod play;
 mod progress;
 mod scoreboard;
 mod streaming;
+mod visibility;
 use mining::ActiveMiningState;
 
 use crate::{
@@ -277,9 +278,8 @@ fn encode_raw_entity_data_frame(entity_id: i32, encoded_metadata: &[u8]) -> Opti
     .ok()
 }
 
-fn encode_entity_spawn_frames(snap: &RuntimeEntitySnapshot) -> Vec<Vec<u8>> {
-    let mut out = Vec::with_capacity(2);
-    if let Ok(add) = encode_multiplayer_frame(&ClientboundMultiplayer::AddEntity {
+fn encode_entity_spawn_frames(snap: &RuntimeEntitySnapshot) -> Option<Vec<Vec<u8>>> {
+    let add = encode_multiplayer_frame(&ClientboundMultiplayer::AddEntity {
         entity_id: snap.entity_id,
         uuid: snap.uuid,
         entity_type: snap.type_id.0 as i32,
@@ -289,13 +289,16 @@ fn encode_entity_spawn_frames(snap: &RuntimeEntitySnapshot) -> Vec<Vec<u8>> {
         yaw: snap.yaw,
         head_yaw: snap.head_yaw,
         data: snap.data_value,
-    }) {
-        out.push(add);
+    })
+    .ok()?;
+    let mut out = vec![add];
+    if snap.encoded_metadata.len() > 1 {
+        out.push(encode_raw_entity_data_frame(
+            snap.entity_id,
+            &snap.encoded_metadata,
+        )?);
     }
-    if let Some(meta_frame) = encode_raw_entity_data_frame(snap.entity_id, &snap.encoded_metadata) {
-        out.push(meta_frame);
-    }
-    out
+    Some(out)
 }
 
 fn wrap_degrees(mut degrees: f32) -> f32 {
@@ -574,6 +577,7 @@ pub(crate) struct PlayerSessionState {
     pub pending_disconnect: bool,
     pub pending_teleport_pos: Option<[f64; 3]>,
     movement: movement::Tracker,
+    view: visibility::View,
     sound_limits: mob_sounds::Limits,
     pub outbound: VecDeque<Vec<u8>>,
 }
@@ -1267,6 +1271,7 @@ impl MultiplayerWorld {
             pending_disconnect: false,
             pending_teleport_pos: Some(start_pos),
             movement: movement::Tracker::default(),
+            view: visibility::View::default(),
             sound_limits: Default::default(),
             outbound: VecDeque::new(),
         };
@@ -1432,16 +1437,6 @@ impl MultiplayerWorld {
         for frame in existing_spawn_frames {
             player.push_frame(frame);
         }
-        for snap in self
-            .coordinator
-            .runtime()
-            .list_dimension_entities(active_dim)
-        {
-            player.movement.spawn(&snap);
-            for frame in encode_entity_spawn_frames(&snap) {
-                player.push_frame(frame);
-            }
-        }
 
         let join_info_frame =
             encode_multiplayer_frame(&ClientboundMultiplayer::PlayerInfoUpdate {
@@ -1483,6 +1478,7 @@ impl MultiplayerWorld {
         self.uuid_to_entity.insert(uuid, entity_id);
         self.offline_progress.remove(&uuid);
         self.players.insert(entity_id, player);
+        self.refresh_entities_for(entity_id);
         self.refresh_chunk_priorities(active_dim);
         Ok(entity_id)
     }
@@ -2366,7 +2362,10 @@ impl MultiplayerWorld {
                                 ],
                             })
                     {
-                        self.push_frame_to_dim(dim, paddle_frame);
+                        self.announce_entity(dim, boat_eid);
+                        for p in self.players.values_mut().filter(|p| p.dimension == dim) {
+                            p.entity_metadata(boat_eid, &paddle_frame);
+                        }
                     }
                 }
             }
@@ -3227,12 +3226,7 @@ impl MultiplayerWorld {
                 .get(vehicle_id)
                 .map(|v| v.passenger_ids.clone())
                 .unwrap_or_default();
-            if let Ok(pf) = encode_multiplayer_frame(&ClientboundMultiplayer::SetPassengers {
-                vehicle_id,
-                passengers,
-            }) {
-                self.push_frame_to_dim(dim, pf);
-            }
+            self.send_riders(dim, vehicle_id, &passengers);
             return;
         }
         let eff_jump = if flags.jump {
@@ -4430,15 +4424,7 @@ impl MultiplayerWorld {
                                     *crit = shot.crit;
                                 }
                             }
-                            if let Some(snap) = self
-                                .coordinator
-                                .runtime()
-                                .entity_snapshot(player_dim, arrow_eid)
-                            {
-                                for frame in encode_entity_spawn_frames(&snap) {
-                                    self.push_frame_to_dim(player_dim, frame);
-                                }
-                            }
+                            self.announce_entity(player_dim, arrow_eid);
                         }
                         self.send_player_inventory_slot(entity_id, au.slot_idx);
                     }
@@ -5279,6 +5265,9 @@ impl MultiplayerWorld {
             {
                 return;
             }
+            // A hit can arrive in the same tick as the spawn. Establish the
+            // recipient's baseline before any hurt or removal event.
+            self.announce_entity(attacker_dim, target_id);
             let attacker_yaw = (dz.atan2(dx).to_degrees() as f32) - 90.0;
             if self
                 .coordinator
@@ -5329,8 +5318,15 @@ impl MultiplayerWorld {
                 source_position,
             }),
         ) {
-            self.push_frame_to_dim(dim, hurt_frame);
-            self.push_frame_to_dim(dim, dmg_frame);
+            let is_player = self.players.contains_key(&entity_id);
+            for viewer in self
+                .players
+                .values_mut()
+                .filter(|p| p.dimension == dim && (is_player || p.view.knows(entity_id)))
+            {
+                viewer.push_frame(hurt_frame.clone());
+                viewer.push_frame(dmg_frame.clone());
+            }
         }
     }
 
@@ -6293,15 +6289,7 @@ impl MultiplayerWorld {
                                     *owner_id = rp_eid;
                                 }
                             }
-                            if let Some(snap) = self
-                                .coordinator
-                                .runtime()
-                                .entity_snapshot(player_dim, proj_eid)
-                            {
-                                for frame in encode_entity_spawn_frames(&snap) {
-                                    self.push_frame_to_dim(player_dim, frame);
-                                }
-                            }
+                            self.announce_entity(player_dim, proj_eid);
                         }
                         if !instabuild
                             && let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid)
@@ -6775,15 +6763,20 @@ impl MultiplayerWorld {
         }
         sort_chunks_by_distance(&mut outer, center_chunk);
 
-        let mut respawn_movement = movement::Tracker::default();
         let mut entity_respawn_frames = Vec::new();
-        let mut remove_ids = Vec::new();
+        let mut remove_ids: Vec<i32> = self
+            .players
+            .get(&entity_id)
+            .map(|p| p.view.ids().collect())
+            .unwrap_or_default();
         for (&other_id, other) in &self.players {
             if other_id == entity_id {
                 continue;
             }
             if other.dimension != respawn_dim {
-                remove_ids.push(other_id);
+                if other.dimension == old_dim {
+                    remove_ids.push(other_id);
+                }
                 continue;
             }
             if let Ok(add) = encode_multiplayer_frame(&other.add_entity_packet()) {
@@ -6812,17 +6805,6 @@ impl MultiplayerWorld {
                 encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(remove_ids))
         {
             entity_respawn_frames.push(rem);
-        }
-        for snap in self
-            .coordinator
-            .runtime()
-            .list_dimension_entities(respawn_dim)
-        {
-            if snap.type_id == EntityTypeId::PLAYER {
-                continue;
-            }
-            respawn_movement.spawn(&snap);
-            entity_respawn_frames.extend(encode_entity_spawn_frames(&snap));
         }
 
         let (xp_prog, xp_lvl, xp_total) = self
@@ -6965,7 +6947,8 @@ impl MultiplayerWorld {
             return;
         };
         player.dimension = respawn_dim;
-        player.movement = respawn_movement;
+        player.movement = Default::default();
+        player.view = Default::default();
         player.dead = false;
         player.health = health;
         player.last_food = food;
@@ -6991,6 +6974,7 @@ impl MultiplayerWorld {
             player.push_frame(frame);
         }
 
+        self.refresh_entities_for(entity_id);
         self.refresh_chunk_priorities(respawn_dim);
         if old_dim != respawn_dim {
             self.refresh_chunk_priorities(old_dim);
@@ -8890,42 +8874,11 @@ impl MultiplayerWorld {
         let active_dims: BTreeSet<VanillaDimensionId> =
             self.players.values().map(|p| p.dimension).collect();
         for dim in active_dims {
-            let live = self
-                .coordinator
-                .runtime()
-                .dim_runtime(dim)
-                .entities
-                .entities()
-                .iter()
-                .filter(|e| !e.removed && e.type_id != EntityTypeId::PLAYER)
-                .map(|e| {
-                    (
-                        e.id,
-                        movement::Pose {
-                            position: e.pos,
-                            yaw: e.yaw,
-                            pitch: e.pitch,
-                            head_yaw: e.head_yaw,
-                            on_ground: e.on_ground,
-                        },
-                    )
-                })
-                .collect();
+            let wire = self.wire_player_ids(dim);
+            let rt = self.coordinator.runtime();
+            let live = visibility::live(rt, dim);
             for player in self.players.values_mut().filter(|p| p.dimension == dim) {
-                let center = player.center_chunk;
-                let sent = &player.sent_chunks;
-                player
-                    .movement
-                    .sync(&live, &mut player.outbound, |[x, _, z]| {
-                        let chunk = ChunkPos {
-                            x: (x.floor() as i32).div_euclid(16),
-                            z: (z.floor() as i32).div_euclid(16),
-                        };
-                        // Keep the immediate neighborhood live even when the
-                        // client is still acknowledging its first terrain batch.
-                        (chunk.x.abs_diff(center.x) <= 1 && chunk.z.abs_diff(center.z) <= 1)
-                            || sent.contains(&chunk)
-                    });
+                player.sync_entities(rt, &wire, &live);
             }
         }
         resolved
@@ -9427,13 +9380,10 @@ impl MultiplayerWorld {
         sort_chunks_by_distance(&mut outer, center);
 
         let mut old_ids: Vec<i32> = self
-            .coordinator
-            .runtime()
-            .list_dimension_entities(from)
-            .into_iter()
-            .filter(|s| s.type_id != EntityTypeId::PLAYER)
-            .map(|s| s.entity_id)
-            .collect();
+            .players
+            .get(&eid)
+            .map(|p| p.view.ids().collect())
+            .unwrap_or_default();
         let mut dest_entity_frames = Vec::new();
         for (&other_id, other) in &self.players {
             if other_id == eid {
@@ -9449,15 +9399,8 @@ impl MultiplayerWorld {
                 if let Ok(eq) = encode_multiplayer_frame(&self.equipment_packet_for(other)) {
                     dest_entity_frames.push(eq);
                 }
-            } else {
+            } else if other.dimension == from {
                 old_ids.push(other_id);
-            }
-        }
-        let mut dest_movement = movement::Tracker::default();
-        for snap in self.coordinator.runtime().list_dimension_entities(to) {
-            if snap.type_id != EntityTypeId::PLAYER {
-                dest_movement.spawn(&snap);
-                dest_entity_frames.extend(encode_entity_spawn_frames(&snap));
             }
         }
         let remove_old_frame = if old_ids.is_empty() {
@@ -9502,7 +9445,8 @@ impl MultiplayerWorld {
 
         if let Some(player) = self.players.get_mut(&eid) {
             player.dimension = to;
-            player.movement = dest_movement;
+            player.movement = Default::default();
+            player.view = Default::default();
             player.position = pos;
             player.last_broadcast_pos = pos;
             player.yaw = yaw;
@@ -9555,6 +9499,7 @@ impl MultiplayerWorld {
                 player.push_frame(df);
             }
         }
+        self.refresh_entities_for(eid);
         self.refresh_chunk_priorities(to);
         if from != to {
             self.refresh_chunk_priorities(from);
@@ -9858,9 +9803,15 @@ impl MultiplayerWorld {
                         entity_id: wire_eid,
                         event_id: status as i8,
                     }) {
+                        let is_player = self.players.contains_key(&wire_eid);
                         for player in self.players.values_mut() {
-                            if player.dimension == dimension {
+                            if player.dimension != dimension {
+                                continue;
+                            }
+                            if is_player {
                                 player.push_frame(f.clone());
+                            } else if player.view.knows(wire_eid) {
+                                player.push_entity_frame(&f);
                             }
                         }
                     }
@@ -9869,20 +9820,7 @@ impl MultiplayerWorld {
                     dimension,
                     vehicle_id,
                     passengers,
-                } => {
-                    if let Ok(f) =
-                        encode_multiplayer_frame(&ClientboundMultiplayer::SetPassengers {
-                            vehicle_id,
-                            passengers,
-                        })
-                    {
-                        for player in self.players.values_mut() {
-                            if player.dimension == dimension {
-                                player.push_frame(f.clone());
-                            }
-                        }
-                    }
-                }
+                } => self.send_riders(dimension, vehicle_id, &passengers),
                 RuntimeEvent::ItemPickedUp {
                     dimension,
                     player_uuid,
@@ -9902,7 +9840,13 @@ impl MultiplayerWorld {
                             amount: i32::from(count),
                         })
                     {
-                        self.push_frame_to_dim(dimension, f);
+                        for player in self
+                            .players
+                            .values_mut()
+                            .filter(|p| p.dimension == dimension && p.view.knows(item_entity_id))
+                        {
+                            player.push_entity_frame(&f);
+                        }
                     }
                     if let Some(&eid) = self.uuid_to_entity.get(&player_uuid) {
                         let state_id = self
@@ -10274,24 +10218,7 @@ impl MultiplayerWorld {
                 RuntimeEvent::EntitySpawned {
                     dimension,
                     entity_id,
-                } => {
-                    if let Some(snap) = self
-                        .coordinator
-                        .runtime()
-                        .entity_snapshot(dimension, entity_id)
-                        && snap.type_id != EntityTypeId::PLAYER
-                    {
-                        let frames = encode_entity_spawn_frames(&snap);
-                        for player in self
-                            .players
-                            .values_mut()
-                            .filter(|p| p.dimension == dimension)
-                        {
-                            player.movement.spawn(&snap);
-                            player.outbound.extend(frames.iter().cloned());
-                        }
-                    }
-                }
+                } => self.announce_entity(dimension, entity_id),
                 RuntimeEvent::EntityRemoved {
                     dimension,
                     entity_id,
@@ -10299,16 +10226,9 @@ impl MultiplayerWorld {
                     for player in self
                         .players
                         .values_mut()
-                        .filter(|p| p.dimension == dimension)
+                        .filter(|p| p.dimension == dimension && p.view.knows(entity_id))
                     {
-                        player.movement.remove(entity_id);
-                    }
-                    if let Ok(f) =
-                        encode_multiplayer_frame(&ClientboundMultiplayer::RemoveEntities(vec![
-                            entity_id,
-                        ]))
-                    {
-                        self.push_frame_to_dim(dimension, f);
+                        player.forget_entities(vec![entity_id]);
                     }
                 }
                 RuntimeEvent::EntityMetadataUpdated {
@@ -10317,7 +10237,13 @@ impl MultiplayerWorld {
                     encoded_metadata,
                 } => {
                     if let Some(f) = encode_raw_entity_data_frame(entity_id, &encoded_metadata) {
-                        self.push_frame_to_dim(dimension, f);
+                        for player in self
+                            .players
+                            .values_mut()
+                            .filter(|p| p.dimension == dimension)
+                        {
+                            player.entity_metadata(entity_id, &f);
+                        }
                     }
                 }
                 RuntimeEvent::PlayerVitalsChanged { player_uuid } => {
@@ -17360,7 +17286,10 @@ mod tests {
             .map_err(|e| format!("{e:?}"))?;
         rt.overworld.entities.get_mut(pig).ok_or("pig")?.silent = true;
         // Extra receivers exercise filtering without adding AI targets.
-        let listener = world.players[&eid].clone();
+        let listener = world.players.get_mut(&eid).ok_or("listener")?;
+        listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+        listener.outbound.clear();
+        let listener = listener.clone();
         let mut receivers = BTreeMap::from([
             (1, listener.clone()),
             (2, listener.clone()),
@@ -17433,6 +17362,15 @@ mod tests {
             rt.spawn_mob(dim, EntityTypeId::HORSE, [5.5, 135.0, 8.5])
                 .map_err(|e| format!("{e:?}"))?;
         }
+        let listener = world.players.get_mut(&eid).ok_or("listener")?;
+        for _ in 0..3 {
+            listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+            listener.outbound.clear();
+        }
+        assert_eq!(
+            listener.view.ids().count(),
+            rt.overworld.entities.non_player_count()
+        );
         let ticks = 200;
         for tick in 1..=ticks {
             for animal in rt.overworld.entities.entities_mut() {
