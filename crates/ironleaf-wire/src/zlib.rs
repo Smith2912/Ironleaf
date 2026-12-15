@@ -18,6 +18,21 @@ const LENGTH_BASE: [u16; 29] = [
 const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
+// Use the first covering code, including the encoder's existing choice at
+// length 258. Computing this once preserves the exact stream on the wire.
+const LENGTH_INDEX: [u8; MAX_MATCH + 1] = {
+    let mut table = [0; MAX_MATCH + 1];
+    let mut code = 0;
+    let mut len = MIN_MATCH;
+    while len <= MAX_MATCH {
+        if len >= LENGTH_BASE[code] as usize + (1 << LENGTH_EXTRA[code]) {
+            code += 1;
+        }
+        table[len] = code as u8;
+        len += 1;
+    }
+    table
+};
 const DIST_BASE: [u16; 30] = [
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
     2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
@@ -113,16 +128,19 @@ fn write_fixed_litlen(writer: &mut BitWriter, sym: u16) {
 }
 
 #[inline]
-fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
-    let mut len_idx = 0;
-    for (idx, &base) in LENGTH_BASE.iter().enumerate() {
-        let extra = usize::from(LENGTH_EXTRA[idx]);
-        let max_for_code = usize::from(base) + ((1_usize << extra) - 1);
-        if length >= usize::from(base) && length <= max_for_code {
-            len_idx = idx;
-            break;
-        }
+fn distance_index(distance: usize) -> usize {
+    if distance <= 4 {
+        return distance - 1;
     }
+    // RFC 1951 divides each remaining power-of-two range in half.
+    let offset = distance - 1;
+    let exponent = offset.ilog2() as usize;
+    2 * exponent + ((offset >> (exponent - 1)) & 1)
+}
+
+#[inline]
+fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
+    let len_idx = usize::from(LENGTH_INDEX[length]);
     write_fixed_litlen(writer, 257 + len_idx as u16);
     let len_extra = LENGTH_EXTRA[len_idx];
     if len_extra > 0 {
@@ -132,15 +150,7 @@ fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
         );
     }
 
-    let mut dist_idx = 0;
-    for (idx, &base) in DIST_BASE.iter().enumerate() {
-        let extra = usize::from(DIST_EXTRA[idx]);
-        let max_for_code = usize::from(base) + ((1_usize << extra) - 1);
-        if distance >= usize::from(base) && distance <= max_for_code {
-            dist_idx = idx;
-            break;
-        }
-    }
+    let dist_idx = distance_index(distance);
     writer.write_huffman(dist_idx as u16, 5);
     let dist_extra = DIST_EXTRA[dist_idx];
     if dist_extra > 0 {
@@ -149,6 +159,26 @@ fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
             dist_extra,
         );
     }
+}
+
+// These equally sized windows may overlap. Count complete words first, then
+// find the first unequal byte in the partial word or the short tail.
+#[inline]
+fn matching_prefix(a: &[u8], b: &[u8]) -> usize {
+    let (left, tail_a) = a.as_chunks::<8>();
+    let (right, tail_b) = b.as_chunks::<8>();
+    for (i, (&x, &y)) in left.iter().zip(right).enumerate() {
+        let diff = u64::from_le_bytes(x) ^ u64::from_le_bytes(y);
+        if diff != 0 {
+            return 8 * i + (diff.trailing_zeros() / 8) as usize;
+        }
+    }
+    8 * left.len()
+        + tail_a
+            .iter()
+            .zip(tail_b)
+            .take_while(|(x, y)| x == y)
+            .count()
 }
 
 #[inline]
@@ -239,6 +269,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
             head[h] = pos as u32;
 
             let max_len = (input.len() - pos).min(MAX_MATCH);
+            let target = &input[pos..pos + max_len];
             let mut best_len = 0_usize;
             let mut best_dist = 0_usize;
             let mut steps = 0_usize;
@@ -249,14 +280,11 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 if dist == 0 || dist > WINDOW_SIZE {
                     break;
                 }
-                if best_len < max_len
-                    && input[cand_usize + best_len] == input[pos + best_len]
-                    && input[cand_usize] == input[pos]
-                {
-                    let mut m = 0_usize;
-                    while m < max_len && input[cand_usize + m] == input[pos + m] {
-                        m += 1;
-                    }
+                // A full match ends the search immediately, so best_len is
+                // strictly inside both slices whenever the loop continues.
+                let source = &input[cand_usize..cand_usize + max_len];
+                if source[best_len] == target[best_len] && source[0] == target[0] {
+                    let m = matching_prefix(source, target);
                     if m >= MIN_MATCH && m > best_len {
                         best_len = m;
                         best_dist = dist;
@@ -264,6 +292,11 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                             break;
                         }
                     }
+                }
+                // The current position reused this ring slot. Its previous
+                // link now points to the same candidate at the window edge.
+                if dist == WINDOW_SIZE {
+                    break;
                 }
                 cand = prev[cand_usize & WINDOW_MASK];
                 steps += 1;
@@ -700,6 +733,49 @@ pub fn decompress_deflate(input: &[u8], max_output: usize) -> Result<Vec<u8>, Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_match_codes_agree_with_every_length_and_distance_range() {
+        let first_code = |value: usize, bases: &[u16], bits: &[u8]| {
+            bases.iter().zip(bits).position(|(&base, &width)| {
+                let start = usize::from(base);
+                (start..start + (1 << width)).contains(&value)
+            })
+        };
+        for (len, &code) in LENGTH_INDEX.iter().enumerate().skip(MIN_MATCH) {
+            assert_eq!(
+                Some(usize::from(code)),
+                first_code(len, &LENGTH_BASE, &LENGTH_EXTRA)
+            );
+        }
+        for dist in 1..=WINDOW_SIZE {
+            assert_eq!(
+                Some(distance_index(dist)),
+                first_code(dist, &DIST_BASE, &DIST_EXTRA)
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_matches_stop_at_the_first_different_byte() {
+        for distance in [1, 2, 3, 7, 8, 9, 16, 32] {
+            let mut data = [0_u8; MAX_MATCH + 32];
+            for (i, byte) in data.iter_mut().enumerate() {
+                *byte = (i % distance) as u8;
+            }
+            for length in [3, 7, 8, 9, 15, 16, 17, 255, 256, 257, MAX_MATCH] {
+                let prefix = |bytes: &[u8]| {
+                    matching_prefix(&bytes[..length], &bytes[distance..distance + length])
+                };
+                assert_eq!(prefix(&data), length);
+                for different in 0..length {
+                    data[distance + different] ^= 0x80;
+                    assert_eq!(prefix(&data), different);
+                    data[distance + different] ^= 0x80;
+                }
+            }
+        }
+    }
 
     #[test]
     fn known_rfc1950_hello_vector_and_adler32() -> Result<(), WireError> {
