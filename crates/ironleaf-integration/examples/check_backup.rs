@@ -5,15 +5,15 @@
 use ironleaf_integration::world_runtime::{WorldRuntime, WorldRuntimeConfig};
 use ironleaf_sim::entities::{EntityCategory, EntityTypeId};
 use ironleaf_storage::region_checkpoint::{
-    MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointV3, StoredDimensionData,
-    decode_region_checkpoint_v3, encode_region_checkpoint_v3,
+    MAX_REGION_CHECKPOINT_BYTES, RegionCheckpointV3, StoredDimensionData, StoredEntityKindV3,
+    StoredEntityRecord, decode_region_checkpoint_v3, encode_region_checkpoint_v3,
 };
 use std::{collections::BTreeMap, io::Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn animals(dim: &StoredDimensionData) -> Vec<([u8; 16], u16)> {
-    let mut ids: Vec<_> = dim
+fn animals(dim: &StoredDimensionData) -> Vec<&StoredEntityRecord> {
+    let mut records: Vec<_> = dim
         .entities
         .iter()
         .filter(|e| {
@@ -21,10 +21,36 @@ fn animals(dim: &StoredDimensionData) -> Vec<([u8; 16], u16)> {
                 .meta()
                 .is_some_and(|m| m.category == EntityCategory::Creature)
         })
-        .map(|e| (e.uuid, e.type_id))
         .collect();
-    ids.sort_unstable();
-    ids
+    records.sort_unstable_by_key(|e| e.uuid);
+    records
+}
+
+// Compare persistent ownership and equipment. Transient entity IDs
+// (e.g. the brain's current target) may change on a restore.
+fn animal_matches(before: &StoredEntityRecord, after: &StoredEntityRecord) -> bool {
+    fn name(e: &StoredEntityRecord) -> Option<&str> {
+        e.instance.as_ref()?.custom_name.as_deref()
+    }
+    before.uuid == after.uuid
+        && before.type_id == after.type_id
+        && before.position == after.position
+        && before.health == after.health
+        && (before.instance.is_none() || name(before) == name(after))
+        && match (&before.kind, &after.kind) {
+            (Some(StoredEntityKindV3::Mob(a)), Some(StoredEntityKindV3::Mob(b))) => {
+                a.tamed_owner == b.tamed_owner
+                    && a.sitting == b.sitting
+                    && a.persistent == b.persistent
+                    && a.collar_color == b.collar_color
+                    && a.wool_color == b.wool_color
+                    && a.sheared == b.sheared
+                    && a.is_baby == b.is_baby
+            }
+            (Some(StoredEntityKindV3::Mount(a)), Some(StoredEntityKindV3::Mount(b))) => a == b,
+            (None, _) => true, // Earlier records did not store a brain.
+            _ => before.kind == after.kind,
+        }
 }
 
 fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result<()> {
@@ -56,6 +82,13 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
         {
             return Err("inventory, cursor, ender chest or XP changed".into());
         }
+        if player.dimension_key != current.dimension_key
+            || player.position != current.position
+            || player.food != current.food
+            || player.health != current.health
+        {
+            return Err("player position, dimension or vitals changed".into());
+        }
         if player.respawn != current.respawn
             || (player.gameplay.is_some() && player.gameplay != current.gameplay)
         {
@@ -78,8 +111,14 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
         {
             return Err("terrain or storage changed".into());
         }
-        if animals(dim) != animals(current) {
-            return Err("animal identities or types changed".into());
+        let before = animals(dim);
+        let after = animals(current);
+        if before.len() != after.len()
+            || before.iter().zip(after).any(|(a, b)| !animal_matches(a, b))
+        {
+            return Err(
+                "animal identity, species, location, health or saved traits changed".into(),
+            );
         }
     }
     Ok(())
@@ -88,7 +127,13 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
 fn check(bytes: &[u8], seed: i64, generation: u64, expected_animals: usize) -> Result<()> {
     let original =
         decode_region_checkpoint_v3(bytes).map_err(|e| format!("decode failed {e:?}"))?;
-    let count: usize = original.dimensions.iter().map(|d| animals(d).len()).sum();
+    let mut seen = std::collections::BTreeSet::new();
+    for animal in original.dimensions.iter().flat_map(animals) {
+        if !seen.insert(animal.uuid) {
+            return Err("duplicate animal identity".into());
+        }
+    }
+    let count = seen.len();
     if original.generation != generation
         || original.seed != seed
         || count != expected_animals
@@ -197,7 +242,25 @@ fn verifies_two_reopens_and_refuses_mismatched_or_corrupt_input() -> Result<()> 
             origin: ironleaf_model::ChunkPos { x: -4, z: -4 },
             colors: vec![42; ironleaf_storage::region_checkpoint::SURVEY_PIXELS],
         });
-    let original = world.to_checkpoint_v3(21)?;
+    let mut original = world.to_checkpoint_v3(21)?;
+    let dim = original
+        .dimensions
+        .iter_mut()
+        .find(|dim| !animals(dim).is_empty())
+        .ok_or("animal dimension")?;
+    let horse = dim
+        .entities
+        .iter_mut()
+        .find(|e| EntityTypeId(e.type_id) == EntityTypeId::HORSE)
+        .ok_or("horse")?;
+    horse.instance.as_mut().ok_or("instance")?.custom_name = Some("Juniper".into());
+    let Some(StoredEntityKindV3::Mount(mount)) = &mut horse.kind else {
+        return Err("missing mount state".into());
+    };
+    mount.tamed = true;
+    mount.owner_uuid = Some(id);
+    mount.saddled = true;
+    let duplicate = horse.clone();
     let mut altered = original.clone();
     altered.settings = None;
     assert!(reconcile(&original, &altered).is_err());
@@ -211,6 +274,36 @@ fn verifies_two_reopens_and_refuses_mismatched_or_corrupt_input() -> Result<()> 
     altered = original.clone();
     altered.surveys[0].colors[0] = 0;
     assert!(reconcile(&original, &altered).is_err());
+    altered = original.clone();
+    altered.players[0].health -= 1.;
+    assert!(reconcile(&original, &altered).is_err());
+    for change in 0..4 {
+        let mut changed = original.clone();
+        let horse = changed
+            .dimensions
+            .iter_mut()
+            .flat_map(|d| &mut d.entities)
+            .find(|e| EntityTypeId(e.type_id) == EntityTypeId::HORSE)
+            .ok_or("horse")?;
+        match change {
+            0 => horse.position[2] += 1.,
+            1 => horse.health -= 1.,
+            2 => horse.instance.as_mut().ok_or("instance")?.custom_name = Some("Changed".into()),
+            _ => {
+                let Some(StoredEntityKindV3::Mount(mount)) = &mut horse.kind else {
+                    return Err("missing mount state".into());
+                };
+                mount.owner_uuid = None;
+                mount.saddled = false;
+            }
+        }
+        assert!(reconcile(&original, &changed).is_err());
+    }
+    let mut repeated = original.clone();
+    repeated.dimensions[0].entities.push(duplicate);
+    if let Ok(bytes) = encode_region_checkpoint_v3(&repeated) {
+        assert!(check(&bytes, 17, 21, 2).is_err());
+    }
     let mut data =
         encode_region_checkpoint_v3(&original).map_err(|e| format!("encode failed {e:?}"))?;
     check(&data, 17, 21, 1)?;

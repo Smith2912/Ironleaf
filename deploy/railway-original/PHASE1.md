@@ -26,7 +26,9 @@ cargo run --locked --jobs 2 -p ironleaf-integration --example check_backup -- \
 The checker verifies the frame and CRC, restores and re-encodes twice in memory,
 and compares player inventories, cursors, ender chests, XP, personal spawns, modes,
 remaining absorption, world settings, world spawn, maps, terrain deltas, storage
-and creature UUIDs and types in each dimension. It prints aggregate counts only.
+and player locations, health and food. In each dimension it checks unique creature
+identities, species, positions, health, names, ownership and mount equipment.
+It prints aggregate counts only.
 For legacy saves it checks the upgraded settings on the second reopen. Unedited
 terrain was never stored, so verify the areas around known builds separately.
 The expected animal count uses the server's Creature category.
