@@ -265,6 +265,7 @@ pub fn parse_player(c: &Compound) -> Result<StoredPlayerV3> {
     let dim = c.field("Dimension")?.string()?;
     resource(dim)?;
     let p = StoredPlayerV3 {
+        gameplay: None,
         player_uuid: parse_uuid(c)?,
         dimension_key: dim.into(),
         position: Field::parse(c.field("Pos")?)?,

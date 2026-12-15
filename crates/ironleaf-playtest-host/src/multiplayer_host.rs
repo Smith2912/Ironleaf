@@ -606,7 +606,6 @@ pub struct MultiplayerWorldCoordinator {
     world_tick: u64,
     world_time: i64,
     day_time: i64,
-    daylight_frozen: bool,
     next_entity_id: i32,
     next_mob_entity_id: i32,
     mob_spawning_enabled: bool,
@@ -1007,7 +1006,6 @@ impl MultiplayerWorldCoordinator {
             world_tick: 0,
             world_time,
             day_time,
-            daylight_frozen: false,
             next_entity_id: 1_000_001,
             next_mob_entity_id: MOB_ENTITY_ID_BASE,
             mob_spawning_enabled: legacy_editors,
@@ -1227,7 +1225,7 @@ impl MultiplayerWorldCoordinator {
     }
 
     pub fn daylight_frozen(&self) -> bool {
-        self.daylight_frozen
+        !self.runtime.rule_bool("advance_time")
     }
 
     pub fn active_shard_count(&self) -> usize {
@@ -1407,20 +1405,19 @@ impl MultiplayerWorldCoordinator {
                 saved.ledger,
             )
         } else {
-            let target_chunk = preferred_chunk.unwrap_or(ChunkPos { x: 0, z: 0 });
-            let shard_id = RegionShardId::from_chunk(target_chunk);
-            let shard = ensure_shard(
-                &mut self.shards,
-                shard_id,
-                self.editor_radius,
-                self.world_seed,
-            )?;
-            let center = shard.shard_id.center_chunk();
-            let actor = BlockPos {
-                x: center.x.saturating_mul(16).saturating_add(8),
-                y: 64,
-                z: center.z.saturating_mul(16).saturating_add(8),
+            // Explicit editor hints retain their shard-center contract. A
+            // normal first join follows the operator's current world spawn.
+            let actor = if let Some(target) = preferred_chunk {
+                let center = RegionShardId::from_chunk(target).center_chunk();
+                BlockPos {
+                    x: center.x.saturating_mul(16).saturating_add(8),
+                    y: 64,
+                    z: center.z.saturating_mul(16).saturating_add(8),
+                }
+            } else {
+                self.runtime.default_spawn_pos
             };
+            let shard_id = RegionShardId::from_block(actor);
             let pos = [
                 f64::from(actor.x) + 0.5,
                 f64::from(actor.y),
@@ -1490,7 +1487,9 @@ impl MultiplayerWorldCoordinator {
                 v3.velocity = [0.0; 3];
                 v3.motion = None;
             }
-            self.runtime.restore_player_v3(&v3, username.to_owned());
+            let restored = self.runtime.restore_player_v3(&v3, username.to_owned());
+            let invulnerable = restored.creative || restored.spectator;
+            self.set_player_invulnerable(uuid, invulnerable)?;
         } else {
             let _ = self.runtime.admit_or_get_player(uuid, username.to_owned());
             if let Some(rp) = self.runtime.players.get_mut(&uuid) {
@@ -2496,12 +2495,16 @@ impl MultiplayerWorldCoordinator {
                     Ok(format!("Set the time to {}", self.day_time))
                 }
                 Some("freeze") if parts.next().is_none() => {
-                    self.daylight_frozen = true;
+                    self.runtime
+                        .set_gamerule("advance_time", "false")
+                        .map_err(|_| MultiplayerError::Configuration("advance_time unavailable"))?;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Daylight cycle frozen at {}", self.day_time))
                 }
                 Some("resume") if parts.next().is_none() => {
-                    self.daylight_frozen = false;
+                    self.runtime
+                        .set_gamerule("advance_time", "true")
+                        .map_err(|_| MultiplayerError::Configuration("advance_time unavailable"))?;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Daylight cycle resumed at {}", self.day_time))
                 }
@@ -2898,7 +2901,7 @@ impl MultiplayerWorldCoordinator {
         self.runtime
             .step_tick()
             .map_err(MultiplayerError::Runtime)?;
-        if self.daylight_frozen {
+        if self.daylight_frozen() {
             self.runtime.day_time = frozen_day_time.max(0) as u64;
         } else {
             self.day_time = (self.runtime.day_time % 24_000) as i64;
@@ -4418,6 +4421,7 @@ fn stored_v2_to_v3_player(p: &StoredPlayerRecord) -> StoredPlayerV3 {
     );
     let vy = p.motion.map_or(0.0, |m| m.vertical_velocity);
     StoredPlayerV3 {
+        gameplay: None,
         player_uuid: p.player_uuid,
         dimension_key: "minecraft:overworld".to_string(),
         position: pos,

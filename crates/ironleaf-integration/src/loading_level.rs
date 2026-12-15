@@ -61,6 +61,27 @@ pub fn encode_candidate_level_with_mode(
     region: bool,
     streaming: bool,
 ) -> Result<CandidateLevel, CandidateLevelError> {
+    encode_candidate_level_in_dimension(
+        profile,
+        (center_x, center_z),
+        "minecraft:overworld",
+        packed_spawn,
+        limits,
+        region,
+        streaming,
+    )
+}
+
+/// The player's chunk center and world spawn can be in different dimensions.
+pub fn encode_candidate_level_in_dimension(
+    profile: &CandidateCoreProfile,
+    (center_x, center_z): (i32, i32),
+    spawn_dimension: &str,
+    packed_spawn: i64,
+    limits: LevelLimits,
+    region: bool,
+    streaming: bool,
+) -> Result<CandidateLevel, CandidateLevelError> {
     let registry = profile
         .registries()
         .iter()
@@ -125,7 +146,7 @@ pub fn encode_candidate_level_with_mode(
     .map_err(CandidateLevelError::Level)?;
     let default_spawn = encode_level(
         &LevelSetup::DefaultSpawn {
-            dimension: "minecraft:overworld",
+            dimension: spawn_dimension,
             packed_position: packed_spawn,
             yaw: if region { -90.0 } else { 0.0 },
             pitch: 0.0,

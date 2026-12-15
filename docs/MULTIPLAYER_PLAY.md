@@ -51,7 +51,16 @@ Without a configured authority the server accepts unsigned chat. It ignores sess
 
 ## Multiplayer ticks and saved regions
 
-A checkpoint containing a survey has a bounded, checksummed extension. This server reads saves without it. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
+ILRG v3 saves the current spawn position and dimension. New players enter there. Returning players keep their saved locations. A valid personal spawn still takes priority after death.
+
+Two optional sections share the checkpoint checksum and its existing size limit. `ILM1` holds surveys. `ILS1` adds at most 8 KiB for difficulty, the difficulty lock, typed game rules and each player's mode and remaining absorption. The player entries follow the saved UUID order. Loading a save without those settings uses the configured world defaults, Survival and the active effect's original allowance. An explicit zero keeps spent hearts spent. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
+
+All 59 recognized rules round-trip. `GameRuleMap::has_runtime_effect` lists the 30 with gameplay consumers. A command warns when a rule is stored only. The following distinctions matter when testing changes.
+
+- `spawn_mobs` gates natural spawning. Peaceful and `spawn_monsters=false` suppress new natural monsters while ordinary animals stay eligible. Only active local creatures count toward the animal cap. Dormant herds still occupy saved entity slots.
+- `block_drops` controls mined and support-loss loot. `mob_drops` controls mob loot. Neither setting deletes items already on the ground.
+- `allow_entering_nether_using_portals` controls entry and leaves a return route. `players_nether_portal_default_delay` and `players_nether_portal_creative_delay` count contact ticks. A zero delay allows travel on first contact.
+- Time freeze and resume change `advance_time`. Changing a rule takes effect through the same runtime used to restore it.
 
 Players receive entity metadata immediately after joining, sometimes before the first simulation tick. A restored entity uses the same metadata layout as a newly spawned entity of its type. For example, a dropped item and an experience orb each end at index 8. Sending health at index 9 for either one can disconnect every joining client. A wandering trader shares trading state with a villager but has no profession fields.
 

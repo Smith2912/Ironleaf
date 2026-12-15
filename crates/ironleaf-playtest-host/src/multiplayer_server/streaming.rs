@@ -110,7 +110,7 @@ impl MultiplayerWorld {
         let (dim, pos) = self
             .coordinator
             .saved_location(uuid)
-            .unwrap_or((VanillaDimensionId::Overworld, self.spawn_pos));
+            .unwrap_or_else(|| self.coordinator.runtime().default_spawn_location());
         let center = ChunkPos {
             x: (pos[0].floor() as i32) >> 4,
             z: (pos[2].floor() as i32) >> 4,

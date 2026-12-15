@@ -14,7 +14,6 @@ fn dig_replies(w: &mut MultiplayerWorld, id: i32) -> Result<Vec<ClientboundGamep
                 ClientboundGameplay::BlockUpdate {
                     packed_position, ..
                 } => *packed_position == target,
-                _ => false,
             })
             .collect(),
     )
@@ -56,7 +55,7 @@ fn dig_credits_previous_work_when_fatigue_ends_and_charges_exactly_once() -> Res
         assert_eq!(blockname(&w, TARGET), if finish { "air" } else { "stone" });
         let replies = dig_replies(&mut w, id)?;
         if finish {
-            assert_eq!(replies, [Ack(1), air.clone(), Ack(2)]);
+            assert_eq!(replies, [Ack(1), air, Ack(2)]);
             let stages: Vec<_> = frames(&mut w, other)?
                 .into_iter()
                 .filter_map(|msg| match msg {
@@ -136,7 +135,7 @@ fn creative_start_updates_both_viewers_and_stop_cannot_break_a_replacement() -> 
             .map_err(|e| format!("{e:?}"))?,
         state_id: 0,
     };
-    assert_eq!(dig_replies(&mut w, id)?, [air.clone(), Ack(1)]);
+    assert_eq!(dig_replies(&mut w, id)?, [air, Ack(1)]);
     assert_eq!(dig_replies(&mut w, other)?, [air]);
     prepare(&mut w, id, block("dirt")?, Some("wooden_pickaxe"))?;
     dig_replies(&mut w, other)?;
@@ -707,5 +706,317 @@ fn closed_furnace_saves_fire_and_goes_dark_after_the_last_fuel_tick() -> Result<
     let mut w = root.open()?;
     join(&mut w, PLAYER, "Walker")?;
     check_machine(&w, false)?;
+    Ok(())
+}
+
+fn login(w: &mut MultiplayerWorld, uuid: [u8; 16], name: &str) -> Result<i32, String> {
+    let id = w.admit_player(uuid, name.into(), Vec::new())?;
+    send_accept_tp(w, id)?;
+    w.coordinator.runtime_mut().set_client_loaded(uuid);
+    Ok(id)
+}
+
+fn initial_packets(
+    w: &mut MultiplayerWorld,
+    id: i32,
+    mode: GameModeWire,
+    dim: VanillaDimensionId,
+) -> Result<Vec<ClientboundMultiplayer>, String> {
+    let raw = decode_all_outbound(&mut w.players.get_mut(&id).ok_or("session")?.outbound)?;
+    let data = &raw.iter().find(|(pid, _)| *pid == 0x32).ok_or("join")?.1;
+    let decoded = ironleaf_java::join::decode_join(
+        data,
+        JoinLimits {
+            maximum_payload_bytes: ironleaf_java::join::MAXIMUM_PAYLOAD_BYTES,
+            maximum_dimensions: ironleaf_java::join::MAXIMUM_DIMENSIONS,
+            maximum_identifier_bytes: ironleaf_java::join::MAXIMUM_IDENTIFIER_BYTES,
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let info = decoded.fields().spawn;
+    assert_eq!(
+        (info.current_mode, info.dimension_key),
+        (mode as u8, dim.as_str())
+    );
+    Ok(raw
+        .into_iter()
+        .filter_map(|(pid, data)| multiplayer_packets::decode_clientbound(pid, &data).ok())
+        .collect())
+}
+
+#[test]
+fn settings_and_both_player_modes_survive_reconnect_and_two_full_checkpoints() -> Result<(), String>
+{
+    let root = SaveDir::new("phase4-rules")?;
+    let mut w = root.open()?;
+    let owner = login(&mut w, PLAYER, "Walker")?;
+    let other = [2; 16];
+    let guest = login(&mut w, other, "Builder")?;
+    w.set_player_op_level(owner, 4);
+    w.handle_command(owner, "difficulty hard");
+    packet(
+        &mut w,
+        owner,
+        ServerboundMultiplayer::LockDifficulty { locked: true },
+    )?;
+    for rule in [
+        "keep_inventory true",
+        "advance_time false",
+        "advance_weather false",
+        "spawn_mobs false",
+        "block_drops false",
+        "random_tick_speed 19",
+        "players_nether_portal_default_delay 23",
+        "command_block_output false",
+    ] {
+        w.handle_command(owner, &format!("gamerule {rule}"));
+    }
+    w.set_player_game_mode(owner, GameModeWire::Creative);
+    w.set_player_game_mode(guest, GameModeWire::Spectator);
+    let marker = BlockPos { x: 5, y: 113, z: 5 };
+    replace(&mut w, marker, block("gold_block")?)?;
+    let rt = w.coordinator.runtime_mut();
+    rt.players.get_mut(&PLAYER).ok_or("Walker")?.slots[8] = Some(stack("emerald", 6)?);
+    rt.players.get_mut(&other).ok_or("Builder")?.slots[7] = Some(stack("iron_ingot", 9)?);
+    let settings = rt.all_gamerule_pairs();
+    w.remove_player(owner);
+    w.remove_player(guest);
+    for pass in 0..3 {
+        assert_eq!(w.coordinator.runtime().all_gamerule_pairs(), settings);
+        let a = login(&mut w, PLAYER, "Walker")?;
+        let b = login(&mut w, other, "Builder")?;
+        for (eid, mode) in [(a, GameModeWire::Creative), (b, GameModeWire::Spectator)] {
+            let expected_build = mode == GameModeWire::Creative;
+            let messages = initial_packets(&mut w, eid, mode, DIM)?;
+            assert!(messages.iter().any(|f| matches!(
+                f,
+                ClientboundMultiplayer::ChangeDifficulty {
+                    difficulty: DifficultyWire::Hard,
+                    locked: true
+                }
+            )));
+            assert!(messages.iter().any(
+                |f| matches!(f,ClientboundMultiplayer::GameRuleValues{values} if *values==settings)
+            ));
+            assert!(messages.iter().any(|f| matches!(f,ClientboundMultiplayer::PlayerAbilities {invulnerable:true,can_fly:true,instabuild,flying,..} if *instabuild==expected_build && *flying!=expected_build)));
+            assert!(
+                messages
+                    .iter()
+                    .any(|f| matches!(f, ClientboundMultiplayer::SetTime { rate: 0.0, .. }))
+            );
+            assert!(
+                w.coordinator
+                    .player(&w.players[&eid].uuid)
+                    .ok_or("session")?
+                    .invulnerable
+            );
+        }
+        let t = w.coordinator.day_time();
+        ticks(&mut w, 2)?;
+        assert_eq!(w.coordinator.day_time(), t);
+        let rt = w.coordinator.runtime();
+        assert!(rt.keep_inventory());
+        assert_eq!(rt.config.random_tick_speed, 19);
+        assert_eq!(rt.players[&PLAYER].slots[8], Some(stack("emerald", 6)?));
+        assert_eq!(rt.players[&other].slots[7], Some(stack("iron_ingot", 9)?));
+        assert!(rt.players[&PLAYER].creative && rt.players[&other].spectator);
+        assert_eq!(blockname(&w, marker), "gold_block");
+        w.handle_command(a, "difficulty easy");
+        assert_eq!(w.coordinator.runtime().difficulty(), 3);
+        // On each save one player is offline. Alternate which record is
+        // merged into the live snapshot to catch mode swaps by vector index.
+        w.remove_player(if pass == 0 { a } else { b });
+        w.coordinator.mark_dirty();
+        if pass == 2 {
+            break;
+        }
+        save(w)?;
+        w = root.open()?;
+    }
+    Ok(())
+}
+
+fn hearts_on_wire(w: &mut MultiplayerWorld, uuid: [u8; 16]) -> Result<Option<f32>, String> {
+    let id = w.uuid_to_entity[&uuid];
+    Ok(frames(w, id)?
+        .into_iter()
+        .rev()
+        .find_map(|packet| match packet {
+            ClientboundMultiplayer::SetEntityData { entity_id, entries } if entity_id == id => {
+                entries
+                    .into_iter()
+                    .find_map(|entry| match (entry.id, entry.value) {
+                        (data_idx::PLAYER_ABSORPTION, EntityDataValue::Float(value)) => Some(value),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        }))
+}
+
+#[test]
+fn absorption_keeps_full_partial_and_zero_through_reconnect_autosave_and_expiry()
+-> Result<(), String> {
+    let root = SaveDir::new("phase4-hearts")?;
+    let copy = SaveDir::new("phase4-auto-hearts")?;
+    let mut w = root.open()?;
+    let cases = [
+        (PLAYER, "Walker", 4.),
+        ([2; 16], "Builder", 1.),
+        ([3; 16], "Traveler", 0.),
+    ];
+    for (uuid, name, _) in cases {
+        join(&mut w, uuid, name)?;
+    }
+    ticks(&mut w, 1)?;
+    let rt = w.coordinator.runtime_mut();
+    for (uuid, _, remaining) in cases {
+        rt.apply_status_effect_by_name(uuid, "absorption", 25, 0, false, true)
+            .map_err(|e| format!("{e:?}"))?;
+        if remaining < 4. {
+            rt.apply_player_damage(uuid, 4. - remaining, SimDamageKind::Melee, None)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(rt.players[&uuid].absorption, remaining);
+    }
+    ticks(&mut w, 4)?;
+    for (uuid, name, remaining) in cases {
+        assert_eq!(hearts_on_wire(&mut w, uuid)?, Some(remaining));
+        w.remove_player(w.uuid_to_entity[&uuid]);
+        join(&mut w, uuid, name)?;
+        assert_eq!(hearts_on_wire(&mut w, uuid)?, Some(remaining));
+        assert_eq!(w.coordinator.runtime().players[&uuid].absorption, remaining);
+    }
+    w.coordinator.set_auto_checkpoint_interval(Some(1));
+    ticks(&mut w, 1)?;
+    w.coordinator
+        .flush_persistence()
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("no autosave")?;
+    std::fs::copy(root.0.join("region.ilrg"), copy.0.join("region.ilrg"))
+        .map_err(|e| e.to_string())?;
+    save(w)?;
+    for dir in [&root, &copy] {
+        let mut w = dir.open()?;
+        for (uuid, name, remaining) in cases {
+            join(&mut w, uuid, name)?;
+            let p = &w.coordinator.runtime().players[&uuid];
+            assert_eq!(p.absorption, remaining);
+            assert!(p.effects.has(EffectId::ABSORPTION));
+            assert_eq!(hearts_on_wire(&mut w, uuid)?, Some(remaining));
+        }
+        ticks(&mut w, 25)?;
+        for (uuid, _, remaining) in cases {
+            let p = &w.coordinator.runtime().players[&uuid];
+            assert_eq!(p.absorption, 0.);
+            assert!(!p.effects.has(EffectId::ABSORPTION));
+            if remaining > 0. {
+                assert_eq!(hearts_on_wire(&mut w, uuid)?, Some(0.));
+            }
+        }
+        save(w)?;
+    }
+    Ok(())
+}
+
+fn spawn_packet(
+    packets: &[ClientboundMultiplayer],
+    dim: VanillaDimensionId,
+    spawn: BlockPos,
+) -> bool {
+    packets.iter().any(|msg| {
+        matches!(msg,
+        ClientboundMultiplayer::SetDefaultSpawnPosition{dimension_key,pos,..}
+        if dimension_key==dim.as_str() && *pos==[spawn.x,spawn.y,spawn.z])
+    })
+}
+#[test]
+fn fresh_joins_follow_moved_world_spawn_while_return_and_personal_spawns_stay_distinct()
+-> Result<(), String> {
+    let root = SaveDir::new("phase4-spawn")?;
+    let mut w = root.open()?;
+    let id = join(&mut w, PLAYER, "Walker")?;
+    at_bench(&mut w, id)?;
+    let home = w.players[&id].position;
+    let spawn = BlockPos {
+        x: 50,
+        y: 135,
+        z: -18,
+    };
+    let private = BlockPos { x: 6, y: 135, z: 8 };
+    let arrival = [50.5, 135., -17.5];
+    let center = ChunkPos { x: 3, z: -2 };
+    w.set_player_op_level(id, 4);
+    replace(&mut w, BlockPos { y: 134, ..spawn }, block("stone")?)?;
+    w.handle_command(id, "setworldspawn 50 135 -18");
+    w.coordinator
+        .runtime_mut()
+        .set_player_spawnpoint(PLAYER, DIM, private, true)
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        w.coordinator.runtime().default_spawn_location(),
+        (DIM, arrival)
+    );
+    for (guest, name) in [([2; 16], "Builder"), ([3; 16], "Traveler")] {
+        let b = join(&mut w, guest, name)?;
+        assert!(spawn_packet(
+            &initial_packets(&mut w, b, GameModeWire::Survival, DIM)?,
+            DIM,
+            spawn
+        ));
+        assert_eq!(w.players[&b].center_chunk, center);
+        assert!(w.players[&b].sent_chunks.contains(&center));
+        ticks(&mut w, 2)?;
+        assert_eq!(w.players[&b].position, arrival);
+        assert_eq!(
+            w.coordinator.player(&guest).ok_or("shard")?.position,
+            arrival
+        );
+        w.kill_session_player(b);
+        w.finish_respawn(b);
+        assert_eq!(w.players[&b].position, arrival);
+        assert!(spawn_packet(&frames(&mut w, b)?, DIM, spawn));
+        if guest == [2; 16] {
+            save(w)?;
+            w = root.open()?;
+        }
+    }
+    let id = join(&mut w, PLAYER, "Walker")?;
+    assert_eq!(w.players[&id].position, home);
+    assert!(spawn_packet(
+        &initial_packets(&mut w, id, GameModeWire::Survival, DIM)?,
+        DIM,
+        spawn
+    ));
+    w.kill_session_player(id);
+    w.finish_respawn(id);
+    assert_eq!(w.players[&id].position, [6.5, 135., 8.5]);
+    assert!(spawn_packet(&frames(&mut w, id)?, DIM, spawn));
+    Ok(())
+}
+
+#[test]
+fn first_join_honors_non_overworld_spawn_dimension_after_restart() -> Result<(), String> {
+    let root = SaveDir::new("phase4-nether-home")?;
+    let mut w = root.open()?;
+    let spawn = BlockPos { x: 38, y: 92, z: 5 };
+    let dim = VanillaDimensionId::Nether;
+    let rt = w.coordinator.runtime_mut();
+    for (y, name) in [(91, "stone"), (92, "air"), (93, "air")] {
+        rt.set_block(dim, BlockPos { y, ..spawn }, block(name)?)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    rt.set_world_spawn(dim, spawn);
+    save(w)?;
+    let mut w = root.open()?;
+    let id = join(&mut w, PLAYER, "Walker")?;
+    let packets = initial_packets(&mut w, id, GameModeWire::Survival, dim)?;
+    assert!(spawn_packet(&packets, dim, spawn));
+    let center = ChunkPos { x: 2, z: 0 };
+    assert!(w.players[&id].sent_chunks.contains(&center));
+    ticks(&mut w, 2)?;
+    assert_eq!(w.players[&id].dimension, dim);
+    assert_eq!(w.players[&id].position, [38.5, 92., 5.5]);
+    assert_eq!(w.coordinator.runtime().players[&PLAYER].dimension, dim);
     Ok(())
 }

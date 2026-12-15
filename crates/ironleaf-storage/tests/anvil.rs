@@ -240,6 +240,7 @@ fn player_and_item_entity_survive_reopen() -> Result<()> {
     let dir = Temp::new()?;
     let mut store = AnvilStore::open(&dir.0)?;
     let mut p = StoredPlayerV3 {
+        gameplay: None,
         player_uuid: ID,
         dimension_key: DIM.into(),
         position: [-4.5, 67., 8.],

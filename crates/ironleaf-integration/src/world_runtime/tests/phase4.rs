@@ -135,3 +135,30 @@ fn travel_past_saved_cows_and_return_without_spawning_over_the_local_cap() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn old_records_default_once_and_explicit_zero_stays_spent_on_refresh() -> TestResult {
+    let mut rt = WorldRuntime::new(config())?;
+    rt.admit_or_get_player(PLAYER, "Walker".into());
+    rt.apply_status_effect_by_name(PLAYER, "absorption", 50, 0, false, true)?;
+    let mut old = rt.to_checkpoint_v3(1)?;
+    old.settings = None;
+    old.players[0].gameplay = None;
+    let legacy = encode_region_checkpoint_v3(&old).map_err(|e| format!("{e:?}"))?;
+    let mut rt = WorldRuntime::upgrade_and_restore(config(), &legacy)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 4.);
+    assert_eq!(rt.players[&PLAYER].game_mode_id(), 0);
+    assert!(rt.rule_bool("block_drops"));
+    assert!(!rt.keep_inventory());
+    rt.players.get_mut(&PLAYER).ok_or("player")?.absorption = 0.;
+    let mut rt = reopen(&rt, 2)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 0.);
+    rt.apply_status_effect_by_name(PLAYER, "absorption", 80, 0, false, true)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 0.);
+    rt.apply_status_effect_by_name(PLAYER, "absorption", 80, 1, false, true)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 4.);
+    rt.clear_status_effects(PLAYER, Some("absorption"))?;
+    rt.apply_status_effect_by_name(PLAYER, "absorption", 80, 0, false, true)?;
+    assert_eq!(rt.players[&PLAYER].absorption, 4.);
+    Ok(())
+}

@@ -211,8 +211,12 @@ impl MultiplayerWorldCoordinator {
                         TimeSubcommand::Add(t) => {
                             self.runtime.day_time = self.runtime.day_time.saturating_add_signed(t)
                         }
-                        TimeSubcommand::Freeze => self.daylight_frozen = true,
-                        TimeSubcommand::Resume => self.daylight_frozen = false,
+                        TimeSubcommand::Freeze => {
+                            let _ = self.runtime.set_gamerule("advance_time", "false");
+                        }
+                        TimeSubcommand::Resume => {
+                            let _ = self.runtime.set_gamerule("advance_time", "true");
+                        }
                         TimeSubcommand::Query(_) => {}
                     },
                     ParsedCommand::GameRule {

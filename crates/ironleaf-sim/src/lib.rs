@@ -6,6 +6,7 @@ pub mod crafting_grid;
 pub mod ender_dragon;
 pub mod entities;
 pub mod fluids;
+pub mod game_rules;
 pub mod ground_items;
 pub mod ground_locomotion;
 pub mod inventory;

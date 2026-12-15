@@ -37,7 +37,7 @@ use ironleaf_integration::normal_region::{
 };
 use ironleaf_integration::{
     loading_chunk::MAXIMUM_VANILLA_CHUNK_BYTES,
-    loading_level::{CandidateLevel, encode_candidate_level_with_mode},
+    loading_level::{CandidateLevel, encode_candidate_level_in_dimension},
     loading_state::encode_candidate_state,
     normal_region::{
         AIR, ALLIUM, AZURE_BLUET, BLUE_ORCHID, BROWN_MUSHROOM, CAVE_VINES_LIT,
@@ -530,6 +530,7 @@ pub(crate) struct PlayerSessionState {
     pub last_food: i32,
     pub last_saturation: f32,
     pub last_air_ticks: i16,
+    last_absorption: f32,
     pub dead: bool,
     pub last_keepalive_id: Option<i64>,
     pub last_keepalive_sent_at: Option<Instant>,
@@ -583,6 +584,23 @@ pub(crate) struct PlayerSessionState {
 }
 
 impl PlayerSessionState {
+    // The effect packet carries the amplifier, not the number of unspent hearts.
+    // Send even a zero after refreshing the effect or rejoining with it active.
+    fn sync_absorption(&mut self, amount: f32, refreshed: bool) {
+        if (refreshed || amount != self.last_absorption)
+            && let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::SetEntityData {
+                entity_id: self.entity_id,
+                entries: vec![EntityDataEntry::new(
+                    data_idx::PLAYER_ABSORPTION,
+                    EntityDataValue::Float(amount),
+                )],
+            })
+        {
+            self.last_absorption = amount;
+            self.push_frame(frame);
+        }
+    }
+
     fn next_teleport_id(&self) -> i32 {
         self.last_teleport_id.checked_add(1).unwrap_or(1)
     }
@@ -742,7 +760,6 @@ pub(crate) struct MultiplayerWorld {
     pub profile: Box<CandidateCoreProfile>,
     pub world_seed: i64,
     pub streaming_radius: i32,
-    pub spawn_pos: [f64; 3],
     pub max_players: usize,
     pub world_tick: u64,
     pub players: BTreeMap<i32, PlayerSessionState>,
@@ -835,11 +852,12 @@ impl MultiplayerWorld {
 
         let world_seed = config.world_seed();
         let profile = Box::new(CandidateCoreProfile::new().map_err(|e| format!("{e:?}"))?);
-        let mut spawn_block = coordinator.runtime().default_spawn_pos;
+        let spawn_block = coordinator.runtime().default_spawn_pos;
+        let spawn_dim = coordinator.runtime().default_spawn_dim;
         let spawn_chunk = ironleaf_world::chunk_position(spawn_block);
         let _ = coordinator
             .runtime_mut()
-            .ensure_chunk(VanillaDimensionId::Overworld, spawn_chunk);
+            .ensure_chunk(spawn_dim, spawn_chunk);
         if coordinator.loaded_checkpoint().is_none() {
             let mut found_dry = None;
             'find_spawn: for (ox, oz) in [(8, 8), (0, 0), (4, 4), (12, 12), (4, 12), (12, 4)] {
@@ -887,18 +905,14 @@ impl MultiplayerWorld {
                 }
             }
             if let Some(dry) = found_dry {
-                spawn_block = dry;
                 coordinator
                     .runtime_mut()
                     .set_default_spawn(VanillaDimensionId::Overworld, dry);
             }
         }
 
-        let spawn_pos = [
-            f64::from(spawn_block.x) + 0.5,
-            f64::from(spawn_block.y),
-            f64::from(spawn_block.z) + 0.5,
-        ];
+        let difficulty = DifficultyWire::from_i32(i32::from(coordinator.runtime().difficulty()))
+            .map_err(|_| "invalid saved difficulty".to_owned())?;
         let prev_raining_broadcast = coordinator.runtime().weather.is_raining();
 
         Ok(Self {
@@ -906,14 +920,13 @@ impl MultiplayerWorld {
             profile,
             world_seed,
             streaming_radius,
-            spawn_pos,
             max_players,
             world_tick: 0,
             players: BTreeMap::new(),
             uuid_to_entity: BTreeMap::new(),
             pending_intents: Vec::new(),
             prev_raining_broadcast,
-            difficulty: DifficultyWire::Normal,
+            difficulty,
             operators: config.operators().cloned(),
             chat_authority: config.chat_authority.clone(),
             map_cursors: [0; ironleaf_storage::region_checkpoint::MAX_SURVEYS],
@@ -1076,7 +1089,7 @@ impl MultiplayerWorld {
                     !coord_state.players.iter().any(|p| p.player_uuid == uuid)
                 });
         if is_new_saved_player && ticks_stepped == 0 {
-            start_pos = self.spawn_pos;
+            start_pos = self.coordinator.runtime().default_spawn_location().1;
             if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
                 if rp.slots[1].is_none() {
                     rp.slots[1] =
@@ -1135,7 +1148,7 @@ impl MultiplayerWorld {
             start_pos = pos;
         }
         if !start_pos.iter().all(|v| v.is_finite()) {
-            start_pos = self.spawn_pos;
+            start_pos = self.coordinator.runtime().default_spawn_location().1;
         }
         let yaw = if has_saved || ticks_stepped > 0 {
             rt_yaw
@@ -1170,6 +1183,14 @@ impl MultiplayerWorld {
         };
         let admitted_air_ticks = rt_air;
         let active_dim = rt_dim;
+        let game_mode = self
+            .coordinator
+            .runtime()
+            .players
+            .get(&uuid)
+            .and_then(|rp| GameModeWire::from_i32(i32::from(rp.game_mode_id())).ok())
+            .unwrap_or(GameModeWire::Survival);
+        let mayfly = matches!(game_mode, GameModeWire::Creative | GameModeWire::Spectator);
         self.coordinator.runtime_mut().update_player_movement(
             uuid,
             start_pos,
@@ -1220,6 +1241,7 @@ impl MultiplayerWorld {
             last_food: admitted_food,
             last_saturation: admitted_saturation,
             last_air_ticks: admitted_air_ticks,
+            last_absorption: 0.,
             dead: admitted_dead || admitted_health <= 0.0,
             last_keepalive_id: None,
             last_keepalive_sent_at: None,
@@ -1248,16 +1270,16 @@ impl MultiplayerWorld {
             last_shared_flags: 0,
             last_living_flags: 0,
             block_head_in_water: false,
-            game_mode: GameModeWire::Survival,
+            game_mode,
             op_level: match &self.operators {
                 None => 2, // Existing trusted playtest policy.
                 Some(operators) if operators.contains(&uuid) => 4,
                 Some(_) => 0,
             },
-            invulnerable: false,
-            mayfly: false,
-            flying: false,
-            instabuild: false,
+            invulnerable: mayfly,
+            mayfly,
+            flying: game_mode == GameModeWire::Spectator,
+            instabuild: game_mode == GameModeWire::Creative,
             client_view_distance: None,
             skin_customisation: 0x7f,
             main_hand: HumanoidArm::Right,
@@ -1308,6 +1330,9 @@ impl MultiplayerWorld {
             }) {
                 player.push_frame(ef);
             }
+        }
+        if let Some(rp) = self.coordinator.runtime().players.get(&uuid) {
+            player.sync_absorption(rp.absorption, rp.effects.has(EffectId::ABSORPTION));
         }
         if active_dim == VanillaDimensionId::Overworld {
             let w = &self.coordinator.runtime().weather;
@@ -1562,11 +1587,7 @@ impl MultiplayerWorld {
         )
         .map_err(|_| "failed to encode multiplayer Join packet")?;
 
-        let spawn_block = BlockPos {
-            x: player.position[0].floor() as i32,
-            y: player.position[1].floor() as i32,
-            z: player.position[2].floor() as i32,
-        };
+        let spawn_block = self.coordinator.runtime().default_spawn_pos;
         let packed_spawn = packed_position::pack(spawn_block.x, spawn_block.y, spawn_block.z)
             .map_err(|_| "spawn coordinates outside packed bounds")?;
         let CandidateLevel {
@@ -1576,10 +1597,10 @@ impl MultiplayerWorld {
             default_spawn,
             tick_rate,
             tick_steps,
-        } = encode_candidate_level_with_mode(
+        } = encode_candidate_level_in_dimension(
             &self.profile,
-            player.center_chunk.x,
-            player.center_chunk.z,
+            (player.center_chunk.x, player.center_chunk.z),
+            self.coordinator.runtime().default_spawn_dim.as_str(),
             packed_spawn,
             LevelLimits {
                 maximum_payload_bytes: 256,
@@ -1795,6 +1816,7 @@ impl MultiplayerWorld {
                         .set_difficulty(difficulty as u8)
                         .is_ok()
                 {
+                    self.coordinator.mark_dirty();
                     self.difficulty = difficulty;
                     let locked = self.coordinator.runtime().difficulty_locked();
                     if let Ok(frame) =
@@ -1815,6 +1837,7 @@ impl MultiplayerWorld {
                         .get(&entity_id)
                         .is_some_and(|p| p.op_level >= 2)
                 {
+                    self.coordinator.mark_dirty();
                     let new_locked = self.coordinator.runtime_mut().set_difficulty_locked(locked);
                     if let Ok(frame) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::ChangeDifficulty {
@@ -2664,6 +2687,7 @@ impl MultiplayerWorld {
                 player.info_entry(),
             )
         };
+        self.coordinator.mark_dirty();
         let _ = self.coordinator.set_player_invulnerable(uuid, invuln);
         if let Some(rp) = self.coordinator.runtime_mut().players.get_mut(&uuid) {
             rp.creative = mode == GameModeWire::Creative;
@@ -6739,11 +6763,7 @@ impl MultiplayerWorld {
             z: (spawn_pos[2].floor() as i32).div_euclid(16),
         };
 
-        let spawn_block = BlockPos {
-            x: spawn_pos[0].floor() as i32,
-            y: spawn_pos[1].floor() as i32,
-            z: spawn_pos[2].floor() as i32,
-        };
+        let spawn_block = self.coordinator.runtime().default_spawn_pos;
         let Ok(packed_spawn) = packed_position::pack(spawn_block.x, spawn_block.y, spawn_block.z)
         else {
             return;
@@ -6752,10 +6772,10 @@ impl MultiplayerWorld {
             difficulty,
             default_spawn,
             ..
-        }) = encode_candidate_level_with_mode(
+        }) = encode_candidate_level_in_dimension(
             &self.profile,
-            center_chunk.x,
-            center_chunk.z,
+            (center_chunk.x, center_chunk.z),
+            self.coordinator.runtime().default_spawn_dim.as_str(),
             packed_spawn,
             LevelLimits {
                 maximum_payload_bytes: 256,
@@ -7137,21 +7157,9 @@ impl MultiplayerWorld {
     }
 
     fn sync_gamerules_side_effects_and_broadcast(&mut self) {
-        let advance_time = self.coordinator.runtime().rule_bool("advance_time");
-        if advance_time == self.coordinator.daylight_frozen()
-            && let Some(any_uuid) = self.players.values().next().map(|p| p.uuid)
-        {
-            let _ = self.coordinator.handle_command(
-                any_uuid,
-                if advance_time {
-                    "time resume"
-                } else {
-                    "time freeze"
-                },
-            );
-            if let Ok(time_frame) = self.encode_set_time_frame() {
-                self.push_frame_to_all(time_frame);
-            }
+        self.coordinator.mark_dirty();
+        if let Ok(time_frame) = self.encode_set_time_frame() {
+            self.push_frame_to_all(time_frame);
         }
         let values = self.coordinator.runtime().all_gamerule_pairs();
         if let Ok(frame) =
@@ -8108,6 +8116,7 @@ impl MultiplayerWorld {
                 };
                 match self.coordinator.runtime_mut().set_difficulty(lvl) {
                     Ok(_) => {
+                        self.coordinator.mark_dirty();
                         self.difficulty = diff_wire;
                         let locked = self.coordinator.runtime().difficulty_locked();
                         if let Ok(frame) =
@@ -8200,6 +8209,17 @@ impl MultiplayerWorld {
                         c.resolve(caller_pos[2]).floor() as i32
                     }),
                 };
+                if !caller_dim.geometry().contains_y(bpos.y)
+                    || bpos.x.unsigned_abs() > 29_999_984
+                    || bpos.z.unsigned_abs() > 29_999_984
+                {
+                    send_reply(
+                        self,
+                        entity_id,
+                        "World spawn is outside this dimension".into(),
+                    );
+                    return;
+                }
                 self.coordinator
                     .runtime_mut()
                     .set_world_spawn(caller_dim, bpos);
@@ -9197,6 +9217,9 @@ impl MultiplayerWorld {
         // Broadcast dirty player movements/rotations to same-dimension connected players.
         let mut updates: Vec<(i32, VanillaDimensionId, Vec<Vec<u8>>)> = Vec::new();
         for player in self.players.values_mut() {
+            if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid) {
+                player.sync_absorption(rp.absorption, false);
+            }
             if !player.dirty_motion || player.dead {
                 player.dirty_motion = false;
                 continue;
@@ -10008,6 +10031,7 @@ impl MultiplayerWorld {
                             for f in frames {
                                 p.push_frame(f);
                             }
+                            p.sync_absorption(rp.absorption, rp.effects.has(EffectId::ABSORPTION));
                         }
                         self.emit_player_attributes(eid);
                     }
@@ -10168,6 +10192,7 @@ impl MultiplayerWorld {
                     }
                 }
                 RuntimeEvent::DefaultSpawnChanged { dimension, pos } => {
+                    self.coordinator.mark_dirty();
                     if let Ok(f) =
                         encode_multiplayer_frame(&ClientboundMultiplayer::SetDefaultSpawnPosition {
                             dimension_key: dimension.as_str().to_owned(),
@@ -14279,7 +14304,10 @@ mod tests {
         );
         assert_eq!(frames.iter().filter(|(id, _)| *id == 0x2e).count(), 9);
         assert_eq!(receiver.health, 20.0);
-        assert_eq!(receiver.position, world.spawn_pos);
+        assert_eq!(
+            receiver.position,
+            world.coordinator.runtime().default_spawn_location().1
+        );
         // Disconnecting during another cold preparation cancels the request.
         world.kill_session_player(eid);
         world
@@ -14318,7 +14346,7 @@ mod tests {
         send_accept_tp(&mut world, e1)?;
         world.coordinator.runtime_mut().set_client_loaded([1; 16]);
         world.step_world_tick()?;
-        let spawn = world.spawn_pos;
+        let spawn = world.coordinator.runtime().default_spawn_location().1;
         let pig_id = world
             .coordinator
             .runtime_mut()
