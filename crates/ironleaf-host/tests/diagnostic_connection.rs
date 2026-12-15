@@ -844,10 +844,7 @@ fn bounded_rejected_complete_payload_is_charged_before_decode() -> Result<(), St
     assert_eq!(trace.borrow().drops, 1);
     Ok(())
 }
-#[test]
-fn bounded_expired_whole_deadline_closes_without_any_transport_work() -> Result<(), String> {
-    let bootstrap = fixture()?;
-    let configuration = exchange()?;
+fn deadline_script() -> (Script, Rc<RefCell<Trace>>) {
     let trace = Rc::new(RefCell::new(Trace::default()));
     let script = Script {
         trace: trace.clone(),
@@ -855,18 +852,39 @@ fn bounded_expired_whole_deadline_closes_without_any_transport_work() -> Result<
         write_cap: 4096,
         bad_write: false,
     };
-    let deadline = Instant::now() + Duration::from_millis(2);
+    (script, trace)
+}
+
+fn assert_unused_deadline_transport(trace: &Trace) {
+    assert_eq!(trace.reads, 0);
+    assert!(trace.writes.is_empty());
+    assert_eq!(trace.actions, 0);
+    assert_eq!(trace.drops, 1);
+}
+
+#[test]
+fn bounded_refuses_an_already_expired_deadline_before_transport_work() -> Result<(), String> {
+    let (script, trace) = deadline_script();
+    let result = BoundedConnection::new_bounded(script, exchange()?, fixture()?, Instant::now());
+    assert!(matches!(result, Err(DiagnosticError::InvalidDeadline)));
+    assert_unused_deadline_transport(&trace.borrow());
+    Ok(())
+}
+
+#[test]
+fn bounded_expired_whole_deadline_closes_without_any_transport_work() -> Result<(), String> {
+    let bootstrap = fixture()?;
+    let configuration = exchange()?;
+    let (script, trace) = deadline_script();
+    // Leave room for scheduling during admission. This case must expire
+    // after construction and before the first poll.
+    let deadline = Instant::now() + Duration::from_secs(1);
     let mut owner =
         BoundedConnection::new_bounded(script, configuration, bootstrap, deadline).map_err(show)?;
-    while Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     assert!(matches!(owner.poll(), Err(DiagnosticError::Expired)));
     assert!(owner.is_closed());
-    assert_eq!(trace.borrow().reads, 0);
-    assert!(trace.borrow().writes.is_empty());
-    assert_eq!(trace.borrow().actions, 0);
-    assert_eq!(trace.borrow().drops, 1);
+    assert_unused_deadline_transport(&trace.borrow());
     Ok(())
 }
 
