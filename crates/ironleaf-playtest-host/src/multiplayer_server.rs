@@ -1029,6 +1029,9 @@ impl MultiplayerWorld {
         if self.players.len() >= self.max_players {
             return Err("multiplayer world is full");
         }
+        if !self.coordinator.has_player_save_slot(uuid) {
+            return Err("no free player save slots");
+        }
         Ok(())
     }
 
