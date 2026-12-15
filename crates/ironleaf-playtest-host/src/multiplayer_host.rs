@@ -2909,7 +2909,7 @@ impl MultiplayerWorldCoordinator {
             Some(interval)
                 if self.dirty_since_enqueue
                     && self.async_writer.is_some()
-                    && self.world_tick % interval == 0 =>
+                    && self.world_tick.is_multiple_of(interval) =>
             {
                 self.enqueue_checkpoint()?
             }

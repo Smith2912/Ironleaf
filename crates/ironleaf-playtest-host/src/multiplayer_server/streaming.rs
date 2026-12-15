@@ -58,15 +58,14 @@ impl MultiplayerWorld {
             .filter(|p| p.dimension == dim && !p.pending_disconnect)
         {
             centers.push(player.center_chunk);
-            if player.simulation_distance != distance {
-                if let Ok(frame) =
+            if player.simulation_distance != distance
+                && let Ok(frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::SetSimulationDistance {
                         simulation_distance: distance,
                     })
-                {
-                    player.push_frame(frame);
-                    player.simulation_distance = distance;
-                }
+            {
+                player.push_frame(frame);
+                player.simulation_distance = distance;
             }
         }
         let rt = self.coordinator.runtime_mut();

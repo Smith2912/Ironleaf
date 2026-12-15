@@ -4,7 +4,7 @@ Ironleaf is a public, independently authored Rust Minecraft server targeting **M
 
 ## Architecture & Subsystems
 
-The workspace is structured across 12 Rust crates (Edition `2024`, MSRV `1.85`, `#![forbid(unsafe_code)]`, with workspace-wide denials on `unwrap_used`, `expect_used`, `panic`, and `todo` in non-test code):
+The workspace is structured across 12 Rust crates (Edition `2024`, MSRV `1.89`, `#![forbid(unsafe_code)]`, with workspace-wide denials on `unwrap_used`, `expect_used`, `panic`, and `todo` in non-test code):
 
 | Crate | Responsibility |
 | --- | --- |
@@ -31,7 +31,7 @@ The workspace is structured across 12 Rust crates (Edition `2024`, MSRV `1.85`, 
 
 ## Build and Validation
 
-Use a Rust toolchain supporting Edition `2024` / MSRV `1.85` (offline builds require populated Cargo cache and locked dependencies in `Cargo.lock`):
+The minimum Rust version is `1.89.0` for Edition `2024` and the standard library file locks used by storage. The repository and Railway builds stay pinned to `1.99.0`. CI runs workspace tests and native Railway checks at the minimum. The native host also requires OpenSSL 3.5.9 as configured in the Railway build. Offline builds require a populated Cargo cache and the dependencies in `Cargo.lock`.
 
 ```sh
 cargo fmt --all -- --check

@@ -510,7 +510,7 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
                 header.count,
             )
             .map_err(PlayableError::Resources)?;
-            for entry in world[24..].chunks_exact(10) {
+            for entry in world[24..].as_chunks::<10>().0 {
                 validation
                     .material_cell(BlockState(u32::from_be_bytes(field(entry, 6)?)))
                     .map_err(PlayableError::Resources)?;
@@ -563,11 +563,19 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
         *target = Some((slot, revision, actor_position));
     }
     let mut previous = None;
-    for (index, raw) in identities.chunks_exact(IDENTITY_BYTES).enumerate() {
+    for (index, raw) in identities
+        .as_chunks::<IDENTITY_BYTES>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let entry = raw_identity(raw)?;
         key_order(entry.key, previous)?;
         previous = Some(entry.key);
-        for prior in identities[..index * IDENTITY_BYTES].chunks_exact(IDENTITY_BYTES) {
+        for prior in identities[..index * IDENTITY_BYTES]
+            .as_chunks::<IDENTITY_BYTES>()
+            .0
+        {
             if raw_identity(prior)?.slot == entry.slot {
                 return Err(PlayableError::DuplicateActor);
             }
@@ -598,7 +606,10 @@ fn scan(input: &[u8], limits: PlayableLimits) -> Result<Parts<'_>, PlayableError
             return Err(PlayableError::Resources(ResourceRecordError::ActorShape));
         }
         let bytes = resource_bytes.ok_or(PlayableError::Resources(ResourceRecordError::Length))?;
-        for raw in bytes[resources::HEADER_BYTES..].chunks_exact(resources::ITEM_BYTES) {
+        for raw in bytes[resources::HEADER_BYTES..]
+            .as_chunks::<{ resources::ITEM_BYTES }>()
+            .0
+        {
             validation
                 .ground(resources::ground(raw).map_err(PlayableError::Resources)?)
                 .map_err(PlayableError::Resources)?;
@@ -633,7 +644,7 @@ pub fn decode_playable_record(
     identities
         .try_reserve_exact(parts.identities.len() / IDENTITY_BYTES)
         .map_err(|_| PlayableError::AllocationCapacity)?;
-    for raw in parts.identities.chunks_exact(IDENTITY_BYTES) {
+    for raw in parts.identities.as_chunks::<IDENTITY_BYTES>().0 {
         identities.push(raw_identity(raw)?);
     }
     let mut motions = Vec::new();

@@ -617,16 +617,16 @@ impl DimensionState {
                 self.light_engine
                     .load_chunk(&self.store, pos, vanilla_light_shape_props);
             for cp in affected {
-                if self.store.is_loaded(cp) {
-                    if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                        self.light_chunks.insert(cp, Arc::new(light));
-                    }
+                if self.store.is_loaded(cp)
+                    && let Some(light) = self.light_engine.export_chunk_light(cp)
+                {
+                    self.light_chunks.insert(cp, Arc::new(light));
                 }
             }
-            if !self.light_chunks.contains_key(&pos) {
-                if let Some(light) = self.light_engine.export_chunk_light(pos) {
-                    self.light_chunks.insert(pos, Arc::new(light));
-                }
+            if !self.light_chunks.contains_key(&pos)
+                && let Some(light) = self.light_engine.export_chunk_light(pos)
+            {
+                self.light_chunks.insert(pos, Arc::new(light));
             }
         }
         Ok(status)
@@ -646,16 +646,16 @@ impl DimensionState {
             Vec::new()
         };
         for cp in affected {
-            if self.store.is_loaded(cp) {
-                if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                    self.light_chunks.insert(cp, Arc::new(light));
-                }
+            if self.store.is_loaded(cp)
+                && let Some(light) = self.light_engine.export_chunk_light(cp)
+            {
+                self.light_chunks.insert(cp, Arc::new(light));
             }
         }
-        if !self.light_chunks.contains_key(&chunk) {
-            if let Some(light) = self.light_engine.export_chunk_light(chunk) {
-                self.light_chunks.insert(chunk, Arc::new(light));
-            }
+        if !self.light_chunks.contains_key(&chunk)
+            && let Some(light) = self.light_engine.export_chunk_light(chunk)
+        {
+            self.light_chunks.insert(chunk, Arc::new(light));
         }
         self.light_chunks.get(&chunk).map(Arc::as_ref)
     }
@@ -994,10 +994,10 @@ impl DimensionManager {
             .light_engine
             .run_light_updates(&state.store, vanilla_light_shape_props);
         for cp in affected.into_iter().chain(newly_generated) {
-            if state.store.is_loaded(cp) {
-                if let Some(light) = state.light_engine.export_chunk_light(cp) {
-                    state.light_chunks.insert(cp, Arc::new(light));
-                }
+            if state.store.is_loaded(cp)
+                && let Some(light) = state.light_engine.export_chunk_light(cp)
+            {
+                state.light_chunks.insert(cp, Arc::new(light));
             }
         }
         Ok(count)

@@ -31,7 +31,7 @@ All contributions must strictly adhere to our clean-room and provenance standard
 
 Root [Cargo.toml](Cargo.toml) enforces strict workspace-wide lints that every PR must satisfy:
 
-- **Rust Toolchain**: Edition `2024`, MSRV `1.85` (pinned CI toolchain in [rust-toolchain.toml](rust-toolchain.toml)).
+- **Rust Toolchain**: Edition `2024`, MSRV `1.89` for standard library file locking. CI exercises the minimum in addition to the [pinned 1.99.0 toolchain](rust-toolchain.toml) used for production and strict lint checks.
 - **No `unsafe`**: `#![forbid(unsafe_code)]` across the entire workspace.
 - **No panicking shortcuts in non-test code**:
   - `unwrap_used = "deny"`

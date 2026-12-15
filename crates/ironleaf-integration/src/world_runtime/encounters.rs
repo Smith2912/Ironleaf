@@ -389,7 +389,7 @@ impl WorldRuntime {
         if self.rule_bool("spawn_mobs")
             && self.rule_bool("spawn_patrols")
             && self.world_tick >= 120_000
-            && self.world_tick % 12_000 == 0
+            && self.world_tick.is_multiple_of(12_000)
             && self.day_time % 24_000 < 12_000
             && let Some(p) = self.players.values().find(|p| {
                 p.dimension == DimensionId::Overworld

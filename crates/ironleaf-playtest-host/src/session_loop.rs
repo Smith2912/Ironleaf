@@ -176,11 +176,13 @@ where
     release_controlled_connection(connection, result)
 }
 
+#[cfg(test)]
 /// Unforgeable within sibling modules: only this module creates this checked
 /// move after real membership, resident, factory, and original-window checks.
 pub(crate) struct CheckedConfigAck<'a, 'r> {
     parts: CheckedConfigAckParts<'a, 'r>,
 }
+#[cfg(test)]
 pub(crate) struct CheckedConfigAckParts<'a, 'r> {
     pub(crate) session: ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>,
     pub(crate) configuration: ConfigurationExchange,
@@ -197,6 +199,7 @@ pub(crate) struct CheckedConfigAckParts<'a, 'r> {
     pub(crate) credits_cells: usize,
     pub(crate) credits_comparisons: usize,
 }
+#[cfg(test)]
 impl<'a, 'r> CheckedConfigAck<'a, 'r> {
     pub(crate) fn into_parts(self) -> CheckedConfigAckParts<'a, 'r> {
         self.parts
@@ -212,6 +215,7 @@ fn captured_window_matches(
     expected_deadline == actual_deadline && expected_policy == actual_policy
 }
 
+#[cfg(test)]
 /// Only the capsule can construct this checked install request. It carries
 /// structural custody references, not identity or authentication evidence.
 pub(crate) struct CheckedAdmissionInstall<'s, S: AdmissionStorage = Vec<AdmissionPhase>> {
@@ -219,6 +223,7 @@ pub(crate) struct CheckedAdmissionInstall<'s, S: AdmissionStorage = Vec<Admissio
     arm: &'s crate::controlled_resident_loop::ReleaseArm,
     stop: Option<&'s Cancellation>,
 }
+#[cfg(test)]
 impl<'s, S: AdmissionStorage> CheckedAdmissionInstall<'s, S> {
     pub(crate) fn into_parts(
         self,
@@ -232,8 +237,10 @@ impl<'s, S: AdmissionStorage> CheckedAdmissionInstall<'s, S> {
 }
 
 // A one-shot reservation token, not identity or authentication evidence.
+#[cfg(test)]
 struct ResidentReservationAvailable;
 
+#[cfg(test)]
 /// Caller-owned pre-authentication inputs and exact acquisition result.
 /// It must live outside any future borrowing it; Drop is not settlement.
 #[must_use = "pre-authentication resources remain in caller custody"]
@@ -253,6 +260,7 @@ pub(crate) struct ConfigOnlyPreAuthCapsule<'a, 'r> {
     session: Option<ironleaf_auth_admission_candidate::BoundedSessionOwner<'a>>,
     capture_error: Option<ironleaf_auth_admission_candidate::AdmissionError>,
 }
+#[cfg(test)]
 impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
     /// Reserve the real release pair and empty phase before any Hello I/O.
     pub(crate) fn new(
@@ -591,6 +599,7 @@ impl<'a, 'r> ConfigOnlyPreAuthCapsule<'a, 'r> {
     }
 }
 
+#[cfg(test)]
 /// Capture into an owner outside the supervised future. If the supervisor
 /// refuses after acquisition, the actual session is already held in capsule.
 /// The original declaration supplies the only authentication deadline.
@@ -908,6 +917,7 @@ pub(crate) enum OwnedAdmissionProgress {
     HandshakeComplete,
     Refused,
 }
+#[cfg(test)]
 /// Actual local owner location; no variant proves transport closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetainedAdmissionStage {
@@ -926,6 +936,7 @@ pub(crate) struct VacantAdmissionPlace<'s, T> {
 }
 enum AdmissionPlace<'s, T> {
     Vector(&'s mut Vec<T>),
+    #[cfg(test)]
     Inline(&'s mut Option<T>),
 }
 impl<'s, T> VacantAdmissionPlace<'s, T> {
@@ -937,6 +948,7 @@ impl<'s, T> VacantAdmissionPlace<'s, T> {
             backing: AdmissionPlace::Vector(values),
         })
     }
+    #[cfg(test)]
     fn inline(value: &'s mut Option<T>) -> Option<Self> {
         if value.is_some() {
             return None;
@@ -948,6 +960,7 @@ impl<'s, T> VacantAdmissionPlace<'s, T> {
     fn insert(self, value: T) {
         match self.backing {
             AdmissionPlace::Vector(values) => values.push(value),
+            #[cfg(test)]
             AdmissionPlace::Inline(place) => *place = Some(value),
         }
     }
@@ -982,17 +995,21 @@ impl AdmissionStorage for Vec<AdmissionPhase> {
         ))
     }
 }
+#[cfg(test)]
 pub(crate) type AdmissionCarrier<'a> = ironleaf_host::diagnostic_connection::PreAuthCarrier<
     AdmissionPhase,
     session_pipeline::BoundedEncryptedTransport<'a>,
 >;
+#[cfg(test)]
 pub(crate) type ControlledCallerAdmission<'a> =
     CallerOwnedAdmission<ControlledAdmissionStorage<'a>>;
+#[cfg(test)]
 pub(crate) struct ControlledAdmissionStorage<'a> {
     carrier: Option<AdmissionCarrier<'a>>,
 }
 // Invoke synchronously only after the real AdmissionSlot installation.
 // This function transfers storage, never authentication or readiness authority.
+#[cfg(test)]
 fn transfer_completed_carrier<'a>(
     source: &mut ControlledAdmissionStorage<'a>,
     destination: &mut Option<session_pipeline::PairedHostReservation<'a>>,
@@ -1012,6 +1029,7 @@ fn transfer_completed_carrier<'a>(
         }
     }
 }
+#[cfg(test)]
 impl AdmissionStorage for ControlledAdmissionStorage<'_> {
     fn first(&self) -> Option<&AdmissionPhase> {
         self.carrier.as_ref()?.stage()
@@ -1051,11 +1069,19 @@ pub(crate) struct CallerOwnedAdmission<S: AdmissionStorage = Vec<AdmissionPhase>
 // The one-element vector is reserved before input split and remains stable
 // while a handshake owner can be borrowed. No variant is rebuilt on refusal.
 #[must_use = "the active admission phase retains the actual owner"]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One phase slot is reserved before Hello. Boxing a new owner during handoff would allocate after commitment."
+)]
 pub(crate) enum AdmissionPhase {
     Hello(ironleaf_auth_admission_candidate::RetainedAuthTransition),
-    SetupFailure(ironleaf_auth_admission_candidate::RetainedPendingSetupFailure),
+    SetupFailure {
+        _owner: ironleaf_auth_admission_candidate::RetainedPendingSetupFailure,
+    },
     Context(DeclaredAdmission),
-    Orphan(ironleaf_auth_admission_candidate::ConnectionAdmissionOwner),
+    Orphan {
+        _owner: ironleaf_auth_admission_candidate::ConnectionAdmissionOwner,
+    },
 }
 struct AdmissionStageStorage {
     phase: Vec<AdmissionPhase>,
@@ -1195,7 +1221,7 @@ impl<S: AdmissionStorage> CallerOwnedAdmission<S> {
                     ironleaf_auth_admission_candidate::RetainedAuthTransition::new(pending),
                 )),
                 Err(failure) => {
-                    place.insert(AdmissionPhase::SetupFailure(failure));
+                    place.insert(AdmissionPhase::SetupFailure { _owner: failure });
                     self.declared = Some(declared);
                     return self.refuse(LaunchError::Runtime("same-socket login custody rejected"));
                 }
@@ -1241,7 +1267,7 @@ impl<S: AdmissionStorage> CallerOwnedAdmission<S> {
                 _ => return self.refuse(LaunchError::Runtime("hello owner unavailable")),
             };
             let Some(declared) = self.declared.take() else {
-                *phase = AdmissionPhase::Orphan(owner);
+                *phase = AdmissionPhase::Orphan { _owner: owner };
                 return self.refuse(LaunchError::Runtime("declared owner unavailable"));
             };
             self.pump = Some(HandshakePump::new(declared.window.auth_deadline()));
@@ -1290,17 +1316,20 @@ impl<S: AdmissionStorage> CallerOwnedAdmission<S> {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&LaunchError> {
         self.error.as_ref()
     }
+    #[cfg(test)]
     fn retained_orphan(
         &self,
     ) -> Option<&ironleaf_auth_admission_candidate::ConnectionAdmissionOwner> {
         match self.phase.first() {
-            Some(AdmissionPhase::Orphan(owner)) => Some(owner),
+            Some(AdmissionPhase::Orphan { _owner: owner }) => Some(owner),
             _ => None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
         if self.input.is_some() {
             return RetainedAdmissionStage::Input;
@@ -1309,17 +1338,20 @@ impl<S: AdmissionStorage> CallerOwnedAdmission<S> {
             return RetainedAdmissionStage::Orphan;
         }
         match self.phase.first() {
-            Some(AdmissionPhase::SetupFailure(_)) => RetainedAdmissionStage::SetupFailure,
+            Some(AdmissionPhase::SetupFailure { _owner: _ }) => {
+                RetainedAdmissionStage::SetupFailure
+            }
             Some(AdmissionPhase::Hello(_)) => RetainedAdmissionStage::Hello,
             Some(AdmissionPhase::Context(_)) => RetainedAdmissionStage::Handshake,
-            Some(AdmissionPhase::Orphan(_)) => RetainedAdmissionStage::Orphan,
+            Some(AdmissionPhase::Orphan { _owner: _ }) => RetainedAdmissionStage::Orphan,
             None => RetainedAdmissionStage::Empty,
         }
     }
+    #[cfg(test)]
     /// Local release is not a peer receipt or proof of OS closure.
     pub(crate) fn release_failed_setup_local(&mut self) -> bool {
         match self.phase.first_mut() {
-            Some(AdmissionPhase::SetupFailure(failure)) => {
+            Some(AdmissionPhase::SetupFailure { _owner: failure }) => {
                 failure.release_local();
                 true
             }
@@ -1396,6 +1428,10 @@ pub(crate) struct SharedConfigPreAuth<'a> {
     terminal: session_pipeline::shared_config_terminal::SharedTerminalSlot<'a>,
 }
 #[must_use = "a refused input and handle remain owned"]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the reserved pair and the refused inputs inline. Neither handoff can require another allocation."
+)]
 pub(crate) enum PairedSharedPreparation<'a> {
     Ready {
         admission: SharedCallerAdmission,
@@ -1408,6 +1444,7 @@ pub(crate) enum PairedSharedPreparation<'a> {
         error: std::borrow::Cow<'static, str>,
     },
 }
+#[cfg(test)]
 /// Derive the actual SessionPlan once from the exact original input, before
 /// Hello. This operation neither authenticates nor proves B health.
 pub(crate) fn prepare_paired_shared<'a>(
@@ -1419,6 +1456,7 @@ pub(crate) fn prepare_paired_shared<'a>(
     prepare_paired_shared_boxed(Box::new(input), handle, membership, stop)
 }
 
+#[cfg(test)]
 /// Reuse the exact caller-owned input allocation, including on refusal.
 pub(crate) fn prepare_paired_shared_boxed<'a>(
     input: Box<crate::session_pipeline::ControlledSocketInput>,
@@ -1488,8 +1526,7 @@ pub(crate) fn prepare_paired_shared_boxed_with_context<'a>(
     };
     let buffer_budget = terminal
         .remaining_core_bytes()
-        .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
-        .unwrap_or(0);
+        .saturating_sub(host.reserved_core_bytes().unwrap_or(usize::MAX));
     let buffers = match ironleaf_cipher_cutover_candidate::CipherBufferReservation::try_reserve(
         buffer_budget,
     ) {
@@ -1503,9 +1540,7 @@ pub(crate) fn prepare_paired_shared_boxed_with_context<'a>(
             };
         }
     };
-    let stage_budget = buffer_budget
-        .checked_sub(buffers.reserved_bytes().unwrap_or(usize::MAX))
-        .unwrap_or(0);
+    let stage_budget = buffer_budget.saturating_sub(buffers.reserved_bytes().unwrap_or(usize::MAX));
     let stages = match AdmissionStageStorage::try_reserve(stage_budget) {
         Ok(stages) => stages,
         Err(()) => {
@@ -1577,12 +1612,15 @@ impl SharedCallerAdmission {
     pub(crate) fn poll(&mut self) -> OwnedAdmissionProgress {
         self.source.poll_step(Some(&self.stop))
     }
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&LaunchError> {
         self.source.error()
     }
+    #[cfg(test)]
     pub(crate) fn retained_stage(&self) -> RetainedAdmissionStage {
         self.source.retained_stage()
     }
+    #[cfg(test)]
     pub(crate) fn release_failed_setup_local(&mut self) -> bool {
         self.source.release_failed_setup_local()
     }
@@ -1736,12 +1774,14 @@ impl<'a> SharedConfigPreAuth<'a> {
     ) -> session_pipeline::shared_config_terminal::SharedConfigPoll {
         self.terminal.poll_configuration(owner)
     }
+    #[cfg(test)]
     /// Borrow the exact retained terminal error, if any; no custody is moved.
     pub(crate) fn terminal_error(
         &self,
     ) -> Option<&session_pipeline::shared_config_terminal::SharedTerminalError> {
         self.terminal.error()
     }
+    #[cfg(test)]
     /// Borrow the host builder's actual retained error, if host setup refused.
     pub(crate) fn host_error(
         &self,
@@ -1898,6 +1938,7 @@ impl<'a> SharedConfigPreAuth<'a> {
     }
 }
 
+#[cfg(test)]
 /// A single pre-Hello derivation owns the input on refusal. Ready means only
 /// that the same immutable plan inputs were paired; no identity is asserted.
 #[must_use = "refused input and prepared admission require custody"]
@@ -1920,6 +1961,7 @@ fn reserve_before_input_split<I, R>(
         Err(()) => Err(input),
     }
 }
+#[cfg(test)]
 fn reserve_paired_storage<'a, 'r>() -> Result<
     (
         session_pipeline::ConfigOnlyPhaseSlot<'a, 'r>,
@@ -1953,6 +1995,7 @@ fn reserve_paired_storage<'a, 'r>() -> Result<
     Ok((phase, buffers, carrier))
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_paired_controlled<'a, 'r>(
     input: crate::session_pipeline::ControlledSocketInput,
 ) -> PairedControlledPreparation<'a, 'r> {

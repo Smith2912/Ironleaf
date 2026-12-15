@@ -227,7 +227,7 @@ pub(super) fn tick_cures(shard: &mut EntityShardManager, world: &dyn WorldAccess
         };
         let mut progress = 1;
         let mut rng = splitmix64(world.world_tick() ^ e.id as u64);
-        if rng % 100 == 0 {
+        if rng.is_multiple_of(100) {
             let [x, y, z] = e.pos.map(|v| v.floor() as i32);
             let mut found = 0;
             'scan: for dx in -4..4 {
@@ -365,7 +365,7 @@ pub(super) fn tick_villager(
                 brain::Brain::schedule(day_time, brain.is_baby)
             };
             // Daily 24000t gossip decay (`GossipContainer.decay`).
-            if world_tick > 0 && world_tick % 24_000 == 0 {
+            if world_tick > 0 && world_tick.is_multiple_of(24_000) {
                 decay_villager_gossips(v);
             }
 

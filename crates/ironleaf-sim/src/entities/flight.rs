@@ -42,7 +42,7 @@ impl EntityShardManager {
             id,
             EyeFlight {
                 target: dest,
-                survives: splitmix64_local(seed) % 5 != 0,
+                survives: !splitmix64_local(seed).is_multiple_of(5),
             },
         );
         true

@@ -1580,10 +1580,10 @@ pub fn build_vanilla_block_entity_nbt(
     if let Some(rec) = record
         && is_valid_unnamed_compound(&rec.nbt_payload)
     {
-        if matches!(be_type.0, 0 | 27 | 28) {
-            if let Ok(updated) = ironleaf_storage::anvil::furnace::network(&rec.nbt_payload, None) {
-                return updated;
-            }
+        if matches!(be_type.0, 0 | 27 | 28)
+            && let Ok(updated) = ironleaf_storage::anvil::furnace::network(&rec.nbt_payload, None)
+        {
+            return updated;
         }
         return rec.nbt_payload.clone();
     }

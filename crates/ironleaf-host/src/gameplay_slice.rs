@@ -2074,10 +2074,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
         let output = self.motion_tick()?;
         // A legitimate policy correction can leave the model interval owed.
         // Its actual ACK must precede retry; issuing that correction is not time.
-        if self.host.motion_tick() == Some(owed) {
-            if let Locomotion::Motion(ingress) = &mut self.locomotion {
-                ingress.complete_tick();
-            }
+        if self.host.motion_tick() == Some(owed)
+            && let Locomotion::Motion(ingress) = &mut self.locomotion
+        {
+            ingress.complete_tick();
         }
         Ok(output)
     }

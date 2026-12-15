@@ -1035,7 +1035,7 @@ impl<S: NoiseSource, T: SplineEvaluator + Copy> Engine<S, T> {
         self.cache_into(field.cache(), &mut input)?;
         semantic(&mut self.work, self.limits, N)?;
         self.event(10, field.cache())?;
-        for (column, value) in output.chunks_exact_mut(49).zip(&input) {
+        for (column, value) in output.as_chunks_mut::<49>().0.iter_mut().zip(&input) {
             column.fill(*value);
         }
         self.work.broadcast_values += N;
@@ -1678,7 +1678,7 @@ mod tests {
             {
                 assert_eq!(now.to_bits(), old.to_bits());
             }
-            for (at, column) in outputs[1].values().chunks_exact(49).enumerate() {
+            for (at, column) in outputs[1].values().as_chunks::<49>().0.iter().enumerate() {
                 let raw = [-0.0, 0.0, 2.25, 4.5, 4.5][at % 5];
                 let right = jagged(at);
                 let expected = raw * if right > 0.0 { right } else { right * 0.5_f32 };

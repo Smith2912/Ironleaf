@@ -261,47 +261,46 @@ pub fn apply_full_overworld_w1_to_chunk(
             );
             *state = match biome {
                 FullOverworldBiome::MangroveSwamp => {
-                    if h % 4 == 0 {
+                    if h.is_multiple_of(4) {
                         materials.clay
                     } else {
                         materials.mud
                     }
                 }
                 FullOverworldBiome::Swamp => {
-                    if h % 3 == 0 {
+                    if h.is_multiple_of(3) {
                         materials.clay
                     } else {
                         materials.sand
                     }
                 }
                 FullOverworldBiome::StonyShore => {
-                    if h % 3 == 0 {
+                    if h.is_multiple_of(3) {
                         materials.gravel
                     } else {
                         materials.stone
                     }
                 }
                 b if b.is_cold_or_deep_ocean() || top <= 55 => {
-                    if h % 5 == 0 {
+                    if h.is_multiple_of(5) {
                         materials.clay
                     } else {
                         materials.gravel
                     }
                 }
-                _ if h % 6 == 0 => materials.clay,
-                _ if h % 4 == 0 => materials.gravel,
+                _ if h.is_multiple_of(6) => materials.clay,
+                _ if h.is_multiple_of(4) => materials.gravel,
                 _ => materials.sand,
             };
             continue;
         }
 
-        if depth <= 6 {
-            if let Some(surface_block) =
+        if depth <= 6
+            && let Some(surface_block) =
                 biome_surface_rule(seed, biome, wx, cell.y, wz, depth, *state, materials)
-            {
-                *state = surface_block;
-                continue;
-            }
+        {
+            *state = surface_block;
+            continue;
         }
 
         if *state == materials.stone {
@@ -417,15 +416,15 @@ pub fn apply_full_overworld_w1_to_chunk(
         let h = hash_3d(seed ^ 0xca7e_b10e, wx, cell.y, wz);
 
         if cave_biome_id == deep_dark_id {
-            if floor_exposed && cell.y < -16 && h % 3 != 0 {
+            if floor_exposed && cell.y < -16 && !h.is_multiple_of(3) {
                 snapshot.entries[i].1 = materials.sculk;
-                if (h >> 8) % 32 == 0 {
+                if (h >> 8).is_multiple_of(32) {
                     set_occupied(&mut occupied, above_pos);
                     cave_extras.push((above_pos, materials.sculk_catalyst));
                 }
             }
         } else if cave_biome_id == lush_id {
-            if floor_exposed && (h >> 4) % 9 == 0 {
+            if floor_exposed && (h >> 4).is_multiple_of(9) {
                 snapshot.entries[i].1 = materials.clay;
             } else {
                 snapshot.entries[i].1 = materials.moss_block;
@@ -433,7 +432,7 @@ pub fn apply_full_overworld_w1_to_chunk(
             if floor_exposed && (h >> 8) % 10 < 3 {
                 set_occupied(&mut occupied, above_pos);
                 cave_extras.push((above_pos, materials.moss_carpet));
-            } else if ceiling_exposed && (h >> 12) % 6 == 0 {
+            } else if ceiling_exposed && (h >> 12).is_multiple_of(6) {
                 let len = 1 + ((h >> 16) % 3) as i32;
                 let mut vine_coords = [LocalBlockPos { x: 0, y: 0, z: 0 }; 3];
                 let mut placed = 0_usize;
@@ -484,7 +483,7 @@ pub fn apply_full_overworld_w1_to_chunk(
             let mat_roll = h % 10;
             if mat_roll < 6 {
                 snapshot.entries[i].1 = materials.sulfur;
-                if floor_exposed && (h >> 8) % 7 == 0 {
+                if floor_exposed && (h >> 8).is_multiple_of(7) {
                     set_occupied(&mut occupied, above_pos);
                     cave_extras.push((above_pos, materials.sulfur_spike_up));
                 }
@@ -726,7 +725,11 @@ fn biome_surface_rule(
         FullOverworldBiome::WoodedBadlands => {
             if wy >= 88 && depth <= 2 {
                 Some(if depth == 0 {
-                    if h % 3 == 0 { m.coarse_dirt } else { m.grass }
+                    if h.is_multiple_of(3) {
+                        m.coarse_dirt
+                    } else {
+                        m.grass
+                    }
                 } else {
                     m.dirt
                 })
@@ -743,9 +746,9 @@ fn biome_surface_rule(
         }
         FullOverworldBiome::SnowySlopes | FullOverworldBiome::FrozenPeaks => {
             if depth <= 2 {
-                if biome == FullOverworldBiome::FrozenPeaks && wy >= 95 && h % 5 == 0 {
+                if biome == FullOverworldBiome::FrozenPeaks && wy >= 95 && h.is_multiple_of(5) {
                     Some(m.ice)
-                } else if h % 9 == 0 {
+                } else if h.is_multiple_of(9) {
                     Some(m.powder_snow)
                 } else {
                     Some(m.snow_block)
@@ -756,7 +759,7 @@ fn biome_surface_rule(
         }
         FullOverworldBiome::Grove => {
             if depth <= 1 {
-                if h % 8 == 0 {
+                if h.is_multiple_of(8) {
                     Some(m.powder_snow)
                 } else {
                     Some(m.snow_block)
@@ -769,7 +772,7 @@ fn biome_surface_rule(
         }
         FullOverworldBiome::IceSpikes => {
             if depth <= 1 {
-                if h % 4 == 0 {
+                if h.is_multiple_of(4) {
                     Some(m.ice)
                 } else {
                     Some(m.snow_block)
@@ -781,7 +784,7 @@ fn biome_surface_rule(
             }
         }
         FullOverworldBiome::JaggedPeaks => {
-            if wy >= 112 && depth == 0 && h % 3 != 0 {
+            if wy >= 112 && depth == 0 && !h.is_multiple_of(3) {
                 Some(m.snow_block)
             } else {
                 Some(m.stone)
@@ -790,24 +793,28 @@ fn biome_surface_rule(
         FullOverworldBiome::StonyPeaks => {
             if wy >= 90 && (wy + wx.div_euclid(6) + wz.div_euclid(6)).rem_euclid(7) == 0 {
                 Some(m.calcite)
-            } else if h % 4 == 0 {
+            } else if h.is_multiple_of(4) {
                 Some(m.andesite)
-            } else if h % 7 == 0 {
+            } else if h.is_multiple_of(7) {
                 Some(m.granite)
             } else {
                 Some(m.stone)
             }
         }
         FullOverworldBiome::StonyShore => {
-            if h % 3 == 0 && depth <= 2 {
+            if h.is_multiple_of(3) && depth <= 2 {
                 Some(m.gravel)
             } else {
                 Some(m.stone)
             }
         }
         FullOverworldBiome::WindsweptGravellyHills => {
-            if depth <= 2 && (wy >= 72 || h % 2 == 0) {
-                Some(if h % 3 == 0 { m.stone } else { m.gravel })
+            if depth <= 2 && (wy >= 72 || h.is_multiple_of(2)) {
+                Some(if h.is_multiple_of(3) {
+                    m.stone
+                } else {
+                    m.gravel
+                })
             } else {
                 None
             }
@@ -821,9 +828,9 @@ fn biome_surface_rule(
         }
         FullOverworldBiome::OldGrowthPineTaiga | FullOverworldBiome::OldGrowthSpruceTaiga => {
             if depth == 0 && existing == m.grass {
-                if h % 3 == 0 {
+                if h.is_multiple_of(3) {
                     Some(m.coarse_dirt)
-                } else if h % 2 == 0 {
+                } else if h.is_multiple_of(2) {
                     Some(m.podzol)
                 } else {
                     Some(m.grass)
@@ -833,16 +840,16 @@ fn biome_surface_rule(
             }
         }
         FullOverworldBiome::WindsweptSavanna => {
-            if depth <= 1 && h % 3 == 0 {
+            if depth <= 1 && h.is_multiple_of(3) {
                 Some(m.coarse_dirt)
-            } else if depth <= 2 && wy >= 82 && h % 4 == 0 {
+            } else if depth <= 2 && wy >= 82 && h.is_multiple_of(4) {
                 Some(m.stone)
             } else {
                 None
             }
         }
         FullOverworldBiome::BambooJungle => {
-            if depth == 0 && existing == m.grass && h % 3 == 0 {
+            if depth == 0 && existing == m.grass && h.is_multiple_of(3) {
                 Some(m.podzol)
             } else {
                 None
@@ -850,7 +857,7 @@ fn biome_surface_rule(
         }
         FullOverworldBiome::MangroveSwamp => {
             if depth <= 2 {
-                Some(if depth == 0 && h % 6 == 0 {
+                Some(if depth == 0 && h.is_multiple_of(6) {
                     m.rooted_dirt
                 } else {
                     m.mud
@@ -1046,7 +1053,7 @@ fn shoreline_material(
     let patch_x = wx.div_euclid(4);
     let patch_z = wz.div_euclid(4);
     let patch_hash = hash_3d(seed ^ 0x51a7_29c3, patch_x, top.div_euclid(8), patch_z);
-    if top <= 55 || patch_hash % 4 == 0 {
+    if top <= 55 || patch_hash.is_multiple_of(4) {
         materials.gravel
     } else {
         materials.sand

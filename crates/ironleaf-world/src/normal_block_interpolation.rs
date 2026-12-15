@@ -351,7 +351,8 @@ fn interpolate_full_chunk_slices(
                         let block_x = ix * 4 + x;
                         let col_base = (block_x + block_z * 16) * CHUNK_HEIGHT + y_off;
                         let out_slice = &mut out[col_base..col_base + 64];
-                        for (k, cell_out) in out_slice.chunks_exact_mut(8).enumerate() {
+                        for (k, cell_out) in out_slice.as_chunks_mut::<8>().0.iter_mut().enumerate()
+                        {
                             for dy in 0..8 {
                                 cell_out[dy] = block[dy][k];
                             }

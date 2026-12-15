@@ -265,7 +265,7 @@ pub(crate) fn underground_structure_for_chunk(seed: i64, chunk: ChunkPos) -> Opt
                 ^ (i64::from(chunk.x) as u64).wrapping_mul(0x9e37_79b9)
                 ^ (i64::from(chunk.z) as u64),
         );
-        Some(if h % 2 == 0 {
+        Some(if h.is_multiple_of(2) {
             StructureKind::SimpleDungeon
         } else {
             StructureKind::Mineshaft

@@ -270,7 +270,7 @@ impl<'a> LongWords<'a> {
         self.length == 0
     }
     pub fn iter(self) -> impl Iterator<Item = i64> + 'a {
-        self.bytes.chunks_exact(8).map(|v| {
+        self.bytes.as_chunks::<8>().0.iter().map(|v| {
             let mut a = [0; 8];
             a.copy_from_slice(v);
             i64::from_be_bytes(a)

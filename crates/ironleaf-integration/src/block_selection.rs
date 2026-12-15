@@ -427,22 +427,20 @@ pub fn select_from_origin(
                     .ok_or(SelectionError::UnmappedState(state))?;
                 for (box_index, &shape) in shapes.iter().enumerate() {
                     if let Some((fraction, face)) = intersect(origin_ticks, delta, position, shape)
-                    {
-                        if best
+                        && best
                             .as_ref()
                             .is_none_or(|(_, previous)| fraction.less(*previous))
-                        {
-                            best = Some((
-                                SelectionHit {
-                                    position,
-                                    state,
-                                    box_index,
-                                    face,
-                                    fraction: HitFraction::from_rational(fraction),
-                                },
-                                fraction,
-                            ));
-                        }
+                    {
+                        best = Some((
+                            SelectionHit {
+                                position,
+                                state,
+                                box_index,
+                                face,
+                                fraction: HitFraction::from_rational(fraction),
+                            },
+                            fraction,
+                        ));
                     }
                 }
             }

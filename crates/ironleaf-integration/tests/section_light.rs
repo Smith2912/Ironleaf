@@ -62,14 +62,13 @@ impl Root {
 }
 impl Drop for Root {
     fn drop(&mut self) {
-        if let Ok(path) = fs::canonicalize(&self.path) {
-            if path.parent() == Some(self.parent.as_path())
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("ironleaf-light-m46-"))
-            {
-                let _ = fs::remove_dir_all(path);
-            }
+        if let Ok(path) = fs::canonicalize(&self.path)
+            && path.parent() == Some(self.parent.as_path())
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("ironleaf-light-m46-"))
+        {
+            let _ = fs::remove_dir_all(path);
         }
     }
 }

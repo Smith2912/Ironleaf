@@ -29,21 +29,24 @@ use ironleaf_host::commands::{
     TeleportSpec, TimeQueryKind, TimeSubcommand, WeatherMode, XpAction, XpUnit,
     build_commands_packet, parse_command, suggest_command,
 };
+#[cfg(test)]
+use ironleaf_integration::normal_region::{
+    COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, DEEPSLATE, DEEPSLATE_WIRE_ID, region_placeable_block,
+    region_tool_spec, region_wire_item_id,
+};
 use ironleaf_integration::{
     loading_chunk::MAXIMUM_VANILLA_CHUNK_BYTES,
     loading_level::{CandidateLevel, encode_candidate_level_with_mode},
     loading_state::encode_candidate_state,
     normal_region::{
         AIR, ALLIUM, AZURE_BLUET, BLUE_ORCHID, BROWN_MUSHROOM, CAVE_VINES_LIT,
-        CAVE_VINES_PLANT_LIT, COBBLED_DEEPSLATE_ITEM, COBBLESTONE_ITEM, CORNFLOWER, DANDELION,
-        DEAD_BUSH, DEEPSLATE, DEEPSLATE_WIRE_ID, DIRT_ITEM, FERN, KELP, KELP_PLANT, LILY_PAD,
-        MOSS_CARPET, OAK_PLANKS_ITEM, OXEYE_DAISY, PINK_PETALS, POPPY, RED_MUSHROOM, RED_TULIP,
-        SEAGRASS, SHORT_GRASS, SNOW_LAYER, SUGAR_CANE, SUNFLOWER_LOWER, SUNFLOWER_UPPER, SURFACE,
-        TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
+        CAVE_VINES_PLANT_LIT, CORNFLOWER, DANDELION, DEAD_BUSH, DIRT_ITEM, FERN, KELP, KELP_PLANT,
+        LILY_PAD, MOSS_CARPET, OAK_PLANKS_ITEM, OXEYE_DAISY, PINK_PETALS, POPPY, RED_MUSHROOM,
+        RED_TULIP, SEAGRASS, SHORT_GRASS, SNOW_LAYER, SUGAR_CANE, SUNFLOWER_LOWER, SUNFLOWER_UPPER,
+        SURFACE, TALL_GRASS_LOWER, TALL_GRASS_UPPER, TNT, TORCH, WALL_TORCH_EAST, WALL_TORCH_NORTH,
         WALL_TORCH_SOUTH, WALL_TORCH_WEST, WATER, is_region_replaceable,
         is_region_underwater_flora, legacy_to_vanilla_block, legacy_to_vanilla_item,
-        region_placeable_block, region_terrain_state_id, region_tool_spec, region_wire_item_id,
-        resolve_structure_chest_loot, vanilla_to_legacy_block_state,
+        region_terrain_state_id, resolve_structure_chest_loot, vanilla_to_legacy_block_state,
     },
     world_runtime::{
         ContainerClickResult, MoveContact, OpenedContainerInfo, RuntimeContainerKind,
@@ -91,6 +94,8 @@ use ironleaf_model::{
 use ironleaf_nbt::{NbtLimits, text::Mutf8Limits, text_write::encode_prefixed_mutf8};
 #[cfg(feature = "railway-playtest")]
 use ironleaf_session_policy::SessionPolicy;
+#[cfg(test)]
+use ironleaf_sim::inventory::ItemId;
 use ironleaf_sim::{
     combat_effects::{
         self, AttackerState, DamageKind as SimDamageKind, DefenderState, EffectId, EnchantmentId,
@@ -98,7 +103,6 @@ use ironleaf_sim::{
     },
     entities::{EntityKindState, EntityTypeId, ProjectileState, VillagerOffer, data_idx},
     fluids::CardinalDirection,
-    inventory::ItemId,
     loot_tables::{LootContext, SplitMixLootRng, evaluate_loot_table_by_name},
     mob_behaviors::RiderVehicleInput,
     portals::DATA_KEPT_ALL,
@@ -541,6 +545,7 @@ pub(crate) struct PlayerSessionState {
     pub open_container: Option<(i32, Option<BlockPos>)>,
     pub open_machine_data: Vec<(i16, i16)>,
     pub open_machine_slots: Vec<Option<RuntimeItemStack>>,
+    #[cfg(test)]
     pub next_container_id: i32,
     pub container_state_id: i32,
     pub active_effects: BTreeSet<i32>,
@@ -585,6 +590,7 @@ impl PlayerSessionState {
         self.last_teleport_retry = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn allocate_container_id(&mut self) -> i32 {
         let id = self.next_container_id.max(1);
         self.next_container_id = if id == i32::MAX { 1 } else { id + 1 };
@@ -636,6 +642,7 @@ impl PlayerSessionState {
     }
 }
 
+#[cfg(test)]
 /// Wire descriptor for broadcasting a mob `AddEntity` packet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MobSpawnSpec {
@@ -649,6 +656,7 @@ pub(crate) struct MobSpawnSpec {
     pub head_yaw: f32,
 }
 
+#[cfg(test)]
 fn multiplayer_wire_item_id(item: ItemId) -> Option<i32> {
     if item == COBBLESTONE_ITEM {
         return Some(62);
@@ -656,6 +664,7 @@ fn multiplayer_wire_item_id(item: ItemId) -> Option<i32> {
     region_wire_item_id(item).or_else(|| region_tool_spec(item).map(|spec| spec.wire_id))
 }
 
+#[cfg(test)]
 fn multiplayer_placeable_block(item: ItemId) -> Option<(BlockState, i32)> {
     if item == COBBLESTONE_ITEM {
         return Some((SURFACE, 14));
@@ -917,6 +926,7 @@ impl MultiplayerWorld {
         self.players.len()
     }
 
+    #[cfg(test)]
     fn stage_chunk_frame(&mut self, pos: ChunkPos) -> Result<Vec<u8>, &'static str> {
         self.stage_chunk_frame_in_dim(VanillaDimensionId::Overworld, pos)
     }
@@ -1224,6 +1234,7 @@ impl MultiplayerWorld {
             open_container: None,
             open_machine_data: Vec::new(),
             open_machine_slots: Vec::new(),
+            #[cfg(test)]
             next_container_id: 1,
             container_state_id: 1,
             active_effects,
@@ -2059,12 +2070,12 @@ impl MultiplayerWorld {
                 // ChunkBatchReceived(f32 rate)
                 if payload.len() == 4 {
                     let rate = f32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                    if rate.is_finite() && rate > 0.0 {
-                        if let Some(player) = self.players.get_mut(&entity_id) {
-                            player.waiting_chunk_batch_ack = false;
-                            player.chunk_batch_limit =
-                                (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
-                        }
+                    if rate.is_finite()
+                        && rate > 0.0
+                        && let Some(player) = self.players.get_mut(&entity_id)
+                    {
+                        player.waiting_chunk_batch_ack = false;
+                        player.chunk_batch_limit = (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
                     }
                 }
             }
@@ -2250,14 +2261,12 @@ impl MultiplayerWorld {
                 }) = multiplayer_packets::decode_serverbound(packet_id, payload)
                     && let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid)
                     && let Ok(cid_u8) = u8::try_from(container_id)
-                {
-                    if let Ok(res) = self
+                    && let Ok(res) = self
                         .coordinator
                         .runtime_mut()
                         .click_container_button(uuid, cid_u8, button_id)
-                    {
-                        self.apply_container_click_result(entity_id, uuid, res);
-                    }
+                {
+                    self.apply_container_click_result(entity_id, uuid, res);
                 }
             }
             multiplayer_packets::SERVERBOUND_MOVE_VEHICLE_ID => {
@@ -2371,15 +2380,14 @@ impl MultiplayerWorld {
                     && let Ok(cid_u8) = u8::try_from(container_id)
                     && let Ok(ridx) = usize::try_from(recipe_display_id)
                     && RECIPE_INDEX.get(ridx).is_some()
-                {
-                    if let Ok(res) = self.coordinator.runtime_mut().place_recipe_in_open_grid(
+                    && let Ok(res) = self.coordinator.runtime_mut().place_recipe_in_open_grid(
                         uuid,
                         cid_u8,
                         ridx,
                         use_max_items,
-                    ) {
-                        self.apply_container_click_result(entity_id, uuid, res);
-                    }
+                    )
+                {
+                    self.apply_container_click_result(entity_id, uuid, res);
                 }
             }
             multiplayer_packets::SERVERBOUND_PLAYER_COMMAND_ID => {
@@ -2400,28 +2408,24 @@ impl MultiplayerWorld {
                 if let Ok(ServerboundMultiplayer::RenameItem { name }) =
                     multiplayer_packets::decode_serverbound(packet_id, payload)
                     && let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid)
-                {
-                    if let Ok(res) = self
+                    && let Ok(res) = self
                         .coordinator
                         .runtime_mut()
                         .rename_open_anvil_item(uuid, &name)
-                    {
-                        self.apply_container_click_result(entity_id, uuid, res);
-                    }
+                {
+                    self.apply_container_click_result(entity_id, uuid, res);
                 }
             }
             multiplayer_packets::SERVERBOUND_SELECT_TRADE_ID => {
                 if let Ok(ServerboundMultiplayer::SelectTrade { slot }) =
                     multiplayer_packets::decode_serverbound(packet_id, payload)
                     && let Some(uuid) = self.players.get(&entity_id).map(|p| p.uuid)
-                {
-                    if let Ok(res) = self
+                    && let Ok(res) = self
                         .coordinator
                         .runtime_mut()
                         .select_merchant_trade(uuid, slot)
-                    {
-                        self.apply_container_click_result(entity_id, uuid, res);
-                    }
+                {
+                    self.apply_container_click_result(entity_id, uuid, res);
                 }
             }
             multiplayer_packets::SERVERBOUND_SWING_ID => {
@@ -3879,6 +3883,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     fn current_block_at(&self, pos: BlockPos) -> Option<BlockState> {
         let vs = self.current_block_at_in_dim(VanillaDimensionId::Overworld, pos)?;
         if let Some(legacy) = vanilla_to_legacy_block_state(vs) {
@@ -3895,6 +3900,7 @@ impl MultiplayerWorld {
         self.coordinator.runtime().get_block(dim, pos).ok()
     }
 
+    #[cfg(test)]
     fn apply_editor_block(
         &mut self,
         pos: BlockPos,
@@ -4040,6 +4046,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     fn ensure_structure_container_hydrated(&mut self, pos: BlockPos, state: BlockState) {
         self.ensure_structure_container_hydrated_in_dim(
             VanillaDimensionId::Overworld,
@@ -5333,6 +5340,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     /// Encode an `AddEntity` Play frame for a mob entity (reusable both for live
     /// spawn broadcasts and for sending existing mobs to joining players).
     pub(crate) fn mob_spawn_frame(spec: &MobSpawnSpec) -> Option<Vec<u8>> {
@@ -5350,6 +5358,7 @@ impl MultiplayerWorld {
         .ok()
     }
 
+    #[cfg(test)]
     /// Broadcast a mob spawn (`AddEntity`) frame to all connected players.
     pub(crate) fn broadcast_mob_spawn(&mut self, spec: &MobSpawnSpec) {
         if let Some(frame) = Self::mob_spawn_frame(spec) {
@@ -5357,6 +5366,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     /// Broadcast a mob movement using each recipient's last queued pose.
     pub(crate) fn broadcast_mob_move(
         &mut self,
@@ -5379,6 +5389,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     /// Broadcast a mob hurt animation and damage event (`HurtAnimation` + `DamageEvent`).
     pub(crate) fn broadcast_mob_hurt(
         &mut self,
@@ -5407,6 +5418,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     /// Broadcast mob despawn/death removal (`RemoveEntities`) to all connected players.
     pub(crate) fn broadcast_mob_remove(&mut self, entity_ids: Vec<i32>) {
         if entity_ids.is_empty() {
@@ -5592,6 +5604,7 @@ impl MultiplayerWorld {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn stored_stack_to_slot_item(
         stack: Option<ironleaf_storage::actors::StoredStack>,
     ) -> Option<SlotItemStack> {
@@ -5606,6 +5619,7 @@ impl MultiplayerWorld {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn open_container_screen(
         &mut self,
         entity_id: i32,
@@ -8919,7 +8933,7 @@ impl MultiplayerWorld {
 
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
         self.world_tick = self.world_tick.saturating_add(1);
-        if self.world_tick % 5 == 0 {
+        if self.world_tick.is_multiple_of(5) {
             self.update_maps();
         }
         for p in self.players.values_mut() {
@@ -9225,7 +9239,7 @@ impl MultiplayerWorld {
         }
 
         // Broadcast SetTime every 20 ticks (1s), enforce 15s KeepAlive timeout, and send KeepAlive every 200 ticks (10s).
-        if self.world_tick % TIME_SYNC_INTERVAL_TICKS == 0
+        if self.world_tick.is_multiple_of(TIME_SYNC_INTERVAL_TICKS)
             && let Ok(time_frame) = self.encode_set_time_frame()
         {
             for player in self.players.values_mut() {
@@ -9246,7 +9260,7 @@ impl MultiplayerWorld {
         for eid in timed_out_eids {
             self.disconnect_player(eid, "Timed out");
         }
-        if self.world_tick % KEEPALIVE_INTERVAL_TICKS == 0 {
+        if self.world_tick.is_multiple_of(KEEPALIVE_INTERVAL_TICKS) {
             let ka_id = self.world_tick as i64;
             if let Ok(ka_frame) = encode_play_frame(0x2d, &ka_id.to_be_bytes()) {
                 let now = Instant::now();

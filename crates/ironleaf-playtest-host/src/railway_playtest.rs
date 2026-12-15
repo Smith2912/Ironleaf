@@ -375,16 +375,18 @@ pub fn run(
                         crate::launch::LaunchError::ClosedNative(slot),
                     ));
                 }
-                Err(crate::session_pipeline::RegionCheckpointExtractError::Retirement(_)) => {
+                Err(crate::session_pipeline::RegionCheckpointExtractError::Retirement(
+                    _failure,
+                )) => {
                     return Err(RailwayError::Setup("region session retirement failed"));
                 }
             }
         }
         Err(error) => {
-            if let RailwayError::Session(ref inner) = error {
-                if let Some(mut store) = store {
-                    inner.retain_failed_session_fence(&mut store);
-                }
+            if let RailwayError::Session(ref inner) = error
+                && let Some(mut store) = store
+            {
+                inner.retain_failed_session_fence(&mut store);
             }
             return Err(error);
         }

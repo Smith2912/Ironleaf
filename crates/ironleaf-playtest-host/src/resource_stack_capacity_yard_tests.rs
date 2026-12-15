@@ -131,8 +131,8 @@ fn framed_harvest_pickup_nine_stack_cursor_merge_and_v3_reprojection_preserve_so
     assert!(!resumed.ready_for_actions());
     let mut projected = None;
     while let Some(packet) = resumed.pop_output() {
-        if packet.id() == 0x12 {
-            if let InventoryPayload::Content(content) =
+        if packet.id() == 0x12
+            && let InventoryPayload::Content(content) =
                 gameplay_inventory::decode_inventory_payload(
                     packet.id(),
                     packet.as_bytes(),
@@ -141,9 +141,8 @@ fn framed_harvest_pickup_nine_stack_cursor_merge_and_v3_reprojection_preserve_so
                     },
                 )
                 .map_err(show)?
-            {
-                projected = Some(content);
-            }
+        {
+            projected = Some(content);
         }
     }
     assert_eq!(

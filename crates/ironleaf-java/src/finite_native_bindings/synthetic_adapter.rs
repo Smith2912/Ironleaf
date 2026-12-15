@@ -255,7 +255,9 @@ mod tests {
         let output = adapt_synthetic(f.context, f.input())?;
         let expected: Vec<u8> = GOLDEN_HEX
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let digit = |v: u8| if v <= b'9' { v - b'0' } else { v - b'a' + 10 };
                 digit(pair[0]) * 16 + digit(pair[1])

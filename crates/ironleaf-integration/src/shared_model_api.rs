@@ -2812,7 +2812,7 @@ impl SharedAlphaOwner {
     }
     /// Internal model test seam. No native drainer bridge is admitted yet, so
     /// this cannot be used as proof that bytes were written or delivered.
-    #[cfg(all(test, unix, feature = "shared-snapshot-renderer"))]
+    #[cfg(test)]
     pub(crate) fn pop_output(
         &mut self,
         permit: &mut SharedResidentPermit,

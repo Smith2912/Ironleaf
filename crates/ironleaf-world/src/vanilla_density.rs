@@ -2618,18 +2618,16 @@ impl CompiledDensityArena {
                     coordinate: inner_coord,
                     input: inner_input,
                 } = self.ir_nodes[input]
+                    && ((axis == Axis::X && inner_axis == Axis::Z)
+                        || (axis == Axis::Z && inner_axis == Axis::X))
                 {
-                    if (axis == Axis::X && inner_axis == Axis::Z)
-                        || (axis == Axis::Z && inner_axis == Axis::X)
-                    {
-                        let (x, z) = if axis == Axis::X {
-                            (coordinate, inner_coord)
-                        } else {
-                            (inner_coord, coordinate)
-                        };
-                        let inp = self.emit_compiled(inner_input, random_state)?;
-                        return Ok(self.push_op(CompiledOp::SliceXz { x, z, input: inp }));
-                    }
+                    let (x, z) = if axis == Axis::X {
+                        (coordinate, inner_coord)
+                    } else {
+                        (inner_coord, coordinate)
+                    };
+                    let inp = self.emit_compiled(inner_input, random_state)?;
+                    return Ok(self.push_op(CompiledOp::SliceXz { x, z, input: inp }));
                 }
                 let inp = self.emit_compiled(input, random_state)?;
                 match axis {
@@ -3122,12 +3120,11 @@ impl CompiledDensityArena {
                 if cell.value_key == Some([bx, by, bz]) {
                     return cell.value;
                 }
-                if let Some(vol) = cell.volume {
-                    if let Some(idx) = vol.index_of_block(bx, by, bz) {
-                        if let Some(&val) = cell.buffer.get(idx) {
-                            return val;
-                        }
-                    }
+                if let Some(vol) = cell.volume
+                    && let Some(idx) = vol.index_of_block(bx, by, bz)
+                    && let Some(&val) = cell.buffer.get(idx)
+                {
+                    return val;
                 }
                 let val = self.eval_value(ctx, input, bx, by, bz);
                 let cell = &mut ctx.cache_cells[cache_id];

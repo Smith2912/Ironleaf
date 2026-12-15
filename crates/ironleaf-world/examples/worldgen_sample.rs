@@ -50,7 +50,7 @@ fn relight(dimension: DimensionId, center: ChunkPos) -> Result<ChunkLightData, B
         for dx in -1..=1 {
             input.read_exact(&mut bytes)?;
             let mut entries = Vec::new();
-            for (i, pair) in bytes.chunks_exact(2).enumerate() {
+            for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
                 let id = u16::from_be_bytes([pair[0], pair[1]]);
                 let state = VanillaBlockState::from_raw(u32::from(id)).ok_or("unknown state ID")?;
                 if state != VanillaBlockState::AIR {

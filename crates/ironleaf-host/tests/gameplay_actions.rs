@@ -88,16 +88,16 @@ fn fixture_with_hit(
         },
     )
     .map_err(show)?;
-    if let Some(position) = hit {
-        if position.y != 0 {
-            pair.0
-                .apply(ironleaf_sim::BlockCommand {
-                    position,
-                    expected: BlockState(2),
-                    replacement: BlockState(9),
-                })
-                .map_err(show)?;
-        }
+    if let Some(position) = hit
+        && position.y != 0
+    {
+        pair.0
+            .apply(ironleaf_sim::BlockCommand {
+                position,
+                expected: BlockState(2),
+                replacement: BlockState(9),
+            })
+            .map_err(show)?;
     }
     let mut owner = GameplaySlice::new(
         SliceHost::new(pair, context, BlockState(9), ItemId(23)).map_err(show)?,

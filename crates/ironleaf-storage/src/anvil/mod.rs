@@ -282,10 +282,10 @@ fn dat(root: &Compound) -> Result<Vec<u8>> {
     gzip(&nbt::encode(root, NamedFile)?)
 }
 fn version(c: &mut Compound) -> Result<()> {
-    if let Some(v) = c.get("DataVersion") {
-        if *v != Tag::Int(DATA_VERSION) {
-            return Err(Error::Version);
-        }
+    if let Some(v) = c.get("DataVersion")
+        && *v != Tag::Int(DATA_VERSION)
+    {
+        return Err(Error::Version);
     }
     c.insert("DataVersion".into(), Tag::Int(DATA_VERSION));
     Ok(())

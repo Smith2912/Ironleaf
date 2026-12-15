@@ -117,15 +117,15 @@ fn cleanup(
     report: &mut HostReport,
 ) {
     for entry in tracked {
-        if let Some(connection) = *entry {
-            if cancel(manager, connection.handle, report).is_ok() {
-                add(
-                    &mut report.shutdown_cancelled,
-                    1,
-                    &mut report.counters_saturated,
-                );
-                let _ = retire(manager, entry, report);
-            }
+        if let Some(connection) = *entry
+            && cancel(manager, connection.handle, report).is_ok()
+        {
+            add(
+                &mut report.shutdown_cancelled,
+                1,
+                &mut report.counters_saturated,
+            );
+            let _ = retire(manager, entry, report);
         }
     }
     // Any invariant failure leaves residual sockets owned by manager's bounded Drop.
@@ -225,16 +225,16 @@ pub fn run(config: &HostConfig) -> Result<HostReport, HostError> {
             }
             // Absolute per-connection age never resets on activity.
             for entry in &mut tracked {
-                if let Some(connection) = *entry {
-                    if Instant::now().duration_since(connection.admitted) >= CONNECTION_LIFETIME {
-                        cancel(&mut manager, connection.handle, &mut report)?;
-                        add(
-                            &mut report.lifetime_cancelled,
-                            1,
-                            &mut report.counters_saturated,
-                        );
-                        retire(&mut manager, entry, &mut report)?;
-                    }
+                if let Some(connection) = *entry
+                    && Instant::now().duration_since(connection.admitted) >= CONNECTION_LIFETIME
+                {
+                    cancel(&mut manager, connection.handle, &mut report)?;
+                    add(
+                        &mut report.lifetime_cancelled,
+                        1,
+                        &mut report.counters_saturated,
+                    );
+                    retire(&mut manager, entry, &mut report)?;
                 }
             }
             if Instant::now() >= deadline {

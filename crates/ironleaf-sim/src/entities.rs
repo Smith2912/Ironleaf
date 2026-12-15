@@ -4366,7 +4366,7 @@ impl EntityShardManager {
                     let ready_pulse = age >= wait_time
                         && age < wait_time + cloud.duration
                         && next_r >= 0.5
-                        && ((wait_time == 0 && age == 1) || (age - wait_time) % 5 == 0);
+                        && ((wait_time == 0 && age == 1) || (age - wait_time).is_multiple_of(5));
                     if ready_pulse {
                         let r2 = f64::from(next_r) * f64::from(next_r);
                         let mut newly_hit = Vec::new();
@@ -4905,7 +4905,7 @@ impl EntityShardManager {
                             }
                         }
                         let ready_pulse =
-                            (wait_time == 0 && age == 1) || (age - wait_time) % 5 == 0;
+                            (wait_time == 0 && age == 1) || (age - wait_time).is_multiple_of(5);
                         if !mark_removed && ready_pulse {
                             let reapp = if extra.reapplication_delay > 0 {
                                 extra.reapplication_delay

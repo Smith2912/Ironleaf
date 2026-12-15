@@ -308,7 +308,7 @@ impl DimensionGeometry {
 
     #[inline]
     pub const fn new(min_y: i32, height: u16) -> Option<Self> {
-        if height == 0 || height % 16 != 0 || min_y.rem_euclid(16) != 0 {
+        if height == 0 || !height.is_multiple_of(16) || min_y.rem_euclid(16) != 0 {
             return None;
         }
         let section_count = (height / 16) as usize;

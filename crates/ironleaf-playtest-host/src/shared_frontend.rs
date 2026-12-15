@@ -104,6 +104,7 @@ pub(crate) struct QualifiedSharedPlan {
 impl QualifiedSharedPlan {
     // This helper supplies comparison data only. The held context factory is
     // still responsible for qualifying the independent producer and selection.
+    #[cfg(test)]
     fn from_independent_digest(digest: ironleaf_java::configuration_digest::DigestPlanV1) -> Self {
         Self {
             plan: ironleaf_host::diagnostic_connection::GuardedConfigurationPlan::from_digest(
@@ -401,17 +402,22 @@ pub(crate) fn serve_shared_retained<'session, 'permit>(
         }
     };
     // No fallible work occurs between acquiring the group and placing it in the frame.
-    frame.frontend = Some(SharedFrontend::new(
+    frame.frontend = Some(SharedFrontend {
         group,
-        permit,
-        Cancellation::new(),
+        slot: None,
+        setup_failure: None,
+        _permit: permit,
+        stop: Cancellation::new(),
         auth_deadline,
         whole_deadline,
         session_policy,
+        phase: Phase::Vacant,
         context,
         context_bytes,
         binding,
-    ));
+        retained_receipt: None,
+        retained_error: None,
+    });
     let policy = frame
         .pending
         .as_ref()
@@ -572,34 +578,6 @@ pub(crate) enum FrontendFault {
 }
 
 impl<'session, 'permit> SharedFrontend<'session, 'permit> {
-    fn new(
-        group: SharedAlphaGroup,
-        permit: &'permit LaunchPermit,
-        stop: Cancellation,
-        auth_deadline: Instant,
-        whole_deadline: Instant,
-        session_policy: ironleaf_session_policy::SessionPolicy,
-        context: &'session QualifiedSharedContext,
-        context_bytes: usize,
-        binding: crate::session_loop::ControlledPlanBinding,
-    ) -> Self {
-        Self {
-            group,
-            slot: None,
-            setup_failure: None,
-            _permit: permit,
-            stop,
-            auth_deadline,
-            whole_deadline,
-            session_policy,
-            phase: Phase::Vacant,
-            context,
-            context_bytes,
-            binding,
-            retained_receipt: None,
-            retained_error: None,
-        }
-    }
     fn active(&self, deadline: Instant) -> Result<(), FrontendFault> {
         if self.stop.is_cancelled() {
             return Err(FrontendFault::Cancelled);
@@ -845,6 +823,7 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
         self.phase = Phase::Checkpointed;
         Ok(receipt)
     }
+    #[cfg(test)]
     pub(crate) fn terminal_error(&self) -> Option<&SharedTerminalError> {
         self.retained_error
             .as_ref()
@@ -855,6 +834,7 @@ impl<'session, 'permit> SharedFrontend<'session, 'permit> {
     ) -> Option<&ironleaf_storage::host::shared_alpha::SharedReceipt> {
         self.retained_receipt.as_ref()
     }
+    #[cfg(test)]
     pub(crate) fn rollback_pair_refusal(&mut self) -> Result<(), FrontendFault> {
         let failure = self.setup_failure.as_mut().ok_or(FrontendFault::State)?;
         match self.group.rollback_pair_refusal(failure) {

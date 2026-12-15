@@ -535,7 +535,9 @@ pub fn decode_survival_record(
         &s.table,
         s.next_id,
         s.ground
-            .chunks_exact(GROUND_BYTES)
+            .as_chunks::<GROUND_BYTES>()
+            .0
+            .iter()
             .map(|v| resources::ground(v).map_err(Into::into)),
         limits,
     )?;
@@ -543,7 +545,7 @@ pub fn decode_survival_record(
     entries
         .try_reserve_exact(s.ground.len() / GROUND_BYTES)
         .map_err(|_| SurvivalError::AllocationCapacity)?;
-    for bytes in s.ground.chunks_exact(GROUND_BYTES) {
+    for bytes in s.ground.as_chunks::<GROUND_BYTES>().0 {
         entries.push(resources::ground(bytes)?);
     }
     Ok(SurvivalRecord {

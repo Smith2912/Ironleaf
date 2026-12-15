@@ -721,7 +721,13 @@ fn preflight_semantics(input: &[u8], limits: SurvivalLimits) -> Result<(), Survi
         return Err(ResourceRecordError::ActorShape.into());
     }
     // Outer ILPR validation already checked the motion trailer and exact extent.
-    if table_owner.is_some_and(|owner| !identities.chunks_exact(28).any(|raw| raw[..16] == owner)) {
+    if table_owner.is_some_and(|owner| {
+        !identities
+            .as_chunks::<28>()
+            .0
+            .iter()
+            .any(|raw| raw[..16] == owner)
+    }) {
         return Err(SurvivalError::NonCanonicalTable);
     }
     let default = u32::from_be_bytes(
@@ -740,7 +746,7 @@ fn preflight_semantics(input: &[u8], limits: SurvivalLimits) -> Result<(), Survi
                 .map_err(|_| SurvivalError::Length)?,
         ),
     };
-    for entry in world[24..].chunks_exact(10) {
+    for entry in world[24..].as_chunks::<10>().0 {
         totals.block(
             view,
             BlockState(u32::from_be_bytes(
@@ -770,7 +776,7 @@ fn preflight_semantics(input: &[u8], limits: SurvivalLimits) -> Result<(), Survi
         }
     }
     let mut previous = 0;
-    for raw in ground.chunks_exact(GROUND_BYTES) {
+    for raw in ground.as_chunks::<GROUND_BYTES>().0 {
         let entry = resources::ground(raw)?;
         if entry.id <= previous || entry.id >= next_id {
             return Err(ResourceRecordError::GroundOrder.into());
@@ -803,7 +809,9 @@ pub fn decode_shared_alpha_record(
         },
         s.next_id,
         s.ground
-            .chunks_exact(GROUND_BYTES)
+            .as_chunks::<GROUND_BYTES>()
+            .0
+            .iter()
             .map(|v| resources::ground(v).map_err(Into::into)),
         limits,
     )?;
@@ -811,7 +819,7 @@ pub fn decode_shared_alpha_record(
     entries
         .try_reserve_exact(s.ground.len() / GROUND_BYTES)
         .map_err(|_| SurvivalError::AllocationCapacity)?;
-    for bytes in s.ground.chunks_exact(GROUND_BYTES) {
+    for bytes in s.ground.as_chunks::<GROUND_BYTES>().0 {
         entries.push(resources::ground(bytes)?);
     }
     Ok(SharedAlphaRecord {

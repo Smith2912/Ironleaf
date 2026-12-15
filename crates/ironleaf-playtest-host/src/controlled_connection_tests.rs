@@ -1292,8 +1292,8 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
         )
         .map_err(show)?
         .ok_or("partial placement frame")?;
-        if frame.id == 0x08 {
-            if let gameplay::ClientboundGameplay::BlockUpdate {
+        if frame.id == 0x08
+            && let gameplay::ClientboundGameplay::BlockUpdate {
                 packed_position,
                 state_id,
             } = gameplay::decode_clientbound(
@@ -1304,9 +1304,8 @@ fn framed_empty_inventory_earns_both_pickaxes_builds_and_reconnects_same_residen
                 },
             )
             .map_err(show)?
-            {
-                updates.push((packed_position, state_id));
-            }
+        {
+            updates.push((packed_position, state_id));
         }
         bytes = &bytes[frame.consumed..];
     }

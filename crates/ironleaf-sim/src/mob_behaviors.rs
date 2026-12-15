@@ -130,7 +130,7 @@ fn build_offer_from_def(trade_index: u16, def: &VillagerTradeDef, seed: u64) -> 
             enchantment_level = lvl;
             // MC 26.3 Emerald + Book enchanted book pricing formula (`2 + rand(5..=19) + 3*lvl`, x2 for treasure).
             let raw_cost = 2_u16 + (5 + ((rng >> 28) % 15) as u16) + 3 * u16::from(lvl);
-            let doubled = if def.double_price_enchantments && (ench % 7 == 0) {
+            let doubled = if def.double_price_enchantments && ench.is_multiple_of(7) {
                 raw_cost * 2
             } else {
                 raw_cost
@@ -650,7 +650,7 @@ pub fn sheep_eat_grass_tick(
         let EntityKindState::Mob(ref mut brain) = sheep.kind else {
             return false;
         };
-        if brain.sheared || splitmix64(seed) % 50 == 0 {
+        if brain.sheared || splitmix64(seed).is_multiple_of(50) {
             let _ = world.set_block(below, dirt);
             brain.sheared = false;
             sheep.data.set_sheep_wool(brain.wool_color, false);
@@ -681,7 +681,7 @@ pub fn tame_wolf(
     if brain.tamed_owner.is_some() {
         return false;
     }
-    if splitmix64(seed) % 3 == 0 {
+    if splitmix64(seed).is_multiple_of(3) {
         brain.tamed_owner = Some(player_uuid);
         brain.sitting = true;
         brain.collar_color = 14; // red
@@ -756,7 +756,7 @@ pub fn tame_cat(
     if brain.tamed_owner.is_some() {
         return false;
     }
-    if splitmix64(seed) % 3 == 0 {
+    if splitmix64(seed).is_multiple_of(3) {
         brain.tamed_owner = Some(player_uuid);
         brain.sitting = true;
         cat.data
@@ -1453,10 +1453,10 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
         if seeks_air && let Some(bank) = nearby_bank(world, ent.pos) {
             *dir = bank;
             *timer = 45;
-        } else if !rested && strolling && s % 4 != 0 {
+        } else if !rested && strolling && !s.is_multiple_of(4) {
             *dir = [0.0, 0.0];
             *timer = 36 + ((s >> 4) % 50) as u16;
-        } else if !walker && s % 4 == 0 && !ent.in_water {
+        } else if !walker && s.is_multiple_of(4) && !ent.in_water {
             *dir = [0.0, 0.0];
             *timer = 20 + ((s >> 4) % 40) as u16;
         } else {
@@ -1790,7 +1790,7 @@ pub fn tick_shard_entities(
             ent.no_gravity = true;
             if extra.vex_life_ticks > 0 {
                 extra.vex_life_ticks -= 1;
-                if extra.vex_life_ticks == 0 && world_tick % 20 == 0 {
+                if extra.vex_life_ticks == 0 && world_tick.is_multiple_of(20) {
                     let _ = ent.apply_damage(1.0, None, world_tick);
                 }
             }
@@ -1964,8 +1964,9 @@ pub fn tick_shard_entities(
         let mut breed_partner: Option<TargetSnap> = None;
 
         // Love-mode breeding partner search & spawn.
-        if extra.love_ticks > 0 && !matches!(&ent.kind, EntityKindState::Mob(b) if b.is_baby) {
-            if let Some(partner) = snaps
+        if extra.love_ticks > 0
+            && !matches!(&ent.kind, EntityKindState::Mob(b) if b.is_baby)
+            && let Some(partner) = snaps
                 .iter()
                 .filter(|s| {
                     s.alive
@@ -1977,27 +1978,26 @@ pub fn tick_shard_entities(
                 })
                 .min_by(|a, b| dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos)))
                 .copied()
+        {
+            if dist_sq_3d(partner.pos, ent_pos) <= 4.0
+                && !paired_breeders.contains(&ent_id)
+                && !paired_breeders.contains(&partner.id)
             {
-                if dist_sq_3d(partner.pos, ent_pos) <= 4.0
-                    && !paired_breeders.contains(&ent_id)
-                    && !paired_breeders.contains(&partner.id)
-                {
-                    paired_breeders.push(ent_id);
-                    paired_breeders.push(partner.id);
-                    pending_babies.push((
-                        type_id,
-                        ent.dimension,
-                        [
-                            (ent_pos[0] + partner.pos[0]) * 0.5,
-                            ent_pos[1],
-                            (ent_pos[2] + partner.pos[2]) * 0.5,
-                        ],
-                        ent_id,
-                        partner.id,
-                    ));
-                } else {
-                    breed_partner = Some(partner);
-                }
+                paired_breeders.push(ent_id);
+                paired_breeders.push(partner.id);
+                pending_babies.push((
+                    type_id,
+                    ent.dimension,
+                    [
+                        (ent_pos[0] + partner.pos[0]) * 0.5,
+                        ent_pos[1],
+                        (ent_pos[2] + partner.pos[2]) * 0.5,
+                    ],
+                    ent_id,
+                    partner.id,
+                ));
+            } else {
+                breed_partner = Some(partner);
             }
         }
 
@@ -2110,7 +2110,9 @@ pub fn tick_shard_entities(
             if type_id == EntityTypeId::WITHER {
                 if extra.wither_invulnerable_ticks > 0 {
                     extra.wither_invulnerable_ticks -= 1;
-                    if extra.wither_invulnerable_ticks % 10 == 0 && ent.health < ent.max_health {
+                    if extra.wither_invulnerable_ticks.is_multiple_of(10)
+                        && ent.health < ent.max_health
+                    {
                         ent.health = (ent.health + 10.0).min(ent.max_health);
                         ent.data.set_health(ent.health);
                     }
@@ -2118,7 +2120,7 @@ pub fn tick_shard_entities(
                         pending_explosions.push((ent_pos, 7.0, false, true));
                     }
                 } else {
-                    if world_tick % 20 == 0 && ent.health < ent.max_health {
+                    if world_tick.is_multiple_of(20) && ent.health < ent.max_health {
                         ent.health = (ent.health + 1.0).min(ent.max_health);
                         ent.data.set_health(ent.health);
                     }
@@ -2152,7 +2154,7 @@ pub fn tick_shard_entities(
                 }
             } else if type_id == EntityTypeId::WARDEN {
                 // Vibration sensing & anger decay.
-                if world_tick % 20 == 0 {
+                if world_tick.is_multiple_of(20) {
                     for (_, ang) in &mut extra.warden_anger_map {
                         *ang = ang.saturating_sub(1);
                     }
@@ -2279,7 +2281,7 @@ pub fn tick_shard_entities(
                 type_id,
                 EntityTypeId::GUARDIAN | EntityTypeId::ELDER_GUARDIAN
             ) {
-                if !ent.in_water && ent.on_ground && world_tick % 10 == 0 {
+                if !ent.in_water && ent.on_ground && world_tick.is_multiple_of(10) {
                     ent.vel[1] = 0.4;
                     ent.on_ground = false;
                 }
@@ -2659,7 +2661,7 @@ pub fn tick_shard_entities(
                             (target.eye[1] - ent_eye[1]) / dist * 1.3,
                             dz / dist * 1.3,
                         ];
-                        let is_blue = (splitmix64(world_tick ^ (ent_id as u64)) % 10) == 0;
+                        let is_blue = splitmix64(world_tick ^ (ent_id as u64)).is_multiple_of(10);
                         pending_projectiles.push(PendingProjectileSpawn {
                             proj_type: EntityTypeId::WITHER_SKULL,
                             pos: ent_eye,
@@ -2784,7 +2786,7 @@ pub fn tick_shard_entities(
                     ent.vel[0] += (odx / olen) * speed * 0.35;
                     ent.vel[1] += (ody / olen) * speed * 0.35;
                     ent.vel[2] += (odz / olen) * speed * 0.35;
-                    if (world_tick + (ent_id as u64)) % 120 == 0 {
+                    if (world_tick + (ent_id as u64)).is_multiple_of(120) {
                         extra.phantom_swoop_ticks = 60;
                     }
                 }
@@ -2874,7 +2876,7 @@ pub fn tick_shard_entities(
                             ent.vel[0] -= (dx / dist) * speed * 0.35;
                             ent.vel[2] -= (dz / dist) * speed * 0.35;
                         } else if d2 <= 225.0 {
-                            let strafe_sign = if (world_tick / 40) % 2 == 0 {
+                            let strafe_sign = if (world_tick / 40).is_multiple_of(2) {
                                 1.0
                             } else {
                                 -1.0
@@ -2950,7 +2952,8 @@ pub fn tick_shard_entities(
                                     } else if target.health >= 8.0 && !target.has_poison {
                                         (Some(u16::from(EffectId::POISON.0)), 900, 0)
                                     } else if d2 <= 9.0
-                                        && splitmix64(world_tick ^ (ent_id as u64)) % 4 == 0
+                                        && splitmix64(world_tick ^ (ent_id as u64))
+                                            .is_multiple_of(4)
                                     {
                                         (Some(u16::from(EffectId::WEAKNESS.0)), 1800, 0)
                                     } else {
@@ -3946,7 +3949,8 @@ pub fn check_mob_despawns(shard: &mut EntityShardManager, world_tick: u64) -> Ve
         } else {
             extra.no_action_ticks = extra.no_action_ticks.saturating_add(1);
             if extra.no_action_ticks > 600
-                && (splitmix64(world_tick ^ (eid as u64).wrapping_mul(0x9E37_79B9)) % 800) == 0
+                && splitmix64(world_tick ^ (eid as u64).wrapping_mul(0x9E37_79B9))
+                    .is_multiple_of(800)
             {
                 shard.entities_mut()[idx].removed = true;
                 despawned.push(eid);
@@ -4031,7 +4035,7 @@ impl NaturalSpawner {
         }
         let spawnable_chunk_count =
             spawnable_chunk_count.min(players.len().saturating_mul(NATURAL_SPAWN_MAGIC_NUMBER));
-        let spawn_creatures = world.world_tick() % CREATURE_SPAWN_INTERVAL == 0;
+        let spawn_creatures = world.world_tick().is_multiple_of(CREATURE_SPAWN_INTERVAL);
         let spawn_origin = world.spawn_pos();
         let spawn_center = [
             f64::from(spawn_origin.x) + 0.5,

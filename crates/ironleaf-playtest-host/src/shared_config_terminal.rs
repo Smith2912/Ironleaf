@@ -51,8 +51,12 @@ fn reserve_owner<T>(remaining: &mut usize) -> Result<Vec<T>, ()> {
 enum SharedTerminalPhase<'a> {
     Ack(OwnedPhase<SharedAckPending<'a>>),
     Prepared(OwnedPhase<SharedConfigTerminal<'a>>),
-    Frozen(OwnedPhase<SharedFrozenConfig<'a>>),
-    HostRefused(OwnedPhase<SharedHostRefusal<'a>>),
+    Frozen {
+        _owner: OwnedPhase<SharedFrozenConfig<'a>>,
+    },
+    HostRefused {
+        _owner: OwnedPhase<SharedHostRefusal<'a>>,
+    },
     Play(OwnedPhase<shared_play_terminal::SharedPlayTerminal<'a>>),
 }
 // Each variant owns one pre-reserved vector with exactly one value. Only the
@@ -170,13 +174,14 @@ struct SharedAckPending<'a> {
 }
 /// The exact C native pair and B handle remain here on host construction error.
 struct SharedHostRefusal<'a> {
-    host: ironleaf_host::diagnostic_connection::CoreOnlyBuildFailure<BoundedEncryptedTransport<'a>>,
-    native: TakenNativeCustody,
-    handle: SharedV2LoadingHandle,
-    transfer: Box<AckTransfer>,
-    plan: crate::assembly::ControlledConnectionPlan,
-    membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
-    stop: ironleaf_attempt_budget_candidate::Cancellation,
+    _host:
+        ironleaf_host::diagnostic_connection::CoreOnlyBuildFailure<BoundedEncryptedTransport<'a>>,
+    _native: TakenNativeCustody,
+    _handle: SharedV2LoadingHandle,
+    _transfer: Box<AckTransfer>,
+    _plan: crate::assembly::ControlledConnectionPlan,
+    _membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
+    _stop: ironleaf_attempt_budget_candidate::Cancellation,
 }
 /// No direct transport or packet getter. This owner does not establish Ready.
 struct SharedConfigTerminal<'a> {
@@ -185,8 +190,8 @@ struct SharedConfigTerminal<'a> {
     >,
     native: Option<TakenNativeCustody>,
     handle: Option<SharedV2LoadingHandle>,
-    transfer: Box<AckTransfer>,
-    plan: crate::assembly::ControlledConnectionPlan,
+    _transfer: Box<AckTransfer>,
+    _plan: crate::assembly::ControlledConnectionPlan,
     membership: ironleaf_host::uuid_allowlist::UuidAllowlist,
     stop: ironleaf_attempt_budget_candidate::Cancellation,
     whole_deadline: std::time::Instant,
@@ -196,14 +201,17 @@ struct SharedConfigTerminal<'a> {
 struct SharedFrozenConfig<'a> {
     // Retained for custody; no polling or settlement operation is exposed.
     _core: ironleaf_host::diagnostic_connection::FrozenConfiguration<BoundedEncryptedTransport<'a>>,
-    retained: SharedConfigTerminal<'a>,
+    _retained: SharedConfigTerminal<'a>,
 }
 #[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "Keep each concrete cause available to private diagnostics. Public failures expose only the phase."
+)]
 pub(crate) enum SharedTerminalError {
     Admission(AdmissionError),
     Association(SharedOperationError),
     Mismatch,
-    HostRefused,
     Core(ironleaf_host::diagnostic_connection::DiagnosticError),
     Ingress(ironleaf_host::shared_play_ingress::SharedIngressError),
     Play(ironleaf_integration::shared_alpha_owner::SharedPlayError),
@@ -219,6 +227,7 @@ pub(crate) enum SharedTerminalProgress {
 }
 
 impl<'a> SharedTerminalSlot<'a> {
+    #[cfg(test)]
     /// Reserve before Hello; this allocates no model, native or socket owner.
     pub(crate) fn try_reserve() -> Result<Self, ()> {
         Self::try_reserve_with_limit(MAX_SHARED_PHASE_STORAGE)
@@ -330,12 +339,15 @@ impl<'a> SharedTerminalSlot<'a> {
     ) -> bool {
         same_retained_owner(self.context, candidate)
     }
+    #[cfg(test)]
     /// Actual error observation stays here; no phase or native owner is moved.
     pub(crate) fn error(&self) -> Option<&SharedTerminalError> {
         match self.phase.as_ref() {
             Some(SharedTerminalPhase::Ack(pending)) => pending.error.as_ref(),
             Some(SharedTerminalPhase::Prepared(terminal)) => terminal.poll_error.as_ref(),
-            Some(SharedTerminalPhase::Frozen(terminal)) => terminal.retained.poll_error.as_ref(),
+            Some(SharedTerminalPhase::Frozen { _owner: terminal }) => {
+                terminal._retained.poll_error.as_ref()
+            }
             Some(SharedTerminalPhase::Play(terminal)) => terminal.error(),
             _ => None,
         }
@@ -350,12 +362,11 @@ struct SharedAckGuard<'s, 'a> {
 }
 impl Drop for SharedAckGuard<'_, '_> {
     fn drop(&mut self) {
-        if !self.settled {
-            if let Some(SharedTerminalPhase::Ack(pending)) = self.slot.phase.as_mut() {
-                if pending.error.is_none() {
-                    pending.error = Some(SharedTerminalError::Admission(AdmissionError::Cancelled));
-                }
-            }
+        if !self.settled
+            && let Some(SharedTerminalPhase::Ack(pending)) = self.slot.phase.as_mut()
+            && pending.error.is_none()
+        {
+            pending.error = Some(SharedTerminalError::Admission(AdmissionError::Cancelled));
         }
     }
 }
@@ -580,8 +591,8 @@ impl<'a> SharedTerminalSlot<'a> {
                         core: Some(core),
                         native: Some(native),
                         handle: Some(pending.handle),
-                        transfer: pending.transfer,
-                        plan: pending.plan,
+                        _transfer: pending.transfer,
+                        _plan: pending.plan,
                         membership: pending.membership,
                         stop: pending.stop,
                         whole_deadline: pending.whole_deadline,
@@ -591,18 +602,20 @@ impl<'a> SharedTerminalSlot<'a> {
                 SharedTerminalProgress::Prepared,
             ),
             Err(host) => (
-                SharedTerminalPhase::HostRefused(publish(
-                    &mut guard.slot.reserved.refused,
-                    SharedHostRefusal {
-                        host,
-                        native,
-                        handle: pending.handle,
-                        transfer: pending.transfer,
-                        plan: pending.plan,
-                        membership: pending.membership,
-                        stop: pending.stop,
-                    },
-                )),
+                SharedTerminalPhase::HostRefused {
+                    _owner: publish(
+                        &mut guard.slot.reserved.refused,
+                        SharedHostRefusal {
+                            _host: host,
+                            _native: native,
+                            _handle: pending.handle,
+                            _transfer: pending.transfer,
+                            _plan: pending.plan,
+                            _membership: pending.membership,
+                            _stop: pending.stop,
+                        },
+                    ),
+                },
                 SharedTerminalProgress::HostRefused,
             ),
         };
@@ -635,13 +648,15 @@ impl<'a> SharedTerminalSlot<'a> {
                 };
                 self.reserved.prepared = source.0;
                 match terminal.core.take() {
-                    Some(core) => SharedTerminalPhase::Frozen(publish(
-                        &mut self.reserved.frozen,
-                        SharedFrozenConfig {
-                            _core: core.freeze(),
-                            retained: terminal,
-                        },
-                    )),
+                    Some(core) => SharedTerminalPhase::Frozen {
+                        _owner: publish(
+                            &mut self.reserved.frozen,
+                            SharedFrozenConfig {
+                                _core: core.freeze(),
+                                _retained: terminal,
+                            },
+                        ),
+                    },
                     None => SharedTerminalPhase::Prepared(publish(
                         &mut self.reserved.prepared,
                         terminal,
@@ -654,7 +669,10 @@ impl<'a> SharedTerminalSlot<'a> {
 
     pub(crate) fn poll_configuration(&mut self, owner: &SharedAlphaOwner) -> SharedConfigPoll {
         let Some(SharedTerminalPhase::Prepared(terminal)) = self.phase.as_mut() else {
-            return if matches!(self.phase.as_ref(), Some(SharedTerminalPhase::Frozen(_))) {
+            return if matches!(
+                self.phase.as_ref(),
+                Some(SharedTerminalPhase::Frozen { _owner: _ })
+            ) {
                 SharedConfigPoll::Faulted
             } else {
                 SharedConfigPoll::Refused
@@ -714,12 +732,15 @@ impl<'a> SharedTerminalSlot<'a> {
             }
         }
     }
+    #[cfg(test)]
     /// The actual host error stays in its owning refusal phase.
     pub(crate) fn host_error(
         &self,
     ) -> Option<&ironleaf_host::diagnostic_connection::DiagnosticError> {
         match self.phase.as_ref() {
-            Some(SharedTerminalPhase::HostRefused(failure)) => Some(failure.host.error()),
+            Some(SharedTerminalPhase::HostRefused { _owner: failure }) => {
+                Some(failure._host.error())
+            }
             _ => None,
         }
     }

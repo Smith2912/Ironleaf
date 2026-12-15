@@ -46,7 +46,7 @@ pub fn parse_launch(arguments: &[&str]) -> Result<Launch, ConfigError> {
     let mut resume = false;
     let mut epoch = None;
     let mut session_policy = None;
-    for pair in arguments[1..].chunks_exact(2) {
+    for pair in arguments[1..].as_chunks::<2>().0 {
         match pair[0] {
             "--bind" if bind.is_none() => bind = Some(pair[1]),
             "--fresh-world" if world.is_none() => world = Some(pair[1]),

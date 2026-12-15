@@ -488,25 +488,25 @@ impl ChunkSkyLightSources {
         for sec_idx in (0..=top_sec_idx).rev() {
             let sec_bottom_y = world_min_y + (sec_idx as i32) * 16;
             let view = sections[sec_idx];
-            if let ChunkSectionView::SingleValue(s) = view {
-                if s.0 == 0 {
-                    for col in 0..256_usize {
-                        if !resolved[col] {
-                            if top_states[col].use_shape_occlusion
-                                && Self::is_edge_occluded(
-                                    top_states[col],
-                                    BlockLightShapeProps::TRANSPARENT,
-                                )
-                            {
-                                lowest[col] = sec_bottom_y + 16;
-                                resolved[col] = true;
-                            } else {
-                                top_states[col] = BlockLightShapeProps::TRANSPARENT;
-                            }
+            if let ChunkSectionView::SingleValue(s) = view
+                && s.0 == 0
+            {
+                for col in 0..256_usize {
+                    if !resolved[col] {
+                        if top_states[col].use_shape_occlusion
+                            && Self::is_edge_occluded(
+                                top_states[col],
+                                BlockLightShapeProps::TRANSPARENT,
+                            )
+                        {
+                            lowest[col] = sec_bottom_y + 16;
+                            resolved[col] = true;
+                        } else {
+                            top_states[col] = BlockLightShapeProps::TRANSPARENT;
                         }
                     }
-                    continue;
                 }
+                continue;
             }
 
             unpack_section_shape_props(&mut sec_buf, view, props_fn);
@@ -2007,7 +2007,7 @@ fn relax_neighbor(
 fn pack_section_nibbles(cells: &[u8]) -> Option<[u8; LIGHT_LAYER_BYTES]> {
     let mut out = [0_u8; LIGHT_LAYER_BYTES];
     let mut non_zero = false;
-    for (dst, pair) in out.iter_mut().zip(cells.chunks_exact(2)) {
+    for (dst, pair) in out.iter_mut().zip(cells.as_chunks::<2>().0) {
         let byte = (pair[0] & 0x0f) | ((pair[1] & 0x0f) << 4);
         if byte != 0 {
             non_zero = true;
@@ -2500,12 +2500,12 @@ impl LayerStorage {
             let sy = self.min_light_section_y + layer_idx as i32;
             let bit = 1_u32 << layer_idx;
             if !self.is_sky {
-                if let Some(dl) = self.layers.get(&(chunk.x, sy, chunk.z)) {
-                    if !dl.is_empty() {
-                        present_mask |= bit;
-                        arrays.push(*dl.as_bytes());
-                        continue;
-                    }
+                if let Some(dl) = self.layers.get(&(chunk.x, sy, chunk.z))
+                    && !dl.is_empty()
+                {
+                    present_mask |= bit;
+                    arrays.push(*dl.as_bytes());
+                    continue;
                 }
                 empty_mask |= bit;
                 continue;
@@ -2756,10 +2756,10 @@ impl ChunkLightEngine {
                 let top_sec = sky.storage.sky_top_section(chunk);
                 let bottom_sec = sky.storage.sky_bottom_section().max(lowest_full_sec_y);
                 for sy in (bottom_sec..top_sec).rev() {
-                    if let Some(layer) = sky.storage.layers.get_mut(&(chunk.x, sy, chunk.z)) {
-                        if layer.is_empty() {
-                            layer.fill(MAX_LIGHT_LEVEL);
-                        }
+                    if let Some(layer) = sky.storage.layers.get_mut(&(chunk.x, sy, chunk.z))
+                        && layer.is_empty()
+                    {
+                        layer.fill(MAX_LIGHT_LEVEL);
                     }
                 }
             }
@@ -3069,27 +3069,27 @@ impl ChunkLightEngine {
                 }
             }
 
-            if let Some(sky) = &mut self.sky {
-                if sky.storage.light_on_in_column(n_chunk) {
-                    for y in min_y..max_y {
-                        for offset in 0..16_i32 {
-                            let pos = if fixed_x {
-                                BlockPos {
-                                    x: n_min_x + fixed_coord,
-                                    y,
-                                    z: n_min_z + offset,
-                                }
-                            } else {
-                                BlockPos {
-                                    x: n_min_x + offset,
-                                    y,
-                                    z: n_min_z + fixed_coord,
-                                }
-                            };
-                            let lvl = sky.storage.get_light_value(pos);
-                            if lvl > 1 {
-                                sky.enqueue_increase(pos, lvl, dir_mask, false, false);
+            if let Some(sky) = &mut self.sky
+                && sky.storage.light_on_in_column(n_chunk)
+            {
+                for y in min_y..max_y {
+                    for offset in 0..16_i32 {
+                        let pos = if fixed_x {
+                            BlockPos {
+                                x: n_min_x + fixed_coord,
+                                y,
+                                z: n_min_z + offset,
                             }
+                        } else {
+                            BlockPos {
+                                x: n_min_x + offset,
+                                y,
+                                z: n_min_z + fixed_coord,
+                            }
+                        };
+                        let lvl = sky.storage.get_light_value(pos);
+                        if lvl > 1 {
+                            sky.enqueue_increase(pos, lvl, dir_mask, false, false);
                         }
                     }
                 }
@@ -3174,11 +3174,11 @@ impl ChunkLightEngine {
         }
         let sy = pos.y >> 4;
         let sec_idx = (sy - self.min_section_y) as usize;
-        if let Some(sections) = store.chunk_section_views(chunk) {
-            if let Some(&view) = sections.get(sec_idx) {
-                let empty = matches!(view, ChunkSectionView::SingleValue(s) if s.0 == 0);
-                self.update_section_status(chunk, sy, empty);
-            }
+        if let Some(sections) = store.chunk_section_views(chunk)
+            && let Some(&view) = sections.get(sec_idx)
+        {
+            let empty = matches!(view, ChunkSectionView::SingleValue(s) if s.0 == 0);
+            self.update_section_status(chunk, sy, empty);
         }
         if let Some(sources) = self.sky_sources.get_mut(&chunk) {
             let lx = pos.x.rem_euclid(16) as u8;

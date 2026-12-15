@@ -87,6 +87,7 @@ jobs:
           cd "$SOURCE_DIR"
           RUSTC="$rustc" "$cargo" fmt --all -- --check
           RUSTC="$rustc" "$cargo" clippy --workspace --all-targets --offline --locked --jobs 2 -- -D warnings
+          RUSTC="$rustc" "$cargo" clippy --offline --locked --jobs 2 -p ironleaf-playtest-host --features railway-playtest --bin ironleaf-railway-playtest --no-deps -- -D warnings
           echo 'Formatting and workspace Clippy passed.' >> "$GITHUB_STEP_SUMMARY"
           RUSTC="$rustc" "$cargo" test --workspace --offline --locked --jobs 2
           RUSTC="$rustc" "$cargo" test --workspace --examples --offline --locked --jobs 2

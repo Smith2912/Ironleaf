@@ -47,7 +47,7 @@ impl ChunkGeometry {
     pub fn new(min_y: i32, height: u16) -> Result<Self, SemanticError> {
         if min_y.rem_euclid(16) != 0
             || !(16..=384).contains(&height)
-            || height % 16 != 0
+            || !height.is_multiple_of(16)
             || min_y.checked_add(i32::from(height)).is_none()
         {
             return Err(SemanticError::Geometry);
@@ -319,12 +319,16 @@ impl<'a> LightData<'a> {
     }
     pub fn sky_arrays(self) -> impl Iterator<Item = &'a [u8]> {
         self.sky
-            .chunks_exact(LIGHT_ARRAY_BYTES + 2)
+            .as_chunks::<{ LIGHT_ARRAY_BYTES + 2 }>()
+            .0
+            .iter()
             .map(|array| &array[2..])
     }
     pub fn block_arrays(self) -> impl Iterator<Item = &'a [u8]> {
         self.block
-            .chunks_exact(LIGHT_ARRAY_BYTES + 2)
+            .as_chunks::<{ LIGHT_ARRAY_BYTES + 2 }>()
+            .0
+            .iter()
             .map(|array| &array[2..])
     }
     pub fn sky_count(self) -> usize {

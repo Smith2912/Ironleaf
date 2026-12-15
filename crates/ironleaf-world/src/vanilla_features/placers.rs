@@ -161,10 +161,10 @@ fn face_covers_full(shapes: &[u16], dir: Direction) -> bool {
 #[inline]
 fn is_collision_shape_full_block(state: VanillaBlockState) -> bool {
     let shapes = blocks::collision_shapes(state);
-    if shapes.len() == 1 {
-        if let Some(b) = blocks::shape_box(shapes[0]) {
-            return b.min == [0.0, 0.0, 0.0] && b.max == [1.0, 1.0, 1.0];
-        }
+    if shapes.len() == 1
+        && let Some(b) = blocks::shape_box(shapes[0])
+    {
+        return b.min == [0.0, 0.0, 0.0] && b.max == [1.0, 1.0, 1.0];
     }
     false
 }
@@ -215,10 +215,10 @@ fn eval_bsp_optional(
             rules_len,
         } => {
             for &(pred, then_bsp) in &BSP_RULES[rules_start..rules_start + rules_len] {
-                if eval_block_predicate(pred, region, eval, pos) {
-                    if let Some(st) = eval_bsp_optional(then_bsp, region, rng, eval, pos) {
-                        return Some(st);
-                    }
+                if eval_block_predicate(pred, region, eval, pos)
+                    && let Some(st) = eval_bsp_optional(then_bsp, region, rng, eval, pos)
+                {
+                    return Some(st);
                 }
             }
             fallback.and_then(|fb| eval_bsp_optional(fb, region, rng, eval, pos))
@@ -1054,10 +1054,8 @@ fn place_simple_block(
             return false;
         }
         let ok = region.set_block(origin[0], origin[1], origin[2], state);
-        if ok {
-            if let Some(upper) = blocks::with_property(state, "half", "upper") {
-                let _ = region.set_block(origin[0], origin[1] + 1, origin[2], upper);
-            }
+        if ok && let Some(upper) = blocks::with_property(state, "half", "upper") {
+            let _ = region.set_block(origin[0], origin[1] + 1, origin[2], upper);
         }
         ok
     } else {
@@ -2689,10 +2687,10 @@ fn place_hat_block(
         let _ = region.set_block(pos[0], pos[1], pos[2], decor);
     } else if rng.next_float() < hat_prob {
         let _ = region.set_block(pos[0], pos[1], pos[2], hat);
-        if rng.next_float() < vines_prob {
-            if let Some((wv, wvp)) = weeping_vines {
-                try_place_weeping_vines(region, rng, pos, wv, wvp);
-            }
+        if rng.next_float() < vines_prob
+            && let Some((wv, wvp)) = weeping_vines
+        {
+            try_place_weeping_vines(region, rng, pos, wv, wvp);
         }
     }
 }
@@ -2786,10 +2784,11 @@ fn place_huge_fungus(
                                 let _ = region.set_block(p[0], p[1], p[2], hat);
                             } else if rng.next_float() < 0.15 {
                                 let _ = region.set_block(p[0], p[1], p[2], hat);
-                                if place_vines && rng.next_int_bound(11) == 0 {
-                                    if let Some((wv, wvp)) = weeping_vines {
-                                        try_place_weeping_vines(region, rng, p, wv, wvp);
-                                    }
+                                if place_vines
+                                    && rng.next_int_bound(11) == 0
+                                    && let Some((wv, wvp)) = weeping_vines
+                                {
+                                    try_place_weeping_vines(region, rng, p, wv, wvp);
                                 }
                             }
                         }
@@ -3007,16 +3006,16 @@ fn place_lake(
             }
         }
     }
-    if is_water_fluid(fluid) {
-        if let Some(ice) = def_state("ice") {
-            for xx in 0..16_i32 {
-                for zz in 0..16_i32 {
-                    let off = [origin[0] + xx, origin[1] + 4, origin[2] + zz];
-                    if biome_should_freeze(region, eval, off)
-                        && eval_block_predicate(can_replace_air_or_fluid, region, eval, off)
-                    {
-                        let _ = region.set_block(off[0], off[1], off[2], ice);
-                    }
+    if is_water_fluid(fluid)
+        && let Some(ice) = def_state("ice")
+    {
+        for xx in 0..16_i32 {
+            for zz in 0..16_i32 {
+                let off = [origin[0] + xx, origin[1] + 4, origin[2] + zz];
+                if biome_should_freeze(region, eval, off)
+                    && eval_block_predicate(can_replace_air_or_fluid, region, eval, off)
+                {
+                    let _ = region.set_block(off[0], off[1], off[2], ice);
                 }
             }
         }
@@ -3381,18 +3380,17 @@ fn multiface_spread_from_face_toward_random_direction(
             let can_replace = blocks::is_air(existing)
                 || blocks::state_to_block(existing) == base_bid
                 || is_source_water(existing);
-            if can_replace {
-                if let Some(spread_st) = multiface_state_for_placement(
+            if can_replace
+                && let Some(spread_st) = multiface_state_for_placement(
                     region,
                     base_block,
                     existing,
                     spread_pos,
                     spread_face,
-                ) {
-                    let _ =
-                        region.set_block(spread_pos[0], spread_pos[1], spread_pos[2], spread_st);
-                    return true;
-                }
+                )
+            {
+                let _ = region.set_block(spread_pos[0], spread_pos[1], spread_pos[2], spread_st);
+                return true;
             }
         }
     }
@@ -4172,10 +4170,10 @@ fn sculk_vein_spread_all(
             }
             let sd = spread_dir.step();
             if same_position_only {
-                if let Some(nst) = sculk_vein_can_spread_into(region, sb, pos, pos, spread_dir) {
-                    if region.set_block(pos[0], pos[1], pos[2], nst) {
-                        spread_any = true;
-                    }
+                if let Some(nst) = sculk_vein_can_spread_into(region, sb, pos, pos, spread_dir)
+                    && region.set_block(pos[0], pos[1], pos[2], nst)
+                {
+                    spread_any = true;
                 }
             } else {
                 let candidates = [
@@ -4736,10 +4734,8 @@ fn place_single_block_pillar(
             break;
         }
     }
-    if placed {
-        if let Some(cap) = cap_feature {
-            let _ = place_placed_ref(cap, region, rng, eval, p);
-        }
+    if placed && let Some(cap) = cap_feature {
+        let _ = place_placed_ref(cap, region, rng, eval, p);
     }
     placed
 }
@@ -5618,15 +5614,15 @@ fn place_vegetation_patch(
                 if place_placed_ref(veg_feature, region, rng, eval, veg_origin) {
                     let placed_st =
                         region.get_block(placement_pos[0], placement_pos[1], placement_pos[2]);
-                    if blocks::get_property(placed_st, "waterlogged") == Some("false") {
-                        if let Some(wl) = blocks::with_waterlogged(placed_st, true) {
-                            let _ = region.set_block(
-                                placement_pos[0],
-                                placement_pos[1],
-                                placement_pos[2],
-                                wl,
-                            );
-                        }
+                    if blocks::get_property(placed_st, "waterlogged") == Some("false")
+                        && let Some(wl) = blocks::with_waterlogged(placed_st, true)
+                    {
+                        let _ = region.set_block(
+                            placement_pos[0],
+                            placement_pos[1],
+                            placement_pos[2],
+                            wl,
+                        );
                     }
                 }
             } else {
@@ -5935,10 +5931,10 @@ fn place_tree(
     let mut foliage_set = JavaBlockPosSet::new();
     let mut decoration_set = JavaBlockPosSet::new();
 
-    if let Some(rp) = cfg.root_placer {
-        if !place_mangrove_roots(region, rng, eval, origin, trunk_origin, rp, &mut root_set) {
-            return false;
-        }
+    if let Some(rp) = cfg.root_placer
+        && !place_mangrove_roots(region, rng, eval, origin, trunk_origin, rp, &mut root_set)
+    {
+        return false;
     }
 
     let attachments = place_trunk(
@@ -6228,10 +6224,10 @@ fn update_tree_block_shape(
         } else {
             "false"
         };
-        if let Some(new_state) = blocks::with_property(state, "snowy", snowy) {
-            if new_state != state {
-                let _ = region.set_block(pos[0], pos[1], pos[2], new_state);
-            }
+        if let Some(new_state) = blocks::with_property(state, "snowy", snowy)
+            && new_state != state
+        {
+            let _ = region.set_block(pos[0], pos[1], pos[2], new_state);
         }
         return;
     }
@@ -9424,12 +9420,11 @@ mod tests {
             for z in 0..16 {
                 for y in 61..85 {
                     let st = reg_cherry.get_block(x, y, z);
-                    if state_block_name(st) == Some("cherry_leaves") {
-                        if let Some(d) = blocks::get_property(st, "distance") {
-                            if (1..=6).contains(&d.parse::<i32>().unwrap_or(99)) {
-                                found_leaf_dist = true;
-                            }
-                        }
+                    if state_block_name(st) == Some("cherry_leaves")
+                        && let Some(d) = blocks::get_property(st, "distance")
+                        && (1..=6).contains(&d.parse::<i32>().unwrap_or(99))
+                    {
+                        found_leaf_dist = true;
                     }
                 }
             }

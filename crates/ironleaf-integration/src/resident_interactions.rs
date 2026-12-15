@@ -249,19 +249,18 @@ impl ResidentInteractions {
             .map_err(InteractionError::Session)?;
         // Only events produced by this exact private step can publish notices.
         for (result, positions) in results.iter().zip(&positions) {
-            if let Ok(event) = &result.result {
-                if let BlockOutcome::Applied { previous, current } = event.outcome {
-                    if previous != current {
-                        let cause = BlockChange {
-                            position: event.position,
-                            previous,
-                            current,
-                            step: result.step,
-                        };
-                        for &position in positions {
-                            self.notices.push_back(NeighborNotice { cause, position });
-                        }
-                    }
+            if let Ok(event) = &result.result
+                && let BlockOutcome::Applied { previous, current } = event.outcome
+                && previous != current
+            {
+                let cause = BlockChange {
+                    position: event.position,
+                    previous,
+                    current,
+                    step: result.step,
+                };
+                for &position in positions {
+                    self.notices.push_back(NeighborNotice { cause, position });
                 }
             }
         }

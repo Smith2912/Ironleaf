@@ -475,7 +475,9 @@ mod tests {
         let out = encode_synthetic_tool_rules(input(&rows))?;
         let expected: Vec<u8> = GOLDEN
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| {
                 let d = |v: u8| if v <= b'9' { v - b'0' } else { v - b'a' + 10 };
                 d(p[0]) * 16 + d(p[1])

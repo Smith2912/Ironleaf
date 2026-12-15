@@ -10,7 +10,9 @@ use ironleaf_sim::{
 
 fn uuid(id: [u8; 16]) -> Tag {
     Tag::Ints(
-        id.chunks_exact(4)
+        id.as_chunks::<4>()
+            .0
+            .iter()
             .map(|v| i32::from_be_bytes([v[0], v[1], v[2], v[3]]))
             .collect(),
     )
@@ -23,7 +25,7 @@ fn parse_uuid(c: &Compound) -> Result<[u8; 16]> {
         return Err(Error::Actor);
     }
     let mut bytes = [0; 16];
-    for (chunk, i) in bytes.chunks_exact_mut(4).zip(v) {
+    for (chunk, i) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(v) {
         chunk.copy_from_slice(&i.to_be_bytes())
     }
     Ok(bytes)
@@ -32,10 +34,10 @@ fn position(p: BlockPos) -> Tag {
     Tag::Ints(vec![p.x, p.y, p.z])
 }
 fn parse_position(t: &Tag) -> Result<BlockPos> {
-    if let Tag::Ints(v) = t {
-        if let [x, y, z] = v[..] {
-            return Ok(BlockPos { x, y, z });
-        }
+    if let Tag::Ints(v) = t
+        && let [x, y, z] = v[..]
+    {
+        return Ok(BlockPos { x, y, z });
     }
     Err(Error::Actor)
 }
