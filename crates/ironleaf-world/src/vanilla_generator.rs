@@ -18,13 +18,14 @@ use crate::chunk_light::{BlockLightProps, ChunkLightData, vanilla_light_shape_pr
 use crate::vanilla_biomes::{
     BIOME_COLD_OCEAN, BIOME_DEEP_COLD_OCEAN, BIOME_DEEP_FROZEN_OCEAN, BIOME_DEEP_LUKEWARM_OCEAN,
     BIOME_DEEP_OCEAN, BIOME_FROZEN_OCEAN, BIOME_FROZEN_RIVER, BIOME_LUKEWARM_OCEAN, BIOME_OCEAN,
-    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, BiomeManager, VanillaBiomeSource,
+    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, BiomeManager, ClimateTargetPoint,
+    VanillaBiomeSource,
 };
 use crate::vanilla_carvers::{
     CarvingContext, CarvingMask, apply_carving_mask_with_gradient, biome_carvers,
     populate_carving_mask,
 };
-use crate::vanilla_density::{DensityError, DensityGraphId, SamplerContext};
+use crate::vanilla_density::{DensityError, DensityGraphId, DensityVolume, SamplerContext};
 use crate::vanilla_features::{
     FeatureError, FeatureEvalContext, HeightmapType, PlacedEntityMeta, StagedChunkRegion,
     apply_biome_decoration_with_structures,
@@ -267,6 +268,48 @@ pub struct VanillaChunkGenerator {
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
     decorations: DecorationCache,
+}
+
+/// The density evaluator can reuse horizontal samples down each column.
+/// Keep one chunk plus its one-quart border, at most 6 × 96 × 6 cells.
+/// The biome tree still visits these points in its original order.
+fn overworld_climate_grid(
+    router: &VanillaNoiseRouter,
+    chunk: ChunkPos,
+) -> Result<Vec<[f32; 6]>, DensityError> {
+    let volume = DensityVolume {
+        size_x: 6,
+        size_y: DimensionGeometry::OVERWORLD.section_count * 4,
+        size_z: 6,
+        min_x: (chunk.x << 4) - 4,
+        min_y: DimensionGeometry::OVERWORLD.min_y,
+        min_z: (chunk.z << 4) - 4,
+        step_x: 4,
+        step_y: 4,
+        step_z: 4,
+    };
+    let mut ctx = SamplerContext::cached();
+    let mut points = vec![[0.0; 6]; volume.size()];
+    let mut values = vec![0.0; volume.size()];
+    for (channel, field) in [
+        router.temperature,
+        router.vegetation,
+        router.continents,
+        router.erosion,
+        router.depth,
+        router.ridges,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        router
+            .arena()
+            .sample_volume_into(&mut ctx, field, volume, &mut values)?;
+        for (point, &value) in points.iter_mut().zip(&values) {
+            point[channel] = value;
+        }
+    }
+    Ok(points)
 }
 
 impl VanillaChunkGenerator {
@@ -540,24 +583,35 @@ impl VanillaChunkGenerator {
         let q_min_z = quart_from_block(chunk.z << 4);
         let q_min_y = quart_from_block(self.geometry.min_y);
         let q_height = sec_count * 4;
+        let grid = match biome_source {
+            VanillaBiomeSource::Overworld(params) => {
+                Some((params, overworld_climate_grid(router, chunk)?))
+            }
+            _ => None,
+        };
+        let mut sample_biome = |px: usize, py: usize, pz: usize| {
+            if let Some((params, points)) = &grid {
+                let point = points[(px + pz * 6) * q_height + py];
+                params.find_value(ClimateTargetPoint::from_array(point))
+            } else {
+                biome_source.biome_at_quart(
+                    router,
+                    &mut sctx,
+                    q_min_x - 1 + px as i32,
+                    q_min_y + py as i32,
+                    q_min_z - 1 + pz as i32,
+                )
+            }
+        };
         let mut padded_biomes = vec![BIOME_PLAINS; 6 * 6 * q_height];
         for pz in 0..6_usize {
             for px in 0..6_usize {
                 if (1..=4).contains(&px) && (1..=4).contains(&pz) {
                     continue;
                 }
-                let qx = q_min_x - 1 + px as i32;
-                let qz = q_min_z - 1 + pz as i32;
                 let base = (px + pz * 6) * q_height;
                 for qy_off in 0..q_height {
-                    let b = biome_source.biome_at_quart(
-                        router,
-                        &mut sctx,
-                        qx,
-                        q_min_y + qy_off as i32,
-                        qz,
-                    );
-                    padded_biomes[base + qy_off] = b;
+                    padded_biomes[base + qy_off] = sample_biome(px, qy_off, pz);
                 }
             }
         }
@@ -569,13 +623,7 @@ impl VanillaChunkGenerator {
             for lx in 0..4 {
                 for ly in 0..4 {
                     for lz in 0..4 {
-                        let b = biome_source.biome_at_quart(
-                            router,
-                            &mut sctx,
-                            q_min_x + lx as i32,
-                            q_min_y + (sec * 4 + ly) as i32,
-                            q_min_z + lz as i32,
-                        );
+                        let b = sample_biome(lx + 1, sec * 4 + ly, lz + 1);
                         let p_idx = ((lx + 1) + (lz + 1) * 6) * q_height + sec * 4 + ly;
                         padded_biomes[p_idx] = b;
                         let q_idx = (lx + lz * 4) * q_height + sec * 4 + ly;
@@ -586,6 +634,7 @@ impl VanillaChunkGenerator {
                 }
             }
         }
+        drop(grid);
         let surf_qy = quart_from_block(
             self.sea_level
                 .clamp(self.geometry.min_y, self.geometry.max_y() - 1),
@@ -1432,6 +1481,35 @@ mod tests {
     use crate::vanilla_features::{
         ConfiguredFeatureId, WorldGenRegion, WorldgenRandom, place_named_configured_feature,
     };
+
+    #[test]
+    fn padded_overworld_climate_matches_every_scalar_channel() -> Result<(), GeneratorError> {
+        for (seed, x, z) in [
+            (0, 3, 5),
+            (-31, -40, -4),
+            (7, -1, 26),
+            (i64::MIN, 1_874_983, -1_874_956),
+        ] {
+            let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, seed)?;
+            let points = overworld_climate_grid(&router, ChunkPos { x, z })?;
+            let mut ctx = SamplerContext::cached();
+            let mut iter = points.into_iter();
+            for qz in (z * 4 - 1)..=(z * 4 + 4) {
+                for qx in (x * 4 - 1)..=(x * 4 + 4) {
+                    for qy in -16..80 {
+                        let expected = router.sample_climate_at_quart(&mut ctx, qx, qy, qz);
+                        assert_eq!(
+                            iter.next().map(|point| point.map(f32::to_bits)),
+                            Some(expected.map(f32::to_bits)),
+                            "seed {seed} quart ({qx}, {qy}, {qz})"
+                        );
+                    }
+                }
+            }
+            assert!(iter.next().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn forest_corner_survives_decoration_cache_turnover() -> Result<(), GeneratorError> {
