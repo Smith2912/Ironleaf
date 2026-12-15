@@ -23,6 +23,16 @@ fn preflight(
             "IRONLEAF_BUG_REPORT_URL",
             "https://example.org/private-marker",
         );
+    // CI builds against a pinned, non-system libcrypto. Reconstruct just
+    // its loader paths after env_clear, keeping the caller's settings out.
+    #[cfg(target_os = "linux")]
+    if let Some(prefix) = std::env::var_os("IRONLEAF_OPENSSL_359_PREFIX") {
+        let lib = std::path::PathBuf::from(prefix).join("lib");
+        check
+            .env("LD_LIBRARY_PATH", &lib)
+            .env("OPENSSL_CONF", "/dev/null")
+            .env("OPENSSL_MODULES", lib.join("ossl-modules"));
+    }
     for (name, value) in settings {
         if *name == "IRONLEAF_REGION_SAVE_DIR" {
             assert!(!save.exists());
