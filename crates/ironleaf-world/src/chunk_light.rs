@@ -2144,6 +2144,19 @@ pub struct IncreaseQueueEntry {
     pub from_emission: bool,
 }
 
+impl IncreaseQueueEntry {
+    // A stored level still needs shape checks when it crosses a face.
+    fn stored(pos: BlockPos, target_level: u8, dir_mask: u8) -> Self {
+        Self {
+            pos,
+            target_level,
+            dir_mask,
+            from_empty_shape: false,
+            from_emission: false,
+        }
+    }
+}
+
 type SectionKey = (i32, i32, i32);
 
 #[inline]
@@ -2896,9 +2909,11 @@ impl ChunkLightEngine {
 
             for sy in (bottom_sec..top_sec).rev() {
                 let sec_key = (chunk.x, sy, chunk.z);
-                if !sky.storage.layers.contains_key(&sec_key) {
+                // Seeding writes this one layer and only queues propagation.
+                // Resolve its address once for the entire 16³ section.
+                let Some(layer) = sky.storage.layers.get_mut(&sec_key) else {
                     continue;
-                }
+                };
                 let sec_min_y = sy << 4;
                 let sec_max_y = sec_min_y + 15;
                 let mut sources_below = false;
@@ -2952,14 +2967,12 @@ impl ChunkLightEngine {
 
                         let y_end = sec_min_y.max(lowest_y);
                         for y in (y_end..=sec_max_y).rev() {
-                            if let Some(dl) = sky.storage.layers.get_mut(&sec_key) {
-                                dl.set(
-                                    usize::from(lx),
-                                    (y & 15) as usize,
-                                    usize::from(lz),
-                                    MAX_LIGHT_LEVEL,
-                                );
-                            }
+                            layer.set(
+                                usize::from(lx),
+                                (y & 15) as usize,
+                                usize::from(lz),
+                                MAX_LIGHT_LEVEL,
+                            );
                             if y == lowest_y || y < neighbor_low {
                                 let mut mask = 0_u8;
                                 if y == lowest_y {
@@ -2978,17 +2991,16 @@ impl ChunkLightEngine {
                                     mask |= LightDirection::East.bit();
                                 }
                                 if mask != 0 {
-                                    sky.enqueue_increase(
-                                        BlockPos {
-                                            x: sec_min_x + i32::from(lx),
-                                            y,
-                                            z: sec_min_z + i32::from(lz),
-                                        },
+                                    let pos = BlockPos {
+                                        x: sec_min_x + i32::from(lx),
+                                        y,
+                                        z: sec_min_z + i32::from(lz),
+                                    };
+                                    sky.increase_queue.push_back(IncreaseQueueEntry::stored(
+                                        pos,
                                         MAX_LIGHT_LEVEL,
                                         mask,
-                                        false,
-                                        false,
-                                    );
+                                    ));
                                 }
                             }
                         }
@@ -3063,13 +3075,10 @@ impl ChunkLightEngine {
                 for sy in self.block.storage.min_light_section_y
                     ..self.block.storage.max_light_section_y_excl
                 {
-                    if !self
-                        .block
-                        .storage
-                        .storing_light_for_section((n_chunk.x, sy, n_chunk.z))
-                    {
+                    let Some(layer) = self.block.storage.layers.get(&(n_chunk.x, sy, n_chunk.z))
+                    else {
                         continue;
-                    }
+                    };
                     let base_y = sy << 4;
                     for ly in 0..16_i32 {
                         let y = base_y + ly;
@@ -3087,10 +3096,15 @@ impl ChunkLightEngine {
                                     z: n_min_z + fixed_coord,
                                 }
                             };
-                            let lvl = self.block.storage.get_stored_level(pos);
+                            let lvl = layer.get(
+                                (pos.x & 15) as usize,
+                                ly as usize,
+                                (pos.z & 15) as usize,
+                            );
                             if lvl > 1 {
                                 self.block
-                                    .enqueue_increase(pos, lvl, dir_mask, false, false);
+                                    .increase_queue
+                                    .push_back(IncreaseQueueEntry::stored(pos, lvl, dir_mask));
                             }
                         }
                     }
@@ -3145,13 +3159,8 @@ impl ChunkLightEngine {
                                 sky.storage.get_light_value(pos)
                             };
                             if lvl > 1 {
-                                sky.increase_queue.push_back(IncreaseQueueEntry {
-                                    pos,
-                                    target_level: lvl,
-                                    dir_mask,
-                                    from_empty_shape: false,
-                                    from_emission: false,
-                                });
+                                sky.increase_queue
+                                    .push_back(IncreaseQueueEntry::stored(pos, lvl, dir_mask));
                             }
                         }
                     }
@@ -4388,6 +4397,63 @@ mod tests {
         assert_eq!(light.block_layer_light(top_layer, 9, 0, 8), 12);
         assert_eq!(light.block_layer_light(top_layer, 10, 0, 8), 11);
         assert_eq!(light.block_light(10, 255, 8), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_sources_cross_all_four_faces_and_shadow_negative_columns()
+    -> Result<(), ironleaf_model::WorldError> {
+        let center = ChunkPos { x: -1, z: -1 };
+        let mut store = ChunkStore::new(AIR, 5, 98_304);
+        let block = |name| {
+            ironleaf_model::blocks::default_state_by_name(name)
+                .map(|s| BlockState(s.0))
+                .ok_or(ironleaf_model::WorldError::Unavailable)
+        };
+        let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        // Exercise all four face indices and both ends of the local Y range.
+        let mut inside = Vec::new();
+        for (x, y, z, dx, dz) in [
+            (-17, -48, -12, 1, 0),
+            (0, -1, -4, -1, 0),
+            (-9, 15, -17, 0, 1),
+            (-2, 64, 0, 0, -1),
+        ] {
+            let source = BlockPos { x, y, z };
+            let face = crate::chunk_position(source);
+            store.load_chunk(face)?;
+            store.set_block(source, block("glowstone")?)?;
+            engine.load_chunk(&store, face, vanilla_light_shape_props);
+            inside.push(BlockPos {
+                x: x + dx,
+                y,
+                z: z + dz,
+            });
+        }
+        // Stream a new chunk into an already illuminated neighborhood.
+        store.load_chunk(center)?;
+        let roof = BlockPos {
+            x: -8,
+            y: 32,
+            z: -7,
+        };
+        store.set_block(roof, block("stone")?)?;
+        engine.initialize_chunk(&store, center, &vanilla_light_shape_props);
+        engine.propagate_light_sources(&store, center, &vanilla_light_shape_props);
+        assert!((0..8192).any(|_| engine.advance_stream_light(&store, 127).is_some()));
+        let exported = engine
+            .export_chunk_light(center)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        for pos in inside {
+            assert_eq!(engine.block_light(pos), 14, "{pos:?}");
+            assert_eq!(
+                exported.block_light((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8),
+                14
+            );
+        }
+        assert_eq!(exported.sky_light(8, 33, 9), 15);
+        assert_eq!(exported.sky_light(8, 32, 9), 0);
+        assert_eq!(exported.sky_light(8, 31, 9), 14);
         Ok(())
     }
 
