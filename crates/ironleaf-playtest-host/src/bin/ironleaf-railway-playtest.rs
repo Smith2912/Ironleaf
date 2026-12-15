@@ -13,6 +13,37 @@ use ironleaf_playtest_host::{
     yard_policy::{YARD_POLICY_ENV, YardPolicy},
 };
 use std::process::ExitCode;
+
+// Print only controlled labels, counts and limits. Config validation does
+// not read the world or establish that a deployment passed qualification.
+fn startup_summary(config: &RailwayConfig, epoch: bool) -> String {
+    let mode = config.world_mode().label();
+    let policy = config.connection_policy();
+    let connection = policy.whole_seconds();
+    let listed = config.multi_membership().len();
+    let region = config.region_save_dir().is_some();
+    let storage = if region {
+        "region"
+    } else if epoch {
+        "session"
+    } else {
+        "memory"
+    };
+    if config.overworld_multiplayer() {
+        let [level0, level2, level4] = config.multiplayer_permission_counts();
+        let safety = if region { "check_at_open" } else { "disabled" };
+        return format!(
+            "world_mode={mode} listener=persistent connection_limit_seconds={connection} allowlisted={listed} level0={level0} level2={level2} level4={level4} storage={storage} safety_copy={safety} promotion_qualification=external_required"
+        );
+    }
+    let play = policy.play_seconds().unwrap_or_default();
+    let selector = policy.label();
+    let profile = config.yard_policy().label();
+    format!(
+        "world_mode={mode} listener=single_session session_policy={selector} play_limit_seconds={play} connection_limit_seconds={connection} allowlisted={listed} multiplayer_permissions=inactive storage={storage} safety_copy=disabled yard_profile={profile} promotion_qualification=not_applicable"
+    )
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
     let checking = arguments == ["--check-config"];
@@ -205,29 +236,12 @@ fn main() -> ExitCode {
         return ExitCode::from(78);
     };
     let has_region_save = config.region_save_dir().is_some();
+    let summary = startup_summary(&config, persistence.epoch().is_some());
     if checking {
-        println!(
-            "Original Railway worker config valid: TCP25565; world mode {}; session policy {} ({}-second Play); controlled cobblestone/resource yard; no storage/runtime/native/network started.",
-            world_mode.label(),
-            session_policy.label(),
-            session_policy.play_seconds().unwrap_or(0),
-        );
-        println!("Original controlled yard profile: {}", yard_policy.label());
-        if matches!(
-            world_mode,
-            RailwayWorldMode::OverworldStreaming | RailwayWorldMode::OverworldMultiplayer
-        ) {
-            let radius = ironleaf_integration::normal_region::STREAMING_OVERWORLD_RADIUS;
-            let side = radius * 2 + 1;
-            println!(
-                "Original Ironleaf streaming Overworld enabled (radius={radius}, {side}x{side} resident window)."
-            );
-        }
-        if has_region_save {
-            println!("Original persistent Plains region save enabled.");
-        }
+        println!("Ironleaf config=valid {summary} network=not_started");
         return ExitCode::SUCCESS;
     }
+    println!("Ironleaf worker=starting {summary}");
     match railway_playtest::run(config, &persistence) {
         Ok(RailwayOutcome::NoCheckpoint) => ExitCode::SUCCESS,
         Ok(RailwayOutcome::CheckpointConfirmed {

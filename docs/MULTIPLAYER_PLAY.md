@@ -68,6 +68,8 @@ All 59 recognized rules round-trip. `GameRuleMap::has_runtime_effect` lists the 
 
 Each remote player spawn is followed immediately by one metadata packet with the current pose, shared flags, active hand, main arm and skin settings. This also applies after respawn and dimension changes. Further pose and flag updates are sent only when they change. Players receive entity metadata immediately after joining, sometimes before the first simulation tick. A restored entity uses the same metadata layout as a newly spawned entity of its type. For example, a dropped item and an experience orb each end at index 8. Sending health at index 9 for either one can disconnect every joining client. A wandering trader shares trading state with a villager but has no profession fields.
 
+`--check-config` validates settings without opening a socket or reading a save. The persistent listener reports counts of allowlisted players at each initial permission level. Each connection has its own 86,400-second limit starting at accept. The short-worker selector does not change this limit. The shell reports its actual process limits separately. For mode-specific limits and qualification see the [launcher guide](../deploy/railway-original/README.md).
+
 In `overworld-multiplayer` mode the listener and chunk workers remain available while the world is empty. The last logout queues a save and pauses simulation until the next player enters Play. Time, weather, mobs, scheduled functions and the 100-tick autosave interval all pause. Status pings and login attempts cannot advance the world. The server drains outstanding writes on clean shutdown. An idle restart leaves an unchanged save alone.
 
 With `IRONLEAF_REGION_SAVE_DIR` set, the first startup with a valid existing `region.ilrg` preserves the original bytes in `region.ilrg.safety` before starting the writer. This file takes up to 8 MiB plus the 21-byte header. Later launches check its checksum and leave it in place. This is one fixed recovery point on the same volume. It does not rotate or protect against loss of the volume. Keep both files private. A failed copy, an invalid safety file or an incomplete animal restore stops startup before Play. Inspect both files offline before deciding on recovery. The server never restores the copy automatically.
@@ -120,7 +122,8 @@ cargo test -p ironleaf-playtest-host --test track_a_play_parity --jobs 2 -- --te
 cargo test -p ironleaf-storage --lib --jobs 2 -- safety_copy --test-threads=2
 cargo test -p ironleaf-storage --lib --jobs 2 -- recovery_fence --test-threads=1
 cargo test -p ironleaf-world --lib --jobs 2 -- moving_views_keep --test-threads=1
-cargo test -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- phase2:: revocation_preserves --test-threads=2
+cargo test -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- phase2:: phase3:: phase4:: phase5:: revocation_preserves --test-threads=2
+cargo test -p ironleaf-playtest-host --features railway-playtest --test launcher_mode --jobs 2
 cargo test --release -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- simulation_separate_views simulation_overlap_views stream_full_ sprint_two_clients --ignored --nocapture --test-threads=1
 cargo test -p ironleaf-sim --lib --jobs 2 -- idle_walkers_avoid a_dense_restart --test-threads=1
 cargo test -p ironleaf-sim --lib --jobs 2 -- dry_walkers mob_blast free_horse --test-threads=1

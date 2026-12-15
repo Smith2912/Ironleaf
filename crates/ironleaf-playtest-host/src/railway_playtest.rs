@@ -314,7 +314,7 @@ pub fn run(
                     let started=Instant::now();
                     if started>=idle_deadline { return Ok(None); }
                     let auth_deadline=started+FinitePolicy::FIXED.auth_limit;
-                    let whole_deadline=started+Duration::from_secs(policy.whole_seconds());
+                    let whole_deadline=config.connection_deadline(started);
                     session_deadline=Some(whole_deadline);
                     match initial_kind(&stream,auth_deadline).await? {
                         InitialKind::Status=>{

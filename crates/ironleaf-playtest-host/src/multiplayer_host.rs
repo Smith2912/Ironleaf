@@ -764,6 +764,8 @@ impl MultiplayerWorldCoordinator {
                             "Ironleaf safety_copy=retained generation={generation} crc_valid=true"
                         ),
                     }
+                } else {
+                    println!("Ironleaf safety_copy=unavailable reason=no_prior_checkpoint");
                 }
                 (Some(store), loaded)
             }

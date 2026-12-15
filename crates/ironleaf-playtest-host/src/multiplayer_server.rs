@@ -1233,11 +1233,10 @@ impl MultiplayerWorld {
             last_appearance: None,
             block_head_in_water: false,
             game_mode,
-            op_level: match &self.operators {
-                None => 2, // Existing trusted playtest policy.
-                Some(operators) if operators.contains(&uuid) => 4,
-                Some(_) => 0,
-            },
+            op_level: crate::railway_config::initial_permission_level(
+                self.operators.as_ref(),
+                &uuid,
+            ),
             invulnerable: mayfly,
             mayfly,
             flying: game_mode == GameModeWire::Spectator,
@@ -10861,8 +10860,7 @@ mod runtime_server {
         let _ = stream.set_nodelay(true);
         let started = Instant::now();
         let auth_deadline = started + AUTH_WINDOW;
-        let whole_deadline =
-            started + Duration::from_secs(SessionPolicy::Multiplayer.whole_seconds());
+        let whole_deadline = config.connection_deadline(started);
 
         match crate::railway_playtest::initial_kind(&stream, auth_deadline).await {
             Ok(InitialKind::Status) => {
@@ -10881,10 +10879,12 @@ mod runtime_server {
         }
 
         let mut owner = exchange_keys(stream, &factory, auth_deadline, whole_deadline).await?;
-        let mut session = owner.obtain_bounded_session().await.map_err(|err| {
-            eprintln!("Original Ironleaf multiplayer Mojang auth failed: {err:?}");
-            "Mojang authentication or cipher cutover failed"
-        })?;
+        // drive_connection logs this fixed category once. Keep the
+        // authentication provider's diagnostics out of public logs.
+        let mut session = owner
+            .obtain_bounded_session()
+            .await
+            .map_err(|_| "Mojang authentication or cipher cutover failed")?;
 
         let uuid = session.uuid().map_err(|_| "missing verified UUID")?;
         let name = session
@@ -11002,7 +11002,7 @@ mod runtime_server {
             .borrow_mut()
             .admit_player(uuid, name.clone(), owned_props)?;
         let mut lease = PlayerLeaseGuard::new(entity_id, world.clone());
-        println!("Original Ironleaf multiplayer client entered Play (entity={entity_id}).");
+        println!("Ironleaf multiplayer client entered Play.");
 
         // Shared persistent Play loop until client disconnects or server deadline elapses.
         let mut last_activity = Instant::now();
@@ -11014,7 +11014,7 @@ mod runtime_server {
                     flush_disconnect(&mut pump, &mut session, &df).await;
                 }
                 lease.retire();
-                println!("Original Ironleaf multiplayer client disconnected (entity={entity_id}).");
+                println!("Ironleaf multiplayer client disconnected.");
                 return Ok(());
             }
             let mut progressed = false;
@@ -11039,7 +11039,7 @@ mod runtime_server {
                 });
             if pending_dc && outbound_empty && pump.is_drained() {
                 lease.retire();
-                println!("Original Ironleaf multiplayer client disconnected (entity={entity_id}).");
+                println!("Ironleaf multiplayer client disconnected.");
                 return Ok(());
             }
 
@@ -11048,9 +11048,7 @@ mod runtime_server {
                 Ok(false) => {}
                 Err(AdmissionError::SocketEof) => {
                     lease.retire();
-                    println!(
-                        "Original Ironleaf multiplayer client disconnected (entity={entity_id})."
-                    );
+                    println!("Ironleaf multiplayer client disconnected.");
                     return Ok(());
                 }
                 Err(_) => return Err("play read failed"),
@@ -11099,7 +11097,7 @@ mod runtime_server {
                     tokio::time::sleep(IO_POLL_BURST).await;
                 }
                 lease.retire();
-                println!("Original Ironleaf multiplayer client disconnected (entity={entity_id}).");
+                println!("Ironleaf multiplayer client disconnected.");
                 return Ok(());
             }
 
@@ -11353,8 +11351,8 @@ mod runtime_server {
             .map_err(|_| RailwayError::Setup("tokio LocalSet runtime initialization failed"))?;
 
         println!(
-            "Original Ironleaf multiplayer server listening on {:?}; persistent 20 TPS LocalSet mode.",
-            config.bind()
+            "Ironleaf listener=persistent target_tps=20 connection_limit_seconds={} max_players={DEFAULT_MAX_PLAYERS}",
+            config.connection_policy().whole_seconds()
         );
 
         let local = tokio::task::LocalSet::new();

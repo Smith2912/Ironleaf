@@ -211,3 +211,90 @@ fn a_change_between_ticks_reaches_old_and_new_viewers_exactly_once() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn initial_permission_counts_and_chat_match_the_configured_policy() -> Result<(), String> {
+    use ServerboundMultiplayer as Request;
+    use ironleaf_java::signed_chat::ChatError;
+    // Reuse the Java crate's public test vectors, at their recorded time.
+    let key = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ironleaf-java/src/signed_chat/authority.bin");
+    let cfg = test_config()?
+        .with_operator_uuids_csv("01010101-0101-0101-0101-010101010101")
+        .and_then(|c| c.with_chat_authority(Some(key.as_os_str())))
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(cfg.multiplayer_permission_counts(), [2, 0, 1]);
+    let mut w = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 0)?;
+    let author = join(&mut w, PLAYER, "Walker")?;
+    let reader = join(&mut w, [2; 16], "Builder")?;
+    assert_eq!(
+        [w.players[&author].op_level, w.players[&reader].op_level],
+        [4, 0]
+    );
+    frames(&mut w, reader)?;
+    let session = || Request::ChatSessionUpdate {
+        session_id: [2; 16],
+        expires_at_ms: 5_000_000,
+        public_key: include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ironleaf-java/src/signed_chat/player.bin"
+        ))
+        .to_vec(),
+        key_signature: include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ironleaf-java/src/signed_chat/certificate.bin"
+        ))
+        .to_vec(),
+    };
+    assert_eq!(
+        w.process_chat_at(reader, session(), 0),
+        Err(ChatError::InvalidSession)
+    );
+    assert_eq!(
+        w.process_chat_at(author, session(), 5_000_000),
+        Err(ChatError::Expired)
+    );
+    assert_eq!(w.process_chat_at(author, session(), 0), Ok(()));
+    let signature = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ironleaf-java/src/signed_chat/hello.bin"
+    ));
+    let text = |signed: bool| Request::Chat {
+        message: "hello".into(),
+        timestamp_ms: 1_000_000,
+        salt: 42,
+        signature: signed.then(|| Box::new(*signature)),
+        last_seen_offset: 0,
+        last_seen_acknowledged: [0; 3],
+        last_seen_checksum: 0,
+    };
+    assert_eq!(
+        w.process_chat_at(author, text(false), 1_000_000),
+        Err(ChatError::InvalidSignature)
+    );
+    assert_eq!(w.process_chat_at(author, text(true), 1_000_000), Ok(()));
+    let packets = frames(&mut w, reader)?;
+    let mut chats = packets.iter().filter_map(|pkt| match pkt {
+        Msg::PlayerChat {
+            sender,
+            signature,
+            body,
+            ..
+        } => Some((*sender, signature.as_deref(), body.content.as_str())),
+        _ => None,
+    });
+    assert_eq!(chats.next(), Some((PLAYER, Some(signature), "hello")));
+    assert!(chats.next().is_none());
+    // The registered key belongs only to the sender. The other player
+    // can still use the documented unsigned policy.
+    assert_eq!(w.process_chat_at(reader, text(false), 1_000_000), Ok(()));
+    let unsigned = frames(&mut w, author)?;
+    assert!(unsigned.iter().any(|pkt| {
+        matches!(
+            pkt,
+            Msg::PlayerChat { sender, signature: None, body, .. }
+                if *sender == [2; 16] && body.content == "hello"
+        )
+    }));
+    Ok(())
+}
