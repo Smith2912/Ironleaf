@@ -1,6 +1,7 @@
 //! Survival mining progress is shared by the crack animation and the final
 //! server-side break check. Keep work earned at each speed when the player
-//! lands, jumps, submerges or surfaces during a dig.
+//! changes environment, equipment or effects during a dig. A change
+//! of hotbar slot or replacement by a different item ends the dig.
 
 use super::*;
 use ironleaf_integration::world_runtime::RuntimePlayer;
@@ -9,8 +10,8 @@ use ironleaf_integration::world_runtime::RuntimePlayer;
 pub(crate) struct ActiveMiningState {
     pub(super) pos: BlockPos,
     state: VanillaBlockState,
-    grounded: bool,
-    submerged: bool,
+    slot: u8,
+    tool: Option<VanillaItemId>,
     since: u64,
     earned: u64,
     pub(super) required_ticks: u32,
@@ -32,13 +33,17 @@ impl ActiveMiningState {
         Self {
             pos,
             state,
-            grounded,
-            submerged,
+            slot: player.selected_slot,
+            tool: player.held_item_id(),
             since: tick,
             earned: 0,
             required_ticks: duration(player, state, grounded, submerged),
             last_stage: 0,
         }
+    }
+
+    pub(super) fn same_tool(&self, player: &RuntimePlayer) -> bool {
+        self.slot == player.selected_slot && self.tool == player.held_item_id()
     }
 
     fn progress(&self, tick: u64) -> u64 {
@@ -55,12 +60,14 @@ impl ActiveMiningState {
         submerged: bool,
     ) -> Option<u8> {
         let progress = self.progress(tick);
-        if self.grounded != grounded || self.submerged != submerged {
+        // Credit elapsed ticks at the old rate. A speed change applies
+        // from here on and cannot reprice earlier work. Only active digs
+        // need to reevaluate effects, tool components and aqua affinity.
+        let required = duration(player, self.state, grounded, submerged);
+        if required != self.required_ticks {
             self.earned = progress;
             self.since = tick;
-            self.grounded = grounded;
-            self.submerged = submerged;
-            self.required_ticks = duration(player, self.state, grounded, submerged);
+            self.required_ticks = required;
         }
         let stage = (progress * 10 / Self::FULL).min(9) as u8;
         if stage == self.last_stage {

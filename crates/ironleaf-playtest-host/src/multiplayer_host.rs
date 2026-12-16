@@ -31,8 +31,10 @@ use ironleaf_model::{BlockPos, BlockState, ChunkPos};
 use ironleaf_session_policy::SessionPolicy;
 use ironleaf_sim::{
     BlockCommand, BlockOutcome,
+    combat_effects::DamageKind as SimDamageKind,
     inventory::{Inventory, Stack, ToolWear},
     mob_ai::{MobDropKind, MobEntity, MobKind, PlayerTarget, apply_mob_hit, splitmix64, tick_mob},
+    survival_mechanics::AirChange,
 };
 use ironleaf_storage::{
     actors::{StoredStack, StoredToolWear},
@@ -606,7 +608,6 @@ pub struct MultiplayerWorldCoordinator {
     world_tick: u64,
     world_time: i64,
     day_time: i64,
-    daylight_frozen: bool,
     next_entity_id: i32,
     next_mob_entity_id: i32,
     mob_spawning_enabled: bool,
@@ -1007,7 +1008,6 @@ impl MultiplayerWorldCoordinator {
             world_tick: 0,
             world_time,
             day_time,
-            daylight_frozen: false,
             next_entity_id: 1_000_001,
             next_mob_entity_id: MOB_ENTITY_ID_BASE,
             mob_spawning_enabled: legacy_editors,
@@ -1229,6 +1229,75 @@ impl MultiplayerWorldCoordinator {
         self.dirty_since_enqueue = true;
     }
 
+    // Streaming sockets use the runtime for every health change. The
+    // coordinator mirrors final vitals for admission and the next turn,
+    // and only supplies feedback for real drowning or starvation hits.
+    // The runtime emits its own health/air and inventory packets.
+    fn project_survival_hits(
+        &mut self,
+        events: &mut Vec<VitalsEvent>,
+    ) -> Result<(), MultiplayerError> {
+        for shard in self.shards.values_mut() {
+            for player in &mut shard.players {
+                let Some(rp) = self.runtime.players.get(&player.uuid) else {
+                    continue;
+                };
+                if player.dead {
+                    continue;
+                }
+                let vitals = (
+                    rp.health,
+                    i32::from(rp.food),
+                    rp.saturation,
+                    rp.air_ticks,
+                    rp.exhaustion,
+                );
+                let current = (
+                    player.health,
+                    player.food,
+                    player.saturation,
+                    player.air_ticks,
+                    player.exhaustion,
+                );
+                if current != vitals || rp.last_survival_damage.is_some() {
+                    (
+                        player.health,
+                        player.food,
+                        player.saturation,
+                        player.air_ticks,
+                        player.exhaustion,
+                    ) = vitals;
+                    self.dirty_since_enqueue = true;
+                }
+                let cause = match rp.last_survival_damage {
+                    Some(SimDamageKind::Drown) => VitalsCause::Drowning,
+                    Some(SimDamageKind::Starve) => VitalsCause::Starvation,
+                    _ => continue,
+                };
+                player.dead = player.health <= 0.;
+                if player.dead {
+                    self.open_containers.remove(&player.uuid);
+                    self.runtime
+                        .handle_player_death(player.uuid)
+                        .map_err(MultiplayerError::Runtime)?;
+                }
+                events.push(VitalsEvent {
+                    player_uuid: player.uuid,
+                    entity_id: player.entity_id,
+                    health: player.health,
+                    food: player.food,
+                    saturation: player.saturation,
+                    air_ticks: player.air_ticks,
+                    exhaustion: player.exhaustion,
+                    cause,
+                    dead: player.dead,
+                    drops: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty_since_enqueue = true;
     }
@@ -1246,7 +1315,7 @@ impl MultiplayerWorldCoordinator {
     }
 
     pub fn daylight_frozen(&self) -> bool {
-        self.daylight_frozen
+        !self.runtime.rule_bool("advance_time")
     }
 
     pub fn active_shard_count(&self) -> usize {
@@ -1428,20 +1497,19 @@ impl MultiplayerWorldCoordinator {
                 saved.ledger,
             )
         } else {
-            let target_chunk = preferred_chunk.unwrap_or(ChunkPos { x: 0, z: 0 });
-            let shard_id = RegionShardId::from_chunk(target_chunk);
-            let shard = ensure_shard(
-                &mut self.shards,
-                shard_id,
-                self.editor_radius,
-                self.world_seed,
-            )?;
-            let center = shard.shard_id.center_chunk();
-            let actor = BlockPos {
-                x: center.x.saturating_mul(16).saturating_add(8),
-                y: 64,
-                z: center.z.saturating_mul(16).saturating_add(8),
+            // Explicit editor hints retain their shard-center contract. A
+            // normal first join follows the operator's current world spawn.
+            let actor = if let Some(target) = preferred_chunk {
+                let center = RegionShardId::from_chunk(target).center_chunk();
+                BlockPos {
+                    x: center.x.saturating_mul(16).saturating_add(8),
+                    y: 64,
+                    z: center.z.saturating_mul(16).saturating_add(8),
+                }
+            } else {
+                self.runtime.default_spawn_pos
             };
+            let shard_id = RegionShardId::from_block(actor);
             let pos = [
                 f64::from(actor.x) + 0.5,
                 f64::from(actor.y),
@@ -1511,7 +1579,9 @@ impl MultiplayerWorldCoordinator {
                 v3.velocity = [0.0; 3];
                 v3.motion = None;
             }
-            self.runtime.restore_player_v3(&v3, username.to_owned());
+            let restored = self.runtime.restore_player_v3(&v3, username.to_owned());
+            let invulnerable = restored.creative || restored.spectator;
+            self.set_player_invulnerable(uuid, invulnerable)?;
         } else {
             let _ = self.runtime.admit_or_get_player(uuid, username.to_owned());
             if let Some(rp) = self.runtime.players.get_mut(&uuid) {
@@ -1998,6 +2068,11 @@ impl MultiplayerWorldCoordinator {
             return Err(CombatRefusal::PlayerDead.into());
         }
         player.exhaustion = (player.exhaustion + amount).min(FOOD_MAX_EXHAUSTION);
+        if self.editor_radius.is_none()
+            && let Some(rp) = self.runtime.players.get_mut(&uuid)
+        {
+            rp.exhaustion = (rp.exhaustion + amount).min(FOOD_MAX_EXHAUSTION);
+        }
         self.dirty_since_enqueue = true;
         Ok(())
     }
@@ -2517,12 +2592,16 @@ impl MultiplayerWorldCoordinator {
                     Ok(format!("Set the time to {}", self.day_time))
                 }
                 Some("freeze") if parts.next().is_none() => {
-                    self.daylight_frozen = true;
+                    self.runtime
+                        .set_gamerule("advance_time", "false")
+                        .map_err(|_| MultiplayerError::Configuration("advance_time unavailable"))?;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Daylight cycle frozen at {}", self.day_time))
                 }
                 Some("resume") if parts.next().is_none() => {
-                    self.daylight_frozen = false;
+                    self.runtime
+                        .set_gamerule("advance_time", "true")
+                        .map_err(|_| MultiplayerError::Configuration("advance_time unavailable"))?;
                     self.dirty_since_enqueue = true;
                     Ok(format!("Daylight cycle resumed at {}", self.day_time))
                 }
@@ -2613,8 +2692,7 @@ impl MultiplayerWorldCoordinator {
                 player.head_in_water = in_water;
             }
             if v.exhaustion_delta > 0.0 {
-                player.exhaustion =
-                    (player.exhaustion + v.exhaustion_delta).min(FOOD_MAX_EXHAUSTION);
+                self.add_player_exhaustion(v.player_uuid, v.exhaustion_delta)?;
             }
         }
 
@@ -2681,6 +2759,7 @@ impl MultiplayerWorldCoordinator {
             }
         }
 
+        let natural_regeneration = self.natural_regeneration();
         let tick_for_breath = self.world_tick;
         for shard in self.shards.values_mut() {
             for player in &mut shard.players {
@@ -2726,10 +2805,20 @@ impl MultiplayerWorldCoordinator {
                 let roll = (splitmix64(seed) as f64) / (u64::MAX as f64);
                 player.skip_air_decrement_this_tick =
                     respiration_lvl > 0 && roll >= 1.0 / (f64::from(respiration_lvl) + 1.0);
+                if self.editor_radius.is_none()
+                    && let Some(rp) = self.runtime.players.get_mut(&player.uuid)
+                {
+                    let air = if player.water_breathing_active || !player.head_in_water {
+                        AirChange::Refill
+                    } else if player.skip_air_decrement_this_tick {
+                        AirChange::Hold
+                    } else {
+                        AirChange::Drain
+                    };
+                    rp.prepare_survival_tick(air, natural_regeneration);
+                }
             }
         }
-
-        let natural_regeneration = self.natural_regeneration();
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
         let worker_threads = if shard_count <= 1 {
@@ -2919,7 +3008,10 @@ impl MultiplayerWorldCoordinator {
         self.runtime
             .step_tick()
             .map_err(MultiplayerError::Runtime)?;
-        if self.daylight_frozen {
+        if self.editor_radius.is_none() {
+            self.project_survival_hits(&mut vitals_events)?;
+        }
+        if self.daylight_frozen() {
             self.runtime.day_time = frozen_day_time.max(0) as u64;
         } else {
             self.day_time = (self.runtime.day_time % 24_000) as i64;
@@ -3456,8 +3548,10 @@ fn step_single_shard(
         player.ticks_stepped = player.ticks_stepped.saturating_add(1);
     }
 
+    // Only standalone shards own a second, legacy food and air model.
+    // Socket shards project WorldRuntime after its single survival tick.
     for player in &mut shard.players {
-        if player.dead {
+        if shard.editor.is_none() || player.dead {
             continue;
         }
         let eye_pos = BlockPos {
@@ -4439,6 +4533,7 @@ fn stored_v2_to_v3_player(p: &StoredPlayerRecord) -> StoredPlayerV3 {
     );
     let vy = p.motion.map_or(0.0, |m| m.vertical_velocity);
     StoredPlayerV3 {
+        gameplay: None,
         player_uuid: p.player_uuid,
         dimension_key: "minecraft:overworld".to_string(),
         position: pos,

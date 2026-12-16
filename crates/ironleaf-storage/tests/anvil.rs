@@ -240,6 +240,7 @@ fn player_and_item_entity_survive_reopen() -> Result<()> {
     let dir = Temp::new()?;
     let mut store = AnvilStore::open(&dir.0)?;
     let mut p = StoredPlayerV3 {
+        gameplay: None,
         player_uuid: ID,
         dimension_key: DIM.into(),
         position: [-4.5, 67., 8.],
@@ -316,6 +317,45 @@ fn player_and_item_entity_survive_reopen() -> Result<()> {
     store.write_player(&p)?;
     let kept = store.read_player_data(ID)?.ok_or(Error::Actor)?;
     assert_eq!(kept["playerGameType"], Tag::Int(1));
+    assert_eq!(actors::parse_player(&kept)?, p);
+    p.effects.push(StoredEffectV3 {
+        effect_id: ironleaf_sim::combat_effects::EffectId::ABSORPTION.0,
+        amplifier: 0,
+        duration_ticks: 100,
+        ambient: false,
+        show_particles: true,
+        show_icon: true,
+    });
+    // A legacy record, a saved zero, and a partial balance are distinct.
+    for gameplay in [
+        Some(StoredPlayerGameplay {
+            mode: 2,
+            absorption: 0.,
+        }),
+        None,
+        Some(StoredPlayerGameplay {
+            mode: 3,
+            absorption: 1.5,
+        }),
+    ] {
+        p.gameplay = gameplay;
+        store.write_player(&p)?;
+        let raw = store.read_player_data(ID)?.ok_or(Error::Actor)?;
+        assert_eq!(raw["playerGameType"], Tag::Int(1));
+        assert_eq!(raw.contains_key("ironleaf:gameplay"), gameplay.is_some());
+        assert_eq!(actors::parse_player(&raw)?, p);
+    }
+    let mut bad = actors::player_nbt(&p)?;
+    for (mode, amount) in [(4, 0.), (2, 5.), (0, f32::NAN)] {
+        bad.insert(
+            "ironleaf:gameplay".into(),
+            Tag::Compound(Compound::from([
+                ("mode".into(), Tag::Byte(mode)),
+                ("absorption".into(), Tag::Float(amount)),
+            ])),
+        );
+        assert!(actors::parse_player(&bad).is_err());
+    }
     let item = StoredEntityRecord {
         type_id: entity_from_name("item").ok_or(Error::Actor)?.0,
         uuid: ID,

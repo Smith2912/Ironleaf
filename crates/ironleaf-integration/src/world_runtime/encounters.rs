@@ -365,7 +365,7 @@ impl WorldRuntime {
         }
     }
     pub(super) fn tick_encounters(&mut self) {
-        if self.difficulty == 0 || !self.rule_bool("spawn_monsters") {
+        if !self.monsters_enabled() {
             return;
         }
         if self.rule_bool("spawner_blocks_work") {

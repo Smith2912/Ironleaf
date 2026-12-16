@@ -518,6 +518,7 @@ pub struct StagedChunkRegion {
     height: usize,
     sea_level: i32,
     chunks: [Vec<VanillaBlockState>; 9],
+    write_mask: [Vec<u64>; 9],
     biomes: [BiomeId; 9],
     biomes_quart: [Option<Vec<BiomeId>>; 9],
     scheduled_ticks: Vec<ScheduledTick>,
@@ -550,6 +551,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes: [fill_biome; 9],
+            write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
             spawners: Vec::new(),
@@ -583,6 +585,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes,
+            write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
             spawners: Vec::new(),
@@ -627,12 +630,37 @@ impl StagedChunkRegion {
         Some(&self.chunks[slot])
     }
 
+    /// Track final values for explicit writes, including a structure clearing
+    /// already empty space. One bit per cell, only during terrain decoration.
+    pub(crate) fn record_writes(&mut self) {
+        self.write_mask = std::array::from_fn(|slot| vec![0; self.chunks[slot].len().div_ceil(64)]);
+    }
+
+    pub(crate) fn recorded_blocks(&self, slot: usize) -> Box<[(u32, VanillaBlockState)]> {
+        let mask = &self.write_mask[slot];
+        let cells = &self.chunks[slot];
+        let count = mask.iter().map(|word| word.count_ones() as usize).sum();
+        let mut out = Vec::with_capacity(count);
+        for (word, &bits) in mask.iter().enumerate() {
+            let mut pending = bits;
+            while pending != 0 {
+                let index = 64 * word + pending.trailing_zeros() as usize;
+                out.push((index as u32, cells[index]));
+                pending &= pending - 1;
+            }
+        }
+        out.into_boxed_slice()
+    }
+
     #[inline]
     pub fn chunk_blocks_mut(&mut self, dx: i32, dz: i32) -> Option<&mut [VanillaBlockState]> {
         if dx.abs() > 1 || dz.abs() > 1 {
             return None;
         }
         let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+        // A mutable slice may change any cell. Every chunk has 256
+        // columns, so the final mask word is always complete.
+        self.write_mask[slot].fill(u64::MAX);
         Some(&mut self.chunks[slot])
     }
 
@@ -705,6 +733,9 @@ impl WorldGenRegion for StagedChunkRegion {
             return false;
         };
         self.chunks[slot][idx] = state;
+        if let Some(word) = self.write_mask[slot].get_mut(idx / 64) {
+            *word |= 1u64 << (idx % 64);
+        }
         true
     }
 
@@ -1240,6 +1271,82 @@ fn is_sturdy_support(state: VanillaBlockState) -> bool {
         && blocks::is_solid(state)
         && !block_in_tag(state, BlockTagId::Leaves)
         && blocks::fluid_at(state).is_none()
+}
+
+/// A feature can replace the support of a plant placed by another
+/// feature source. Re-evaluate ground plants in the final columns, before
+/// lighting and before the runtime overlays any saved player changes.
+/// Walk upward so losing a lower half also removes its upper half.
+pub(crate) fn check_surface_flora(blocks_y_fast: &mut [VanillaBlockState], height: usize) {
+    // One bounded table per process. Avoid per-cell registry searches
+    // through stone, air, liquids and leaves on the generation path.
+    static FLORA: OnceLock<Vec<bool>> = OnceLock::new();
+    let flora = FLORA.get_or_init(|| {
+        let mut table = vec![false; ironleaf_model::MAX_VANILLA_BLOCK_STATE as usize + 1];
+        for block in &blocks::BLOCKS {
+            if matches!(
+                block.name,
+                "short_grass"
+                    | "tall_grass"
+                    | "fern"
+                    | "large_fern"
+                    | "bush"
+                    | "firefly_bush"
+                    | "leaf_litter"
+                    | "pink_petals"
+                    | "wildflowers"
+                    | "dandelion"
+                    | "poppy"
+                    | "blue_orchid"
+                    | "allium"
+                    | "azure_bluet"
+                    | "red_tulip"
+                    | "orange_tulip"
+                    | "white_tulip"
+                    | "pink_tulip"
+                    | "oxeye_daisy"
+                    | "cornflower"
+                    | "lily_of_the_valley"
+                    | "sunflower"
+                    | "lilac"
+                    | "rose_bush"
+                    | "peony"
+                    | "closed_eyeblossom"
+                    | "open_eyeblossom"
+            ) {
+                let start = block.state_start as usize;
+                table[start..start + usize::from(block.state_count)].fill(true);
+            }
+        }
+        table
+    });
+    for column in blocks_y_fast.chunks_exact_mut(height.max(1)) {
+        for y in 0..column.len() {
+            let plant = column[y];
+            if flora.get(plant.0 as usize) != Some(&true) {
+                continue;
+            }
+            let below = if y == 0 {
+                VanillaBlockState::AIR
+            } else {
+                column[y - 1]
+            };
+            let supported = match blocks::get_property(plant, "half") {
+                Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
+                Some("lower") => {
+                    is_supports_vegetation(below)
+                        && column.get(y + 1).is_some_and(|&top| {
+                            blocks::with_property(plant, "half", "upper") == Some(top)
+                        })
+                }
+                _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
+                _ => is_supports_vegetation(below),
+            };
+            if !supported {
+                column[y] = VanillaBlockState::AIR;
+            }
+        }
+    }
 }
 
 pub(crate) fn eval_would_survive(
@@ -2730,6 +2837,44 @@ mod tests {
             }
         }
         assert!(found_bone);
+        Ok(())
+    }
+
+    #[test]
+    fn composed_flora_keeps_supported_pairs_and_respects_column_edges() -> Result<(), String> {
+        let air = VanillaBlockState::AIR;
+        let grass = blocks::default_state_by_name("grass_block").ok_or("missing grass_block")?;
+        let water = blocks::default_state_by_name("water").ok_or("missing water")?;
+        let short = blocks::default_state_by_name("short_grass").ok_or("missing short_grass")?;
+        let tall = blocks::default_state_by_name("tall_grass").ok_or("missing tall_grass")?;
+        let lower = blocks::with_property(tall, "half", "lower").ok_or("missing lower half")?;
+        let upper = blocks::with_property(tall, "half", "upper").ok_or("missing upper half")?;
+        let cave = blocks::default_state_by_name("cave_air").ok_or("missing cave_air")?;
+        let leaves = blocks::default_state_by_name("oak_leaves").ok_or("missing leaves")?;
+        let mut columns = [
+            [grass, lower, upper],
+            [water, lower, upper],
+            [cave, short, air],
+            [grass, short, upper],
+            [leaves, short, air],
+            [air, grass, lower],
+            [upper, grass, short],
+            [grass, lower, leaves],
+        ];
+        check_surface_flora(columns.as_flattened_mut(), 3);
+        assert_eq!(
+            columns,
+            [
+                [grass, lower, upper],
+                [water, air, air],
+                [cave, air, air],
+                [grass, short, air],
+                [leaves, air, air],
+                [air, grass, air],
+                [air, grass, short],
+                [grass, air, leaves],
+            ]
+        );
         Ok(())
     }
 

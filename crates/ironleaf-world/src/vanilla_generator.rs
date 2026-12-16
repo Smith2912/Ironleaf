@@ -43,10 +43,17 @@ use crate::vanilla_surface_rules::{
 };
 use crate::{ChunkSnapshot, LocalBlockPos};
 
+mod decoration;
+use decoration::{Composed, DecorationCache};
+
+/// Checkpoint marker for immutable source decoration. Older checkpoints
+/// store only deltas, which must be replayed after composing terrain.
+pub const DECORATION_VERSION: &[u8; 4] = b"ILG1";
+
 const MAX_PROTO_CACHE_CHUNKS: usize = 128;
 // A radius-12 view plus lighting and decoration needs up to 31x31
-// chunks. Keep the uncompressed working set small without forgetting
-// which neighbors have already written into a chunk.
+// chunks. Keep a small uncompressed working set of carved terrain.
+// Bounded source decorations are independent of both terrain caches.
 const MAX_PACKED_CHUNKS: usize = 1024;
 const MAX_PACKED_RUNS: usize = (48 * 1024 * 1024) / size_of::<(VanillaBlockState, u32)>();
 
@@ -65,7 +72,9 @@ struct PackedProto {
 impl PackedProtos {
     fn insert(&mut self, pos: ChunkPos, mut data: ProtoChunkData) {
         // Y is the fast axis, so even a dense chunk has long runs of air,
-        // rock and water. Preserve every state and all cross-border writes.
+        // rock and water. Structure starts can be reproduced by the bounded
+        // planner if that source ever needs to be decorated again.
+        data.structure_starts = None;
         let blocks = std::mem::take(&mut data.blocks_y_fast);
         let columns: Box<[_]> = blocks
             .chunk_by(|a, b| a == b)
@@ -207,18 +216,12 @@ impl std::error::Error for GeneratorError {}
 
 #[derive(Debug, Clone)]
 struct ProtoChunkData {
-    status: ChunkStatus,
     blocks_y_fast: Vec<VanillaBlockState>,
     biomes_quart: Vec<BiomeId>,
     biome_sections: Vec<[i32; 64]>,
     surface_biome: BiomeId,
-    structure_starts: Vec<StructureStart>,
+    structure_starts: Option<Vec<StructureStart>>,
     fluid_updates: Vec<[i32; 3]>,
-    loot_chests: Vec<PlacedLootChestMeta>,
-    spawners: Vec<PlacedSpawnerMeta>,
-    structure_bes: Vec<PlacedBlockEntityMeta>,
-    feature_block_entities: Vec<BlockEntityRecord>,
-    entities: Vec<PlacedEntityMeta>,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +266,7 @@ pub struct VanillaChunkGenerator {
     proto_cache: BTreeMap<ChunkPos, ProtoChunkData>,
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
+    decorations: DecorationCache,
 }
 
 impl VanillaChunkGenerator {
@@ -324,6 +328,7 @@ impl VanillaChunkGenerator {
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
+            decorations: DecorationCache::default(),
         })
     }
 
@@ -348,6 +353,7 @@ impl VanillaChunkGenerator {
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
+            decorations: DecorationCache::default(),
         }
     }
 
@@ -464,18 +470,7 @@ impl VanillaChunkGenerator {
         }
     }
 
-    /// Generates chunk through `Carvers` (`StructureStarts -> StructureReferences -> Biomes -> Noise -> Surface -> Carvers`)
-    /// using only bounded `8`-chunk deterministic read-only lookups (zero cascading chunkgen).
-    fn ensure_proto_carved_with_pin(
-        &mut self,
-        chunk: ChunkPos,
-        pin_center: Option<ChunkPos>,
-    ) -> Result<(), GeneratorError> {
-        self.restore_proto(chunk, pin_center);
-        if self.proto_cache.contains_key(&chunk) {
-            self.touch_proto_cache(chunk);
-            return Ok(());
-        }
+    fn structure_starts(&mut self, chunk: ChunkPos) -> Vec<StructureStart> {
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
         let dimension = self.dimension;
@@ -483,7 +478,7 @@ impl VanillaChunkGenerator {
         // 1. StructureStarts & StructureReferences (bounded 8-chunk read horizon)
         let mut sctx = SamplerContext::cached();
         let mut hctx = SamplerContext::cached();
-        let structure_starts = {
+        {
             let mut biome_fn = |bx: i32, by: i32, bz: i32| {
                 biome_source.biome_at_quart(
                     router,
@@ -517,7 +512,27 @@ impl VanillaChunkGenerator {
                 &mut height_fn,
                 Some(&mut column_fn),
             )
-        };
+        }
+    }
+
+    /// Generates chunk through `Carvers` (`StructureStarts -> StructureReferences -> Biomes -> Noise -> Surface -> Carvers`)
+    /// using only bounded `8`-chunk deterministic read-only lookups (zero cascading chunkgen).
+    fn ensure_proto_carved_with_pin(
+        &mut self,
+        chunk: ChunkPos,
+        pin_center: Option<ChunkPos>,
+    ) -> Result<(), GeneratorError> {
+        self.restore_proto(chunk, pin_center);
+        if self.proto_cache.contains_key(&chunk) {
+            self.touch_proto_cache(chunk);
+            return Ok(());
+        }
+        let structure_starts = self.structure_starts(chunk);
+        let router = self.router.as_ref();
+        let biome_source = &self.biome_source;
+        let dimension = self.dimension;
+
+        let mut sctx = SamplerContext::cached();
 
         // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections + 1-quart neighbor padding for BiomeManager Voronoi zoom)
         let sec_count = self.geometry.section_count;
@@ -675,249 +690,33 @@ impl VanillaChunkGenerator {
         self.insert_proto_cache(
             chunk,
             ProtoChunkData {
-                status: ChunkStatus::Carvers,
                 blocks_y_fast,
                 biomes_quart,
                 biome_sections,
                 surface_biome,
-                structure_starts,
+                structure_starts: Some(structure_starts),
                 fluid_updates,
-                loot_chests: Vec::new(),
-                spawners: Vec::new(),
-                structure_bes: Vec::new(),
-                feature_block_entities: Vec::new(),
-                entities: Vec::new(),
             },
             pin_center,
         );
         Ok(())
     }
 
-    /// Ensures `target` has executed `Features` (`apply_biome_decoration_with_structures`) once,
-    /// persisting all `writeRadius = 1` neighbor block & metadata writes into `proto_cache`.
-    fn ensure_chunk_decorated(
-        &mut self,
-        target: ChunkPos,
-        pin_center: Option<ChunkPos>,
-    ) -> Result<(), GeneratorError> {
-        // Test the restored status before placing a second set of features.
-        self.restore_proto(target, pin_center);
-        if self
-            .proto_cache
-            .get(&target)
-            .is_some_and(|p| p.status >= ChunkStatus::Features)
-        {
-            self.touch_proto_cache(target);
-            return Ok(());
-        }
-
-        let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
-        let mut window_biomes = [BIOME_PLAINS; 9];
-        let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
-        for dz in -1_i32..=1 {
-            for dx in -1_i32..=1 {
-                let npos = ChunkPos {
-                    x: target.x + dx,
-                    z: target.z + dz,
-                };
-                self.ensure_proto_carved_with_pin(npos, pin_center.or(Some(target)))?;
-                let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
-                if let Some(proto) = self.proto_cache.get(&npos) {
-                    window_chunks[slot] = proto.blocks_y_fast.clone();
-                    window_biomes[slot] = proto.surface_biome;
-                    window_biomes_quart[slot] = proto.biomes_quart.clone();
-                }
-            }
-        }
-
-        let center_starts = self
-            .proto_cache
-            .get(&target)
-            .map(|p| p.structure_starts.clone())
-            .unwrap_or_default();
-
-        let mut region = StagedChunkRegion::from_chunks(
-            self.seed,
-            target,
-            self.gen_min_y,
-            self.gen_height,
-            self.sea_level,
-            window_chunks,
-            window_biomes,
-        )?;
-        for (slot, bq) in window_biomes_quart.into_iter().enumerate() {
-            region.set_chunk_biomes_quart(slot, bq);
-        }
-
-        // ChunkGenerator.getWritableArea(chunk): [min_x..=max_x, min_y + 1..=max_y, min_z..=max_z]
-        let writable_area = BoundingBox::from_chunk(
-            target,
-            self.gen_min_y + 1,
-            self.gen_min_y + (self.gen_height as i32) - 1,
-        );
-        let structure_meta = apply_biome_decoration_with_structures(
-            self.seed,
-            &mut region,
-            target,
-            &center_starts,
-            writable_area,
-            &mut self.feature_eval,
-        );
-
-        // Persist writeRadius = 1 block edits back into proto_cache for all 9 chunks.
-        for dz in -1_i32..=1 {
-            for dx in -1_i32..=1 {
-                let npos = ChunkPos {
-                    x: target.x + dx,
-                    z: target.z + dz,
-                };
-                if let Some(blocks) = region.chunk_blocks(dx, dz)
-                    && let Some(proto) = self.proto_cache.get_mut(&npos)
-                {
-                    proto.blocks_y_fast.copy_from_slice(blocks);
-                }
-            }
-        }
-
-        // Route metadata & scheduled fluid ticks to their owning chunks in proto_cache.
-        let min_y = self.geometry.min_y;
-        let max_y = min_y + i32::from(self.geometry.height);
-        for lc in structure_meta.loot_chests {
-            let cp = ChunkPos {
-                x: lc.pos[0] >> 4,
-                z: lc.pos[2] >> 4,
-            };
-            if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                proto.loot_chests.push(lc);
-            }
-        }
-        for lc in region.loot_chests() {
-            let cp = ChunkPos {
-                x: lc.pos[0] >> 4,
-                z: lc.pos[2] >> 4,
-            };
-            if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                proto.loot_chests.push(PlacedLootChestMeta {
-                    pos: lc.pos,
-                    loot_table: match lc.loot_table {
-                        crate::vanilla_features::LootTableId::SimpleDungeon => {
-                            "minecraft:chests/simple_dungeon"
-                        }
-                        crate::vanilla_features::LootTableId::SpawnBonusChest => {
-                            "minecraft:chests/spawn_bonus_chest"
-                        }
-                    },
-                    seed: lc.seed,
-                });
-            }
-        }
-        for sp in structure_meta.spawners {
-            let cp = ChunkPos {
-                x: sp.pos[0] >> 4,
-                z: sp.pos[2] >> 4,
-            };
-            if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                proto.spawners.push(sp);
-            }
-        }
-        for sp in region.spawners() {
-            let cp = ChunkPos {
-                x: sp.pos[0] >> 4,
-                z: sp.pos[2] >> 4,
-            };
-            if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                proto.spawners.push(PlacedSpawnerMeta {
-                    pos: sp.pos,
-                    entity_id: match sp.entity {
-                        crate::vanilla_features::SpawnerEntity::Skeleton => "minecraft:skeleton",
-                        crate::vanilla_features::SpawnerEntity::Zombie => "minecraft:zombie",
-                        crate::vanilla_features::SpawnerEntity::Spider => "minecraft:spider",
-                        crate::vanilla_features::SpawnerEntity::CaveSpider => {
-                            "minecraft:cave_spider"
-                        }
-                        crate::vanilla_features::SpawnerEntity::Silverfish => {
-                            "minecraft:silverfish"
-                        }
-                        crate::vanilla_features::SpawnerEntity::Blaze => "minecraft:blaze",
-                        crate::vanilla_features::SpawnerEntity::MagmaCube => "minecraft:magma_cube",
-                    },
-                });
-            }
-        }
-        for be_meta in structure_meta.block_entities {
-            let cp = ChunkPos {
-                x: be_meta.pos[0] >> 4,
-                z: be_meta.pos[2] >> 4,
-            };
-            if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                proto.structure_bes.push(be_meta);
-            }
-        }
-        for rec in region.block_entities() {
-            if (min_y..max_y).contains(&rec.pos.y) {
-                let cp = ChunkPos {
-                    x: rec.pos.x >> 4,
-                    z: rec.pos.z >> 4,
-                };
-                if let Some(proto) = self.proto_cache.get_mut(&cp)
-                    && !proto
-                        .feature_block_entities
-                        .iter()
-                        .any(|existing| existing.pos == rec.pos)
-                {
-                    proto.feature_block_entities.push(rec.clone());
-                }
-            }
-        }
-        for e in structure_meta
-            .entities
-            .into_iter()
-            .chain(region.entities().iter().copied())
-        {
-            let ex = e.pos[0].floor() as i32;
-            let ey = e.pos[1].floor() as i32;
-            let ez = e.pos[2].floor() as i32;
-            if (min_y..max_y).contains(&ey) {
-                let cp = ChunkPos {
-                    x: ex >> 4,
-                    z: ez >> 4,
-                };
-                if let Some(proto) = self.proto_cache.get_mut(&cp) {
-                    proto.entities.push(e);
-                }
-            }
-        }
-        for tick in region.scheduled_ticks() {
-            if blocks::has_fluid_flag(tick.state) {
-                let cp = ChunkPos {
-                    x: tick.pos[0] >> 4,
-                    z: tick.pos[2] >> 4,
-                };
-                if let Some(proto) = self.proto_cache.get_mut(&cp)
-                    && !proto.fluid_updates.contains(&tick.pos)
-                {
-                    proto.fluid_updates.push(tick.pos);
-                }
-            }
-        }
-
-        if let Some(proto) = self.proto_cache.get_mut(&target) {
-            proto.status = ChunkStatus::Features;
-            // Starts are only used to decorate their own source once.
-            proto.structure_starts = Vec::new();
-        }
-        self.touch_proto_cache(target);
-        Ok(())
-    }
-
-    /// Generates a complete MC 26.3 chunk up to `target_status` (`Full` includes
-    /// persistent `3x3` `writeRadius = 1` structure/feature decoration, air-padding for
-    /// Nether/End `128..256`, `BlockEntityRecord`s, `ChunkSnapshot`, and shape-aware `ChunkLightData`).
+    /// Generates a chunk up to `target_status`. Every decorated chunk
+    /// includes all nine sources, even after eviction or worker replacement.
     pub fn generate_chunk_to_status(
         &mut self,
         chunk: ChunkPos,
         target_status: ChunkStatus,
     ) -> Result<GeneratedChunk, GeneratorError> {
+        // Leave room for the lighting halo, feature groups, structure
+        // horizon and conversion to signed block coordinates.
+        if [chunk.x, chunk.z]
+            .into_iter()
+            .any(|v| v.unsigned_abs() > (i32::MAX as u32 / 16) - 32)
+        {
+            return Err(FeatureError::InvalidChunkDimensions.into());
+        }
         if target_status < ChunkStatus::Features {
             self.ensure_proto_carved_with_pin(chunk, None)?;
             let proto = self
@@ -943,29 +742,27 @@ impl VanillaChunkGenerator {
             });
         }
 
-        // MC 26.3 ChunkPyramid: a chunk is finalized only once all 3x3 neighbors have finished
-        // Features (writeRadius = 1), so neighbor writes into `chunk` are persistently accumulated.
-        // Feature placement reads the edits of earlier neighbors. Traverse Z
-        // within each X strip so overlapping deposits see a stable order.
-        for dx in -1_i32..=1 {
-            for dz in -1_i32..=1 {
+        // Streaming requests only Features and computes light separately.
+        // Direct light requests use the same fully composed terrain for
+        // every neighbor, independent of which chunks happen to be cached.
+        let mut window = BTreeMap::new();
+        let radius = i32::from(target_status >= ChunkStatus::Light);
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
                 let npos = ChunkPos {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                self.ensure_chunk_decorated(npos, Some(chunk))?;
+                window.insert(npos, self.compose(npos)?);
             }
         }
 
-        let center_proto = self
-            .proto_cache
-            .get(&chunk)
-            .ok_or(GeneratorError::Feature(FeatureError::EmptyChunkStorage))?;
-
+        let center_proto = window.get(&chunk).ok_or(FeatureError::EmptyChunkStorage)?;
+        let extra = &center_proto.extra;
         let mut full_blocks = self.pad_to_dimension_height(&center_proto.blocks_y_fast);
         if target_status == ChunkStatus::Full && self.dimension == DimensionId::Overworld {
             finish_bubble_columns(&mut full_blocks, usize::from(self.geometry.height));
-            self.finish_connections(chunk, &mut full_blocks);
+            self.finish_connections(&window, chunk, &mut full_blocks);
         }
         let mut snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
         let mut block_entities = build_block_entities_for_chunk(
@@ -973,11 +770,11 @@ impl VanillaChunkGenerator {
             self.gen_min_y,
             self.gen_height,
             &center_proto.blocks_y_fast,
-            &center_proto.loot_chests,
-            &center_proto.spawners,
-            &center_proto.structure_bes,
+            &extra.loot_chests,
+            &extra.spawners,
+            &extra.structure_bes,
         );
-        for rec in &center_proto.feature_block_entities {
+        for rec in &extra.feature_block_entities {
             if !block_entities
                 .iter()
                 .any(|existing| existing.pos == rec.pos)
@@ -1006,15 +803,14 @@ impl VanillaChunkGenerator {
                         x: chunk.x + dx,
                         z: chunk.z + dz,
                     };
-                    let nproto = self
-                        .proto_cache
+                    let nproto = window
                         .get(&npos)
                         .ok_or(GeneratorError::MissingLightChunk(npos))?;
                     let mut nfull = self.pad_to_dimension_height(&nproto.blocks_y_fast);
                     if target_status == ChunkStatus::Full
                         && self.dimension == DimensionId::Overworld
                     {
-                        self.finish_connections(npos, &mut nfull);
+                        self.finish_connections(&window, npos, &mut nfull);
                     }
                     let nsnap = build_snapshot(npos, self.geometry, &nfull);
                     store
@@ -1073,10 +869,10 @@ impl VanillaChunkGenerator {
             biome_sections: center_proto.biome_sections.clone(),
             snapshot,
             block_entities,
-            loot_chests: center_proto.loot_chests.clone(),
-            spawners: center_proto.spawners.clone(),
-            entities: center_proto.entities.clone(),
-            fluid_updates: center_proto.fluid_updates.clone(),
+            loot_chests: extra.loot_chests.clone(),
+            spawners: extra.spawners.clone(),
+            entities: extra.entities.clone(),
+            fluid_updates: extra.fluid_updates.clone(),
             light,
         })
     }
@@ -1194,7 +990,12 @@ impl VanillaChunkGenerator {
 
     // Nearby structure pieces can remove or add supports after a feature is
     // placed, including across chunk borders. Read only the staged window.
-    fn finish_connections(&self, center: ChunkPos, blocks_y_fast: &mut [VanillaBlockState]) {
+    fn finish_connections(
+        &self,
+        window: &BTreeMap<ChunkPos, Composed>,
+        center: ChunkPos,
+        blocks_y_fast: &mut [VanillaBlockState],
+    ) {
         use crate::block_updates::{Direction, fence_connects_to};
         let height = usize::from(self.geometry.height);
         let neighbor = |p: BlockPos| {
@@ -1206,7 +1007,7 @@ impl VanillaChunkGenerator {
                 return BLOCK_AIR;
             }
             let column = (p.x & 15) + 16 * (p.z & 15);
-            self.proto_cache.get(&chunk).map_or(BLOCK_AIR, |c| {
+            window.get(&chunk).map_or(BLOCK_AIR, |c| {
                 c.blocks_y_fast[column as usize * self.gen_height + p.y as usize]
             })
         };
@@ -1641,8 +1442,8 @@ mod tests {
             let pos = ChunkPos { x, z };
             let chunk = generator.generate_chunk_to_status(pos, ChunkStatus::Features)?;
             chunks.insert(pos, chunk);
-            // Force the same turnover that a large streaming radius produces,
-            // including partially decorated neighbors of the current chunk.
+            // Force hot-cache turnover between adjacent requests. This
+            // includes sources whose structure plans now need rebuilding.
             while let Some(old) = generator.proto_order.pop_front() {
                 if let Some(data) = generator.proto_cache.remove(&old) {
                     generator.packed.insert(old, data);
@@ -1663,16 +1464,6 @@ mod tests {
         };
         assert!((66..80).any(|y| (80..112).any(|z| leaves(47, y, z) && leaves(48, y, z))));
         assert!((66..80).any(|y| (32..64).any(|x| leaves(x, y, 95) && leaves(x, y, 96))));
-        for (&pos, original) in chunks.iter().rev() {
-            let revisited = generator.generate_chunk_to_status(pos, ChunkStatus::Features)?;
-            assert!(
-                original.blocks_y_fast == revisited.blocks_y_fast,
-                "terrain changed at {pos:?}"
-            );
-            assert_eq!(original.biome_sections, revisited.biome_sections);
-            assert_eq!(original.fluid_updates, revisited.fluid_updates);
-            assert_eq!(original.block_entities, revisited.block_entities);
-        }
         assert_eq!(
             generator.packed.runs,
             generator
@@ -1682,6 +1473,24 @@ mod tests {
                 .map(|p| p.columns.len())
                 .sum::<usize>()
         );
+        assert!(!generator.packed.chunks.is_empty());
+        // Reverse the request order after all three terrain caches turn
+        // over. The planner and noise caches remain warm.
+        generator.packed = PackedProtos::default();
+        generator.decorations = DecorationCache::default();
+        for (&pos, original) in chunks.iter().rev() {
+            let revisited = generator.generate_chunk_to_status(pos, ChunkStatus::Features)?;
+            assert!(
+                original.blocks_y_fast == revisited.blocks_y_fast,
+                "terrain changed at {pos:?}"
+            );
+            assert_eq!(original.biome_sections, revisited.biome_sections);
+            assert_eq!(original.fluid_updates, revisited.fluid_updates);
+            assert_eq!(original.block_entities, revisited.block_entities);
+            assert_eq!(original.loot_chests, revisited.loot_chests);
+            assert_eq!(original.spawners, revisited.spawners);
+            assert_eq!(original.entities, revisited.entities);
+        }
         Ok(())
     }
 

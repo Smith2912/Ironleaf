@@ -4274,7 +4274,7 @@ pub fn trident_action(
 #[inline]
 pub const fn xp_for_next_level(level: u32) -> u32 {
     if level >= 30 {
-        112 + (level - 30) * 9
+        112u32.saturating_add((level - 30).saturating_mul(9))
     } else if level >= 15 {
         37 + (level - 15) * 5
     } else {
@@ -4282,27 +4282,45 @@ pub const fn xp_for_next_level(level: u32) -> u32 {
     }
 }
 
-pub const fn total_xp_for_level(level: u32) -> u32 {
-    let mut sum = 0_u32;
-    let mut l = 0_u32;
-    while l < level {
-        sum = sum.saturating_add(xp_for_next_level(l));
-        l += 1;
+// Sum each of the three arithmetic progressions exactly. The u32 point
+// balance saturates well before level 65536. Bounding even a supplied level
+// here also keeps a large /experience command out of the tick loop.
+const fn level_floor(level: u32) -> u64 {
+    let n = level as u64;
+    if n < 15 {
+        n * (n + 6)
+    } else if n < 30 {
+        let k = n - 15;
+        315 + k * (69 + 5 * k) / 2
+    } else if n <= 65536 {
+        let k = n - 30;
+        1395 + k * (215 + 9 * k) / 2
+    } else {
+        u64::MAX
     }
-    sum
+}
+
+pub const fn total_xp_for_level(level: u32) -> u32 {
+    let points = level_floor(level);
+    if points > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        points as u32
+    }
 }
 
 pub fn level_from_total_xp(total_xp: u32) -> (u32, f32) {
-    let mut remaining = total_xp;
-    let mut level = 0_u32;
-    loop {
-        let needed = xp_for_next_level(level);
-        if remaining < needed {
-            return (level, (remaining as f32) / (needed as f32));
+    let (mut level, mut above) = (0, 65536);
+    while above - level > 1 {
+        let mid = level + (above - level) / 2;
+        if level_floor(mid) <= u64::from(total_xp) {
+            level = mid;
+        } else {
+            above = mid;
         }
-        remaining -= needed;
-        level = level.saturating_add(1);
     }
+    let remaining = total_xp - total_xp_for_level(level);
+    (level, remaining as f32 / xp_for_next_level(level) as f32)
 }
 
 /// Deterministic Java `Random` LCG (`0x5DEECE66D`, `0xB`, `48`-bit mask) used by `EnchantmentMenu`.
@@ -5107,6 +5125,24 @@ mod tests {
         assert!(cb.ready);
         assert_eq!(cb.projectile_count, 3);
         Ok(())
+    }
+
+    #[test]
+    fn experience_curve_matches_every_representable_level_and_saturates() {
+        let mut total = 0u32;
+        for level in 0..=65536 {
+            assert_eq!(total_xp_for_level(level), total);
+            if total == u32::MAX {
+                break;
+            }
+            assert_eq!(level_from_total_xp(total), (level, 0.));
+            total = total.saturating_add(xp_for_next_level(level));
+        }
+        let (max_level, fraction) = level_from_total_xp(u32::MAX);
+        assert!(max_level > 30 && max_level < 65536);
+        assert!((0.0..1.0).contains(&fraction));
+        assert_eq!(total_xp_for_level(u32::MAX), u32::MAX);
+        assert_eq!(xp_for_next_level(u32::MAX), u32::MAX);
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod fixtures;
 mod phase1;
 mod phase2;
 mod phase3;
+mod phase4;
 
 const PLAYER: [u8; 16] = [1; 16];
 const DIM: VanillaDimensionId = VanillaDimensionId::Overworld;

@@ -3988,7 +3988,8 @@ impl RedstoneEngine {
             let st = world
                 .get_block(destroy_pos)
                 .unwrap_or(VanillaBlockState::AIR);
-            if let Some(bid) = state_to_block(st)
+            if world.block_drops_enabled()
+                && let Some(bid) = state_to_block(st)
                 && let Some(item_id) = blocks::block_to_item(bid)
                 && item_id != VanillaItemId::AIR
             {

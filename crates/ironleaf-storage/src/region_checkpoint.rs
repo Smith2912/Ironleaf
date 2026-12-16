@@ -10,6 +10,9 @@ use ironleaf_nbt::{
 use ironleaf_sim::redstone::MAX_PENDING_REDSTONE_TICKS;
 use ironleaf_wire::{WireError, primitive::Reader};
 
+mod gameplay;
+pub use gameplay::{StoredPlayerGameplay, StoredWorldSettings};
+
 pub const REGION_CHECKPOINT_MAGIC: &[u8; 5] = b"ILRG\x01";
 pub const REGION_CHECKPOINT_V2_MAGIC: &[u8; 5] = b"ILRG\x02";
 pub const REGION_CHECKPOINT_V3_MAGIC: &[u8; 5] = b"ILRG\x03";
@@ -804,6 +807,8 @@ pub struct StoredEffectV3 {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredPlayerV3 {
+    /// Absent on old checkpoints. In particular Some(0) absorption is spent.
+    pub gameplay: Option<StoredPlayerGameplay>,
     pub player_uuid: [u8; 16],
     pub dimension_key: String,
     pub position: [f64; 3],
@@ -854,6 +859,7 @@ pub struct StoredSurvey {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionCheckpointV3 {
+    pub settings: Option<StoredWorldSettings>,
     pub surveys: Vec<StoredSurvey>,
     pub tick_snapshot: Option<Box<TickSnapshot>>,
     pub timers: Vec<(u64, String)>,
@@ -1161,6 +1167,7 @@ impl RegionCheckpointV3 {
                 ledger.tool_item = remap_item(ledger.tool_item);
 
                 StoredPlayerV3 {
+                    gameplay: None,
                     player_uuid: p.player_uuid,
                     dimension_key: "minecraft:overworld".to_owned(),
                     position,
@@ -1234,6 +1241,7 @@ impl RegionCheckpointV3 {
         chest_slots.sort_unstable_by_key(|c| block_pos_key(c.pos));
 
         Self {
+            settings: None,
             surveys: Vec::new(),
             tick_snapshot: None,
             timers: Vec::new(),
@@ -1630,6 +1638,13 @@ pub(crate) fn validate_entity_kind_v3(
 }
 
 fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionCheckpointError> {
+    if checkpoint
+        .settings
+        .as_ref()
+        .is_some_and(|v| v.difficulty > 3)
+    {
+        return Err(RegionCheckpointError::InvalidTag);
+    }
     if checkpoint.surveys.len() > MAX_SURVEYS
         || checkpoint.surveys.iter().any(|map| {
             map.colors.len() != SURVEY_PIXELS
@@ -1853,6 +1868,7 @@ fn validate_checkpoint_v3(checkpoint: &RegionCheckpointV3) -> Result<(), RegionC
 }
 
 pub(crate) fn validate_player_v3(player: &StoredPlayerV3) -> Result<(), RegionCheckpointError> {
+    gameplay::validate_player(player)?;
     validate_string_v3(&player.dimension_key)?;
     if !player.position.iter().all(|v| v.is_finite())
         || !player.velocity.iter().all(|v| v.is_finite())
@@ -3048,6 +3064,7 @@ pub fn encode_region_checkpoint_v3(
             payload.extend_from_slice(&map.colors);
         }
     }
+    gameplay::write(&mut payload, checkpoint)?;
     frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, checkpoint.generation, &payload)
 }
 
@@ -4662,6 +4679,7 @@ pub fn decode_region_checkpoint_v3(
         let cursor = read_opt_stack_v3(&mut reader)?;
         let ledger = read_ledger(&mut reader)?;
         players.push(StoredPlayerV3 {
+            gameplay: None,
             player_uuid,
             dimension_key,
             position,
@@ -4687,6 +4705,7 @@ pub fn decode_region_checkpoint_v3(
         });
     }
 
+    let mut settings = None;
     let mut surveys = Vec::new();
     let mut tick_snapshot = None;
     let mut timers = Vec::new();
@@ -4843,12 +4862,16 @@ pub fn decode_region_checkpoint_v3(
                 });
             }
         }
+        if reader.remaining().starts_with(gameplay::MAGIC) {
+            settings = gameplay::read(&mut reader, &mut players)?;
+        }
         if !reader.remaining().is_empty() {
             return Err(RegionCheckpointError::TrailingBytes);
         }
     }
 
     let checkpoint = RegionCheckpointV3 {
+        settings,
         surveys,
         tick_snapshot,
         timers,
@@ -6192,6 +6215,88 @@ mod tests {
             encode_region_checkpoint_v3(&cp),
             Err(RegionCheckpointError::TickLimit)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn gameplay_section_accepts_old_records_and_rejects_invalid_state()
+    -> Result<(), RegionCheckpointError> {
+        let mut cp = RegionCheckpointV3::from_v1(&sample_checkpoint(), |b| b.0, |i| i);
+        let old = encode_region_checkpoint_v3(&cp)?;
+        let decoded = decode_region_checkpoint_v3(&old)?;
+        assert!(decoded.settings.is_none());
+        assert!(decoded.players[0].gameplay.is_none());
+        assert_eq!(encode_region_checkpoint_v3(&decoded)?, old);
+        let mut rules = ironleaf_sim::game_rules::GameRuleMap::new();
+        rules
+            .set("keepInventory", "true")
+            .map_err(|_| RegionCheckpointError::InvalidTag)?;
+        rules
+            .set("random_tick_speed", "43")
+            .map_err(|_| RegionCheckpointError::InvalidTag)?;
+        cp.settings = Some(StoredWorldSettings {
+            difficulty: 3,
+            difficulty_locked: true,
+            rules,
+        });
+        cp.players[0].effects.push(StoredEffectV3 {
+            effect_id: ironleaf_sim::combat_effects::EffectId::ABSORPTION.0,
+            amplifier: 0,
+            duration_ticks: 50,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        });
+        cp.players[0].gameplay = Some(StoredPlayerGameplay {
+            mode: 3,
+            absorption: 0.,
+        });
+        cp.surveys.push(StoredSurvey {
+            dim: ironleaf_model::DimensionId::Overworld,
+            origin: ChunkPos { x: 4, z: 4 },
+            colors: vec![42; SURVEY_PIXELS],
+        });
+        let bytes = encode_region_checkpoint_v3(&cp)?;
+        let restored = decode_region_checkpoint_v3(&bytes)?;
+        assert_eq!(restored.settings, cp.settings);
+        assert_eq!(restored.surveys, cp.surveys);
+        assert_eq!(restored.players, cp.players);
+        assert_eq!(encode_region_checkpoint_v3(&restored)?, bytes);
+        let (_, payload) = verify_and_extract_payload(&bytes, REGION_CHECKPOINT_V3_MAGIC)?;
+        let start = payload
+            .windows(4)
+            .rposition(|b| b == gameplay::MAGIC)
+            .ok_or(RegionCheckpointError::InvalidTag)?;
+        let rev = ironleaf_world::vanilla_generator::DECORATION_VERSION;
+        let last = payload.len() - rev.len();
+        assert_eq!(&payload[last..], rev);
+        let old = frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, cp.generation, &payload[..last])?;
+        assert_eq!(decode_region_checkpoint_v3(&old)?, restored);
+        // Recompute the checksum to cover the actual decoder.
+        for (at, invalid) in [
+            (start + 4, 2),
+            (start + 5, 4),
+            (start + 6, 3),
+            (start + 7, 255),
+            (start + 11, b'?'),
+            (last - 7, 22),
+            (last - 6, 2),
+            (last - 5, 4),
+            (last - 4, 127),
+            (last + 3, b'2'),
+        ] {
+            let mut bad = payload.to_vec();
+            bad[at] = invalid;
+            let framed = frame_checkpoint(REGION_CHECKPOINT_V3_MAGIC, cp.generation, &bad)?;
+            assert!(decode_region_checkpoint_v3(&framed).is_err(), "offset {at}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, -1., 4.5] {
+            cp.players[0].gameplay = Some(StoredPlayerGameplay {
+                mode: 0,
+                absorption: bad,
+            });
+            assert!(encode_region_checkpoint_v3(&cp).is_err());
+        }
         Ok(())
     }
 

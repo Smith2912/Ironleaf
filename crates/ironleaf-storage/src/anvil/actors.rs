@@ -184,6 +184,11 @@ pub fn player_nbt(p: &StoredPlayerV3) -> Result<Compound> {
         }
     }
     c.insert("equipment".into(), Tag::Compound(equipment));
+    // Preserve the host's mode and exact unspent absorption without
+    // importing unrelated vanilla mode or abilities as permissions.
+    if let Some(gameplay) = p.gameplay {
+        c.insert("ironleaf:gameplay".into(), gameplay.tag());
+    }
     if let Some(m) = p.motion {
         c.insert("OnGround".into(), m.grounded.tag());
         c.insert("ironleaf:motion".into(), m.tag());
@@ -265,6 +270,7 @@ pub fn parse_player(c: &Compound) -> Result<StoredPlayerV3> {
     let dim = c.field("Dimension")?.string()?;
     resource(dim)?;
     let p = StoredPlayerV3 {
+        gameplay: c.get("ironleaf:gameplay").map(Field::parse).transpose()?,
         player_uuid: parse_uuid(c)?,
         dimension_key: dim.into(),
         position: Field::parse(c.field("Pos")?)?,
@@ -329,7 +335,12 @@ impl AnvilStore {
         version(&mut root)?;
         // Clear optional state no longer present. Keep unrelated vanilla fields
         // such as abilities, attributes, recipe book and game mode.
-        for k in ["respawn", "ironleaf:cursor", "ironleaf:motion"] {
+        for k in [
+            "respawn",
+            "ironleaf:cursor",
+            "ironleaf:motion",
+            "ironleaf:gameplay",
+        ] {
             root.remove(k);
         }
         root.extend(fields);

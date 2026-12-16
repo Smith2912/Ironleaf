@@ -233,7 +233,7 @@ fn respawn_and_travel_retire_old_ids_before_showing_the_new_dimension() -> Resul
     let mut w =
         MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 2, 1)?;
     let id = join(&mut w, PLAYER, "Walker")?;
-    let origin = w.spawn_pos;
+    let origin = w.coordinator.runtime().default_spawn_location().1;
     let visible = spawn(&mut w, EntityTypeId::PIG, origin)?;
     let hidden = spawn(&mut w, EntityTypeId::COW, [514.5, 85.0, 0.5])?;
     w.refresh_entities_for(id);

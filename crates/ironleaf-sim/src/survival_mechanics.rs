@@ -272,6 +272,15 @@ impl Default for SurvivalVitals {
     }
 }
 
+/// The breathing decision for one tick. Respiration can pause loss
+/// without refilling the air supply or resetting the drowning timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirChange {
+    Refill,
+    Hold,
+    Drain,
+}
+
 /// Per-tick vitals outcome produced by [`SurvivalVitals::tick`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct VitalsTickOutcome {
@@ -344,6 +353,25 @@ impl SurvivalVitals {
         in_water: bool,
         natural_regeneration: bool,
     ) -> VitalsTickOutcome {
+        let air = if in_water {
+            AirChange::Drain
+        } else {
+            AirChange::Refill
+        };
+        self.tick_with_absorption(air, natural_regeneration, true, &mut 0.)
+    }
+
+    /// Resolve vitals against the same hearts as combat. Apply each
+    /// cost before clamping health, including simultaneous starvation
+    /// and drowning, so a lethal hit can be absorbed in full.
+    pub fn tick_with_absorption(
+        &mut self,
+        air: AirChange,
+        natural_regeneration: bool,
+        drowning_damage: bool,
+        absorption: &mut f32,
+    ) -> VitalsTickOutcome {
+        let prev_absorption = *absorption;
         let mut outcome = VitalsTickOutcome::default();
         if self.health <= 0.0 {
             return outcome;
@@ -391,7 +419,9 @@ impl SurvivalVitals {
             if self.starve_timer >= 80 {
                 // Normal difficulty: starves down to 1.0 HP (0.5 hearts).
                 if self.health > 1.0 {
-                    let dmg = (self.health - 1.0).min(1.0);
+                    let absorbed = absorption.min(1.0);
+                    *absorption -= absorbed;
+                    let dmg = (self.health - 1.0).min(1.0 - absorbed);
                     self.health -= dmg;
                     outcome.damage_taken += dmg;
                     outcome.starved = true;
@@ -403,7 +433,7 @@ impl SurvivalVitals {
             self.starve_timer = 0;
         }
 
-        if in_water {
+        if air == AirChange::Drain {
             if self.air_ticks > 0 {
                 self.air_ticks -= 1;
                 self.drown_timer = 0;
@@ -411,13 +441,17 @@ impl SurvivalVitals {
                 self.drown_timer = self.drown_timer.saturating_add(1);
                 if self.drown_timer >= DROWN_DAMAGE_INTERVAL_TICKS {
                     self.drown_timer = 0;
-                    let dmg = DROWN_DAMAGE.min(self.health);
-                    self.health = (self.health - DROWN_DAMAGE).max(0.0);
-                    outcome.damage_taken += dmg;
-                    outcome.drowned = dmg > 0.0;
+                    if drowning_damage {
+                        let absorbed = absorption.min(DROWN_DAMAGE);
+                        *absorption -= absorbed;
+                        let dmg = (DROWN_DAMAGE - absorbed).min(self.health);
+                        self.health -= dmg;
+                        outcome.damage_taken += dmg;
+                        outcome.drowned = true;
+                    }
                 }
             }
-        } else {
+        } else if air == AirChange::Refill {
             self.air_ticks = self
                 .air_ticks
                 .saturating_add(AIR_REFILL_PER_TICK)
@@ -427,6 +461,7 @@ impl SurvivalVitals {
 
         outcome.died = prev_health > 0.0 && self.health <= 0.0;
         outcome.vitals_changed = self.health != prev_health
+            || *absorption != prev_absorption
             || self.food != prev_food
             || (self.saturation - prev_sat).abs() > f32::EPSILON
             || self.air_ticks != prev_air;
@@ -610,6 +645,40 @@ mod tests {
         v.food = 0;
         v.starve_timer = 79;
         assert!(v.tick_with_regeneration(false, false).starved);
+    }
+
+    #[test]
+    fn breathing_rules_and_starvation_spend_only_the_damage_that_lands() {
+        let mut v = SurvivalVitals::new();
+        v.air_ticks = 0;
+        v.drown_timer = DROWN_DAMAGE_INTERVAL_TICKS - 1;
+        v.health = 1.;
+        let mut hearts = 2.;
+        let hit = v.tick_with_absorption(AirChange::Hold, false, true, &mut hearts);
+        assert!(!hit.drowned && !hit.vitals_changed);
+        assert_eq!(
+            (v.air_ticks, v.drown_timer),
+            (0, DROWN_DAMAGE_INTERVAL_TICKS - 1)
+        );
+        let hit = v.tick_with_absorption(AirChange::Drain, false, false, &mut hearts);
+        assert!(!hit.drowned && !hit.died);
+        assert_eq!((v.drown_timer, v.health, hearts), (0, 1., 2.));
+        v.drown_timer = DROWN_DAMAGE_INTERVAL_TICKS - 1;
+        let hit = v.tick_with_absorption(AirChange::Drain, false, true, &mut hearts);
+        assert!(hit.drowned && !hit.died && hit.vitals_changed);
+        assert_eq!((v.health, hearts, hit.damage_taken), (1., 0., 0.));
+        for enabled in [false, true] {
+            v.health = 10.;
+            v.food = 0;
+            v.starve_timer = 79;
+            v.drown_timer = DROWN_DAMAGE_INTERVAL_TICKS - 1;
+            hearts = 0.5;
+            let hit = v.tick_with_absorption(AirChange::Drain, false, enabled, &mut hearts);
+            assert!(hit.starved && !hit.died);
+            assert_eq!(hit.drowned, enabled);
+            assert_eq!(hearts, 0.);
+            assert_eq!(v.health, if enabled { 7.5 } else { 9.5 });
+        }
     }
 
     #[test]

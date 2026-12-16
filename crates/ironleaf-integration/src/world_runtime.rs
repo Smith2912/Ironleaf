@@ -78,7 +78,7 @@ use ironleaf_sim::{
         travel_nether_portal, try_ignite_nether_portal,
     },
     redstone::{ContainerSlot, ContainerState, CopperBulbBlock, RedstoneEngine},
-    survival_mechanics::SurvivalVitals,
+    survival_mechanics::{AirChange, SurvivalVitals},
     vanilla_recipes::{
         BLAZE_POWDER_FUEL_POINTS, BrewingBottle, BrewingStandState, CraftingGrid, CraftingOutput,
         CraftingSlotItem, RECIPE_INDEX, RecipeType, SHAPED_RECIPES, SHAPELESS_INGREDIENTS,
@@ -101,10 +101,11 @@ use ironleaf_storage::{
         StoredDragonRespawnV3, StoredDragonStateV3, StoredEffectV3, StoredEndGatewayV3,
         StoredEntityInstanceV3, StoredEntityKindV3, StoredEntityRecord, StoredFluidTickV3,
         StoredFurnaceV3, StoredItemSlotV3, StoredMinecartV3, StoredMobBrainV3, StoredMountV3,
-        StoredMovingPistonV3, StoredPlayerV3, StoredProjectileV3, StoredRedstoneBlockEventV3,
-        StoredRedstoneStateV3, StoredRedstoneTickV3, StoredRegionGround, StoredRegionLedger,
-        StoredScheduledTickV3, StoredStackV3, StoredTickKindV3, StoredTorchToggleV3,
-        StoredVillagerGossipV3, StoredVillagerOfferV3, StoredVillagerV3, StoredWeatherV3,
+        StoredMovingPistonV3, StoredPlayerGameplay, StoredPlayerV3, StoredProjectileV3,
+        StoredRedstoneBlockEventV3, StoredRedstoneStateV3, StoredRedstoneTickV3,
+        StoredRegionGround, StoredRegionLedger, StoredScheduledTickV3, StoredStackV3,
+        StoredTickKindV3, StoredTorchToggleV3, StoredVillagerGossipV3, StoredVillagerOfferV3,
+        StoredVillagerV3, StoredWeatherV3, StoredWorldSettings,
         decode_region_checkpoint_v3_or_upgrade, disambiguate_block_entity_v3,
     },
 };
@@ -139,203 +140,7 @@ pub const CLIENT_LOAD_TIMEOUT_TICKS: u16 = 60;
 pub const CONTAINER_STILL_VALID_RANGE_SQ: f64 = 64.0;
 pub const POWDER_SNOW_FREEZE_TICKS: u16 = 140;
 
-/// Single typed MC 26.3 game rule entry in [`GameRuleMap`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GameRuleValue {
-    Bool(bool),
-    Int { value: i32, min: i32, max: i32 },
-}
-
-impl GameRuleValue {
-    fn format_value(self) -> String {
-        match self {
-            Self::Bool(b) => b.to_string(),
-            Self::Int { value, .. } => value.to_string(),
-        }
-    }
-}
-
-/// Complete 59 MC 26.3 `GameRules` (`net.minecraft.world.level.gamerules.GameRules`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameRuleMap {
-    rules: BTreeMap<&'static str, GameRuleValue>,
-}
-
-impl Default for GameRuleMap {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GameRuleMap {
-    /// Constructs the 59 vanilla MC 26.3 gamerules with exact default values and bounds.
-    pub fn new() -> Self {
-        let mut rules = BTreeMap::new();
-        let bools: &[(&'static str, bool)] = &[
-            ("advance_time", true),
-            ("advance_weather", true),
-            ("allow_entering_nether_using_portals", true),
-            ("block_drops", true),
-            ("block_explosion_drop_decay", true),
-            ("command_blocks_work", true),
-            ("command_block_output", true),
-            ("drowning_damage", true),
-            ("elytra_movement_check", true),
-            ("ender_pearls_vanish_on_death", true),
-            ("entity_drops", true),
-            ("fall_damage", true),
-            ("fire_damage", true),
-            ("forgive_dead_players", true),
-            ("freeze_damage", true),
-            ("global_sound_events", true),
-            ("immediate_respawn", false),
-            ("keep_inventory", false),
-            ("lava_source_conversion", false),
-            ("limited_crafting", false),
-            ("locator_bar", true),
-            ("log_admin_commands", true),
-            ("mob_drops", true),
-            ("mob_explosion_drop_decay", true),
-            ("mob_griefing", true),
-            ("natural_health_regeneration", true),
-            ("player_movement_check", true),
-            ("projectiles_can_break_blocks", true),
-            ("pvp", true),
-            ("raids", true),
-            ("reduced_debug_info", false),
-            ("send_command_feedback", true),
-            ("show_advancement_messages", true),
-            ("show_death_messages", true),
-            ("spawner_blocks_work", true),
-            ("spawn_mobs", true),
-            ("spawn_monsters", true),
-            ("spawn_patrols", true),
-            ("spawn_phantoms", true),
-            ("spawn_wandering_traders", true),
-            ("spawn_wardens", true),
-            ("spectators_generate_chunks", true),
-            ("spread_vines", true),
-            ("tnt_explodes", true),
-            ("tnt_explosion_drop_decay", false),
-            ("universal_anger", false),
-            ("water_source_conversion", true),
-        ];
-        for &(k, v) in bools {
-            rules.insert(k, GameRuleValue::Bool(v));
-        }
-        let ints: &[(&'static str, i32, i32, i32)] = &[
-            ("fire_spread_radius_around_player", 128, -1, i32::MAX),
-            ("max_block_modifications", 32_768, 1, i32::MAX),
-            ("max_command_forks", 65_536, 0, i32::MAX),
-            ("max_command_sequence_length", 65_536, 0, i32::MAX),
-            ("max_entity_cramming", 24, 0, i32::MAX),
-            ("max_minecart_speed", 8, 1, 1000),
-            ("max_snow_accumulation_height", 1, 0, 8),
-            ("players_nether_portal_creative_delay", 0, 0, i32::MAX),
-            ("players_nether_portal_default_delay", 80, 0, i32::MAX),
-            ("players_sleeping_percentage", 100, 0, i32::MAX),
-            ("random_tick_speed", 3, 0, MAX_RANDOM_TICK_SPEED as i32),
-            ("respawn_radius", 10, 0, i32::MAX),
-        ];
-        for &(k, value, min, max) in ints {
-            rules.insert(k, GameRuleValue::Int { value, min, max });
-        }
-        Self { rules }
-    }
-
-    pub fn canonical_key(name: &str) -> &str {
-        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
-        match bare {
-            "do_daylight_cycle" | "doDaylightCycle" => "advance_time",
-            "do_weather_cycle" | "doWeatherCycle" => "advance_weather",
-            "natural_regeneration" | "naturalRegeneration" => "natural_health_regeneration",
-            "keepInventory" => "keep_inventory",
-            "do_immediate_respawn" | "doImmediateRespawn" => "immediate_respawn",
-            "drowningDamage" => "drowning_damage",
-            "fallDamage" => "fall_damage",
-            "fireDamage" => "fire_damage",
-            "freezeDamage" => "freeze_damage",
-            "playersSleepingPercentage" => "players_sleeping_percentage",
-            "randomTickSpeed" => "random_tick_speed",
-            "maxEntityCramming" => "max_entity_cramming",
-            "mobGriefing" => "mob_griefing",
-            "commandModificationBlockLimit" => "max_block_modifications",
-            "disablePlayerMovementCheck" => "player_movement_check",
-            "disableElytraMovementCheck" => "elytra_movement_check",
-            _ => bare,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.rules.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
-
-    pub fn get(&self, name: &str) -> Option<String> {
-        let key = Self::canonical_key(name);
-        self.rules.get(key).map(|v| v.format_value())
-    }
-
-    pub fn set(&mut self, name: &str, value: &str) -> Result<String, String> {
-        let key = Self::canonical_key(name);
-        let Some(entry) = self.rules.get_mut(key) else {
-            return Err(format!("unknown gamerule `{name}`"));
-        };
-        let trimmed = value.trim();
-        match entry {
-            GameRuleValue::Bool(cur) => {
-                let parsed = match trimmed {
-                    "true" | "TRUE" | "1" => true,
-                    "false" | "FALSE" | "0" => false,
-                    _ => return Err(format!("invalid boolean `{value}` for gamerule `{key}`")),
-                };
-                *cur = parsed;
-                Ok(parsed.to_string())
-            }
-            GameRuleValue::Int {
-                value: cur,
-                min,
-                max,
-            } => {
-                let parsed = trimmed
-                    .parse::<i32>()
-                    .map_err(|_| format!("invalid integer `{value}` for gamerule `{key}`"))?;
-                if parsed < *min || parsed > *max {
-                    return Err(format!(
-                        "gamerule `{key}` value {parsed} out of range [{min}, {max}]"
-                    ));
-                }
-                *cur = parsed;
-                Ok(parsed.to_string())
-            }
-        }
-    }
-
-    pub fn rule_bool(&self, name: &str) -> bool {
-        let key = Self::canonical_key(name);
-        matches!(self.rules.get(key), Some(GameRuleValue::Bool(true)))
-    }
-
-    pub fn rule_i32(&self, name: &str) -> i32 {
-        let key = Self::canonical_key(name);
-        match self.rules.get(key) {
-            Some(GameRuleValue::Int { value, .. }) => *value,
-            Some(GameRuleValue::Bool(b)) => i32::from(*b),
-            None => 0,
-        }
-    }
-
-    /// Returns all 59 `(minecraft:<key>, value)` pairs formatted for `ClientboundGameRuleValuesPacket`.
-    pub fn all_pairs(&self) -> Vec<(String, String)> {
-        self.rules
-            .iter()
-            .map(|(k, v)| (format!("minecraft:{k}"), v.format_value()))
-            .collect()
-    }
-}
+pub use ironleaf_sim::game_rules::{GameRuleMap, GameRuleValue};
 
 /// A rejected block contact lets the network host correct stale client terrain
 /// before it retries the player's position. No coordinates are logged.
@@ -1232,6 +1037,10 @@ pub struct RuntimePlayer {
     pub saturation: f32,
     pub exhaustion: f32,
     pub air_ticks: i16,
+    // Transient, consumed once. The socket host already sampled the
+    // player's pose, water column and Respiration for this tick.
+    survival_input: Option<(AirChange, bool)>,
+    pub last_survival_damage: Option<DamageKind>,
     pub xp_level: u32,
     pub xp_progress: f32,
     pub xp_total: u32,
@@ -1315,6 +1124,8 @@ impl RuntimePlayer {
             saturation: 5.0,
             exhaustion: 0.0,
             air_ticks: 300,
+            survival_input: None,
+            last_survival_damage: None,
             xp_level: 0,
             xp_progress: 0.0,
             xp_total: 0,
@@ -1380,6 +1191,25 @@ impl RuntimePlayer {
         self.held_item().map(|s| s.item)
     }
 
+    /// Provide the host's breathing and regeneration decisions for
+    /// the next tick. Runtime game rules still take precedence.
+    pub fn prepare_survival_tick(&mut self, air: AirChange, regenerate: bool) {
+        self.survival_input = Some((air, regenerate));
+    }
+
+    // A duration refresh preserves spent hearts. A newly granted or
+    // stronger effect contributes only the increase in capacity.
+    fn apply_timed_effect(&mut self, effect: ActiveEffect) {
+        if effect.id != EffectId::ABSORPTION {
+            self.effects.apply(effect);
+            return;
+        }
+        let previous = self.effects.absorption_amount();
+        self.effects.apply(effect);
+        let cap = self.effects.absorption_amount();
+        self.absorption = self.absorption.min(previous) + (cap - previous).max(0.);
+    }
+
     // All callers must finish armor/Resistance calculations before spending
     // absorption. Return the actual health loss, including the lethal cap.
     fn spend_health(&mut self, damage: f32) -> f32 {
@@ -1388,6 +1218,19 @@ impl RuntimePlayer {
         let before = self.health;
         self.health = (before - (damage - absorbed).max(0.)).max(0.);
         before - self.health
+    }
+
+    // Retain the fraction of the bar when buying levels. Only whole points
+    // are representable and rounding must not award the next level.
+    fn set_level_preserving_progress(&mut self, level: u32) {
+        let width = combat_effects::xp_for_next_level(level);
+        let points = (self.xp_progress.clamp(0., 1.) * width as f32).round() as u32;
+        self.xp_total = total_xp_for_level(level).saturating_add(points.min(width - 1));
+        (self.xp_level, self.xp_progress) = combat_effects::level_from_total_xp(self.xp_total);
+    }
+
+    fn pay_levels(&mut self, cost: u32) {
+        self.set_level_preserving_progress(self.xp_level.saturating_sub(cost));
     }
 
     pub fn add_xp(&mut self, amount: u32) {
@@ -1469,6 +1312,18 @@ impl RuntimePlayer {
         count == 0
     }
 
+    pub fn game_mode_id(&self) -> u8 {
+        if self.spectator {
+            3
+        } else if self.creative {
+            1
+        } else if self.adventure {
+            2
+        } else {
+            0
+        }
+    }
+
     pub fn to_stored_v3(&self) -> StoredPlayerV3 {
         let effects = self
             .effects
@@ -1484,6 +1339,10 @@ impl RuntimePlayer {
             })
             .collect();
         StoredPlayerV3 {
+            gameplay: Some(StoredPlayerGameplay {
+                mode: self.game_mode_id(),
+                absorption: self.absorption.min(self.effects.absorption_amount()),
+            }),
             player_uuid: self.uuid,
             dimension_key: self.dimension.as_str().to_string(),
             position: self.position,
@@ -1534,6 +1393,11 @@ impl RuntimePlayer {
                 });
             }
         }
+        // Legacy records carried only the effect. Preserve that historical
+        // default exactly once. An explicit zero is never a missing value.
+        let cap = effects.absorption_amount();
+        let mode = stored.gameplay.map_or(0, |g| g.mode);
+        let absorption = stored.gameplay.map_or(cap, |g| g.absorption.clamp(0., cap));
         Self {
             uuid: stored.player_uuid,
             username,
@@ -1552,6 +1416,8 @@ impl RuntimePlayer {
             saturation: stored.saturation,
             exhaustion: stored.exhaustion,
             air_ticks: stored.air_ticks,
+            survival_input: None,
+            last_survival_damage: None,
             xp_level: stored.xp_level,
             xp_progress: stored.xp_progress,
             xp_total: stored.xp_total,
@@ -1585,14 +1451,14 @@ impl RuntimePlayer {
             shield_use_ticks: 0,
             main_hand_right: true,
             skin_customisation: 0,
-            absorption: effects.absorption_amount(),
+            absorption,
             score: 0,
             shoulder_left: None,
             shoulder_right: None,
-            creative: false,
-            spectator: false,
-            adventure: false,
-            allow_flight: false,
+            creative: mode == 1,
+            spectator: mode == 3,
+            adventure: mode == 2,
+            allow_flight: matches!(mode, 1 | 3),
             fall_flying: false,
             sleeping: false,
             sleep_pos: None,
@@ -2263,6 +2129,7 @@ struct DimWorldBridge<'a> {
     block_entities: &'a mut BTreeMap<BlockPos, BlockEntityRecord>,
     edited_positions: Vec<(BlockPos, VanillaBlockState)>,
     edited_block_entities: Vec<BlockEntityRecord>,
+    block_drops_enabled: bool,
     fire_spread_enabled: bool,
     queued_block_ticks: Vec<(BlockPos, u32, i8)>,
     queued_fluid_ticks: Vec<(BlockPos, u32, i8)>,
@@ -2285,6 +2152,7 @@ impl<'a> DimWorldBridge<'a> {
         world_tick: u64,
         day_time: u64,
         sky_darkness: u8,
+        rules: &GameRuleMap,
     ) -> Self {
         Self {
             dimension,
@@ -2295,7 +2163,8 @@ impl<'a> DimWorldBridge<'a> {
             block_entities,
             edited_positions: Vec::new(),
             edited_block_entities: Vec::new(),
-            fire_spread_enabled: true,
+            block_drops_enabled: rules.rule_bool("block_drops"),
+            fire_spread_enabled: rules.rule_i32("fire_spread_radius_around_player") != 0,
             queued_block_ticks: Vec::new(),
             queued_fluid_ticks: Vec::new(),
             world_tick,
@@ -2525,6 +2394,10 @@ impl WorldAccess for DimWorldBridge<'_> {
         }
         true
     }
+    fn block_drops_enabled(&self) -> bool {
+        self.block_drops_enabled
+    }
+
     fn fire_spread_enabled(&self) -> bool {
         self.fire_spread_enabled
     }
@@ -2720,6 +2593,10 @@ impl WorldRuntime {
         self.gamerules.get(name)
     }
 
+    fn monsters_enabled(&self) -> bool {
+        self.difficulty != 0 && self.rule_bool("spawn_monsters")
+    }
+
     pub fn set_gamerule(&mut self, name: &str, value: &str) -> Result<String, String> {
         let out = self.gamerules.set(name, value)?;
         match GameRuleMap::canonical_key(name) {
@@ -2747,6 +2624,14 @@ impl WorldRuntime {
 
     pub fn rule_i32(&self, name: &str) -> i32 {
         self.gamerules.rule_i32(name)
+    }
+
+    pub fn default_spawn_location(&self) -> (DimensionId, [f64; 3]) {
+        let p = self.default_spawn_pos;
+        (
+            self.default_spawn_dim,
+            [f64::from(p.x) + 0.5, f64::from(p.y), f64::from(p.z) + 0.5],
+        )
     }
 
     pub fn set_default_spawn(&mut self, dimension: DimensionId, pos: BlockPos) {
@@ -2832,6 +2717,7 @@ impl WorldRuntime {
             self.world_tick,
             self.day_time,
             sky_dark,
+            &self.gamerules,
         );
         self.dragon_fight
             .initialize_arena(&mut bridge, &mut rt.entities)?;
@@ -3189,6 +3075,7 @@ impl WorldRuntime {
                 world_tick,
                 day_time,
                 sky_darkness,
+                &self.gamerules,
             )
             .with_weather(is_raining, is_thundering);
             bridge.set_block(pos, new_state)?;
@@ -3700,7 +3587,7 @@ impl WorldRuntime {
         player_uuid: [u8; 16],
         pos: BlockPos,
     ) -> Result<Vec<ChunkPos>, WorldRuntimeError> {
-        let (dim, held_item, tool_enchantments, unbreaking_level) = {
+        let (dim, held_item, tool_enchantments, unbreaking_level, creative) = {
             let player = self
                 .players
                 .get(&player_uuid)
@@ -3711,7 +3598,13 @@ impl WorldRuntime {
                 .iter()
                 .find(|&&(id, _)| id == EnchantmentId::UNBREAKING)
                 .map_or(0, |&(_, lvl)| lvl);
-            (player.dimension, held.map(|s| s.item), enchants, unbreaking)
+            (
+                player.dimension,
+                held.map(|s| s.item),
+                enchants,
+                unbreaking,
+                player.creative,
+            )
         };
         let state = self.get_block(dim, pos)?;
         if !self.permits_break_at(player_uuid, pos, state) {
@@ -3731,9 +3624,13 @@ impl WorldRuntime {
         // refusal must preserve the block, inventory, tool and loot roll.
         let mut drops = Vec::new();
         let mut seed = self.rng_seed;
+        // Generated loot follows the mode and gamerule. Existing contents
+        // remain owned items, including a filled shulker's container data.
+        let generate_loot = !creative && self.rule_bool("block_drops");
         if is_shulker {
             let contents = self.dim_runtime(dim).chest_slots.get(&pos);
-            if let Some(bid) = state_to_block(state)
+            if (generate_loot || contents.is_some_and(|s| s.iter().any(Option::is_some)))
+                && let Some(bid) = state_to_block(state)
                 && let Some(item) = blocks::block_to_item(bid)
                 && item.is_valid()
             {
@@ -3784,7 +3681,7 @@ impl WorldRuntime {
                 || combat_effects::can_harvest_state(state, held_item),
                 |(_, correct)| correct,
             );
-        if !is_shulker && can_harvest && !bname.is_empty() {
+        if generate_loot && !is_shulker && can_harvest && !bname.is_empty() {
             let table_name = format!("blocks/{bname}");
             seed = mob_behaviors::splitmix64(seed ^ (pos.x as u64) ^ (pos.z as u64));
             let mut rng = SplitMixLootRng::new(seed);
@@ -3856,9 +3753,12 @@ impl WorldRuntime {
                 data: 0,
             });
         }
-        self.rng_seed = mob_behaviors::splitmix64(seed ^ self.world_tick);
+        if !creative {
+            self.rng_seed = mob_behaviors::splitmix64(seed ^ self.world_tick);
+        }
         let rng_unit = ((self.rng_seed >> 40) as f32) / ((1_u64 << 24) as f32);
-        if should_consume_durability(false, unbreaking_level, rng_unit)
+        if !creative
+            && should_consume_durability(false, unbreaking_level, rng_unit)
             && let Some(player) = self.players.get_mut(&player_uuid)
         {
             let slot_idx = usize::from(player.selected_slot.min(8));
@@ -4253,6 +4153,7 @@ impl WorldRuntime {
             self.world_tick,
             self.day_time,
             sky_darkness,
+            &self.gamerules,
         );
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
@@ -4440,6 +4341,7 @@ impl WorldRuntime {
                 self.world_tick,
                 self.day_time,
                 sky_darkness,
+                &self.gamerules,
             );
             let mut pending_explosions = Vec::new();
             let mut pending_falling = Vec::new();
@@ -4484,6 +4386,7 @@ impl WorldRuntime {
                 self.world_tick,
                 self.day_time,
                 sky_darkness,
+                &self.gamerules,
             );
             let mut pending_explosions = Vec::new();
             let mut pending_falling = Vec::new();
@@ -4626,6 +4529,7 @@ impl WorldRuntime {
             world_tick,
             day_time,
             sky_darkness,
+            &self.gamerules,
         )
         .with_weather(is_raining, is_thundering);
         let mut pending_explosions = Vec::new();
@@ -4786,6 +4690,7 @@ impl WorldRuntime {
                     self.world_tick,
                     self.day_time,
                     sky_darkness,
+                    &self.gamerules,
                 );
                 let mut pending_explosions = Vec::new();
                 let mut pending_falling = Vec::new();
@@ -5766,7 +5671,8 @@ impl WorldRuntime {
         let mut xp = 0;
         let mut seed = self.rng_seed;
         let rt = self.dim_runtime(dim);
-        if let Some(ent) = rt.entities.get(target_id)
+        if self.rule_bool("mob_drops")
+            && let Some(ent) = rt.entities.get(target_id)
             && ent.health <= final_dmg
             && let Some(meta) = entity_meta(ent.type_id)
         {
@@ -7750,6 +7656,8 @@ impl WorldRuntime {
             let mut vitals_changed_flag = false;
 
             if let Some(player) = self.players.get_mut(&uuid) {
+                let survival_input = player.survival_input.take();
+                player.last_survival_damage = None;
                 let expired_cd = player.item_cooldowns.tick(uuid);
                 self.pending_cooldown_notifications.extend(expired_cd);
 
@@ -7800,10 +7708,6 @@ impl WorldRuntime {
                 } else {
                     player.shield_use_ticks = 0;
                 }
-                let abs_cap = player.effects.absorption_amount();
-                if player.absorption > abs_cap {
-                    player.absorption = abs_cap;
-                }
                 let next_max_hp = 20.0
                     + player
                         .effects
@@ -7817,6 +7721,8 @@ impl WorldRuntime {
                     player
                         .effects
                         .tick(player.health, player.max_health, player.food);
+                // Expiry takes effect before the HUD and save for this tick.
+                player.absorption = player.absorption.min(player.effects.absorption_amount());
                 if !tick_outcome.expired.is_empty() {
                     self.pending_events
                         .push(RuntimeEvent::PlayerEffectsChanged { player_uuid: uuid });
@@ -7828,7 +7734,7 @@ impl WorldRuntime {
                 }
                 let total_dmg = tick_outcome.damage + tick_outcome.magic_damage;
                 if total_dmg > 0.0 && player.health > 0.0 {
-                    player.health = (player.health - total_dmg).max(0.0);
+                    player.spend_health(total_dmg);
                     fatal_effect = player.health <= 0.0;
                     if !fatal_effect {
                         vitals_changed_flag = true;
@@ -7864,11 +7770,25 @@ impl WorldRuntime {
                         starve_timer: player.starve_timer,
                         drown_timer: player.drown_timer,
                     };
-                    let v_out =
-                        vitals.tick_with_regeneration(eyes_in_water && !can_breathe, natural_regen);
-                    if !drowning_damage && v_out.drowned {
-                        vitals.health = player.health;
-                    }
+                    let terrain_air = if eyes_in_water {
+                        AirChange::Drain
+                    } else {
+                        AirChange::Refill
+                    };
+                    let (air, regenerate) = survival_input.unwrap_or((terrain_air, true));
+                    let v_out = vitals.tick_with_absorption(
+                        if can_breathe { AirChange::Refill } else { air },
+                        natural_regen && regenerate,
+                        drowning_damage,
+                        &mut player.absorption,
+                    );
+                    player.last_survival_damage = if v_out.drowned {
+                        Some(DamageKind::Drown)
+                    } else if v_out.starved {
+                        Some(DamageKind::Starve)
+                    } else {
+                        None
+                    };
                     let hp_diff = vitals.health - player.health;
                     player.health = vitals.health.min(player.max_health);
                     player.food = vitals.food;
@@ -7981,6 +7901,7 @@ impl WorldRuntime {
                     self.world_tick,
                     self.day_time,
                     sky_dark,
+                    &self.gamerules,
                 );
                 let mut ev = BufferedEntityEvents::new(DimensionId::End);
                 // The fight mutates the shard directly after the regular entity pass.
@@ -8069,12 +7990,12 @@ impl WorldRuntime {
     ) -> Result<(), WorldRuntimeError> {
         let sky_dark = weather_sky_darkness(&self.weather);
         let weather_snapshot = self.weather.clone();
+        let allow_monsters = self.monsters_enabled();
         let random_tick_speed = self.config.random_tick_speed.min(MAX_RANDOM_TICK_SPEED);
         let world_tick = self.world_tick;
         let day_time = self.day_time;
         let mut rng = self.dim_runtime(dim).tick_rng;
 
-        let fire_spread_enabled = self.rule_i32("fire_spread_radius_around_player") != 0;
         let mut hatchlings = Vec::new();
         let mut pending_explosions = Vec::new();
         let mut pending_falling = Vec::new();
@@ -8111,8 +8032,33 @@ impl WorldRuntime {
                 DimensionId::End => &mut self.end,
             };
 
-            for furnace in rt.furnaces.values_mut() {
+            // The simulation owns the lamp, including the first tick after
+            // loading a checkpoint with stale block properties. Viewer count
+            // must never multiply writes or drive lighting. Never page in a
+            // distant chunk solely to update an inactive machine.
+            let mut furnace_lights = Vec::new();
+            for (&pos, furnace) in &mut rt.furnaces {
+                let Ok(state) = dim_state.store().block(pos) else {
+                    continue;
+                };
+                let state = VanillaBlockState(state.0);
+                if !matches!(
+                    block_name(state),
+                    Some("furnace" | "blast_furnace" | "smoker")
+                ) {
+                    continue;
+                }
                 Self::tick_furnace(furnace);
+                let lit = if furnace.burn_time > 0 {
+                    "true"
+                } else {
+                    "false"
+                };
+                if get_property(state, "lit") != Some(lit)
+                    && let Some(next) = blocks::with_property(state, "lit", lit)
+                {
+                    furnace_lights.push((pos, next));
+                }
             }
             for stand in rt.brewing_stands.values_mut() {
                 let _ = stand.tick();
@@ -8150,12 +8096,22 @@ impl WorldRuntime {
                 world_tick,
                 day_time,
                 sky_dark,
+                &self.gamerules,
             )
             .with_weather(
                 weather_snapshot.is_raining(),
                 weather_snapshot.is_thundering(),
             );
-            bridge.fire_spread_enabled = fire_spread_enabled;
+            for (pos, state) in furnace_lights {
+                // Use the regular edit path so the delta, light, client event
+                // and cached chunk all describe the same transition. A full
+                // edit budget leaves a mismatch to retry on the next tick.
+                if let Err(err) = bridge.set_block(pos, state)
+                    && !matches!(err, WorldError::Capacity)
+                {
+                    return Err(err.into());
+                }
+            }
             let mut scheduled_tnt_positions: Vec<BlockPos> = Vec::new();
             let mut sponge_check_positions: Vec<BlockPos> = Vec::new();
             let edited_rs_start = bridge.edited_positions.len();
@@ -8573,12 +8529,15 @@ impl WorldRuntime {
                 if self.gamerules.rule_bool("spawn_mobs") {
                     let state = &*bridge.dim_state;
                     let chunks = state.store().loaded_chunks();
-                    mob_behaviors::NaturalSpawner::spawn_around_players(
+                    mob_behaviors::NaturalSpawner::spawn_around_players_with_rules(
                         &mut rt.entities,
                         &bridge,
                         Some(state),
                         Some(state),
-                        chunks,
+                        mob_behaviors::NaturalSpawnRules {
+                            spawnable_chunks: chunks,
+                            allow_monsters,
+                        },
                         self.rng_seed ^ world_tick,
                     );
                 }
@@ -8821,7 +8780,7 @@ impl WorldRuntime {
         }) {
             return;
         }
-        if self.difficulty == 0 || !self.rule_bool("spawn_wardens") {
+        if !self.monsters_enabled() || !self.rule_bool("spawn_wardens") {
             return;
         }
         if self.dim_runtime(dim).entities.entities().iter().any(|e| {
@@ -8998,24 +8957,36 @@ impl WorldRuntime {
         };
         let name = block_name(block).unwrap_or("");
         if name == "nether_portal" && matches!(dim, DimensionId::Overworld | DimensionId::Nether) {
-            let dest_dim = if dim == DimensionId::Overworld {
-                DimensionId::Nether
-            } else {
-                DimensionId::Overworld
-            };
-            let approx = PortalForcer::scale_coordinates(pos, dim, dest_dim);
-            self.ensure_chunk(
-                dest_dim,
-                ChunkPos {
-                    x: approx.x.div_euclid(16),
-                    z: approx.z.div_euclid(16),
-                },
-            )?;
-            let ready = self
+            // Check the rule before touching the destination. Disabling entry
+            // must leave the route home available for players in the Nether.
+            let allowed =
+                dim == DimensionId::Nether || self.rule_bool("allow_entering_nether_using_portals");
+            let creative = self.players.get(&uuid).is_some_and(|p| p.creative);
+            let delay = self
+                .rule_i32(if creative {
+                    "players_nether_portal_creative_delay"
+                } else {
+                    "players_nether_portal_default_delay"
+                })
+                .max(0) as u32;
+            if self
                 .players
                 .get_mut(&uuid)
-                .is_some_and(|p| p.portal_tracker.tick(true, false));
-            if ready {
+                .is_some_and(|p| p.portal_tracker.tick_with_delay(allowed, delay))
+            {
+                let dest_dim = if dim == DimensionId::Overworld {
+                    DimensionId::Nether
+                } else {
+                    DimensionId::Overworld
+                };
+                let approx = PortalForcer::scale_coordinates(pos, dim, dest_dim);
+                self.ensure_chunk(
+                    dest_dim,
+                    ChunkPos {
+                        x: approx.x.div_euclid(16),
+                        z: approx.z.div_euclid(16),
+                    },
+                )?;
                 let sky_dark = weather_sky_darkness(&self.weather);
                 let dim_state = self.dimensions.dimension_mut(dest_dim);
                 let rt = if dest_dim == DimensionId::Nether {
@@ -9033,6 +9004,7 @@ impl WorldRuntime {
                     self.world_tick,
                     self.day_time,
                     sky_dark,
+                    &self.gamerules,
                 );
                 let axis = get_property(block, "axis")
                     .and_then(PortalAxis::from_axis_str)
@@ -9084,6 +9056,7 @@ impl WorldRuntime {
                 self.world_tick,
                 self.day_time,
                 sky_dark,
+                &self.gamerules,
             );
             let outcome = enter_end_portal(dim, &mut bridge, respawn, world_spawn)?;
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
@@ -9106,6 +9079,7 @@ impl WorldRuntime {
                 self.world_tick,
                 self.day_time,
                 sky_dark,
+                &self.gamerules,
             );
             let res = enter_end_gateway(&mut bridge, &mut gw)?;
             bridge.flush_to_adapter_and_relight(&mut self.pending_events);
@@ -9299,6 +9273,7 @@ impl WorldRuntime {
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
             player.health = 0.0;
             player.effects = EffectSet::new();
+            player.absorption = 0.0;
             player.shield_blocking = false;
             player.riptide_ticks = 0;
             player.riptide_stack = None;
@@ -9431,6 +9406,12 @@ impl WorldRuntime {
         p.saturation = 5.0;
         p.exhaustion = 0.0;
         p.air_ticks = 300;
+        p.regen_timer = 0;
+        p.starve_timer = 0;
+        p.drown_timer = 0;
+        p.absorption = 0.0;
+        p.survival_input = None;
+        p.last_survival_damage = None;
         p.fall_distance = 0.0;
         p.effects = EffectSet::new();
         p.open_container = None;
@@ -10764,7 +10745,10 @@ impl WorldRuntime {
                     {
                         let opts = item_stack.enchant_options(eseed, shelves);
                         let opt = &opts[btn];
-                        if opt.cost > 0 && xp_lvl >= opt.cost && !opt.enchantments.is_empty() {
+                        if opt.cost > 0
+                            && xp_lvl >= opt.cost.max(u32::from(lapis_cost))
+                            && !opt.enchantments.is_empty()
+                        {
                             if items::item_name(item_stack.item) == Some("book")
                                 && let Some(eb) = items::item_from_name("enchanted_book")
                             {
@@ -10774,7 +10758,7 @@ impl WorldRuntime {
                                 item_stack.with_enchantments(&opt.enchantments, false);
                             }
                             if let Some(p) = self.players.get_mut(&player_uuid) {
-                                p.xp_level = p.xp_level.saturating_sub(u32::from(lapis_cost));
+                                p.pay_levels(u32::from(lapis_cost));
                             }
                             if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
                                 sess.temp_slots[0] = Some(item_stack);
@@ -11866,11 +11850,7 @@ impl WorldRuntime {
                     return false;
                 }
                 if !creative && let Some(p) = self.players.get_mut(&player_uuid) {
-                    p.xp_level = p.xp_level.saturating_sub(res.level_cost);
-                    let points = (p.xp_progress
-                        * combat_effects::xp_for_next_level(p.xp_level) as f32)
-                        as u32;
-                    p.xp_total = total_xp_for_level(p.xp_level).saturating_add(points);
+                    p.pay_levels(res.level_cost);
                 }
                 if let Some(sess) = self.player_menus.get_mut(&player_uuid) {
                     sess.temp_slots[0] = None;
@@ -12463,6 +12443,11 @@ impl WorldRuntime {
         }
 
         Ok(RegionCheckpointV3 {
+            settings: Some(StoredWorldSettings {
+                difficulty: self.difficulty,
+                difficulty_locked: self.difficulty_locked,
+                rules: self.gamerules.clone(),
+            }),
             surveys: self.surveys.clone(),
             tick_snapshot: Some(Box::new(
                 ironleaf_storage::region_checkpoint::TickSnapshot {
@@ -12553,6 +12538,7 @@ impl WorldRuntime {
                 self.world_tick,
                 self.day_time,
                 sky_dark,
+                &self.gamerules,
             );
             for &(pos, raw_state) in &stored_dim.block_deltas {
                 let state = VanillaBlockState(raw_state);
@@ -12998,6 +12984,18 @@ impl WorldRuntime {
     ) -> Result<Self, WorldRuntimeError> {
         config.seed = checkpoint.seed;
         let mut runtime = Box::new(Self::new(config)?);
+        if let Some(settings) = &checkpoint.settings {
+            if settings.difficulty > 3 {
+                return Err(WorldRuntimeError::Storage(
+                    "invalid saved difficulty".into(),
+                ));
+            }
+            runtime.difficulty = settings.difficulty;
+            runtime.difficulty_locked = settings.difficulty_locked;
+            runtime.gamerules = settings.rules.clone();
+            runtime.keep_inventory = runtime.rule_bool("keep_inventory");
+            runtime.config.random_tick_speed = runtime.rule_i32("random_tick_speed") as u32;
+        }
         runtime.world_tick = u64::try_from(checkpoint.world_time.max(0)).unwrap_or(0);
         for (tick, name) in &checkpoint.timers {
             if !runtime.timers.schedule(name, *tick, false) {
@@ -13036,6 +13034,10 @@ impl WorldRuntime {
         runtime.default_spawn_dim =
             DimensionId::from_key(&checkpoint.spawn_dimension).unwrap_or(DimensionId::Overworld);
         runtime.default_spawn_pos = checkpoint.spawn_pos;
+        runtime
+            .dimensions
+            .dimension_mut(runtime.default_spawn_dim)
+            .set_spawn_pos(checkpoint.spawn_pos);
 
         restore_dragon_fight_v3(&mut runtime.dragon_fight, &checkpoint.dragon_fight);
         runtime.dragon_arena_initialized = checkpoint.dragon_fight.arena_initialized
@@ -13273,6 +13275,7 @@ impl WorldRuntime {
             world_tick,
             day_time,
             sky_darkness,
+            &self.gamerules,
         )
         .with_weather(is_raining, is_thundering);
 
@@ -13361,7 +13364,7 @@ impl WorldRuntime {
                 v_changed = true;
             } else if effect_id == EffectId::INSTANT_DAMAGE {
                 let dmg = 6.0 * f32::from(1_u16 << amplifier.min(6));
-                p.health = (p.health - dmg).max(0.0);
+                p.spend_health(dmg);
                 v_changed = true;
             } else if effect_id == EffectId::SATURATION {
                 let lvl = amplifier.saturating_add(1);
@@ -13369,7 +13372,7 @@ impl WorldRuntime {
                 p.saturation = (p.saturation + f32::from(lvl) * 2.0).min(f32::from(p.food));
                 v_changed = true;
             } else {
-                p.effects.apply(ActiveEffect {
+                p.apply_timed_effect(ActiveEffect {
                     id: effect_id,
                     amplifier,
                     duration: i32::try_from(duration_ticks).unwrap_or(i32::MAX),
@@ -13378,7 +13381,6 @@ impl WorldRuntime {
                     show_icon: true,
                 });
                 if effect_id == EffectId::ABSORPTION {
-                    p.absorption = p.effects.absorption_amount();
                     v_changed = true;
                 }
                 if effect_id == EffectId::HEALTH_BOOST {
@@ -13479,12 +13481,7 @@ impl WorldRuntime {
                 } else {
                     u32::try_from(amount.max(0)).unwrap_or(0)
                 };
-                let base_xp = total_xp_for_level(next_lvl);
-                let next_lvl_xp = combat_effects::xp_for_next_level(next_lvl);
-                let rem_pts =
-                    (p.xp_progress.clamp(0.0, 0.9999) * next_lvl_xp as f32).round() as u32;
-                p.xp_level = next_lvl;
-                p.xp_total = base_xp.saturating_add(rem_pts);
+                p.set_level_preserving_progress(next_lvl);
             } else if add {
                 if amount >= 0 {
                     p.add_xp(amount as u32);
@@ -17349,6 +17346,7 @@ fn is_valid_beacon_primary(levels: u8, effect: EffectId) -> bool {
 mod tests {
     mod phase1;
     mod phase2;
+    mod phase4;
 
     use super::*;
     use ironleaf_storage::region_checkpoint::{

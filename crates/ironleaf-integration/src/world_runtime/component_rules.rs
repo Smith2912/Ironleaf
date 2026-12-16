@@ -206,17 +206,28 @@ impl RuntimePlayer {
         true
     }
 
+    /// Apply the immediate part of a drink or food effect. Route the
+    /// damage through the same remaining hearts as combat and commands.
+    pub fn apply_consumed_vitals(&mut self, heal: f32, damage: f32) {
+        if heal > 0. {
+            self.health = (self.health + heal).min(self.max_health);
+        }
+        if damage > 0. {
+            self.spend_health(damage);
+        }
+    }
+
     /// Apply an item effect immediately or store it for ticking. The return
     /// value indicates whether the persistent effect list needs syncing.
     pub fn apply_consumed_effect(&mut self, effect: ActiveEffect) -> bool {
         if effect.id.meta().is_some_and(|m| m.is_instant) {
             let (heal, damage) =
                 combat_effects::apply_instant_effect(effect.id, effect.amplifier, 1., false);
-            self.health = (self.health + heal - damage).clamp(0., self.max_health);
+            self.apply_consumed_vitals(heal, damage);
             return false;
         }
         let before = self.effects.get(effect.id).copied();
-        self.effects.apply(effect);
+        self.apply_timed_effect(effect);
         before.as_ref() != self.effects.get(effect.id)
     }
 
@@ -247,12 +258,17 @@ impl RuntimePlayer {
                         if set.contains(id as i32, |tag, id| {
                             vanilla_tag_contains("minecraft:mob_effect", tag, id)
                         }) {
-                            changed |= self.effects.remove(EffectId(id as u8)).is_some();
+                            let effect_id = EffectId(id as u8);
+                            changed |= self.effects.remove(effect_id).is_some();
+                            if effect_id == EffectId::ABSORPTION {
+                                self.absorption = 0.;
+                            }
                         }
                     }
                 }
                 c::ConsumeEffect::Clear(()) => {
                     changed |= !self.effects.cure_milk().is_empty();
+                    self.absorption = 0.;
                 }
                 _ => {}
             }

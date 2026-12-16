@@ -53,7 +53,20 @@ Without a configured authority the server accepts unsigned chat. It ignores sess
 
 ## Multiplayer ticks and saved regions
 
-A checkpoint containing a survey has a bounded, checksummed extension. This server reads saves without it. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
+ILRG v3 saves the current spawn position and dimension. New players enter there. Returning players keep their saved locations. A valid personal spawn still takes priority after death.
+
+Two optional sections share the checkpoint checksum and its existing size limit. `ILM1` holds surveys. `ILS1` adds at most 8 KiB for difficulty, the difficulty lock, typed game rules and each player's mode and remaining absorption. The player entries follow the saved UUID order. Loading a save without those settings uses the configured world defaults, Survival and the active effect's original allowance. An explicit zero keeps spent hearts spent. Earlier servers reject extended saves, so preserve a compatible independent backup before upgrading. Never test an older server against the active save.
+
+The separate Anvil player adapter round-trips Ironleaf's mode and unspent absorption under `ironleaf:gameplay`. It preserves unrelated tags, including `playerGameType`. A missing Ironleaf field remains distinguishable from zero absorption. Multiplayer uses the region checkpoint for world settings and map data.
+
+The `ILG1` marker in `ILS1` identifies the terrain decoration order. Four adjacent source chunks decorate in a fixed order. Each destination collects all nine sources that can reach it. Their bounded caches can be discarded and rebuilt. Before lighting, the generator checks the ground under grass and flowers and removes orphaned halves of tall plants. Player edits, including intentional air, apply after terrain generation. Older saves contain edits over a seed and cannot reproduce the original order in which players visited untouched terrain. Unedited vegetation and deposits can therefore change on first upgrade. The server refuses an unknown terrain marker.
+
+All 59 recognized rules round-trip. `GameRuleMap::has_runtime_effect` lists the 30 with gameplay consumers. A command warns when a rule is stored only. The following distinctions matter when testing changes.
+
+- `spawn_mobs` gates natural spawning. Peaceful and `spawn_monsters=false` suppress new natural monsters while ordinary animals stay eligible. Only active local creatures count toward the animal cap. Dormant herds still occupy saved entity slots.
+- `block_drops` controls mined and support-loss loot. `mob_drops` controls mob loot. Neither setting deletes items already on the ground.
+- `allow_entering_nether_using_portals` controls entry and leaves a return route. `players_nether_portal_default_delay` and `players_nether_portal_creative_delay` count contact ticks. A zero delay allows travel on first contact.
+- Time freeze and resume change `advance_time`. Changing a rule takes effect through the same runtime used to restore it.
 
 Players receive entity metadata immediately after joining, sometimes before the first simulation tick. A restored entity uses the same metadata layout as a newly spawned entity of its type. For example, a dropped item and an experience orb each end at index 8. Sending health at index 9 for either one can disconnect every joining client. A wandering trader shares trading state with a villager but has no profession fields.
 
@@ -82,6 +95,8 @@ On dry ground, walkers alternate short walks and rests. Pursuit adds less horizo
 The server requests sounds by name from the connected client. Listeners within 16 blocks in the same dimension can receive calls, footsteps, swimming sounds, attacks, hurts and deaths. Hostile and friendly creatures use their respective volume controls. Silent mobs, unloaded terrain and backed-up connections are excluded. Steps depend on distance traveled. Limits on calls and steps are independent of combat warnings. `mob_sounds` counts queued packets across listeners. A packet count cannot establish that the user's client played a sound.
 
 The sound routing uses names checked against the [Java 26.3 sound event registry](https://github.com/misode/mcmeta/blob/26.3-registries/sound_event/data.json). The client supplies the audio. Some species share a voice or have no idle call. This covers common interactions and does not reproduce every material, age, equipment or voice variant.
+
+One runtime now applies regeneration, hunger, drowning and combat damage for each connected player. A fresh absorption effect grants its allowance. A stronger effect adds the increase in capacity. Extending its duration leaves spent hearts spent. Milk, expiry and death clear the remaining hearts. Respiration can delay air loss without refilling the air supply.
 
 Player hit immunity counts down once per simulation tick. The host resolves a recorded hit against equipment, effects, absorption and death protection before sending health changes. Healing alone never creates a hit. Mob explosions check cover before block destruction. `entity_hits` counts hits that reduced player health, excluding fully absorbed damage. Tests cover repeated melee and ranged hits, the creeper warning and damage sequence, shields, armor, creative immunity and totem use.
 

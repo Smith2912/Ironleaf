@@ -462,9 +462,10 @@ impl ScheduledTickQueue {
                 });
                 if !below_ok && world.set_block(pos, VanillaBlockState::AIR).is_ok() {
                     outcome.blocks_mutated += 1;
-                    if let Some(item) = state_to_block(state)
-                        .and_then(block_to_item)
-                        .filter(|i| i.0 != 0)
+                    if world.block_drops_enabled()
+                        && let Some(item) = state_to_block(state)
+                            .and_then(block_to_item)
+                            .filter(|i| i.0 != 0)
                     {
                         let _ = entities.spawn_item(
                             [
@@ -989,7 +990,7 @@ impl FallingBlockManager {
                 if (inst.time > 100 && (cur_pos.y <= min_y || cur_pos.y > max_y))
                     || inst.time > MAX_FALL_TIME_TICKS
                 {
-                    let drop = if inst.drop_item {
+                    let drop = if world.block_drops_enabled() && inst.drop_item {
                         state_to_block(inst.state)
                             .and_then(block_to_item)
                             .filter(|i| i.0 != 0)
@@ -1105,7 +1106,7 @@ impl FallingBlockManager {
             if is_anvil(inst.state) {
                 entities.emit_level_event(landing_pos, LEVEL_EVENT_ANVIL_DESTROY, 0);
             }
-            let drop = if inst.drop_item {
+            let drop = if world.block_drops_enabled() && inst.drop_item {
                 state_to_block(inst.state)
                     .and_then(block_to_item)
                     .filter(|i| i.0 != 0)
@@ -2117,6 +2118,9 @@ impl RandomTickEngine {
             return;
         }
         summary.blocks_mutated += 1;
+        if !world.block_drops_enabled() {
+            return;
+        }
 
         let drop_pos = [
             f64::from(pos.x) + 0.5,

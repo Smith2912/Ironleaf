@@ -111,6 +111,7 @@ macro_rules! record {
     }
 }
 record!(BlockPos { x, y, z });
+record!(StoredPlayerGameplay { mode, absorption });
 record!(StoredRegionLedger {
     material_state,
     resource_item,
