@@ -708,10 +708,23 @@ fn controls_and_actions(actions: usize) -> Result<Vec<u8>, String> {
 }
 
 fn ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    ready_with_clock(None)
+}
+
+fn virtual_ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
+    ready_with_clock(Some(0))
+}
+
+fn ready_with_clock(
+    initial_ns: Option<u64>,
+) -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     let (mut c, t) = bounded_owner(
         controls_and_actions(0)?,
         Instant::now() + Duration::from_secs(78),
     )?;
+    // The first poll records time for keepalives and rate limits. A virtual
+    // first tick must use that same clock even if setup took longer than a tick.
+    c.inner.core.clock_override = initial_ns;
     for _ in 0..512 {
         c.poll().map_err(show)?;
         if c.observation().play_started {
@@ -723,6 +736,7 @@ fn ready() -> Result<(BoundedConnection<Script>, Rc<RefCell<Trace>>), String> {
     Ok((c, t))
 }
 fn set_time(c: &mut BoundedConnection<Script>, ns: u64) {
+    assert!(c.inner.core.clock_override.is_some_and(|last| last <= ns));
     c.inner.core.clock_override = Some(ns);
 }
 
@@ -731,7 +745,7 @@ fn tick_frame() -> Vec<u8> {
 }
 #[test]
 fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), String> {
-    let (mut c, t) = ready()?;
+    let (mut c, t) = virtual_ready()?;
     let mut replies = 0_u8;
     for tick in 1..=1200_u64 {
         let now = tick * 50_000_000;
@@ -795,8 +809,7 @@ fn railway_virtual_sixty_seconds_movement_ticks_and_keepalive() -> Result<(), St
 }
 #[test]
 fn railway_rate_burst_cap_preserves_model_on_refused_frame() -> Result<(), String> {
-    let (mut c, t) = ready()?;
-    set_time(&mut c, 0);
+    let (mut c, t) = virtual_ready()?;
     c.inner.core.rate = Some(FrameRate::new(0));
     for _ in 0..200 {
         c.inner.core.input.extend(tick_frame());
@@ -825,7 +838,7 @@ fn railway_rate_burst_cap_preserves_model_on_refused_frame() -> Result<(), Strin
 #[test]
 fn railway_probe_fairness_rejects_preexisting_reply_and_preserves_partial_output()
 -> Result<(), String> {
-    let (mut c, t) = ready()?;
+    let (mut c, t) = virtual_ready()?;
     set_time(&mut c, 6_000_000_000);
     c.inner.core.input.extend(tick_frame());
     c.inner.core.input.extend(
@@ -1343,8 +1356,7 @@ fn railway_player_input_after_fifty_four_controls_allows_following_movement() ->
 #[test]
 fn railway_player_input_preserves_rate_and_envelope_refusal() -> Result<(), String> {
     for envelope in [false, true] {
-        let (mut c, t) = ready()?;
-        set_time(&mut c, 0);
+        let (mut c, t) = virtual_ready()?;
         c.inner.core.rate = Some(FrameRate::new(0));
         if envelope {
             c.inner.core.actions = 8191;

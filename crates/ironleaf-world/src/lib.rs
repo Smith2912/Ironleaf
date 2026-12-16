@@ -939,6 +939,26 @@ impl ChunkStore {
         })
     }
 
+    /// Move a validated column from a single-chunk staging store. Recheck
+    /// the destination's geometry and limits, which may differ at delivery.
+    fn adopt_staged_chunk(&mut self, mut source: Self, position: ChunkPos) -> bool {
+        if source.geometry != self.geometry
+            || source.default_state != self.default_state
+            || source.loaded_chunks() != 1
+            || (!self.is_loaded(position) && self.loaded_chunks() >= self.max_chunks)
+        {
+            return false;
+        }
+        let Some(chunk) = source.chunks.remove(&position) else {
+            return false;
+        };
+        if chunk.entry_count > self.max_entries_per_chunk {
+            return false;
+        }
+        self.chunks.insert(position, chunk);
+        true
+    }
+
     /// Validate and atomically replace or load one chunk from an owned snapshot.
     /// Input entries may be unordered, but must be unique and non-default.
     /// All returned errors leave the store unchanged. This performs no disk I/O.

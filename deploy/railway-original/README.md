@@ -1,6 +1,33 @@
-# Fixed 60-second Railway playtest candidate
+# Railway worker modes
 
-For persistent multiplayer, see [save recovery and release checks](PHASE1.md).
+Run `ironleaf-railway-playtest --check-config` with the same environment as the
+worker. It reports the selected mode without listening or opening storage.
+The shell logs the process limits passed to `prlimit` and `timeout`. Address
+space is a per-process ceiling. The platform can impose its own resource limits.
+
+| Mode or short-worker policy | Play limit | Time from accept | Process timeout | CPU budget | Address space | Open files |
+| --- | --- | --- | --- | --- | --- | --- |
+| `overworld-multiplayer` | Within the connection limit | 86,400 s per connection | None | No process limit | 1.5 GiB | 1,024 |
+| `railway60` | 60 s | 78 s | 215 s | 30 s | 1 GiB | 128 |
+| `alpha30` | 1,800 s | 1,830 s | 2,000 s | 180 s | 1 GiB | 128 |
+
+The persistent listener stays up across disconnects. Each new connection gets
+its own deadline. Only the single-session modes use the short-worker policy.
+The server reports the initial number of eligible players at levels 0, 2 and 4
+without identifying them. An absent operator list retains trusted level 2.
+With a list, operators start at level 4 and other eligible players at level 0.
+
+For persistent region storage, `safety_copy=check_at_open` means verification
+is pending. At open, look for the created or retained generation, or
+`no_prior_checkpoint` on a new world. This copy shares the volume.
+`promotion_qualification=external_required` means a maintainer must verify
+the candidate separately. Follow [save recovery and release checks](PHASE1.md)
+before promotion. A successful configuration check alone cannot qualify a build.
+
+## Historical 60-second playtest candidate
+
+The following sections record earlier test profiles and results. Use the table
+above for current worker limits.
 
 The current candidate selects the explicit Railway60 profile before authentication.
 It permits up to60s after actual readiness within a predeclared78s whole lifetime,

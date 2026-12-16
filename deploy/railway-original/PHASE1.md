@@ -54,6 +54,11 @@ python3 -B deploy/railway-original/qualified_source.py "$MAIN_SHA"
 
 The read-only check uses an authenticated GitHub CLI. It verifies the latest push
 runs and exact successful job attempts for CI and Linux qualification on that SHA.
+CI must include the workspace check, both integration renderer settings and both
+Railway native jobs (Rust 1.89.0 and 1.99.0). The separate Linux `qualify` job
+must also pass. Re-run the entire affected workflow if a partial retry leaves
+required jobs outside the latest attempt. Older builds without those jobs
+cannot qualify for a new pin through this checker.
 Missing, incomplete, skipped, failed or mismatched evidence produces a nonzero exit
 and no source pin. Dispatch and pull request runs cannot authorize a main push.
 

@@ -3823,6 +3823,8 @@ pub struct MeleeOutcome {
     pub smash: bool,
     pub wind_burst: Option<f32>,
     pub raw_damage: f32,
+    /// Unblocked damage before armor, enchantments and resistance.
+    pub armor_impact: f32,
     pub final_damage: f32,
     pub critical: bool,
     pub sweep: bool,
@@ -4082,6 +4084,7 @@ pub fn melee_attack_with_stats(
             smash: false,
             wind_burst: None,
             raw_damage,
+            armor_impact: 0.,
             final_damage: 0.0,
             critical,
             sweep: false,
@@ -4096,8 +4099,9 @@ pub fn melee_attack_with_stats(
     }
 
     let epf = calculate_epf(defender_armor_enchants, DamageKind::Melee);
+    let armor_impact = (raw_damage - block.blocked).max(0.);
     let final_damage = mitigate_damage(
-        raw_damage - block.blocked,
+        armor_impact,
         DamageKind::Melee,
         defender.armor,
         defender.armor_toughness,
@@ -4141,6 +4145,7 @@ pub fn melee_attack_with_stats(
             None
         },
         raw_damage,
+        armor_impact,
         final_damage,
         critical,
         sweep,

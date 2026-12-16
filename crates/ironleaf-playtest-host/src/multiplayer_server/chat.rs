@@ -22,6 +22,17 @@ impl MultiplayerWorld {
         eid: i32,
         packet: ServerboundMultiplayer,
     ) -> Result<(), ChatError> {
+        self.process_chat_at(eid, packet, now_ms())
+    }
+
+    // Only the host supplies the time. The packet's claimed timestamp
+    // must still be checked against it by the signature verifier.
+    pub(super) fn process_chat_at(
+        &mut self,
+        eid: i32,
+        packet: ServerboundMultiplayer,
+        received_ms: i64,
+    ) -> Result<(), ChatError> {
         use ServerboundMultiplayer as S;
         let Some(p) = self.players.get_mut(&eid) else {
             return Ok(());
@@ -45,7 +56,7 @@ impl MultiplayerWorld {
                         key_signature,
                     },
                     authority,
-                    now_ms(),
+                    received_ms,
                 )?;
                 let packet = ClientboundMultiplayer::PlayerInfoUpdate {
                     actions: PLAYER_INFO_INITIALIZE_CHAT,
@@ -87,7 +98,7 @@ impl MultiplayerWorld {
                     arg.map(|s| (s, signature)),
                     timestamp_ms,
                     salt,
-                    now_ms(),
+                    received_ms,
                 )?;
                 self.handle_command(eid, &command);
             }
@@ -125,7 +136,7 @@ impl MultiplayerWorld {
                     Some((&message, signature.as_deref())),
                     timestamp_ms,
                     salt,
-                    now_ms(),
+                    received_ms,
                 )?;
                 let sender = p.uuid;
                 let chat_type = ChatTypeBoundWire {

@@ -24,20 +24,21 @@ class Qualification(unittest.TestCase):
         self.source = {"repo": gate.REPO, "branch": "main", "commitSha": OLD}
         self.runs = {"total_count": 2, "workflow_runs": []}
         self.jobs = {}
-        for run_id, (path, name) in enumerate(gate.REQUIRED.items(), 1):
+        for run_id, (path, names) in enumerate(gate.REQUIRED.items(), 1):
             success = dict(head_sha=SHA, run_attempt=2, status="completed", conclusion="success")
             self.runs["workflow_runs"].append(dict(
                 success, id=run_id, path=path, run_number=5, event="push", head_branch="main",
                 repository={"full_name": gate.REPO}, head_repository={"full_name": gate.REPO},
             ))
-            self.jobs[run_id] = dict(success, name=name, run_id=run_id)
+            self.jobs[run_id] = [dict(success, name=name, run_id=run_id) for name in names]
 
     def github(self, command, **kwargs):
         self.assertEqual(command[:4], ["gh", "api", "--hostname", "github.com"])
         endpoint = command[4].split("/actions/")[1]
         paths = {f"runs/{i}/attempts/2/jobs?per_page=100": i for i in self.jobs}
         if endpoint in paths:
-            page = {"total_count": 1, "jobs": [self.jobs[paths[endpoint]]]}
+            jobs = self.jobs[paths[endpoint]]
+            page = {"total_count": len(jobs), "jobs": jobs}
         else:
             self.assertEqual(endpoint, f"runs?head_sha={SHA}&event=push&branch=main&per_page=100")
             page = self.runs
@@ -81,9 +82,32 @@ class Qualification(unittest.TestCase):
             ("job", "status", "queued"), ("job", "head_sha", OLD),
             ("job", "run_attempt", 1), ("job", "run_id", 7), ("job", "name", "other"),
         ]:
-            row = self.runs["workflow_runs"][0] if area == "run" else self.jobs[2]
+            row = self.runs["workflow_runs"][0] if area == "run" else self.jobs[2][0]
             with self.subTest(area=area, key=key, value=value), mock.patch.dict(row, {key: value}):
                 self.run_gate(SHA)
+
+    def test_green_workflow_requires_each_renderer_and_rust_job(self):
+        checks = self.jobs[1]
+        self.assertEqual({j["name"] for j in checks}, {
+            "Format, Clippy & Workspace Build",
+            "Isolated integration tests (disabled)",
+            "Isolated integration tests (enabled)",
+            "Railway native smoke (Rust 1.89.0)",
+            "Railway native smoke (Rust 1.99.0)",
+        })
+        for job in checks:
+            with self.subTest(name=job["name"]):
+                for change in (
+                    {"conclusion": "skipped"}, {"conclusion": "failure"},
+                    {"head_sha": OLD}, {"run_id": 2}, {"run_attempt": 1},
+                ):
+                    with mock.patch.dict(job, change):
+                        self.run_gate(SHA)
+                with mock.patch.dict(self.jobs, {1: [j for j in checks if j is not job]}):
+                    self.run_gate(SHA)
+                with mock.patch.dict(self.jobs, {1: checks + [dict(job)]}):
+                    self.run_gate(SHA)
+        self.run_gate(SHA, expect=0)
 
     def test_unavailable_or_incomplete_results_never_emit_a_pin(self):
         self.run_gate("main")

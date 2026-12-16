@@ -262,7 +262,15 @@ impl ItemCooldowns {
 
 const MAX_TRACKED_BEACONS_PER_DIM: usize = 256;
 
-/// Active beacon state persisted inside [`DimensionRuntime`].
+/// Paid selection for the lifetime of this beacon in the current session.
+/// A temporary drop in pyramid levels only limits the active effects.
+#[derive(Debug, Clone, Copy)]
+struct BeaconSelection {
+    primary: EffectId,
+    secondary: Option<EffectId>,
+}
+
+/// Active effects on the most recent pulse, also used by the beacon menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RuntimeBeaconState {
     pub levels: u8,
@@ -1784,6 +1792,7 @@ pub struct DimensionRuntime {
     pub entities: EntityShardManager,
     pub crafter_disabled_slots: BTreeMap<BlockPos, u16>,
     pub beacons: BTreeMap<BlockPos, RuntimeBeaconState>,
+    beacon_selections: BTreeMap<BlockPos, BeaconSelection>,
     scheduled_ticks_shadow: BTreeMap<(BlockPos, TickKind, u64), StoredScheduledTickV3>,
     redstone_torch_toggles_shadow: Vec<StoredTorchToggleV3>,
     next_scheduled_seq: u64,
@@ -1829,6 +1838,7 @@ impl DimensionRuntime {
             entities: EntityShardManager::new(),
             crafter_disabled_slots: BTreeMap::new(),
             beacons: BTreeMap::new(),
+            beacon_selections: BTreeMap::new(),
             scheduled_ticks_shadow: BTreeMap::new(),
             redstone_torch_toggles_shadow: Vec::new(),
             next_scheduled_seq: 0,
@@ -2970,13 +2980,6 @@ impl WorldRuntime {
         let day_time = self.day_time;
 
         if old_state != new_state
-            && block_name(old_state) == Some("beacon")
-            && block_name(new_state) != Some("beacon")
-        {
-            self.dim_runtime_mut(dim).beacons.remove(&pos);
-        }
-
-        if old_state != new_state
             && state_to_block(old_state) != state_to_block(new_state)
             && !(block_name(old_state).is_some_and(|n| n.contains("anvil"))
                 && block_name(new_state).is_some_and(|n| n.contains("anvil")))
@@ -3079,6 +3082,10 @@ impl WorldRuntime {
             )
             .with_weather(is_raining, is_thundering);
             bridge.set_block(pos, new_state)?;
+            if block_name(old_state) == Some("beacon") && block_name(new_state) != Some("beacon") {
+                rt.beacons.remove(&pos);
+                rt.beacon_selections.remove(&pos);
+            }
             if let Some((second, state)) = partner {
                 // Both cells and the shared edit budget were checked before
                 // the first write. No neighbor can observe a lone half.
@@ -5295,6 +5302,27 @@ impl WorldRuntime {
         self.attack_entity_inner(player_uuid, target_id, damage_override, false)
     }
 
+    /// A rejected target or full loot queue must not spend an item or a
+    /// cooldown. Riptide already spent durability on launch.
+    fn finish_entity_hit(
+        &mut self,
+        player_uuid: [u8; 16],
+        spin: bool,
+        contact: Option<combat_effects::MeleeOutcome>,
+    ) {
+        let Some(attacker) = self.players.get_mut(&player_uuid) else {
+            return;
+        };
+        attacker.last_attack_tick = Some(self.world_tick);
+        if let Some(hit) = contact {
+            if !spin && hit.final_damage > 0. && attacker.damage_held_weapon() {
+                self.pending_events
+                    .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+            }
+            self.finish_smash(player_uuid, &hit);
+        }
+    }
+
     fn attack_entity_inner(
         &mut self,
         player_uuid: [u8; 16],
@@ -5320,12 +5348,18 @@ impl WorldRuntime {
         ) = {
             let p = self
                 .players
-                .get_mut(&player_uuid)
+                .get(&player_uuid)
                 .ok_or(WorldRuntimeError::PlayerNotFound)?;
+            if p.health <= 0.
+                || p.spectator
+                || p.entity_id == target_id
+                || damage_override.is_some_and(|n| !n.is_finite() || n < 0.)
+            {
+                return Ok(false);
+            }
             let ticks_since = p.last_attack_tick.map_or(100, |t| {
                 u32::try_from(self.world_tick.saturating_sub(t)).unwrap_or(u32::MAX)
             });
-            p.last_attack_tick = Some(self.world_tick);
             let held_stack = if spin {
                 p.riptide_stack.as_ref()
             } else {
@@ -5389,7 +5423,7 @@ impl WorldRuntime {
             .find(|pl| pl.dimension == dim && pl.entity_id == target_id)
             .map(|pl| pl.uuid);
 
-        if defender_player_uuid.is_some() && !self.gamerules.rule_bool("pvp") {
+        if defender_player_uuid.is_some_and(|id| !self.can_receive_player_melee(id)) {
             return Ok(false);
         }
 
@@ -5485,6 +5519,12 @@ impl WorldRuntime {
             });
 
         if damage_override.is_none()
+            && outcome
+                .is_some_and(|hit| !hit.final_damage.is_finite() || !hit.armor_impact.is_finite())
+        {
+            return Ok(false);
+        }
+        if damage_override.is_none()
             && let Some(out) = outcome
             && out.blocked_by_shield
         {
@@ -5520,31 +5560,15 @@ impl WorldRuntime {
                 self.sync_player_entity_metadata(def_uuid);
             }
             if out.final_damage <= 0. {
+                self.finish_entity_hit(player_uuid, spin, Some(out));
                 return Ok(true);
             }
         }
 
-        // Riptide already spent durability on launch, possibly from the offhand.
-        if !spin
-            && damage_override.is_none()
-            && outcome.is_some_and(|o| o.final_damage > 0.)
-            && self
-                .players
-                .get_mut(&player_uuid)
-                .is_some_and(RuntimePlayer::damage_held_weapon)
-        {
-            self.pending_events
-                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
-        }
         let final_dmg = damage_override
             .or_else(|| outcome.map(|o| o.final_damage))
             .unwrap_or(1.0);
-
-        if damage_override.is_none()
-            && let Some(out) = outcome
-        {
-            self.finish_smash(player_uuid, &out);
-        }
+        let contact = outcome.filter(|_| damage_override.is_none());
         if dim == DimensionId::End {
             let is_crystal = self
                 .end
@@ -5573,6 +5597,7 @@ impl WorldRuntime {
                     let _ = self.apply_explosion(edim, epos, power, fire, brk);
                 }
                 if broken {
+                    self.finish_entity_hit(player_uuid, spin, contact);
                     self.pending_events.push(RuntimeEvent::DragonBossBarUpdated);
                     let _ = CRYSTAL_BEAM_BREAK_DAMAGE;
                     return Ok(true);
@@ -5606,49 +5631,40 @@ impl WorldRuntime {
                     &mut explosions,
                     &mut falling,
                 );
+                self.finish_entity_hit(player_uuid, spin, contact);
                 self.pending_events.push(RuntimeEvent::DragonBossBarUpdated);
                 return Ok(true);
             }
         }
 
         if let Some(def_uuid) = defender_player_uuid {
-            let died = if let Some(def_pl) = self.players.get_mut(&def_uuid) {
-                if final_dmg > 0.0 {
-                    def_pl.spend_health(final_dmg);
-                    self.pending_events.push(RuntimeEvent::PlayerVitalsChanged {
-                        player_uuid: def_uuid,
-                    });
-                }
-                def_pl.health <= 0.0
-            } else {
-                false
-            };
-            let def_health = self.players.get(&def_uuid).map(|def_pl| def_pl.health);
-            if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(target_id) {
-                if let Some(hp) = def_health {
-                    ent.health = hp;
-                    ent.data.set_health(hp);
-                }
-                if let Some(out) = outcome {
-                    if out.knockback_strength > 0.0 {
-                        let dx = ent.pos[0] - attacker_state.pos[0];
-                        let dz = ent.pos[2] - attacker_state.pos[2];
-                        let len = (dx * dx + dz * dz).sqrt().max(1e-4);
-                        let kb = f64::from(out.knockback_strength);
-                        ent.vel[0] += (dx / len) * 0.4 * kb;
-                        ent.vel[1] = ent.vel[1].max(0.36);
-                        ent.vel[2] += (dz / len) * 0.4 * kb;
-                    }
-                    if out.fire_ticks > 0 {
-                        let fire_i16 = i16::try_from(out.fire_ticks).unwrap_or(i16::MAX);
-                        ent.fire_ticks = ent.fire_ticks.max(fire_i16);
-                    }
-                }
+            self.finish_entity_hit(player_uuid, spin, contact);
+            self.apply_resolved_melee(
+                def_uuid,
+                final_dmg,
+                contact.map_or(0., |hit| hit.armor_impact),
+            )?;
+            if final_dmg > 0. {
+                self.pending_events.push(RuntimeEvent::PlayerVitalsChanged {
+                    player_uuid: def_uuid,
+                });
             }
-            if died {
-                let _ = self.try_totem_rescue_player(def_uuid, false);
-            } else {
-                self.sync_player_entity_metadata(def_uuid);
+            if let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(target_id)
+                && let Some(out) = outcome
+            {
+                if out.knockback_strength > 0.0 {
+                    let dx = ent.pos[0] - attacker_state.pos[0];
+                    let dz = ent.pos[2] - attacker_state.pos[2];
+                    let len = (dx * dx + dz * dz).sqrt().max(1e-4);
+                    let kb = f64::from(out.knockback_strength);
+                    ent.vel[0] += (dx / len) * 0.4 * kb;
+                    ent.vel[1] = ent.vel[1].max(0.36);
+                    ent.vel[2] += (dz / len) * 0.4 * kb;
+                }
+                if out.fire_ticks > 0 {
+                    let fire_i16 = i16::try_from(out.fire_ticks).unwrap_or(i16::MAX);
+                    ent.fire_ticks = ent.fire_ticks.max(fire_i16);
+                }
             }
             self.apply_thorns_retaliation(
                 player_uuid,
@@ -5879,6 +5895,7 @@ impl WorldRuntime {
         }
 
         if let Some((died, ent_pos)) = hit_info {
+            self.finish_entity_hit(player_uuid, spin, contact);
             if !died
                 && let Some(ent) = self.dim_runtime_mut(dim).entities.get_mut(target_id)
                 && ent.data.has_dirty()
@@ -7162,12 +7179,29 @@ impl WorldRuntime {
         rescued
     }
 
+    /// Mob attacks and player attacks share the player entity's hit immunity.
+    /// Read this before paying any combat costs, even on a blocked hit.
+    pub fn can_receive_player_melee(&self, uuid: [u8; 16]) -> bool {
+        self.rule_bool("pvp")
+            && self.players.get(&uuid).is_some_and(|p| {
+                p.health > 0.
+                    && !p.creative
+                    && !p.spectator
+                    && self
+                        .dim_runtime(p.dimension)
+                        .entities
+                        .get(p.entity_id)
+                        .is_some_and(|e| e.invulnerable_ticks == 0)
+            })
+    }
+
     /// Final PvP damage has already passed armor, shield and effect checks.
     /// The host sends the combat result, so no second health event is needed.
     pub fn apply_resolved_melee(
         &mut self,
         uuid: [u8; 16],
         damage: f32,
+        armor_impact: f32,
     ) -> Result<f32, WorldRuntimeError> {
         let p = self
             .players
@@ -7176,8 +7210,20 @@ impl WorldRuntime {
         if !damage.is_finite() || damage < 0. || p.creative || p.spectator || p.health <= 0. {
             return Ok(p.health);
         }
+        if p.wear_armor_for_hit(armor_impact, self.rng_seed ^ self.world_tick) {
+            self.pending_events
+                .push(RuntimeEvent::PlayerInventoryChanged { player_uuid: uuid });
+        }
         p.spend_health(damage);
-        if p.health <= 0. {
+        let (dim, eid, died) = (p.dimension, p.entity_id, p.health <= 0.);
+        if damage > 0.
+            && let Some(e) = self.dim_runtime_mut(dim).entities.get_mut(eid)
+        {
+            // The mob simulation must see the same contact immunity as
+            // subsequent player attacks, including fully absorbed hits.
+            e.invulnerable_ticks = ironleaf_sim::entities::DEFAULT_IFRAME_TICKS;
+        }
+        if died {
             self.try_totem_rescue_player(uuid, false);
         }
         self.sync_player_entity_metadata(uuid);
@@ -7207,7 +7253,7 @@ impl WorldRuntime {
         attacker_entity_id: Option<i32>,
         force_bypass_armor: bool,
     ) -> Result<f32, WorldRuntimeError> {
-        if raw_damage <= 0.0 {
+        if !raw_damage.is_finite() || raw_damage <= 0.0 {
             return Ok(0.0);
         }
         let gated_off = match kind {
@@ -7247,6 +7293,13 @@ impl WorldRuntime {
                 &p.effects,
                 epf,
             );
+            if !force_bypass_armor
+                && !kind.bypasses_armor()
+                && p.wear_armor_for_hit(raw_damage, self.rng_seed ^ self.world_tick)
+            {
+                self.pending_events
+                    .push(RuntimeEvent::PlayerInventoryChanged { player_uuid });
+            }
             let absorption = p.absorption;
             let lost = p.spend_health(rem);
             let abs_changed = p.absorption != absorption;
@@ -13672,15 +13725,7 @@ impl WorldRuntime {
             .is_some_and(|s| {
                 s.count == 1 && can_place_in_menu_slot(&RuntimeContainerKind::Beacon, 0, s)
             });
-        if !paid
-            || secondary.is_some_and(|e| {
-                self.compute_beacon_pyramid_levels(p.dimension, pos) < 4
-                    || (e != EffectId::REGENERATION && Some(e) != primary)
-            })
-        {
-            return Ok(false);
-        }
-        if !self.set_beacon_effects(uuid, pos, primary, secondary)? {
+        if !paid || !self.set_beacon_effects(uuid, pos, primary, secondary)? {
             return Ok(false);
         }
         if let Some(s) = self.player_menus.get_mut(&uuid) {
@@ -13705,28 +13750,39 @@ impl WorldRuntime {
         if self.get_block(dim, beacon_pos).ok().and_then(block_name) != Some("beacon") {
             return Ok(false);
         }
-        let levels = self.compute_beacon_pyramid_levels(dim, beacon_pos);
-        if levels == 0 {
-            return Ok(false);
-        }
-        let valid_primary = primary_effect.is_none_or(|e| is_valid_beacon_primary(levels, e));
-        if !valid_primary {
-            return Ok(false);
-        }
         let Some(prim) = primary_effect else {
-            self.dim_runtime_mut(dim).beacons.remove(&beacon_pos);
+            if secondary_effect.is_some() {
+                return Ok(false);
+            }
+            let rt = self.dim_runtime_mut(dim);
+            rt.beacons.remove(&beacon_pos);
+            rt.beacon_selections.remove(&beacon_pos);
             return Ok(true);
         };
-        let sec = if levels >= 4 {
-            secondary_effect.filter(|&e| e == EffectId::REGENERATION || e == prim)
-        } else {
-            None
-        };
-        let beacons = &mut self.dim_runtime_mut(dim).beacons;
-        if !beacons.contains_key(&beacon_pos) && beacons.len() >= MAX_TRACKED_BEACONS_PER_DIM {
+        let levels = self.compute_beacon_pyramid_levels(dim, beacon_pos);
+        if !is_valid_beacon_primary(levels, prim)
+            || secondary_effect
+                .is_some_and(|e| levels < 4 || (e != EffectId::REGENERATION && e != prim))
+        {
             return Ok(false);
         }
-        beacons.insert(
+        let rt = self.dim_runtime_mut(dim);
+        // Dormant selections count too, so repeatedly disabling a base
+        // cannot bypass the per-dimension limit.
+        if !rt.beacon_selections.contains_key(&beacon_pos)
+            && rt.beacon_selections.len() >= MAX_TRACKED_BEACONS_PER_DIM
+        {
+            return Ok(false);
+        }
+        let sec = secondary_effect;
+        rt.beacon_selections.insert(
+            beacon_pos,
+            BeaconSelection {
+                primary: prim,
+                secondary: sec,
+            },
+        );
+        rt.beacons.insert(
             beacon_pos,
             RuntimeBeaconState {
                 levels,
@@ -13784,62 +13840,52 @@ impl WorldRuntime {
     }
 
     fn apply_active_beacon_pulses(&mut self) {
-        let mut active = Vec::new();
         for dim in [
             DimensionId::Overworld,
             DimensionId::Nether,
             DimensionId::End,
         ] {
-            let cached: Vec<(BlockPos, RuntimeBeaconState)> = self
+            let selections: Vec<_> = self
                 .dim_runtime(dim)
-                .beacons
+                .beacon_selections
                 .iter()
-                .map(|(&pos, &st)| (pos, st))
+                .map(|(&pos, &choice)| (pos, choice))
                 .collect();
-            let mut to_remove = Vec::new();
-            let mut to_update = Vec::new();
-            for (pos, st) in cached {
-                if self.get_block(dim, pos).ok().and_then(block_name) != Some("beacon") {
-                    to_remove.push(pos);
+            for (pos, choice) in selections {
+                let chunk = ChunkPos {
+                    x: pos.x >> 4,
+                    z: pos.z >> 4,
+                };
+                if !self.dimensions.dimension(dim).store().is_loaded(chunk) {
+                    self.dim_runtime_mut(dim).beacons.remove(&pos);
                     continue;
                 }
-                let Some(prim) = st.primary else {
-                    to_remove.push(pos);
+                let Ok(block) = self.get_block(dim, pos) else {
                     continue;
                 };
+                if block_name(block) != Some("beacon") {
+                    let rt = self.dim_runtime_mut(dim);
+                    rt.beacons.remove(&pos);
+                    rt.beacon_selections.remove(&pos);
+                    continue;
+                }
                 let levels = self.compute_beacon_pyramid_levels(dim, pos);
-                if levels == 0 || !is_valid_beacon_primary(levels, prim) {
-                    to_remove.push(pos);
+                if !is_valid_beacon_primary(levels, choice.primary) {
+                    self.dim_runtime_mut(dim).beacons.remove(&pos);
                     continue;
                 }
-                let sec = if levels >= 4 {
-                    st.secondary
-                        .filter(|&e| e == EffectId::REGENERATION || e == prim)
-                } else {
-                    None
-                };
-                if levels != st.levels || sec != st.secondary {
-                    to_update.push((
-                        pos,
-                        RuntimeBeaconState {
-                            levels,
-                            primary: Some(prim),
-                            secondary: sec,
-                        },
-                    ));
-                }
-                active.push((dim, pos, levels, Some(prim), sec));
+                let primary = Some(choice.primary);
+                let secondary = choice.secondary.filter(|_| levels >= 4);
+                self.dim_runtime_mut(dim).beacons.insert(
+                    pos,
+                    RuntimeBeaconState {
+                        levels,
+                        primary,
+                        secondary,
+                    },
+                );
+                self.apply_beacon_effects_at(dim, pos, levels, primary, secondary);
             }
-            let beacons = &mut self.dim_runtime_mut(dim).beacons;
-            for pos in to_remove {
-                beacons.remove(&pos);
-            }
-            for (pos, updated) in to_update {
-                beacons.insert(pos, updated);
-            }
-        }
-        for (dim, pos, levels, primary, secondary) in active {
-            self.apply_beacon_effects_at(dim, pos, levels, primary, secondary);
         }
     }
 
