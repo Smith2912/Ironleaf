@@ -114,7 +114,13 @@ pub fn materialize_normal_surface_preview(
     entries
         .try_reserve_exact(COLUMN_COUNT * SHELL_DEPTH)
         .map_err(|_| NormalSurfacePreviewError::AllocationCapacity)?;
-    for (column, values) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
+    for (column, values) in density
+        .values()
+        .as_chunks::<COLUMN_HEIGHT>()
+        .0
+        .iter()
+        .enumerate()
+    {
         if let Some(top) = values.iter().rposition(|&value| value > 0.0) {
             let bottom = top.saturating_sub(SHELL_DEPTH - 1);
             for (depth, _) in values[bottom..=top]
@@ -322,7 +328,7 @@ pub fn materialize_normal_depth_preview(
 }
 
 fn find_column_top(values: &[f32]) -> Option<usize> {
-    for (chunk_idx, chunk) in values.chunks_exact(8).enumerate().rev() {
+    for (chunk_idx, chunk) in values.as_chunks::<8>().0.iter().enumerate().rev() {
         let mut any_positive = false;
         for &v in chunk {
             any_positive |= v > 0.0;
@@ -337,15 +343,15 @@ fn find_column_top(values: &[f32]) -> Option<usize> {
 
 fn count_column_positives(prefix: &[f32]) -> usize {
     let mut total = 0_usize;
-    let mut chunks = prefix.chunks_exact(8);
-    for chunk in &mut chunks {
+    let (chunks, tail) = prefix.as_chunks::<8>();
+    for chunk in chunks {
         let mut c = 0_usize;
         for &v in chunk {
             c += usize::from(v > 0.0);
         }
         total += c;
     }
-    for &v in chunks.remainder() {
+    for &v in tail {
         total += usize::from(v > 0.0);
     }
     total
@@ -399,7 +405,12 @@ fn materialize_depth_with_caves(
     let mut top = [None; COLUMN_COUNT];
     let mut dirt_layers = [0_usize; COLUMN_COUNT];
     let mut count = 0_usize;
-    for (column, values) in density_values.chunks_exact(COLUMN_HEIGHT).enumerate() {
+    for (column, values) in density_values
+        .as_chunks::<COLUMN_HEIGHT>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let Some(column_top) = find_column_top(values) else {
             continue;
         };
@@ -709,7 +720,13 @@ mod tests {
                     .map_err(NormalSurfacePreviewError::Interpolation)?;
                 let density = interpolate_preview(&corners)?;
                 let mut scalar_entries = Vec::new();
-                for (column, col_vals) in density.values().chunks_exact(COLUMN_HEIGHT).enumerate() {
+                for (column, col_vals) in density
+                    .values()
+                    .as_chunks::<COLUMN_HEIGHT>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
                     let Some(top) = col_vals.iter().rposition(|&v| v > 0.0) else {
                         continue;
                     };

@@ -294,11 +294,10 @@ impl SerializableChunkData {
         let mut c = self.metadata;
         if let Some(Tag::List(_, entries)) = c.get_mut("block_entities") {
             for entry in entries {
-                if let Tag::Compound(be) = entry {
-                    if matches!(be.get("id"), Some(Tag::String(id)) if matches!(id.as_str(), "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace"))
-                    {
-                        furnace::normalize(be, None)?;
-                    }
+                if let Tag::Compound(be) = entry
+                    && matches!(be.get("id"), Some(Tag::String(id)) if matches!(id.as_str(), "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace"))
+                {
+                    furnace::normalize(be, None)?;
                 }
             }
         }

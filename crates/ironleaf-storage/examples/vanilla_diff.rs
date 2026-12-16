@@ -261,7 +261,7 @@ mod tests {
         let mut reference = fixture(dim);
         reference.sections[7].blocks = Some(vec![VanillaBlockState(1); 4096]);
         let mut blocks = vec![VanillaBlockState(0); 98304];
-        for column in blocks.chunks_exact_mut(384) {
+        for column in blocks.as_chunks_mut::<384>().0 {
             column[112..128].fill(VanillaBlockState(1));
         }
         let light = ChunkLightData::from_raw_layers(

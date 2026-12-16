@@ -648,7 +648,7 @@ fn run_multiplayer_soak(
         let mut cached_hits = 0_usize;
         for step_idx in 0..ticks {
             let t = start_tick + step_idx;
-            let dx = if t % 2 == 0 { 0.15 } else { -0.15 };
+            let dx = if t.is_multiple_of(2) { 0.15 } else { -0.15 };
             for (p_idx, session) in sessions.iter_mut().enumerate() {
                 let next_tick = session.motion.tick() + 1;
                 session
@@ -675,7 +675,7 @@ fn run_multiplayer_soak(
                 session.outbound_ring.extend_from_slice(ack.as_bytes());
                 total_wire_bytes += ack.as_bytes().len() + 2;
 
-                if (t + p_idx) % 4 == 0 {
+                if (t + p_idx).is_multiple_of(4) {
                     let target_chunk = chunk_keys
                         [(t + p_idx + session.chunk.x.unsigned_abs() as usize) % chunk_keys.len()];
                     let raw_arc = stage_single_editor_chunk_cached(
@@ -829,7 +829,7 @@ fn run_100p_mobs_light_soak(
         let mut fanout = 0_usize;
         for step_idx in 0..ticks {
             let t = start_tick + step_idx;
-            let dx = if t % 2 == 0 { 0.15 } else { -0.15 };
+            let dx = if t.is_multiple_of(2) { 0.15 } else { -0.15 };
             for (p_idx, (session, vital)) in sessions.iter_mut().zip(vitals.iter_mut()).enumerate()
             {
                 let next_tick = session.motion.tick() + 1;
@@ -859,7 +859,7 @@ fn run_100p_mobs_light_soak(
                 session.outbound_ring.extend_from_slice(ack.as_bytes());
                 fanout += ack.as_bytes().len() + 2;
 
-                if (t + p_idx) % 4 == 0 {
+                if (t + p_idx).is_multiple_of(4) {
                     let target_chunk = chunk_keys
                         [(t + p_idx + session.chunk.x.unsigned_abs() as usize) % chunk_keys.len()];
                     let lit_arc = stage_single_editor_chunk_compressed_with_real_light(

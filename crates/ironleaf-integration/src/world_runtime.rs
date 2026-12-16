@@ -2880,7 +2880,9 @@ impl WorldRuntime {
             for (pos, state) in chunk_deltas {
                 let _ = dim_state.set_block_raw(pos, state);
             }
-            dim_state.recompute_light_with_neighbors(chunk);
+            if dim_state.pending_stream_light() != Some(chunk) {
+                dim_state.recompute_light_with_neighbors(chunk);
+            }
         }
         let dimension = self.dimensions.dimension(dim);
         let listeners: Vec<_> = dimension
@@ -2933,7 +2935,9 @@ impl WorldRuntime {
                 }
             }
         }
-        Ok(true)
+        // We can schedule subsequent generation while lighting runs, but
+        // staging a packet must wait for the completed neighborhood.
+        Ok(state.pending_stream_light().is_none())
     }
 
     pub fn ensure_chunk(
@@ -7899,7 +7903,7 @@ impl WorldRuntime {
                                 .saturating_add(1)
                                 .min(POWDER_SNOW_FREEZE_TICKS);
                             if player.freeze_ticks >= POWDER_SNOW_FREEZE_TICKS
-                                && self.world_tick % 40 == 0
+                                && self.world_tick.is_multiple_of(40)
                                 && freeze_damage
                             {
                                 extra_hazard_dmg.push((1.0, DamageKind::Generic, true));
@@ -7947,13 +7951,13 @@ impl WorldRuntime {
             }
         }
 
-        if self.world_tick % 20 == 0 {
+        if self.world_tick.is_multiple_of(20) {
             self.tick_encounters();
         }
-        if self.world_tick % 40 == 0 {
+        if self.world_tick.is_multiple_of(40) {
             self.pulse_conduits();
         }
-        if self.world_tick % 80 == 0 {
+        if self.world_tick.is_multiple_of(80) {
             self.apply_active_beacon_pulses();
         }
 
@@ -10381,10 +10385,11 @@ impl WorldRuntime {
                             _ => false,
                         };
                         accepted = took;
-                        if took && mode != ContainerClickMode::Swap {
-                            if let Some(p) = self.players.get_mut(&player_uuid) {
-                                p.cursor = cursor;
-                            }
+                        if took
+                            && mode != ContainerClickMode::Swap
+                            && let Some(p) = self.players.get_mut(&player_uuid)
+                        {
+                            p.cursor = cursor;
                         }
                         self.refresh_derived_container_output(player_uuid, dim, &kind, pos);
                         return Ok(self.finish_container_click(
@@ -11613,12 +11618,11 @@ impl WorldRuntime {
         };
         let existing = self.dim_runtime(dim).block_entities.get(&pos);
         let mut nbt_payload = build_vanilla_block_entity_nbt(pos, be_type, existing);
-        if let Some(f) = self.dim_runtime(dim).furnaces.get(&pos) {
-            if let Ok(payload) =
+        if let Some(f) = self.dim_runtime(dim).furnaces.get(&pos)
+            && let Ok(payload) =
                 ironleaf_storage::anvil::furnace::network(&nbt_payload, Some(&f.to_stored_v3(pos)))
-            {
-                nbt_payload = payload;
-            }
+        {
+            nbt_payload = payload;
         }
         let rec = BlockEntityRecord {
             pos,
@@ -14639,7 +14643,9 @@ fn restore_extra_effects(data: &[u8]) -> Vec<ActiveEffect> {
         return Vec::new();
     }
     bytes
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .filter_map(|chunk| {
             let id = EffectId(chunk[0]);
             let duration = i32::from_le_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);

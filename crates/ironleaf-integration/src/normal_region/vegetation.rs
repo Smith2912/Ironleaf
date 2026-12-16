@@ -104,7 +104,10 @@ pub(super) fn decorate(
     }
     for &(_, base) in &candidates {
         if !clear_runway(base)
-            && cover.at(base.x, base.y, base.z).next_u64() % 10 == 0
+            && cover
+                .at(base.x, base.y, base.z)
+                .next_u64()
+                .is_multiple_of(10)
             && terrain(snapshots, base) == Some(AIR)
             && !edits.contains_key(&base)
         {
@@ -399,7 +402,7 @@ pub(super) fn decorate_full_overworld_w1_chunk(
         } else {
             28
         };
-        if roll % divisor != 0 {
+        if !roll.is_multiple_of(divisor) {
             continue;
         }
         let height = 4 + ((roll >> 8) % 6) as i32;
@@ -437,7 +440,7 @@ pub(super) fn decorate_full_overworld_w1_chunk(
             && (1..=14).contains(&lx)
             && (1..=14).contains(&lz)
             && base.y >= 64
-            && roll % 48 == 0
+            && roll.is_multiple_of(48)
         {
             let height = 1 + ((roll >> 8) % 3) as i32;
             let clear = (0..height).all(|dy| {
@@ -480,7 +483,7 @@ pub(super) fn decorate_full_overworld_w1_chunk(
     // 3. Shoreline Sugar Cane adjacent to y=62 water.
     for base in shoreline_candidates {
         let roll = uniform_roll(cover_rng, base.x, base.y, base.z);
-        if roll % 9 != 0 {
+        if !roll.is_multiple_of(9) {
             continue;
         }
         let height = 1 + ((roll >> 8) % 3) as i32;
@@ -510,7 +513,7 @@ pub(super) fn decorate_full_overworld_w1_chunk(
     // 4. Swamp Lily Pads floating on y=62 water.
     for (_biome, base) in lilypad_candidates {
         let roll = uniform_roll(cover_rng, base.x, base.y, base.z);
-        if roll % 14 == 0 && fast_is_air(snapshot, &column_top, &edits, base) {
+        if roll.is_multiple_of(14) && fast_is_air(snapshot, &column_top, &edits, base) {
             edits.insert(base, LILY_PAD);
         }
     }
@@ -561,8 +564,8 @@ pub(super) fn decorate_full_overworld_w1_chunk(
                 | FullOverworldBiome::ColdOcean
                 | FullOverworldBiome::DeepColdOcean
         );
-        let want_kelp = kelp_ocean && floor_y <= 58 && roll % 18 == 0;
-        let want_seagrass = !want_kelp && roll % 7 == 0;
+        let want_kelp = kelp_ocean && floor_y <= 58 && roll.is_multiple_of(18);
+        let want_seagrass = !want_kelp && roll.is_multiple_of(7);
         if !want_kelp && !want_seagrass {
             continue;
         }
@@ -850,7 +853,7 @@ fn w3_tree_kind(biome: FullOverworldBiome, lush_here: bool, rank: u64) -> TreeKi
         FullOverworldBiome::MangroveSwamp => TreeKind::Mangrove,
         FullOverworldBiome::Swamp => TreeKind::SwampOak,
         FullOverworldBiome::MushroomFields => {
-            if rank % 2 == 0 {
+            if rank.is_multiple_of(2) {
                 TreeKind::GiantRedMushroom
             } else {
                 TreeKind::GiantBrownMushroom
@@ -1029,7 +1032,7 @@ fn decorate_streaming_chunk_with_mode(
             continue;
         }
         let roll = cover.at(base.x, base.y, base.z).next_u64();
-        if roll % grass_divisor == 0 {
+        if roll.is_multiple_of(grass_divisor) {
             edits.insert(base, SHORT_GRASS);
         } else if environment_pack {
             let (dandelion_mod, poppy_mod) = match biome {
@@ -1051,7 +1054,7 @@ fn decorate_streaming_chunk_with_mode(
 fn select_biome_tree(biome: OverworldBiome, rank: u64) -> TreeKind {
     match biome {
         OverworldBiome::Plains => {
-            if rank % 4 == 0 {
+            if rank.is_multiple_of(4) {
                 TreeKind::Birch
             } else {
                 TreeKind::Oak
@@ -1678,7 +1681,7 @@ fn stage_w3_biome_tree(
                 ));
             }
             let tip = BlockPos {
-                x: base.x + if rank % 2 == 0 { 1 } else { -1 },
+                x: base.x + if rank.is_multiple_of(2) { 1 } else { -1 },
                 y: base.y + 3,
                 z: base.z,
             };

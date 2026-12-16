@@ -1533,7 +1533,7 @@ impl SharedPeerProtocol {
             policy,
         }))
     }
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn pop(&mut self) -> Option<EncodedPacket> {
         if self.state.queued == 0 {
             return None;

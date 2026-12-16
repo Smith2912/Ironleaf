@@ -136,11 +136,13 @@ fn show(error: impl core::fmt::Debug) -> String {
     format!("{error:?}")
 }
 fn bytes(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.is_ascii() || hex.len() % 2 != 0 || hex.len() > 128 {
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) || hex.len() > 128 {
         return Err("invalid finite vector".into());
     }
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let text = core::str::from_utf8(pair).map_err(show)?;
             u8::from_str_radix(text, 16).map_err(show)

@@ -540,10 +540,10 @@ impl<A: SessionAuthority> GameplaySlice<A> {
             .transpose()
             .map_err(|_| GameplaySliceError::Mapping)?;
         candidate.commit();
-        if let Some(snapshot) = motion {
-            if let Locomotion::Motion(ingress) = &mut *f.locomotion {
-                ingress.remember(MotionStamp { snapshot, tick });
-            }
+        if let Some(snapshot) = motion
+            && let Locomotion::Motion(ingress) = &mut *f.locomotion
+        {
+            ingress.remember(MotionStamp { snapshot, tick });
         }
         if let Some(visibility) = visibility {
             visibility.commit();
@@ -923,12 +923,12 @@ fn client_controlled_action_refusal(
 fn commit_controlled_mining(
     candidate: ironleaf_integration::mining_progress::PreparedMiningChange<'_>,
 ) -> Result<Result<(), ironleaf_integration::mining_progress::MiningRefusal>, GameplaySliceError> {
-    if let Err(error) = candidate.outcome() {
-        if !client_mining_refusal(error) {
-            return Err(GameplaySliceError::Controlled(
-                ironleaf_integration::fractional_survival::ControlledError::Mining(error),
-            ));
-        }
+    if let Err(error) = candidate.outcome()
+        && !client_mining_refusal(error)
+    {
+        return Err(GameplaySliceError::Controlled(
+            ironleaf_integration::fractional_survival::ControlledError::Mining(error),
+        ));
     }
     Ok(candidate.commit().map(|_| ()))
 }

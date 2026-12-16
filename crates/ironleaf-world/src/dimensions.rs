@@ -119,6 +119,9 @@ pub struct DimensionState {
     store_exposed: bool,
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
+    // At most one staged chunk per dimension. No speculative light is
+    // published to snapshots or the wire while its queues are active.
+    stream_light: Option<ChunkPos>,
     chunk_lru: VecDeque<ChunkPos>,
     simulation_chunks: BTreeSet<ChunkPos>,
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
@@ -166,6 +169,7 @@ impl DimensionState {
             store_exposed: false,
             generator,
             terrain_worker: None,
+            stream_light: None,
             chunk_lru: VecDeque::new(),
             simulation_chunks: BTreeSet::new(),
             chunk_status: BTreeMap::new(),
@@ -450,8 +454,34 @@ impl DimensionState {
         Ok(())
     }
 
-    /// Commit at most one completed job. Never wait for generation here.
+    pub fn pending_stream_light(&self) -> Option<ChunkPos> {
+        self.stream_light
+    }
+
+    /// Advance one lighting slice or commit one terrain snapshot. The caller
+    /// replays saved edits immediately on Some, before light seeding and
+    /// before any reader can observe the new terrain.
     pub fn poll_chunk(&mut self) -> Result<Option<ChunkPos>, DimensionError> {
+        if let Some(pos) = self.stream_light {
+            if !self.store.is_loaded(pos) {
+                self.stream_light = None;
+                return Ok(None);
+            }
+            if !self.light_engine.has_chunk(pos) {
+                self.light_engine
+                    .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
+                self.light_engine.propagate_light_sources(
+                    &self.store,
+                    pos,
+                    &vanilla_light_shape_props,
+                );
+            }
+            if let Some(affected) = self.light_engine.advance_stream_light(&self.store, 8192) {
+                self.publish_light(pos, affected);
+                self.stream_light = None;
+            }
+            return Ok(None);
+        }
         let Some(worker) = &mut self.terrain_worker else {
             return Ok(None);
         };
@@ -463,7 +493,8 @@ impl DimensionState {
             return Ok(None);
         }
         chunk.status = ChunkStatus::Full;
-        self.install_generated_chunk(chunk)?;
+        self.install_generated_chunk_inner(chunk, false)?;
+        self.stream_light = Some(pos);
         Ok(Some(pos))
     }
 
@@ -491,6 +522,9 @@ impl DimensionState {
     ) -> Result<ChunkStatus, DimensionError> {
         let current = self.chunk_status(chunk);
         if self.store.is_loaded(chunk) && current >= target {
+            if self.stream_light == Some(chunk) && target >= ChunkStatus::Light {
+                self.finish_stream_light();
+            }
             return Ok(current);
         }
         // Generate up to `Features` when `target >= Light` so we skip the redundant isolated
@@ -541,6 +575,7 @@ impl DimensionState {
         generated: GeneratedChunk,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {
+        self.finish_stream_light();
         let pos = generated.position;
         let status = generated.status;
 
@@ -616,23 +651,25 @@ impl DimensionState {
             let affected =
                 self.light_engine
                     .load_chunk(&self.store, pos, vanilla_light_shape_props);
-            for cp in affected {
-                if self.store.is_loaded(cp) {
-                    if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                        self.light_chunks.insert(cp, Arc::new(light));
-                    }
-                }
-            }
-            if !self.light_chunks.contains_key(&pos) {
-                if let Some(light) = self.light_engine.export_chunk_light(pos) {
-                    self.light_chunks.insert(pos, Arc::new(light));
-                }
-            }
+            self.publish_light(pos, affected);
         }
         Ok(status)
     }
 
+    // Explicit synchronous callers such as world edits must see all earlier
+    // changes, including cross-border light. No worker holds a stale copy.
+    fn finish_stream_light(&mut self) {
+        if let Some(pos) = self.stream_light.take() {
+            self.relight_now(pos);
+        }
+    }
+
     pub fn recompute_light_with_neighbors(&mut self, chunk: ChunkPos) -> Option<&ChunkLightData> {
+        self.finish_stream_light();
+        self.relight_now(chunk)
+    }
+
+    fn relight_now(&mut self, chunk: ChunkPos) -> Option<&ChunkLightData> {
         if !self.store.is_loaded(chunk) {
             return None;
         }
@@ -645,22 +682,27 @@ impl DimensionState {
         } else {
             Vec::new()
         };
-        for cp in affected {
-            if self.store.is_loaded(cp) {
-                if let Some(light) = self.light_engine.export_chunk_light(cp) {
-                    self.light_chunks.insert(cp, Arc::new(light));
-                }
-            }
-        }
-        if !self.light_chunks.contains_key(&chunk) {
-            if let Some(light) = self.light_engine.export_chunk_light(chunk) {
-                self.light_chunks.insert(chunk, Arc::new(light));
-            }
-        }
+        self.publish_light(chunk, affected);
         self.light_chunks.get(&chunk).map(Arc::as_ref)
     }
 
+    fn publish_light(&mut self, chunk: ChunkPos, affected: Vec<ChunkPos>) {
+        for cp in affected {
+            if self.store.is_loaded(cp)
+                && let Some(light) = self.light_engine.export_chunk_light(cp)
+            {
+                self.light_chunks.insert(cp, Arc::new(light));
+            }
+        }
+        if !self.light_chunks.contains_key(&chunk)
+            && let Some(light) = self.light_engine.export_chunk_light(chunk)
+        {
+            self.light_chunks.insert(chunk, Arc::new(light));
+        }
+    }
+
     pub fn unload_chunk(&mut self, chunk: ChunkPos) -> bool {
+        self.finish_stream_light();
         let existed = self.store.unload_chunk(chunk);
         self.chunk_lru.retain(|&c| c != chunk);
         self.chunk_status.remove(&chunk);
@@ -959,6 +1001,7 @@ impl DimensionManager {
     ) -> Result<usize, DimensionError> {
         let r = radius.max(0);
         let state = self.dimension_mut(dim);
+        state.finish_stream_light();
         let mut count = 0_usize;
         let mut newly_generated = Vec::new();
         for dz in -r..=r {
@@ -994,10 +1037,10 @@ impl DimensionManager {
             .light_engine
             .run_light_updates(&state.store, vanilla_light_shape_props);
         for cp in affected.into_iter().chain(newly_generated) {
-            if state.store.is_loaded(cp) {
-                if let Some(light) = state.light_engine.export_chunk_light(cp) {
-                    state.light_chunks.insert(cp, Arc::new(light));
-                }
+            if state.store.is_loaded(cp)
+                && let Some(light) = state.light_engine.export_chunk_light(cp)
+            {
+                state.light_chunks.insert(cp, Arc::new(light));
             }
         }
         Ok(count)

@@ -183,7 +183,7 @@ mod tests {
             .ok_or("incorrect favicon MIME type")?;
         assert_eq!(encoded.len() % 4, 0);
         let mut decoded = Vec::new();
-        for quartet in encoded.as_bytes().chunks_exact(4) {
+        for quartet in encoded.as_bytes().as_chunks::<4>().0 {
             let mut word = 0u32;
             for byte in quartet {
                 let value = match byte {

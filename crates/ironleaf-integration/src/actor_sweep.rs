@@ -146,18 +146,16 @@ pub fn inspect_actor_sweep(
                     let fixed_max = offset(base, other.max)?;
                     if let Some(time) =
                         box_translation_time(min, max, delta_ticks, fixed_min, fixed_max, touch)
-                    {
-                        if best
+                        && best
                             .as_ref()
                             .is_none_or(|previous| time.less(previous.time))
-                        {
-                            best = Some(ActorSweepHit {
-                                handle,
-                                moving_box,
-                                stationary_box,
-                                time,
-                            });
-                        }
+                    {
+                        best = Some(ActorSweepHit {
+                            handle,
+                            moving_box,
+                            stationary_box,
+                            time,
+                        });
                     }
                 }
             }

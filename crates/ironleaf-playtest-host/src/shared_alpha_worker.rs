@@ -1,8 +1,9 @@
 //! Private caller-owned shared configuration worker, not a Ready or live server.
 //! Keep this owner and the separately owned admission slot outside every future
 //! that borrows them. Dropping either is not closure, settlement or recovery.
+#[cfg(test)]
+use crate::launch::LaunchError;
 use crate::{
-    launch::LaunchError,
     session_loop::{
         self, OwnedAdmissionProgress, PairedSharedPreparation, SharedAdmissionSlot,
         SharedCallerAdmission, SharedConfigPreAuth,
@@ -26,6 +27,7 @@ use ironleaf_integration::{
 };
 use ironleaf_storage::host::shared_alpha::shared_alpha_v2::ResumeBundleV2;
 
+#[cfg(test)]
 /// Preallocated before consuming the real V2 bundle. Every ordinary refusal
 /// retains the actual inputs and any model custody; allocation can abort.
 #[must_use = "setup refusal retains actual model and input custody"]
@@ -42,6 +44,7 @@ pub(crate) struct SharedWorkerStartFailure {
     pair_error: Option<std::borrow::Cow<'static, str>>,
 }
 
+#[cfg(test)]
 /// Local refusal category; this is not a native or recovery receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SharedWorkerFailureStage {
@@ -50,6 +53,7 @@ pub(crate) enum SharedWorkerFailureStage {
     Pair,
     Internal,
 }
+#[cfg(test)]
 impl SharedWorkerStartFailure {
     pub(crate) fn stage(&self) -> SharedWorkerFailureStage {
         if self.resume_error.is_some() {
@@ -74,6 +78,7 @@ impl SharedWorkerStartFailure {
     }
 }
 
+#[cfg(test)]
 /// Owns the actual B owner and issuer and the paired native pre-authentication
 /// and terminal state. AdmissionSlot is separately caller-owned to avoid a
 /// self-reference when the captured native session borrows it.
@@ -84,6 +89,7 @@ pub(crate) struct SharedAlphaWorker<'a> {
     admission: SharedCallerAdmission,
     capsule: SharedConfigPreAuth<'a>,
 }
+#[cfg(test)]
 impl<'a> SharedAlphaWorker<'a> {
     /// The declaration is a structural mapping, never authentication. The
     /// actual bounded session, allowlist and qualified factories remain checked
@@ -216,33 +222,45 @@ pub(crate) struct SharedAlphaGroup {
 /// authentication, native closure, or a delivery receipt.
 enum SharedGroupFailurePhase {
     Preparing,
-    PeerRefused(SharedOperationError),
-    PairUnpublished(std::borrow::Cow<'static, str>),
+    PeerRefused {
+        _cause: SharedOperationError,
+    },
+    PairUnpublished {
+        _cause: std::borrow::Cow<'static, str>,
+    },
+    #[cfg(test)]
     PairRolledBack(std::borrow::Cow<'static, str>),
     Internal,
 }
+#[cfg(test)]
 /// Borrowed diagnosis of the exact retained pre-Hello setup refusal.
 pub(crate) enum SharedGroupFailureCause<'a> {
     Peer(&'a SharedOperationError),
     Pair(&'a str),
 }
+#[cfg(test)]
 impl SharedGroupFailurePhase {
     fn cause(&self) -> Option<SharedGroupFailureCause<'_>> {
         match self {
-            Self::PeerRefused(error) => Some(SharedGroupFailureCause::Peer(error)),
-            Self::PairUnpublished(error) | Self::PairRolledBack(error) => {
+            Self::PeerRefused { _cause: error } => Some(SharedGroupFailureCause::Peer(error)),
+            Self::PairUnpublished { _cause: error } | Self::PairRolledBack(error) => {
                 Some(SharedGroupFailureCause::Pair(error))
             }
             Self::Preparing | Self::Internal => None,
         }
     }
     fn recoverable(&self) -> bool {
-        matches!(self, Self::PeerRefused(_) | Self::PairRolledBack(_))
+        matches!(
+            self,
+            Self::PeerRefused { _cause: _ } | Self::PairRolledBack(_)
+        )
     }
     fn stage(&self) -> SharedWorkerFailureStage {
         match self {
-            Self::PeerRefused(_) => SharedWorkerFailureStage::Peer,
-            Self::PairUnpublished(_) | Self::PairRolledBack(_) => SharedWorkerFailureStage::Pair,
+            Self::PeerRefused { _cause: _ } => SharedWorkerFailureStage::Peer,
+            Self::PairUnpublished { _cause: _ } | Self::PairRolledBack(_) => {
+                SharedWorkerFailureStage::Pair
+            }
             Self::Preparing | Self::Internal => SharedWorkerFailureStage::Internal,
         }
     }
@@ -259,6 +277,7 @@ pub(crate) struct SharedGroupSlotFailure {
     phase: SharedGroupFailurePhase,
 }
 
+#[cfg(test)]
 /// Exact pre-Hello inputs recovered without opening a connection or retrying.
 /// Original deadlines and policy are retained; later use must revalidate them.
 #[must_use = "recovered input still owns its original socket and admission"]
@@ -268,6 +287,7 @@ pub(crate) struct RecoveredSharedPreHello {
     membership: UuidAllowlist,
     phase: SharedGroupFailurePhase,
 }
+#[cfg(test)]
 impl RecoveredSharedPreHello {
     pub(crate) fn cause(&self) -> Option<SharedGroupFailureCause<'_>> {
         self.phase.cause()
@@ -286,6 +306,7 @@ impl RecoveredSharedPreHello {
     }
 }
 
+#[cfg(test)]
 impl SharedGroupSlotFailure {
     pub(crate) fn cause(&self) -> Option<SharedGroupFailureCause<'_>> {
         self.phase.cause()
@@ -384,7 +405,7 @@ impl SharedAlphaGroup {
         {
             Ok(handle) => handle,
             Err(error) => {
-                failure.phase = SharedGroupFailurePhase::PeerRefused(error);
+                failure.phase = SharedGroupFailurePhase::PeerRefused { _cause: error };
                 return Err(failure);
             }
         };
@@ -418,12 +439,13 @@ impl SharedAlphaGroup {
                 failure.input = Some(input);
                 failure.membership = Some(membership);
                 failure.handle = Some(handle);
-                failure.phase = SharedGroupFailurePhase::PairUnpublished(error);
+                failure.phase = SharedGroupFailurePhase::PairUnpublished { _cause: error };
                 Err(failure)
             }
         }
     }
 
+    #[cfg(test)]
     /// Explicitly undo only a paired-setup refusal, before Hello or any native
     /// output. The B owner validates the original issuer, handle, association
     /// and unpublished state; on refusal the failure retains every input and
@@ -432,18 +454,22 @@ impl SharedAlphaGroup {
         &mut self,
         failure: &mut SharedGroupSlotFailure,
     ) -> Result<(), SharedOperationError> {
-        if !matches!(failure.phase, SharedGroupFailurePhase::PairUnpublished(_)) {
+        if !matches!(
+            failure.phase,
+            SharedGroupFailurePhase::PairUnpublished { _cause: _ }
+        ) {
             return Err(SharedOperationError::Stale);
         }
         self.owner
             .rollback_v2_loading_peer(&self.issuer, &mut failure.handle)?;
-        if let SharedGroupFailurePhase::PairUnpublished(error) = &mut failure.phase {
+        if let SharedGroupFailurePhase::PairUnpublished { _cause: error } = &mut failure.phase {
             let retained_error = std::mem::take(error);
             failure.phase = SharedGroupFailurePhase::PairRolledBack(retained_error);
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn has_retained_loading_custody(&self) -> bool {
         self.owner.has_retained_v2_loading_custody()
     }
@@ -459,9 +485,11 @@ impl<'a> SharedGroupSlot<'a> {
     pub(crate) fn poll_admission(&mut self) -> OwnedAdmissionProgress {
         self.admission.poll()
     }
+    #[cfg(test)]
     pub(crate) fn admission_error(&self) -> Option<&LaunchError> {
         self.admission.error()
     }
+    #[cfg(test)]
     pub(crate) fn release_failed_setup_local(&mut self) -> bool {
         self.admission.release_failed_setup_local()
     }
@@ -485,6 +513,7 @@ impl<'a> SharedGroupSlot<'a> {
     pub(crate) fn poll_configuration(&mut self, group: &SharedAlphaGroup) -> SharedConfigPoll {
         self.capsule.poll_configuration(&group.owner)
     }
+    #[cfg(test)]
     pub(crate) fn terminal_error(&self) -> Option<&SharedTerminalError> {
         self.capsule.terminal_error()
     }
@@ -497,8 +526,18 @@ mod recovery_phase_tests {
     fn only_refused_or_checked_rollback_phases_permit_recovery() {
         assert!(!SharedGroupFailurePhase::Preparing.recoverable());
         assert!(!SharedGroupFailurePhase::Internal.recoverable());
-        assert!(!SharedGroupFailurePhase::PairUnpublished("synthetic".into()).recoverable());
-        assert!(SharedGroupFailurePhase::PeerRefused(SharedOperationError::Stale).recoverable());
+        assert!(
+            !SharedGroupFailurePhase::PairUnpublished {
+                _cause: "synthetic".into()
+            }
+            .recoverable()
+        );
+        assert!(
+            SharedGroupFailurePhase::PeerRefused {
+                _cause: SharedOperationError::Stale
+            }
+            .recoverable()
+        );
         assert!(SharedGroupFailurePhase::PairRolledBack("synthetic".into()).recoverable());
     }
 }

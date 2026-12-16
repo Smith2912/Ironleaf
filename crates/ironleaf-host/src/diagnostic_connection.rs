@@ -293,13 +293,12 @@ impl GuardedConfigurationPlan {
     /// Check a digest plan before any configuration output; byte plans retain
     /// their existing later comparison behavior.
     pub fn preflight(&self, configuration: &ConfigurationExchange) -> Result<(), DiagnosticError> {
-        if let Some(digest) = &self.digest {
-            if !configuration
+        if let Some(digest) = &self.digest
+            && !configuration
                 .compare_digest_pre_offer(digest)
                 .map_err(DiagnosticError::Configuration)?
-            {
-                return Err(DiagnosticError::ConfigurationPlanMismatch);
-            }
+        {
+            return Err(DiagnosticError::ConfigurationPlanMismatch);
         }
         Ok(())
     }
@@ -1331,38 +1330,38 @@ impl<T: CandidateTransport> ConnectionCore<T> {
             writing_control = true;
             write_source = WriteSource::Control;
             if let Some(threshold) = self.compression_threshold {
-                if self.control_len == 0 {
-                    if let Some(raw) = self.control.output() {
-                        let parsed = decode_uncompressed(
-                            raw,
-                            FrameLimits {
-                                maximum_body_bytes: 64,
-                                maximum_length_prefix_bytes: 3,
-                            },
-                        )
-                        .map_err(DiagnosticError::Frame)?
-                        .ok_or(DiagnosticError::InvalidInitialState)?;
-                        let compressed = encode_compressed(
-                            parsed.id,
-                            parsed.payload,
-                            threshold,
-                            FrameLimits {
-                                maximum_body_bytes: 64,
-                                maximum_length_prefix_bytes: 5,
-                            },
-                        )
-                        .map_err(DiagnosticError::Frame)?;
-                        if compressed.len() > self.control_output.len()
-                            || raw.len() > usize::from(u8::MAX)
-                        {
-                            return Err(DiagnosticError::Budget);
-                        }
-                        self.control_output[..compressed.len()].copy_from_slice(&compressed);
-                        self.control_len = compressed.len() as u8;
-                        self.control_offset = 0;
-                        self.control_raw_len = raw.len() as u8;
-                        self.control_raw_acked = 0;
+                if self.control_len == 0
+                    && let Some(raw) = self.control.output()
+                {
+                    let parsed = decode_uncompressed(
+                        raw,
+                        FrameLimits {
+                            maximum_body_bytes: 64,
+                            maximum_length_prefix_bytes: 3,
+                        },
+                    )
+                    .map_err(DiagnosticError::Frame)?
+                    .ok_or(DiagnosticError::InvalidInitialState)?;
+                    let compressed = encode_compressed(
+                        parsed.id,
+                        parsed.payload,
+                        threshold,
+                        FrameLimits {
+                            maximum_body_bytes: 64,
+                            maximum_length_prefix_bytes: 5,
+                        },
+                    )
+                    .map_err(DiagnosticError::Frame)?;
+                    if compressed.len() > self.control_output.len()
+                        || raw.len() > usize::from(u8::MAX)
+                    {
+                        return Err(DiagnosticError::Budget);
                     }
+                    self.control_output[..compressed.len()].copy_from_slice(&compressed);
+                    self.control_len = compressed.len() as u8;
+                    self.control_offset = 0;
+                    self.control_raw_len = raw.len() as u8;
+                    self.control_raw_acked = 0;
                 }
                 if self.control_offset < self.control_len {
                     Some(
@@ -2871,37 +2870,37 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
                 id: packet.id,
                 payload_bytes: packet.payload.len(),
             });
-            if self.core.play_started {
-                if let Some(hooks) = &self.core.hooks {
-                    if self.core.actions >= self.core.policy.envelopes() {
-                        self.core.budget = Some(DiagnosticBudget::PlayEnvelopes);
-                        return Err(DiagnosticError::Budget);
-                    }
-                    if self.core.policy.play_seconds().is_some()
-                        && self.core.policy.io_bytes() - self.core.bytes < 4096
-                    {
-                        self.core.budget = Some(DiagnosticBudget::Bytes);
-                        return Err(DiagnosticError::Budget);
-                    }
-                    let now = self.control_now();
-                    if self.core.rate.as_mut().is_some_and(|rate| !rate.admit(now)) {
-                        self.core.budget = Some(DiagnosticBudget::FrameRate);
-                        return Err(DiagnosticError::Budget);
-                    }
-                    self.core.actions += 1;
-                    (hooks.before_action)(
-                        self.core
-                            .transport
-                            .as_mut()
-                            .ok_or(DiagnosticError::Closed)?,
-                    )
-                    .map_err(|_| {
-                        self.core.budget = Some(DiagnosticBudget::SessionEnvelopeRefused);
-                        DiagnosticError::Budget
-                    })?;
-                    if Instant::now() >= self.active_deadline() {
-                        return Err(DiagnosticError::Expired);
-                    }
+            if self.core.play_started
+                && let Some(hooks) = &self.core.hooks
+            {
+                if self.core.actions >= self.core.policy.envelopes() {
+                    self.core.budget = Some(DiagnosticBudget::PlayEnvelopes);
+                    return Err(DiagnosticError::Budget);
+                }
+                if self.core.policy.play_seconds().is_some()
+                    && self.core.policy.io_bytes() - self.core.bytes < 4096
+                {
+                    self.core.budget = Some(DiagnosticBudget::Bytes);
+                    return Err(DiagnosticError::Budget);
+                }
+                let now = self.control_now();
+                if self.core.rate.as_mut().is_some_and(|rate| !rate.admit(now)) {
+                    self.core.budget = Some(DiagnosticBudget::FrameRate);
+                    return Err(DiagnosticError::Budget);
+                }
+                self.core.actions += 1;
+                (hooks.before_action)(
+                    self.core
+                        .transport
+                        .as_mut()
+                        .ok_or(DiagnosticError::Closed)?,
+                )
+                .map_err(|_| {
+                    self.core.budget = Some(DiagnosticBudget::SessionEnvelopeRefused);
+                    DiagnosticError::Budget
+                })?;
+                if Instant::now() >= self.active_deadline() {
+                    return Err(DiagnosticError::Expired);
                 }
             }
             if packet.id == ironleaf_java::play_chat_session::PACKET_ID {
@@ -3157,11 +3156,10 @@ impl<T: CandidateTransport, A: SessionAuthority> DiagnosticConnection<T, A> {
             && self.staged_packet.is_none()
             && self.bootstrap.queued_bootstrap() == 0
             && self.bootstrap.gameplay().queued_outputs() == 0
+            && let Err(error) = self.enter_play()
         {
-            if let Err(error) = self.enter_play() {
-                self.close();
-                return Err(error);
-            }
+            self.close();
+            return Err(error);
         }
         self.bootstrap.tick().map_err(DiagnosticError::Bootstrap)
     }

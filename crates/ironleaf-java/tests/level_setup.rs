@@ -10,11 +10,13 @@ fn show(error: LevelError) -> String {
     format!("{error:?}")
 }
 fn hex(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("fixture hex width".into());
     }
     text.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let s = core::str::from_utf8(pair).map_err(|_| "fixture utf8")?;
             u8::from_str_radix(s, 16).map_err(|_| "fixture hex".into())

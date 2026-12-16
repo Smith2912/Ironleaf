@@ -135,9 +135,9 @@ impl NormalOverworldSlidCaves {
             }
             ys
         };
-        for (z, z_slice) in out.chunks_exact_mut(5 * 49).enumerate() {
+        for (z, z_slice) in out.as_chunks_mut::<{ 5 * 49 }>().0.iter_mut().enumerate() {
             let cz = origin[1] + z as i32 * 4;
-            for (x, col_slice) in z_slice.chunks_exact_mut(49).enumerate() {
+            for (x, col_slice) in z_slice.as_chunks_mut::<49>().0.iter_mut().enumerate() {
                 let cx = origin[0] + x as i32 * 4;
                 let col_inputs =
                     FixedCavesComponents::prepare_column_2d(cx, cz, &mut self.state, &self.base)?;

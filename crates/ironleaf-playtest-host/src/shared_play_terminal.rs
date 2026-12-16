@@ -28,14 +28,16 @@ pub(super) struct SharedPlayTerminal<'a> {
 enum SharedPlayIo<'a> {
     Loading(SharedLoading<BoundedEncryptedTransport<'a>>),
     Completed(CompletedSharedLoading<BoundedEncryptedTransport<'a>>),
-    FrozenLoading(
-        ironleaf_host::diagnostic_connection::FrozenSharedLoading<BoundedEncryptedTransport<'a>>,
-    ),
-    FrozenCompleted(
-        ironleaf_host::diagnostic_connection::FrozenCompletedSharedLoading<
+    FrozenLoading {
+        _owner: ironleaf_host::diagnostic_connection::FrozenSharedLoading<
             BoundedEncryptedTransport<'a>,
         >,
-    ),
+    },
+    FrozenCompleted {
+        _owner: ironleaf_host::diagnostic_connection::FrozenCompletedSharedLoading<
+            BoundedEncryptedTransport<'a>,
+        >,
+    },
     Closed(
         ironleaf_host::diagnostic_connection::ClosedSharedTransfer<BoundedEncryptedTransport<'a>>,
     ),
@@ -54,6 +56,7 @@ impl PreparedClosedItemResync<'_> {
     }
 }
 impl SharedPlayTerminal<'_> {
+    #[cfg(test)]
     pub(super) fn error(&self) -> Option<&SharedTerminalError> {
         self.retained.poll_error.as_ref()
     }
@@ -288,16 +291,15 @@ impl SharedTerminalSlot<'_> {
         };
         let input = decode_shared_play(id, payload, terminal.entity)
             .map_err(SharedTerminalError::Ingress)?;
-        if let (SharedPlayInput::Accept(_), Some(permit)) = (&input, terminal.permit.as_ref()) {
-            if core.shared_output_position().is_some()
+        if let (SharedPlayInput::Accept(_), Some(permit)) = (&input, terminal.permit.as_ref())
+            && (core.shared_output_position().is_some()
                 || !owner
                     .v2_correction_output_drained(permit)
-                    .map_err(SharedTerminalError::Association)?
-            {
-                // Retain this actual complete input frame. Output continues on
-                // subsequent polls; early ACK cannot clear an unoffered fence.
-                return Ok(DiagnosticProgress::Pending);
-            }
+                    .map_err(SharedTerminalError::Association)?)
+        {
+            // Retain this actual complete input frame. Output continues on
+            // subsequent polls; early ACK cannot clear an unoffered fence.
+            return Ok(DiagnosticProgress::Pending);
         }
         let result = if let Some(permit) = terminal.permit.as_mut() {
             match input {
@@ -472,16 +474,15 @@ impl SharedTerminalSlot<'_> {
         }
         // Complete correlated control output before reserving a model head.
         let progress = core.poll_keepalive().map_err(SharedTerminalError::Core)?;
-        if let Some(permit) = terminal.permit.as_mut() {
-            if let Some(prepared) = owner
+        if let Some(permit) = terminal.permit.as_mut()
+            && let Some(prepared) = owner
                 .prepare_output(permit)
                 .map_err(|_| SharedTerminalError::Mismatch)?
-            {
-                // Refusal returns the real guard, whose drop changes no queue.
-                if let Err((_error, prepared)) = core.queue_shared_output(prepared) {
-                    let _uncommitted = prepared;
-                    return Ok(progress);
-                }
+        {
+            // Refusal returns the real guard, whose drop changes no queue.
+            if let Err((_error, prepared)) = core.queue_shared_output(prepared) {
+                let _uncommitted = prepared;
+                return Ok(progress);
             }
         }
         Ok(progress)
@@ -630,7 +631,7 @@ impl<'a> SharedTerminalSlot<'a> {
                 }
                 Err(failure) => {
                     let (core, error) = failure.into_parts();
-                    terminal.io = Some(SharedPlayIo::FrozenLoading(core));
+                    terminal.io = Some(SharedPlayIo::FrozenLoading { _owner: core });
                     Err(match error {
                         SharedCloseError::Shutdown(error) => {
                             SharedTerminalError::NativeClose(error)
@@ -646,7 +647,7 @@ impl<'a> SharedTerminalSlot<'a> {
                 }
                 Err(failure) => {
                     let (core, error) = failure.into_parts();
-                    terminal.io = Some(SharedPlayIo::FrozenCompleted(core));
+                    terminal.io = Some(SharedPlayIo::FrozenCompleted { _owner: core });
                     Err(match error {
                         SharedCloseError::Shutdown(error) => {
                             SharedTerminalError::NativeClose(error)
@@ -776,14 +777,13 @@ impl<'a> SharedTerminalSlot<'a> {
         };
         let terminal = &mut **terminal;
         let identity = terminal.closed_transfer_identity()?;
-        if let Some(permit) = terminal.permit.as_ref() {
-            if owner
+        if let Some(permit) = terminal.permit.as_ref()
+            && owner
                 .v2_play_transfer(permit)
                 .map_err(SharedTerminalError::Association)?
                 != identity
-            {
-                return Err(SharedTerminalError::Mismatch);
-            }
+        {
+            return Err(SharedTerminalError::Mismatch);
         }
         Ok(terminal.permit.take())
     }

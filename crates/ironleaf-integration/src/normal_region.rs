@@ -2260,7 +2260,7 @@ pub fn region_harvest_drop(
             for component in [pos.x, pos.y, pos.z] {
                 state = splitmix64(state ^ (i64::from(component) as u64));
             }
-            if splitmix64(state) % 5 == 0 {
+            if splitmix64(state).is_multiple_of(5) {
                 Some(if b == BROWN_MUSHROOM_BLOCK {
                     BROWN_MUSHROOM_ITEM
                 } else {
@@ -2275,7 +2275,7 @@ pub fn region_harvest_drop(
             for component in [pos.x, pos.y, pos.z] {
                 state = splitmix64(state ^ (i64::from(component) as u64));
             }
-            if splitmix64(state) % 2 == 0 {
+            if splitmix64(state).is_multiple_of(2) {
                 Some(STICK_ITEM)
             } else {
                 None

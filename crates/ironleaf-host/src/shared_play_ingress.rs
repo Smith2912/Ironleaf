@@ -144,10 +144,10 @@ impl SharedMotionIngress {
             },
         )
         .map_err(SharedIngressError::Gameplay)?;
-        if let Some(position) = value.position {
-            if !self.ingress.queue_position(position) {
-                return Err(SharedIngressError::QueueFull);
-            }
+        if let Some(position) = value.position
+            && !self.ingress.queue_position(position)
+        {
+            return Err(SharedIngressError::QueueFull);
         }
         if let Some(look) = value.rotation {
             self.look = look;

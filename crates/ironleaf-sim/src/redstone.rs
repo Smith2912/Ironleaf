@@ -3545,7 +3545,7 @@ impl RedstoneEngine {
         self.tick_hoppers(world, entities, &mut neighbor_queue)?;
 
         // 4. Periodically update daylight detectors every 20 ticks.
-        if self.current_tick % 20 == 0 {
+        if self.current_tick.is_multiple_of(20) {
             self.tick_daylight_detectors(world, &mut neighbor_queue)?;
         }
 

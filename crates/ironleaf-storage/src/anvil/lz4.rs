@@ -24,7 +24,7 @@ fn checksum(mut src: &[u8]) -> u32 {
             SEED.wrapping_sub(P1),
         ];
         while src.len() >= 16 {
-            for (lane, bytes) in lanes.iter_mut().zip(src[..16].chunks_exact(4)) {
+            for (lane, bytes) in lanes.iter_mut().zip(src[..16].as_chunks::<4>().0) {
                 *lane = lane
                     .wrapping_add(word(bytes).wrapping_mul(P2))
                     .rotate_left(13)

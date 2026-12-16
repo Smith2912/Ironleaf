@@ -335,7 +335,7 @@ pub(crate) fn decode(input: &[u8]) -> Result<StoredResources, ResourceRecordErro
     entries
         .try_reserve_exact(h.count)
         .map_err(|_| ResourceRecordError::AllocationCapacity)?;
-    for bytes in input[HEADER_BYTES..].chunks_exact(ITEM_BYTES) {
+    for bytes in input[HEADER_BYTES..].as_chunks::<ITEM_BYTES>().0 {
         entries.push(ground(bytes)?);
     }
     Ok(StoredResources {

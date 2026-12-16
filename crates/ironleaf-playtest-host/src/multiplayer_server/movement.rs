@@ -120,16 +120,22 @@ impl Tracker {
         self.sent.remove(&id);
     }
 
-    pub fn sync(
+    pub fn sync<T: Copy + Into<Pose>>(
         &mut self,
-        live: &BTreeMap<i32, Pose>,
+        live: &BTreeMap<i32, T>,
         queue: &mut VecDeque<Vec<u8>>,
         visible: impl Fn([f64; 3]) -> bool,
     ) {
         self.sent.retain(|id, _| live.contains_key(id));
         // Resume at the first skipped entity so a crowd cannot permanently
         // starve later IDs. Preserve headroom for critical gameplay frames.
-        for (&id, &pose) in live.range(self.next..).chain(live.range(..self.next)) {
+        for (&id, &entity) in live.range(self.next..).chain(live.range(..self.next)) {
+            // All recipients share this dimension index. A missing baseline
+            // means this reader has not received the spawn yet.
+            if !self.sent.contains_key(&id) {
+                continue;
+            }
+            let pose = entity.into();
             // Keep the client's last position until it or the current
             // position is in view. A return must not replay seconds of
             // skipped movement as a single relative walking step.
@@ -271,7 +277,7 @@ mod tests {
                 ..
             }]
         ));
-        tracker.sync(&BTreeMap::new(), &mut queue, |_| true);
+        tracker.sync(&BTreeMap::<_, Pose>::new(), &mut queue, |_| true);
         assert!(tracker.sent.is_empty());
         Ok(())
     }

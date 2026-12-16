@@ -257,7 +257,7 @@ fn choose_wander_direction(mob: &mut MobEntity, world_tick: u64) {
         world_tick ^ (mob.entity_id as u64).wrapping_mul(0x517C_C1B7_2722_0A95) ^ 0xA5A5_5A5A,
     );
     // 25% pause intervals so passive mobs don't sprint perpetually.
-    if seed % 4 == 0 {
+    if seed.is_multiple_of(4) {
         mob.wander_dir = [0.0, 0.0];
         mob.wander_timer = 20 + ((seed >> 4) % 30) as u16;
     } else {
@@ -338,7 +338,10 @@ pub fn tick_mob(
     let mut damaged_by_fire = None;
     if mob.on_fire_ticks > 0 {
         mob.on_fire_ticks -= 1;
-        if mob.on_fire_ticks % MOB_FIRE_DAMAGE_INTERVAL_TICKS == 0 {
+        if mob
+            .on_fire_ticks
+            .is_multiple_of(MOB_FIRE_DAMAGE_INTERVAL_TICKS)
+        {
             mob.health = (mob.health - MOB_FIRE_DAMAGE).max(0.0);
             damaged_by_fire = Some(MOB_FIRE_DAMAGE);
             if mob.health <= 0.0 {

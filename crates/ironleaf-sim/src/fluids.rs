@@ -1189,7 +1189,7 @@ impl FlowingFluidSimulator {
             && !old_fluid.falling
             && !new_fluid.falling
             && new_fluid.height_at(world, pos) > old_fluid.height_at(world, pos)
-            && (rng_next_int_4 % 4) != 0
+            && !rng_next_int_4.is_multiple_of(4)
         {
             result *= 4;
         }

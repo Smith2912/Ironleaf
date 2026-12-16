@@ -152,7 +152,7 @@ pub fn validate_encoded_snapshot(input: &[u8], limits: SnapshotLimits) -> Result
         });
     }
     let mut previous = None;
-    for bytes in input[HEADER_BYTES..].chunks_exact(ENTRY_BYTES) {
+    for bytes in input[HEADER_BYTES..].as_chunks::<ENTRY_BYTES>().0 {
         let position = LocalBlockPos {
             x: bytes[0],
             y: i32::from_be_bytes(field(bytes, 1)?),
@@ -180,7 +180,7 @@ pub fn decode_snapshot(input: &[u8], limits: SnapshotLimits) -> Result<ChunkSnap
     entries
         .try_reserve_exact(count)
         .map_err(|_| CodecError::AllocationCapacity)?;
-    for bytes in input[HEADER_BYTES..].chunks_exact(ENTRY_BYTES) {
+    for bytes in input[HEADER_BYTES..].as_chunks::<ENTRY_BYTES>().0 {
         entries.push((
             LocalBlockPos {
                 x: bytes[0],

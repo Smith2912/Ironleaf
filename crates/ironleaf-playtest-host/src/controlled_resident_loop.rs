@@ -356,6 +356,7 @@ impl Drop for ReleaseArm {
     }
 }
 
+#[cfg(test)]
 pub(crate) use crate::session_loop::ConfigOnlyPreAuthCapsule;
 
 /// Unattached configuration custody. This value grants no Play or release;
@@ -366,11 +367,11 @@ pub struct ConfigOnlyPreattached<'r, T: ironleaf_java::driver::BoundedTransport>
     pub(crate) native: crate::session_pipeline::TakenNativeCustody,
     pub(crate) arm: ReleaseArm,
     pub(crate) resident: &'r mut ResidentSurvivalSession,
-    pub(crate) plan: crate::assembly::ControlledConnectionPlan,
-    pub(crate) login_frame: Vec<u8>,
-    pub(crate) login_written: usize,
-    pub(crate) credits_cells: usize,
-    pub(crate) credits_comparisons: usize,
+    pub(crate) _plan: crate::assembly::ControlledConnectionPlan,
+    pub(crate) _login_frame: Vec<u8>,
+    pub(crate) _login_written: usize,
+    pub(crate) _credits_cells: usize,
+    pub(crate) _credits_comparisons: usize,
     pub(crate) poll_error: Option<ironleaf_host::diagnostic_connection::DiagnosticError>,
 }
 
@@ -397,6 +398,7 @@ impl<'r, T: ironleaf_java::driver::BoundedTransport> ConfigOnlyResultSlot<'r, T>
             pair_conflict: false,
         }
     }
+    #[cfg(test)]
     pub(crate) fn new_with_receiver(
         slot: crate::session_pipeline::ConfigPhaseSlot<'r, T>,
         receiver: ReleaseReceiver,
@@ -560,8 +562,8 @@ pub(crate) enum ControlledResidentEntryError {
     MissingConfigSlot { receiver: ReleaseReceiver },
 }
 pub(crate) struct ResidentEntryCustody {
-    purpose: crate::session_pipeline::ControlledPurpose,
-    error: SessionError,
+    _purpose: crate::session_pipeline::ControlledPurpose,
+    _error: SessionError,
     _input: ControlledSocketInput,
     _arm: ReleaseArm,
     _receiver: ReleaseReceiver,
@@ -571,8 +573,8 @@ impl std::fmt::Debug for ControlledResidentEntryError {
         match self {
             Self::Resident { custody } => f
                 .debug_struct("Resident")
-                .field("error", &custody.retained().map(|value| &value.error))
-                .field("purpose", &custody.retained().map(|value| value.purpose))
+                .field("error", &custody.retained().map(|value| &value._error))
+                .field("purpose", &custody.retained().map(|value| value._purpose))
                 .field("input_arm_receiver_retained", &true)
                 .finish(),
             Self::MissingConfigSlot { .. } => {
@@ -657,8 +659,8 @@ pub(crate) async fn run_one_requested<'a, 'r>(
             Err(()) => {
                 return Err(ControlledResidentEntryError::Resident {
                     custody: resident_custody.retain(ResidentEntryCustody {
-                        purpose,
-                        error: SessionError::Policy,
+                        _purpose: purpose,
+                        _error: SessionError::Policy,
                         _input: input,
                         _arm: arm,
                         _receiver: receiver,
@@ -677,8 +679,8 @@ pub(crate) async fn run_one_requested<'a, 'r>(
             Err(error) => {
                 return Err(ControlledResidentEntryError::Resident {
                     custody: resident_custody.retain(ResidentEntryCustody {
-                        purpose,
-                        error: if matches!(error, ironleaf_host::diagnostic_connection::DiagnosticError::AllocationCapacity) { SessionError::Allocation } else { SessionError::Policy },
+                        _purpose: purpose,
+                        _error: if matches!(error, ironleaf_host::diagnostic_connection::DiagnosticError::AllocationCapacity) { SessionError::Allocation } else { SessionError::Policy },
                         _input: input,
                         _arm: arm,
                         _receiver: receiver,
@@ -692,8 +694,7 @@ pub(crate) async fn run_one_requested<'a, 'r>(
     let cipher_budget = if let (Some(phase), Some(host)) = (phase.as_ref(), host.as_ref()) {
         phase
             .remaining_core_bytes()
-            .checked_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
-            .unwrap_or(0)
+            .saturating_sub(host.reserved_core_bytes().unwrap_or(usize::MAX))
     } else {
         64 * 1024
     };
@@ -704,8 +705,8 @@ pub(crate) async fn run_one_requested<'a, 'r>(
             Err(_) => {
                 return Err(ControlledResidentEntryError::Resident {
                     custody: resident_custody.retain(ResidentEntryCustody {
-                        purpose,
-                        error: SessionError::Allocation,
+                        _purpose: purpose,
+                        _error: SessionError::Allocation,
                         _input: input,
                         _arm: arm,
                         _receiver: receiver,
@@ -713,21 +714,19 @@ pub(crate) async fn run_one_requested<'a, 'r>(
                 });
             }
         };
-    let plan_budget = cipher_budget
-        .checked_sub(
-            cipher_buffers
-                .as_ref()
-                .and_then(|buffers| buffers.reserved_bytes())
-                .unwrap_or(usize::MAX),
-        )
-        .unwrap_or(0);
+    let plan_budget = cipher_budget.saturating_sub(
+        cipher_buffers
+            .as_ref()
+            .and_then(|buffers| buffers.reserved_bytes())
+            .unwrap_or(usize::MAX),
+    );
     let guarded_plan = match crate::session_pipeline::GuardedPlanStorage::try_reserve(plan_budget) {
         Ok(slot) => Some(slot),
         Err(()) => {
             return Err(ControlledResidentEntryError::Resident {
                 custody: resident_custody.retain(ResidentEntryCustody {
-                    purpose,
-                    error: SessionError::Allocation,
+                    _purpose: purpose,
+                    _error: SessionError::Allocation,
                     _input: input,
                     _arm: arm,
                     _receiver: receiver,
@@ -744,8 +743,8 @@ pub(crate) async fn run_one_requested<'a, 'r>(
     if let Err(error) = resident.reserve_release_arm(&arm) {
         return Err(ControlledResidentEntryError::Resident {
             custody: resident_custody.retain(ResidentEntryCustody {
-                purpose,
-                error,
+                _purpose: purpose,
+                _error: error,
                 _input: input,
                 _arm: arm,
                 _receiver: receiver,

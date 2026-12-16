@@ -257,21 +257,19 @@ pub fn inspect_body_sweep(
                             let world_max = add_offsets(world_ticks, shape.max.map(i32::from))?;
                             if let Some(time) =
                                 intersection(min, max, motion_ticks, world_min, world_max, touch)
-                            {
-                                if best
+                                && best
                                     .as_ref()
                                     .is_none_or(|(_, previous)| time.less(*previous))
-                                {
-                                    best = Some((
-                                        SweepHit {
-                                            position,
-                                            body_box,
-                                            world_box,
-                                            time: SweepFraction::from_time(time),
-                                        },
-                                        time,
-                                    ));
-                                }
+                            {
+                                best = Some((
+                                    SweepHit {
+                                        position,
+                                        body_box,
+                                        world_box,
+                                        time: SweepFraction::from_time(time),
+                                    },
+                                    time,
+                                ));
                             }
                         }
                     }

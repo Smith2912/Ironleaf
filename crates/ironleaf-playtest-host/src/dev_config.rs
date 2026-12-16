@@ -57,7 +57,7 @@ pub fn parse(arguments: &[&str]) -> Result<DevCommand, DevConfigError> {
     }
     let mut port = None;
     let mut membership = None;
-    for pair in arguments[1..].chunks_exact(2) {
+    for pair in arguments[1..].as_chunks::<2>().0 {
         match pair[0] {
             "--allow-uuid" if membership.is_none() => {
                 membership =

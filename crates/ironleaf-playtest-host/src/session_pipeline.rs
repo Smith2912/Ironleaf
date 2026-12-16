@@ -1372,14 +1372,18 @@ pub(crate) fn reserve_config_only_parts<'a, 'r>(
 ) -> (ConfigOnlyReservations<'a, 'r>, Box<AckTransfer>) {
     reserve_config_only_parts_with_host(host)
 }
+#[cfg(test)]
 pub(crate) type PairedHostReservation<'a> = ironleaf_host::diagnostic_connection::CarrierVacant<
     crate::session_loop::AdmissionPhase,
     BoundedEncryptedTransport<'a>,
 >;
+#[cfg(test)]
 pub(crate) type PairedConfigReservations<'a, 'r> =
     ConfigOnlyReservations<'a, 'r, Option<PairedHostReservation<'a>>>;
+#[cfg(test)]
 pub(crate) type ReadyConfigReservations<'a, 'r> =
     ConfigOnlyReservations<'a, 'r, PairedHostReservation<'a>>;
+#[cfg(test)]
 pub(crate) fn take_ready_config_reservations<'a, 'r>(
     storage: &mut Option<PairedConfigReservations<'a, 'r>>,
 ) -> Result<ReadyConfigReservations<'a, 'r>, AdmissionError> {
@@ -1415,6 +1419,7 @@ pub(crate) fn take_ready_config_reservations<'a, 'r>(
         }
     }
 }
+#[cfg(test)]
 pub(crate) fn restore_pending_config_reservations<'a, 'r>(
     parts: ReadyConfigReservations<'a, 'r>,
 ) -> PairedConfigReservations<'a, 'r> {
@@ -1724,15 +1729,17 @@ impl GuardedPlanStorage {
     fn vacant(&self) -> bool {
         self.0.is_empty() && self.0.capacity() > 0
     }
+    // The slot always returns to its caller, including on refusal.
+    // No allocation is safe after the guarded handoff.
     fn retain(
         mut self,
         plan: GuardedConfigurationPlan,
-    ) -> Result<Self, (Self, GuardedConfigurationPlan)> {
+    ) -> (Self, Option<GuardedConfigurationPlan>) {
         if !self.vacant() {
-            return Err((self, plan));
+            return (self, Some(plan));
         }
         self.0.push(plan);
-        Ok(self)
+        (self, None)
     }
     fn take(mut self) -> Option<GuardedConfigurationPlan> {
         self.0.pop()
@@ -1761,18 +1768,21 @@ struct NativeAckOwner<T: CandidateTransport> {
 /// that native output was delivered or that a shared session is ready.
 pub(crate) enum ConfigHostSlot<T: ironleaf_java::driver::BoundedTransport> {
     Legacy(ironleaf_host::diagnostic_connection::VacantFencedCore<T>),
+    #[cfg(test)]
     Carrier(
         ironleaf_host::diagnostic_connection::CarrierVacant<crate::session_loop::AdmissionPhase, T>,
     ),
 }
 pub(crate) enum ConfigFilledHost<T: ironleaf_java::driver::BoundedTransport> {
     Legacy(ironleaf_host::diagnostic_connection::FilledFencedCore<T>),
+    #[cfg(test)]
     Carrier(
         ironleaf_host::diagnostic_connection::CarrierFilled<crate::session_loop::AdmissionPhase, T>,
     ),
 }
 pub(crate) enum ConfigBuildFailure<T: ironleaf_java::driver::BoundedTransport> {
     Legacy(ironleaf_host::diagnostic_connection::CoreOnlyBuildFailure<T>),
+    #[cfg(test)]
     Carrier(
         ironleaf_host::diagnostic_connection::CarrierBuildFailure<
             crate::session_loop::AdmissionPhase,
@@ -1786,6 +1796,7 @@ pub struct ConfigCore<T: ironleaf_java::driver::BoundedTransport> {
 }
 enum ConfigCoreInner<T: ironleaf_java::driver::BoundedTransport> {
     Legacy(ironleaf_host::diagnostic_connection::ConfigurationOnly<T>),
+    #[cfg(test)]
     Carrier(
         ironleaf_host::diagnostic_connection::CarrierConfigurationOnly<
             crate::session_loop::AdmissionPhase,
@@ -1800,6 +1811,7 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigHostSlot<T> {
     ) -> ConfigFilledHost<T> {
         match self {
             Self::Legacy(host) => ConfigFilledHost::Legacy(host.fill(input)),
+            #[cfg(test)]
             Self::Carrier(host) => ConfigFilledHost::Carrier(host.fill(input)),
         }
     }
@@ -1813,6 +1825,7 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigFilledHost<T> {
                     inner: ConfigCoreInner::Legacy(core),
                 })
                 .map_err(ConfigBuildFailure::Legacy),
+            #[cfg(test)]
             Self::Carrier(host) => host
                 .prepare()
                 .map(|core| ConfigCore {
@@ -1826,6 +1839,7 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigBuildFailure<T> {
     pub(crate) fn error(&self) -> &ironleaf_host::diagnostic_connection::DiagnosticError {
         match self {
             Self::Legacy(failure) => failure.error(),
+            #[cfg(test)]
             Self::Carrier(failure) => failure.error(),
         }
     }
@@ -1837,6 +1851,7 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigCore<T> {
     ) -> bool {
         match &self.inner {
             ConfigCoreInner::Legacy(core) => core.matches_terminal_resolver(resolver),
+            #[cfg(test)]
             ConfigCoreInner::Carrier(core) => core.matches_terminal_resolver(resolver),
         }
     }
@@ -1848,21 +1863,26 @@ impl<T: ironleaf_java::driver::BoundedTransport> ConfigCore<T> {
     > {
         match &mut self.inner {
             ConfigCoreInner::Legacy(core) => core.poll(),
+            #[cfg(test)]
             ConfigCoreInner::Carrier(core) => core.poll(),
         }
     }
     pub(crate) fn stop_local(&mut self) {
         match &mut self.inner {
             ConfigCoreInner::Legacy(core) => core.stop_local(),
+            #[cfg(test)]
             ConfigCoreInner::Carrier(core) => core.stop_local(),
         }
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The ACK, refusal and prepared phases share one slot reserved before the network handoff. Allocating a box on failure is unsafe for custody."
+)]
 pub(crate) enum ConfigOnlyPhase<'r, T: ironleaf_java::driver::BoundedTransport> {
     /// Actual owned session while the ACK operation borrows it.
     AckPending(ConfigOnlyAckFailure<'r, T>),
-    AckFailed(ConfigOnlyAckFailure<'r, T>),
     HostBuildFailed(ConfigOnlyHostBuildFailure<'r, T>),
     Prepared(PreparedStorage<ConfigOnlyPreattached<'r, T>>),
 }
@@ -1875,8 +1895,8 @@ pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTran
     arm: crate::controlled_resident_loop::ReleaseArm,
     resident: &'r mut crate::survival_session::ResidentSurvivalSession,
     plan: crate::assembly::ControlledConnectionPlan,
-    auth_deadline: std::time::Instant,
-    expected_window: Option<(std::time::Instant, ironleaf_session_policy::SessionPolicy)>,
+    _auth_deadline: std::time::Instant,
+    _expected_window: Option<(std::time::Instant, ironleaf_session_policy::SessionPolicy)>,
     deadline: Option<std::time::Instant>,
     policy: Option<ironleaf_session_policy::SessionPolicy>,
     uuid: [u8; 16],
@@ -1887,15 +1907,16 @@ pub(crate) struct ConfigOnlyAckFailure<'r, T: ironleaf_java::driver::BoundedTran
 }
 pub(crate) struct ConfigOnlyHostBuildFailure<'r, T: ironleaf_java::driver::BoundedTransport> {
     pub(crate) host: ConfigBuildFailure<T>,
-    native: TakenNativeCustody,
-    arm: crate::controlled_resident_loop::ReleaseArm,
-    resident: &'r mut crate::survival_session::ResidentSurvivalSession,
-    plan: crate::assembly::ControlledConnectionPlan,
-    login_frame: Vec<u8>,
-    login_written: usize,
-    credits_cells: usize,
-    credits_comparisons: usize,
+    _native: TakenNativeCustody,
+    _arm: crate::controlled_resident_loop::ReleaseArm,
+    _resident: &'r mut crate::survival_session::ResidentSurvivalSession,
+    _plan: crate::assembly::ControlledConnectionPlan,
+    _login_frame: Vec<u8>,
+    _login_written: usize,
+    _credits_cells: usize,
+    _credits_comparisons: usize,
 }
+#[cfg(test)]
 /// Consume only the opaque seed minted by the checked paired capsule.
 /// No caller-supplied UUID, plan, or session can independently mint a phase.
 pub(crate) fn into_checked_ack_phase<'a, 'r>(
@@ -1948,8 +1969,8 @@ pub(crate) fn into_checked_ack_phase<'a, 'r>(
         arm,
         resident,
         plan,
-        auth_deadline,
-        expected_window: Some((whole_deadline, policy)),
+        _auth_deadline: auth_deadline,
+        _expected_window: Some((whole_deadline, policy)),
         deadline: None,
         policy: None,
         uuid: identity,
@@ -2039,12 +2060,14 @@ async fn acknowledge_retained_transfer(
     }
     Err(AdmissionError::Exhausted)
 }
+#[cfg(test)]
 /// A dropped borrowed ACK future latches cancellation in the still-owned phase.
 /// It never treats the latch as socket closure or peer receipt.
 struct ConfigAckPollGuard<'s, 'a, 'r> {
     phase: &'s mut ConfigOnlyPhaseSlot<'a, 'r>,
     settled: bool,
 }
+#[cfg(test)]
 impl Drop for ConfigAckPollGuard<'_, '_, '_> {
     fn drop(&mut self) {
         if !self.settled {
@@ -2056,6 +2079,7 @@ impl Drop for ConfigAckPollGuard<'_, '_, '_> {
         }
     }
 }
+#[cfg(test)]
 /// Drive the same preallocated actual phase. Errors and cancellation remain in
 /// its outer owner; no retry, delivery or Ready is inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2063,6 +2087,7 @@ pub(crate) enum ConfigAckOutcome {
     Prepared,
     HostBuildRefused,
 }
+#[cfg(test)]
 pub(crate) async fn drive_config_ack_phase<'a, 'r>(
     phase: &mut ConfigOnlyPhaseSlot<'a, 'r>,
     stop: Option<&ironleaf_attempt_budget_candidate::Cancellation>,
@@ -2071,7 +2096,7 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         return Err(AdmissionError::Refused);
     }
     let auth_deadline = match phase.as_mut() {
-        Some(ConfigOnlyPhase::AckPending(state)) if state.error.is_none() => state.auth_deadline,
+        Some(ConfigOnlyPhase::AckPending(state)) if state.error.is_none() => state._auth_deadline,
         Some(ConfigOnlyPhase::AckPending(state)) => {
             return Err(state.error.unwrap_or(AdmissionError::Refused));
         }
@@ -2094,7 +2119,7 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
             let transport = &state.ack_owner.transport;
             let actual_deadline = transport.session.deadline()?;
             let actual_policy = transport.session.profile()?;
-            if state.expected_window != Some((actual_deadline, actual_policy)) {
+            if state._expected_window != Some((actual_deadline, actual_policy)) {
                 return Err(AdmissionError::Mismatch);
             }
             state.deadline = Some(actual_deadline);
@@ -2242,11 +2267,11 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
                 native,
                 arm: state.arm,
                 resident: state.resident,
-                plan: state.plan,
-                login_frame: frame,
-                login_written: written,
-                credits_cells: state.credits_cells,
-                credits_comparisons: state.credits_comparisons,
+                _plan: state.plan,
+                _login_frame: frame,
+                _login_written: written,
+                _credits_cells: state.credits_cells,
+                _credits_comparisons: state.credits_comparisons,
                 poll_error: None,
             });
             (
@@ -2257,14 +2282,14 @@ pub(crate) async fn drive_config_ack_phase<'a, 'r>(
         Err(host) => (
             ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
                 host,
-                native,
-                arm: state.arm,
-                resident: state.resident,
-                plan: state.plan,
-                login_frame: frame,
-                login_written: written,
-                credits_cells: state.credits_cells,
-                credits_comparisons: state.credits_comparisons,
+                _native: native,
+                _arm: state.arm,
+                _resident: state.resident,
+                _plan: state.plan,
+                _login_frame: frame,
+                _login_written: written,
+                _credits_cells: state.credits_cells,
+                _credits_comparisons: state.credits_comparisons,
             }),
             ConfigAckOutcome::HostBuildRefused,
         ),
@@ -2765,8 +2790,8 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
             arm,
             resident,
             plan,
-            auth_deadline,
-            expected_window: None,
+            _auth_deadline: auth_deadline,
+            _expected_window: None,
             deadline: None,
             policy: None,
             uuid: identity,
@@ -2922,33 +2947,33 @@ pub(crate) async fn run_bounded_controlled_with_release_arm<'a, 'r>(
                     native,
                     arm: state.arm,
                     resident: state.resident,
-                    plan: state.plan,
-                    login_frame: frame,
-                    login_written: written,
-                    credits_cells: state.credits_cells,
-                    credits_comparisons: state.credits_comparisons,
+                    _plan: state.plan,
+                    _login_frame: frame,
+                    _login_written: written,
+                    _credits_cells: state.credits_cells,
+                    _credits_comparisons: state.credits_comparisons,
                     poll_error: None,
                 });
                 ConfigOnlyPhase::Prepared(prepared_storage)
             }
             Err(host) => ConfigOnlyPhase::HostBuildFailed(ConfigOnlyHostBuildFailure {
                 host,
-                native,
-                arm: state.arm,
-                resident: state.resident,
-                plan: state.plan,
-                login_frame: frame,
-                login_written: written,
-                credits_cells: state.credits_cells,
-                credits_comparisons: state.credits_comparisons,
+                _native: native,
+                _arm: state.arm,
+                _resident: state.resident,
+                _plan: state.plan,
+                _login_frame: frame,
+                _login_written: written,
+                _credits_cells: state.credits_cells,
+                _credits_comparisons: state.credits_comparisons,
             }),
         });
         return Err(ControlledFinishFailure::ConfigurationCompleted);
     }
     let guarded_plan = match guarded_plan {
         Some(slot) => match slot.retain(expected_configuration) {
-            Ok(slot) => slot,
-            Err((slot, expected)) => {
+            (slot, None) => slot,
+            (slot, Some(expected)) => {
                 let mut retained = retain_controlled_pre_authority(
                     configuration,
                     plan,
@@ -3370,11 +3395,13 @@ pub(crate) struct RetirementPermit(());
 pub(crate) fn test_retirement_permit() -> RetirementPermit {
     RetirementPermit(())
 }
+#[cfg(test)]
 /// Private-field witness that the exact slot, resident, release arm and
 /// receiver were checked together. It is not authentication evidence.
 pub(crate) struct ConfigCapturePermit<'a> {
     admission: &'a mut DeclaredAdmission,
 }
+#[cfg(test)]
 impl<'a> ConfigCapturePermit<'a> {
     pub(crate) fn into_admission(self) -> &'a mut DeclaredAdmission {
         self.admission
@@ -3389,6 +3416,7 @@ impl AdmissionSlot {
             bound: None,
         }
     }
+    #[cfg(test)]
     /// Install only the exact completed owner after its current deadline and
     /// cancellation checks. An occupied slot or refused handoff leaves both
     /// this slot and the caller-owned admission unchanged.
@@ -3408,6 +3436,7 @@ impl AdmissionSlot {
         true
     }
 
+    #[cfg(test)]
     /// Borrow the exact previously installed admission for one acquisition.
     /// The caller owns `capsule` outside the future and retains both the
     /// actual session and errors if a final supervisor check refuses.
@@ -3801,7 +3830,8 @@ mod tests {
         let guarded_called = std::cell::Cell::new(false);
         let storage =
             GuardedPlanStorage::try_reserve(64 * 1024).map_err(|_| AdmissionError::Input)?;
-        let storage = storage.retain(plan).map_err(|_| AdmissionError::Input)?;
+        let (storage, refused) = storage.retain(plan);
+        assert!(refused.is_none());
         let result = dispatch_configuration_handoff(
             ConfigurationHandoff::Guarded(storage),
             (&input[consumed..], 42_u8),
@@ -3848,13 +3878,12 @@ mod tests {
         let slot = GuardedPlanStorage::try_reserve(64 * 1024).map_err(|_| AdmissionError::Input)?;
         let plan =
             GuardedConfigurationPlan::new(vec![1], vec![2]).map_err(|_| AdmissionError::Input)?;
-        let slot = slot.retain(plan).map_err(|_| AdmissionError::Input)?;
+        let (slot, refused) = slot.retain(plan);
+        assert!(refused.is_none());
         let other =
             GuardedConfigurationPlan::new(vec![3], vec![4]).map_err(|_| AdmissionError::Input)?;
-        let (slot, other) = match slot.retain(other) {
-            Err(pair) => pair,
-            Ok(_) => return Err(AdmissionError::Mismatch),
-        };
+        let (slot, other) = slot.retain(other);
+        let other = other.ok_or(AdmissionError::Mismatch)?;
         assert_eq!(other.retained_lengths(), (1, 1));
         assert_eq!(
             slot.take().ok_or(AdmissionError::Input)?.retained_lengths(),

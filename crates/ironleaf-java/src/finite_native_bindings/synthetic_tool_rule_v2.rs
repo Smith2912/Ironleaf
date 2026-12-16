@@ -236,10 +236,10 @@ fn validate_rule(
     {
         return Err(EncodeV2Error::MembershipOrder);
     }
-    if let OptionalClaim::Present(bits) = rule.speed {
-        if !valid_speed(bits) {
-            return Err(EncodeV2Error::Speed);
-        }
+    if let OptionalClaim::Present(bits) = rule.speed
+        && !valid_speed(bits)
+    {
+        return Err(EncodeV2Error::Speed);
     }
     match rule.selector {
         SelectorV2::Tag { key } if !valid_key(key) => Err(EncodeV2Error::Key),
@@ -316,15 +316,14 @@ pub fn encode_synthetic_tool_v2(
     for rule in input.rules {
         validate_rule(rule, input.selected_blocks)?;
     }
-    if let Some(results) = input.results {
-        if results.len() != StateRole::ALL.len()
+    if let Some(results) = input.results
+        && (results.len() != StateRole::ALL.len()
             || results
                 .iter()
                 .zip(StateRole::ALL)
-                .any(|(row, role)| row.state != role || !valid_speed(row.speed_bits))
-        {
-            return Err(EncodeV2Error::ResultMismatch);
-        }
+                .any(|(row, role)| row.state != role || !valid_speed(row.speed_bits)))
+    {
+        return Err(EncodeV2Error::ResultMismatch);
     }
 
     let mut out = SyntheticToolV2Bytes {
@@ -661,17 +660,13 @@ pub fn encode_parsed_tool_claim_v2(
         let (mut speed_found, mut drop_found) = (false, false);
         for rule in input.rules {
             if matches!(rule.memberships[index].membership, Membership::Member) {
-                if !speed_found {
-                    if let OptionalClaim::Present(value) = rule.speed {
-                        speed = value;
-                        speed_found = true;
-                    }
+                if !speed_found && let OptionalClaim::Present(value) = rule.speed {
+                    speed = value;
+                    speed_found = true;
                 }
-                if !drop_found {
-                    if let OptionalClaim::Present(value) = rule.correct_for_drops {
-                        drops = value;
-                        drop_found = true;
-                    }
+                if !drop_found && let OptionalClaim::Present(value) = rule.correct_for_drops {
+                    drops = value;
+                    drop_found = true;
                 }
             }
         }
@@ -1154,7 +1149,13 @@ mod tests {
         );
         assert_eq!(provenance[6].len(), 64);
         let mut reference = [0u8; 32];
-        for (i, pair) in provenance[6].as_bytes().chunks_exact(2).enumerate() {
+        for (i, pair) in provenance[6]
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+        {
             reference[i] =
                 u8::from_str_radix(std::str::from_utf8(pair).map_err(|e| e.to_string())?, 16)
                     .map_err(|e| e.to_string())?;

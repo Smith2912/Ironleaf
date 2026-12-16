@@ -582,10 +582,10 @@ impl BoundedTransport for Script {
             return Err(TransportFault);
         }
         let result = CandidateTransport::write(self, source)?;
-        if let WriteResult::Bytes(n) = result {
-            if n <= source.len() {
-                self.trace.borrow_mut().shutdown_suffix.drain(..n);
-            }
+        if let WriteResult::Bytes(n) = result
+            && n <= source.len()
+        {
+            self.trace.borrow_mut().shutdown_suffix.drain(..n);
         }
         Ok(result)
     }
