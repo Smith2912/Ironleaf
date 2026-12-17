@@ -2159,7 +2159,7 @@ impl EntityInstance {
             return true;
         }
         let geom = world.geometry();
-        world.is_position_loaded(BlockPos {
+        world.is_mob_ticking(BlockPos {
             x: self.pos[0].floor() as i32,
             y: (self.pos[1].floor() as i32).clamp(geom.min_y, geom.max_y() - 1),
             z: self.pos[2].floor() as i32,
@@ -3912,6 +3912,11 @@ impl EntityShardManager {
     /// physics, pickup, tracking or despawn timers.
     pub fn persisted_entities(&self) -> impl Iterator<Item = &EntityInstance> {
         self.entities.iter().chain(&self.pending_loot)
+    }
+
+    /// Earned drops and XP already queued, excluding unspent reservations.
+    pub fn pending_loot_count(&self) -> usize {
+        self.pending_loot.len()
     }
 
     pub fn loot_capacity(&self) -> usize {

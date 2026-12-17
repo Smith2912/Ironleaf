@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use ironleaf_model::{
@@ -131,6 +131,12 @@ impl From<GeneratedChunk> for PendingTerrain {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChunkPriority {
+    Viewer,
+    SpawnOnly,
+}
+
 pub struct DimensionState {
     dimension: DimensionId,
     geometry: DimensionGeometry,
@@ -143,7 +149,9 @@ pub struct DimensionState {
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
     chunk_lru: VecDeque<ChunkPos>,
-    simulation_chunks: BTreeSet<ChunkPos>,
+    // None until the host starts publishing viewer windows. An explicitly
+    // empty window has no ticking mobs, even if cached chunks remain.
+    simulation_chunks: Option<BTreeMap<ChunkPos, ChunkPriority>>,
     chunk_status: BTreeMap<ChunkPos, ChunkStatus>,
     biome_grids: BTreeMap<ChunkPos, Arc<VanillaBiomeGrid>>,
     light_chunks: BTreeMap<ChunkPos, Arc<ChunkLightData>>,
@@ -186,7 +194,7 @@ impl DimensionState {
             terrain_worker: None,
             stream_light: None,
             chunk_lru: VecDeque::new(),
-            simulation_chunks: BTreeSet::new(),
+            simulation_chunks: None,
             chunk_status: BTreeMap::new(),
             biome_grids: BTreeMap::new(),
             light_chunks: BTreeMap::new(),
@@ -223,6 +231,16 @@ impl DimensionState {
         &mut self.store
     }
 
+    pub fn is_mob_ticking(&self, pos: BlockPos) -> bool {
+        let chunk = crate::chunk_position(pos);
+        self.geometry.contains_y(pos.y)
+            && self.store.is_loaded(chunk)
+            && self
+                .simulation_chunks
+                .as_ref()
+                .is_none_or(|chunks| chunks.get(&chunk) == Some(&ChunkPriority::Viewer))
+    }
+
     /// Budget even completely disjoint player squares. Leave space for a
     /// 5x5 spawn halo and two cold join/respawn batches (including light).
     pub fn simulation_radius(&self, viewers: usize, view_radius: u32) -> u32 {
@@ -249,13 +267,16 @@ impl DimensionState {
         simulation_radius: u32,
         spawn: Option<ChunkPos>,
     ) -> Vec<ChunkPos> {
-        self.simulation_chunks.clear();
+        let chunks = self.simulation_chunks.get_or_insert_with(BTreeMap::new);
+        chunks.clear();
         let mut missing = Vec::new();
         let radius = simulation_radius.min(10) as i32;
-        for (center, r) in centers
+        // Insert viewers first. A spawn halo keeps terrain resident but
+        // never overrides an overlapping viewer or wakes a herd by itself.
+        for (center, r, priority) in centers
             .iter()
-            .map(|c| (*c, radius))
-            .chain(spawn.map(|c| (c, 2)))
+            .map(|c| (*c, radius, ChunkPriority::Viewer))
+            .chain(spawn.map(|c| (c, 2, ChunkPriority::SpawnOnly)))
         {
             for dz in -r..=r {
                 for dx in -r..=r {
@@ -263,11 +284,13 @@ impl DimensionState {
                         x: center.x.saturating_add(dx),
                         z: center.z.saturating_add(dz),
                     };
-                    if self.simulation_chunks.len() < self.max_chunks.saturating_sub(1)
-                        && self.simulation_chunks.insert(pos)
-                        && !self.store.is_loaded(pos)
+                    if chunks.len() < self.max_chunks.saturating_sub(1)
+                        && let std::collections::btree_map::Entry::Vacant(entry) = chunks.entry(pos)
                     {
-                        missing.push(pos);
+                        entry.insert(priority);
+                        if !self.store.is_loaded(pos) {
+                            missing.push(pos);
+                        }
                     }
                 }
             }
@@ -604,11 +627,11 @@ impl DimensionState {
                 // Simultaneous joins can fill the cache after the last
                 // priority refresh. Move protected entries to the back once
                 // instead of walking the same prefix for every insertion.
-                if let Some(count) = self
-                    .chunk_lru
-                    .iter()
-                    .position(|p| !self.simulation_chunks.contains(p))
-                {
+                if let Some(count) = self.chunk_lru.iter().position(|p| {
+                    self.simulation_chunks
+                        .as_ref()
+                        .is_none_or(|chunks| !chunks.contains_key(p))
+                }) {
                     self.chunk_lru.rotate_left(count);
                 }
                 let victim = self
@@ -1150,6 +1173,10 @@ impl DimensionWorldMut<'_> {
 }
 
 impl WorldAccess for DimensionWorldMut<'_> {
+    fn is_mob_ticking(&self, pos: BlockPos) -> bool {
+        self.state.is_mob_ticking(pos)
+    }
+
     fn dimension(&self) -> DimensionId {
         self.state.dimension
     }

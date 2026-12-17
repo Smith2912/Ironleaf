@@ -134,7 +134,7 @@ use crate::normal_region::{
 pub const MAX_WORLD_TICKS_PER_STEP: usize = 65_536;
 pub const MAX_EXPLOSIONS_PER_TICK: usize = 16;
 pub const MAX_FALLING_BLOCKS_PER_SHARD: usize = 256;
-pub const MAX_NON_PLAYER_ENTITIES_PER_SHARD: usize = 512;
+pub use ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD;
 pub const MAX_FILL_BLOCK_MODIFICATIONS: usize = 32_768;
 pub const CLIENT_LOAD_TIMEOUT_TICKS: u16 = 60;
 pub const CONTAINER_STILL_VALID_RANGE_SQ: f64 = 64.0;
@@ -2243,6 +2243,10 @@ impl<'a> DimWorldBridge<'a> {
 }
 
 impl WorldAccess for DimWorldBridge<'_> {
+    fn is_mob_ticking(&self, pos: BlockPos) -> bool {
+        self.dim_state.is_mob_ticking(pos)
+    }
+
     fn is_position_loaded(&self, pos: BlockPos) -> bool {
         self.geometry().contains_y(pos.y)
             && self.dim_state.store().is_loaded(ChunkPos {
@@ -2674,6 +2678,18 @@ impl WorldRuntime {
         dim: DimensionId,
         center: ChunkPos,
     ) -> Result<(), WorldRuntimeError> {
+        self.ensure_terrain_adapter(dim, center)?;
+        if dim == DimensionId::End {
+            self.initialize_end_arena_if_needed()?;
+        }
+        Ok(())
+    }
+
+    fn ensure_terrain_adapter(
+        &mut self,
+        dim: DimensionId,
+        center: ChunkPos,
+    ) -> Result<(), WorldRuntimeError> {
         let radius = match dim {
             DimensionId::Overworld => self.config.overworld_radius.max(1),
             DimensionId::Nether | DimensionId::End => self.config.secondary_radius.max(1),
@@ -2699,14 +2715,17 @@ impl WorldRuntime {
             rt.adapter = Some(adapter);
             rt.center = center;
         }
-        if dim == DimensionId::End && !self.dragon_arena_initialized {
-            self.initialize_end_arena_if_needed()?;
-        }
         Ok(())
     }
 
+    fn arena_fits(&self, occupied: usize) -> bool {
+        // One crystal per spike plus the dragon. Check before placing even
+        // one pillar, so retries cannot leave a partial set of crystals.
+        MAX_NON_PLAYER_ENTITIES_PER_SHARD.saturating_sub(occupied) > self.dragon_fight.spikes.len()
+    }
+
     fn initialize_end_arena_if_needed(&mut self) -> Result<(), WorldRuntimeError> {
-        if self.dragon_arena_initialized {
+        if self.dragon_arena_initialized || !self.arena_fits(self.end.entities.non_player_count()) {
             return Ok(());
         }
         self.dimensions.generate_area(
@@ -7935,10 +7954,10 @@ impl WorldRuntime {
         }
 
         // 4. End Dragon fight if End is active
-        if self.end.adapter.is_some() || self.dragon_arena_initialized {
-            if !self.dragon_arena_initialized {
-                let _ = self.initialize_end_arena_if_needed();
-            }
+        if self.end.adapter.is_some() && !self.dragon_arena_initialized {
+            self.initialize_end_arena_if_needed()?;
+        }
+        if self.dragon_arena_initialized {
             let sky_dark = weather_sky_darkness(&self.weather);
             let mut pending_explosions = Vec::new();
             let mut pending_falling = Vec::new();
@@ -12570,7 +12589,19 @@ impl WorldRuntime {
         let saved_arena = dim == DimensionId::End && self.dragon_arena_initialized;
         self.dim_runtime_mut(dim).center = stored_dim.center;
         if dim == DimensionId::Overworld || has_state {
-            self.ensure_dimension_adapter(dim, stored_dim.center)?;
+            // A checkpoint may predate the first End visit. A newly generated
+            // arena must never consume slots needed for saved actors or loot.
+            // Legacy ground records can expand into multiple stacks, so let
+            // the next tick check actual free space after importing them.
+            if dim == DimensionId::End
+                && !saved_arena
+                && (!self.arena_fits(stored_dim.entities.len())
+                    || !stored_dim.ground.entries.is_empty())
+            {
+                self.ensure_terrain_adapter(dim, stored_dim.center)?;
+            } else {
+                self.ensure_dimension_adapter(dim, stored_dim.center)?;
+            }
         }
 
         if !stored_dim.block_deltas.is_empty() {
@@ -17393,6 +17424,7 @@ mod tests {
     mod phase1;
     mod phase2;
     mod phase4;
+    mod phase6;
 
     use super::*;
     use ironleaf_storage::region_checkpoint::{
