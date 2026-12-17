@@ -145,6 +145,18 @@ exec_clean() {
     fi
 }
 (exec_clean /usr/local/bin/ironleaf-railway-playtest --check-config) || exit 78
+# Report the limits passed to prlimit. AS is a process address-space
+# ceiling, independent of the host's RAM or cgroup quota.
+if [ "$world_mode" = overworld-multiplayer ]; then
+    address_bytes=1610612736
+    descriptors=1024
+    worker_timeout=none
+    worker_cpu=none
+else
+    address_bytes=1073741824
+    descriptors=128
+fi
+echo "Ironleaf worker_as_bytes=$address_bytes worker_nofile=$descriptors worker_timeout=$worker_timeout worker_cpu_limit=$worker_cpu" >&2
 worker=''
 stop() {
     trap '' TERM INT
@@ -188,15 +200,15 @@ while :; do
     if [ "$world_mode" = overworld-multiplayer ]; then
         # Persistent multiplayer server runs without timeout/--cpu limits under expanded AS/FD caps.
         (exec_clean \
-            /usr/bin/prlimit --as=1610612736:1610612736 \
-            --nofile=1024:1024 --core=0:0 \
+            /usr/bin/prlimit --as="$address_bytes:$address_bytes" \
+            --nofile="$descriptors:$descriptors" --core=0:0 \
             /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
     else
-        # Platform remains 1 CPU/2GB; per-worker limits are lower, not expanded.
+        # Bounded worker profiles have both a CPU budget and a wall timeout.
         (exec_clean \
             /usr/bin/timeout --signal=TERM --kill-after=2s "$worker_timeout" \
-            /usr/bin/prlimit --as=1073741824:1073741824 --cpu="$worker_cpu" \
-            --nofile=128:128 --core=0:0 \
+            /usr/bin/prlimit --as="$address_bytes:$address_bytes" --cpu="$worker_cpu" \
+            --nofile="$descriptors:$descriptors" --core=0:0 \
             /usr/local/bin/ironleaf-railway-playtest "$serve_flag") &
     fi
     worker=$!

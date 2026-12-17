@@ -57,7 +57,7 @@ use std::{
 
 const PVP_REACH_BLOCKS: f64 = 4.0;
 mod fall_recovery;
-const PVP_IFRAME_TICKS: u64 = 10;
+const PVP_IFRAME_TICKS: u64 = ironleaf_sim::entities::DEFAULT_IFRAME_TICKS as u64;
 const KNOCKBACK_HORIZONTAL: f64 = 0.4;
 const KNOCKBACK_VERTICAL: f64 = 0.4;
 const DEFAULT_PLAYER_AIR_TICKS: i16 = 300;
@@ -764,6 +764,8 @@ impl MultiplayerWorldCoordinator {
                             "Ironleaf safety_copy=retained generation={generation} crc_valid=true"
                         ),
                     }
+                } else {
+                    println!("Ironleaf safety_copy=unavailable reason=no_prior_checkpoint");
                 }
                 (Some(store), loaded)
             }
@@ -2168,6 +2170,58 @@ impl MultiplayerWorldCoordinator {
         })
     }
 
+    /// Validate both call paths before touching a cooldown, shield or item.
+    /// The runtime tracks mob hits and the coordinator tracks peer hits.
+    pub(crate) fn check_pvp_attack(
+        &self,
+        attacker_uuid: [u8; 16],
+        target_entity_id: i32,
+    ) -> Result<(&MultiplayerPlayerState, &MultiplayerPlayerState), CombatRefusal> {
+        let attacker = self
+            .player(&attacker_uuid)
+            .ok_or(CombatRefusal::AttackerNotFound)?;
+        let source = self
+            .runtime
+            .players
+            .get(&attacker_uuid)
+            .ok_or(CombatRefusal::AttackerNotFound)?;
+        if attacker.dead || source.health <= 0. {
+            return Err(CombatRefusal::AttackerDead);
+        }
+        let target = self
+            .player_by_entity_id(target_entity_id)
+            .ok_or(CombatRefusal::TargetNotFound)?;
+        if target.uuid == attacker_uuid {
+            return Err(CombatRefusal::SelfAttack);
+        }
+        let defender = self
+            .runtime
+            .players
+            .get(&target.uuid)
+            .ok_or(CombatRefusal::TargetNotFound)?;
+        if target.dead || defender.health <= 0. {
+            return Err(CombatRefusal::TargetDead);
+        }
+        let dx = target.position[0] - attacker.position[0];
+        let dy = target.position[1] - attacker.position[1];
+        let dz = target.position[2] - attacker.position[2];
+        let distance_sq = dx * dx + dy * dy + dz * dz;
+        if source.dimension != defender.dimension
+            || !distance_sq.is_finite()
+            || distance_sq > PVP_REACH_BLOCKS * PVP_REACH_BLOCKS
+        {
+            return Err(CombatRefusal::OutOfReach);
+        }
+        if source.spectator
+            || target.invulnerable
+            || self.world_tick < target.invulnerable_until_tick
+            || !self.runtime.can_receive_player_melee(target.uuid)
+        {
+            return Err(CombatRefusal::Invulnerable);
+        }
+        Ok((attacker, target))
+    }
+
     /// Authoritative melee PvP attack validated by reach (`<= 4.0` blocks),
     /// alive status, and 10-tick invulnerability frames.
     pub fn apply_pvp_attack(
@@ -2185,6 +2239,16 @@ impl MultiplayerWorldCoordinator {
         target_entity_id: i32,
         melee_damage_override: Option<f32>,
     ) -> Result<CombatEvent, MultiplayerError> {
+        self.commit_pvp_attack(attacker_uuid, target_entity_id, melee_damage_override, None)
+    }
+
+    pub(crate) fn commit_pvp_attack(
+        &mut self,
+        attacker_uuid: [u8; 16],
+        target_entity_id: i32,
+        melee_damage_override: Option<f32>,
+        armor_impact: Option<f32>,
+    ) -> Result<CombatEvent, MultiplayerError> {
         if let Some(dmg) = melee_damage_override
             && (!dmg.is_finite() || dmg < 0.0)
         {
@@ -2192,37 +2256,8 @@ impl MultiplayerWorldCoordinator {
                 "invalid melee damage override",
             ));
         }
-        let attacker = self
-            .player(&attacker_uuid)
-            .ok_or(CombatRefusal::AttackerNotFound)?
-            .clone();
-        if attacker.dead {
-            return Err(CombatRefusal::AttackerDead.into());
-        }
-        let target_uuid = *self
-            .entity_uuids
-            .get(&target_entity_id)
-            .ok_or(CombatRefusal::TargetNotFound)?;
-        if target_uuid == attacker_uuid {
-            return Err(CombatRefusal::SelfAttack.into());
-        }
-        let target = self
-            .player(&target_uuid)
-            .ok_or(CombatRefusal::TargetNotFound)?
-            .clone();
-        if target.dead {
-            return Err(CombatRefusal::TargetDead.into());
-        }
-        let dx = target.position[0] - attacker.position[0];
-        let dy = target.position[1] - attacker.position[1];
-        let dz = target.position[2] - attacker.position[2];
-        if dx * dx + dy * dy + dz * dz > PVP_REACH_BLOCKS * PVP_REACH_BLOCKS {
-            return Err(CombatRefusal::OutOfReach.into());
-        }
-        if self.world_tick < target.invulnerable_until_tick {
-            return Err(CombatRefusal::Invulnerable.into());
-        }
-
+        let (attacker, target) = self.check_pvp_attack(attacker_uuid, target_entity_id)?;
+        let target_uuid = target.uuid;
         let damage = match melee_damage_override.or(attacker.melee_damage_override) {
             Some(override_dmg) => override_dmg,
             None => melee_damage_for_item(
@@ -2240,7 +2275,7 @@ impl MultiplayerWorldCoordinator {
         let keep_inv = self.runtime.keep_inventory();
         let health = self
             .runtime
-            .apply_resolved_melee(target_uuid, damage)
+            .apply_resolved_melee(target_uuid, damage, armor_impact.unwrap_or(damage))
             .map_err(MultiplayerError::Runtime)?;
         let (remaining_health, died, drops) = {
             let target_mut = self
@@ -2645,8 +2680,8 @@ impl MultiplayerWorldCoordinator {
         }
     }
 
-    /// Execute one simulation tick in parallel across all active spatially
-    /// disjoint region shards using `std::thread::scope`.
+    /// Step active regions in order. Standalone regions with local simulation
+    /// work can run in parallel before their results are reconciled.
     pub fn step_tick(
         &mut self,
         intents: &[PlayerTickIntent],
@@ -2821,7 +2856,13 @@ impl MultiplayerWorldCoordinator {
         }
         let mut shard_refs: Vec<&mut RegionShard> = self.shards.values_mut().collect();
         let shard_count = shard_refs.len();
-        let worker_threads = if shard_count <= 1 {
+        // WorldRuntime owns blocks and entities on the socket path. For
+        // player-only regions, creating and joining threads every 50 ms
+        // costs more than stepping the players on the tick thread.
+        let players_only = shard_refs
+            .iter()
+            .all(|shard| shard.editor.is_none() && shard.mobs.is_empty());
+        let worker_threads = if shard_count <= 1 || players_only {
             1
         } else {
             thread::available_parallelism().map_or(1, |n| n.get().min(shard_count))
@@ -4924,6 +4965,65 @@ mod tests {
             expected
         );
         loaded.shutdown().map_err(show)?;
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_player_shards_step_inline_and_migrate_in_order() -> Result<(), String> {
+        let config = RailwayConfig::from_uuid_sources(
+            Some("01010101-0101-0101-0101-010101010101"),
+            Some("02020202-0202-0202-0202-020202020202"),
+        )
+        .map_err(show)?
+        .with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+        let mut server = MultiplayerWorldCoordinator::open_for_streaming(
+            &config,
+            YardPolicy::Material64,
+            1,
+            1,
+            2,
+        )
+        .map_err(show)?;
+        server.admit_player([1; 16]).map_err(show)?;
+        server.admit_player([2; 16]).map_err(show)?;
+        server.runtime_mut().set_gamerule("spawn_mobs", "false")?;
+        // Cross the positive and negative boundaries, then reunite.
+        for (step, (x, regions, migrations)) in [
+            (520.5, 2, 1),
+            (521.0, 2, 0),
+            (-503.5, 2, 1),
+            (-504.0, 2, 0),
+            (10.5, 1, 1),
+            (11.0, 1, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before: Vec<_> = server.shards.keys().copied().collect();
+            let moves = [(2, x), (1, 8.5)].map(|(id, px)| PlayerTickIntent {
+                player_uuid: [id; 16],
+                move_to: Some([px, 135.0, 8.5]),
+                grounded: Some(true),
+                rotation: None,
+                selected_slot: None,
+                action: None,
+            });
+            let report = server.step_tick(&moves).map_err(show)?;
+            assert_eq!(report.worker_threads_used, 1);
+            assert!(report.shard_reports.iter().map(|r| r.shard_id).eq(before));
+            assert_eq!(report.players_migrated, migrations);
+            assert_eq!(server.active_shard_count(), regions);
+            for intent in moves {
+                let player = server.player(&intent.player_uuid).ok_or("missing player")?;
+                assert_eq!(player.ticks_stepped, step as u64 + 1);
+                assert_eq!(Some(player.position), intent.move_to);
+                assert_eq!(
+                    player.position,
+                    server.runtime().players[&intent.player_uuid].position
+                );
+            }
+        }
+        server.shutdown().map_err(show)?;
         Ok(())
     }
 

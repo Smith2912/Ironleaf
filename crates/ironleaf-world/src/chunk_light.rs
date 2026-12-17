@@ -2144,6 +2144,19 @@ pub struct IncreaseQueueEntry {
     pub from_emission: bool,
 }
 
+impl IncreaseQueueEntry {
+    // A stored level still needs shape checks when it crosses a face.
+    fn stored(pos: BlockPos, target_level: u8, dir_mask: u8) -> Self {
+        Self {
+            pos,
+            target_level,
+            dir_mask,
+            from_empty_shape: false,
+            from_emission: false,
+        }
+    }
+}
+
 type SectionKey = (i32, i32, i32);
 
 #[inline]
@@ -2195,6 +2208,18 @@ impl LayerStorage {
     #[inline]
     fn light_on_in_column(&self, chunk: ChunkPos) -> bool {
         self.columns_with_sources.contains(&chunk)
+    }
+
+    // Neighboring chunks retain light-only sections even if this column
+    // has never been installed or has been evicted. Those values describe
+    // different terrain. Keep the shared layer allocations and section
+    // counts, but start a new column with no inherited light.
+    fn clear_column_light(&mut self, chunk: ChunkPos) {
+        for sy in self.min_light_section_y..self.max_light_section_y_excl {
+            if let Some(layer) = self.layers.get_mut(&(chunk.x, sy, chunk.z)) {
+                layer.fill(0);
+            }
+        }
     }
 
     #[inline]
@@ -2804,7 +2829,14 @@ impl ChunkLightEngine {
         let Some(sections) = store.chunk_section_views(chunk) else {
             return;
         };
-        self.loaded_chunks.insert(chunk);
+        if self.loaded_chunks.insert(chunk) {
+            // Clear before allocating lower sections that copy the bottom
+            // row from above. Border seeds will reintroduce valid light.
+            self.block.storage.clear_column_light(chunk);
+            if let Some(sky) = &mut self.sky {
+                sky.storage.clear_column_light(chunk);
+            }
+        }
         for (idx, &view) in sections.iter().enumerate() {
             let sy = self.min_section_y + idx as i32;
             let empty = matches!(view, ChunkSectionView::SingleValue(s) if s.0 == 0);
@@ -2896,9 +2928,11 @@ impl ChunkLightEngine {
 
             for sy in (bottom_sec..top_sec).rev() {
                 let sec_key = (chunk.x, sy, chunk.z);
-                if !sky.storage.layers.contains_key(&sec_key) {
+                // Seeding writes this one layer and only queues propagation.
+                // Resolve its address once for the entire 16³ section.
+                let Some(layer) = sky.storage.layers.get_mut(&sec_key) else {
                     continue;
-                }
+                };
                 let sec_min_y = sy << 4;
                 let sec_max_y = sec_min_y + 15;
                 let mut sources_below = false;
@@ -2952,14 +2986,12 @@ impl ChunkLightEngine {
 
                         let y_end = sec_min_y.max(lowest_y);
                         for y in (y_end..=sec_max_y).rev() {
-                            if let Some(dl) = sky.storage.layers.get_mut(&sec_key) {
-                                dl.set(
-                                    usize::from(lx),
-                                    (y & 15) as usize,
-                                    usize::from(lz),
-                                    MAX_LIGHT_LEVEL,
-                                );
-                            }
+                            layer.set(
+                                usize::from(lx),
+                                (y & 15) as usize,
+                                usize::from(lz),
+                                MAX_LIGHT_LEVEL,
+                            );
                             if y == lowest_y || y < neighbor_low {
                                 let mut mask = 0_u8;
                                 if y == lowest_y {
@@ -2978,17 +3010,16 @@ impl ChunkLightEngine {
                                     mask |= LightDirection::East.bit();
                                 }
                                 if mask != 0 {
-                                    sky.enqueue_increase(
-                                        BlockPos {
-                                            x: sec_min_x + i32::from(lx),
-                                            y,
-                                            z: sec_min_z + i32::from(lz),
-                                        },
+                                    let pos = BlockPos {
+                                        x: sec_min_x + i32::from(lx),
+                                        y,
+                                        z: sec_min_z + i32::from(lz),
+                                    };
+                                    sky.increase_queue.push_back(IncreaseQueueEntry::stored(
+                                        pos,
                                         MAX_LIGHT_LEVEL,
                                         mask,
-                                        false,
-                                        false,
-                                    );
+                                    ));
                                 }
                             }
                         }
@@ -3063,13 +3094,10 @@ impl ChunkLightEngine {
                 for sy in self.block.storage.min_light_section_y
                     ..self.block.storage.max_light_section_y_excl
                 {
-                    if !self
-                        .block
-                        .storage
-                        .storing_light_for_section((n_chunk.x, sy, n_chunk.z))
-                    {
+                    let Some(layer) = self.block.storage.layers.get(&(n_chunk.x, sy, n_chunk.z))
+                    else {
                         continue;
-                    }
+                    };
                     let base_y = sy << 4;
                     for ly in 0..16_i32 {
                         let y = base_y + ly;
@@ -3087,10 +3115,15 @@ impl ChunkLightEngine {
                                     z: n_min_z + fixed_coord,
                                 }
                             };
-                            let lvl = self.block.storage.get_stored_level(pos);
+                            let lvl = layer.get(
+                                (pos.x & 15) as usize,
+                                ly as usize,
+                                (pos.z & 15) as usize,
+                            );
                             if lvl > 1 {
                                 self.block
-                                    .enqueue_increase(pos, lvl, dir_mask, false, false);
+                                    .increase_queue
+                                    .push_back(IncreaseQueueEntry::stored(pos, lvl, dir_mask));
                             }
                         }
                     }
@@ -3145,13 +3178,8 @@ impl ChunkLightEngine {
                                 sky.storage.get_light_value(pos)
                             };
                             if lvl > 1 {
-                                sky.increase_queue.push_back(IncreaseQueueEntry {
-                                    pos,
-                                    target_level: lvl,
-                                    dir_mask,
-                                    from_empty_shape: false,
-                                    from_emission: false,
-                                });
+                                sky.increase_queue
+                                    .push_back(IncreaseQueueEntry::stored(pos, lvl, dir_mask));
                             }
                         }
                     }
@@ -4388,6 +4416,155 @@ mod tests {
         assert_eq!(light.block_layer_light(top_layer, 9, 0, 8), 12);
         assert_eq!(light.block_layer_light(top_layer, 10, 0, 8), 11);
         assert_eq!(light.block_light(10, 255, 8), 10);
+        Ok(())
+    }
+
+    fn illuminate_neighbors(
+        store: &mut ChunkStore,
+        engine: &mut ChunkLightEngine,
+    ) -> Result<Vec<(ChunkPos, BlockPos)>, ironleaf_model::WorldError> {
+        let block = |name| {
+            ironleaf_model::blocks::default_state_by_name(name)
+                .map(|s| BlockState(s.0))
+                .ok_or(ironleaf_model::WorldError::Unavailable)
+        };
+        // Exercise all four face indices and both ends of the local Y range.
+        let mut inside = Vec::new();
+        for (x, y, z, dx, dz) in [
+            (-17, -48, -12, 1, 0),
+            (0, -1, -4, -1, 0),
+            (-9, 15, -17, 0, 1),
+            (-2, 64, 0, 0, -1),
+        ] {
+            let source = BlockPos { x, y, z };
+            let face = crate::chunk_position(source);
+            store.load_chunk(face)?;
+            store.set_block(source, block("glowstone")?)?;
+            engine.load_chunk(store, face, vanilla_light_shape_props);
+            inside.push((
+                face,
+                BlockPos {
+                    x: x + dx,
+                    y,
+                    z: z + dz,
+                },
+            ));
+        }
+        Ok(inside)
+    }
+
+    #[test]
+    fn streamed_sources_cross_all_four_faces_and_shadow_negative_columns()
+    -> Result<(), ironleaf_model::WorldError> {
+        let center = ChunkPos { x: -1, z: -1 };
+        let mut store = ChunkStore::new(AIR, 5, 98_304);
+        let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        let inside = illuminate_neighbors(&mut store, &mut engine)?;
+        // Stream a new chunk into an already illuminated neighborhood.
+        store.load_chunk(center)?;
+        let roof = BlockPos {
+            x: -8,
+            y: 32,
+            z: -7,
+        };
+        let stone = ironleaf_model::blocks::default_state_by_name("stone")
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        store.set_block(roof, BlockState(stone.0))?;
+        engine.initialize_chunk(&store, center, &vanilla_light_shape_props);
+        engine.propagate_light_sources(&store, center, &vanilla_light_shape_props);
+        assert!((0..8192).any(|_| engine.advance_stream_light(&store, 127).is_some()));
+        let exported = engine
+            .export_chunk_light(center)
+            .ok_or(ironleaf_model::WorldError::Unavailable)?;
+        for (_, pos) in inside {
+            assert_eq!(engine.block_light(pos), 14, "{pos:?}");
+            assert_eq!(
+                exported.block_light((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8),
+                14
+            );
+        }
+        assert_eq!(exported.sky_light(8, 33, 9), 15);
+        assert_eq!(exported.sky_light(8, 32, 9), 0);
+        assert_eq!(exported.sky_light(8, 31, 9), 14);
+        Ok(())
+    }
+
+    #[test]
+    fn opaque_blocks_and_neighbor_light_survive_preload_and_eviction()
+    -> Result<(), ironleaf_model::WorldError> {
+        use ironleaf_model::WorldError;
+
+        #[derive(Debug, Clone, Copy)]
+        enum Order {
+            Stream,
+            Preload,
+            Reload,
+        }
+
+        fn load(order: Order, height: i32) -> Result<Vec<ChunkLightData>, WorldError> {
+            let center = ChunkPos { x: -1, z: -1 };
+            let mut store = ChunkStore::new(AIR, 5, 98_304);
+            let mut engine = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+            let roof = BlockPos {
+                x: -8,
+                y: height,
+                z: -7,
+            };
+            let beside_lamp = BlockPos {
+                x: -16,
+                y: -48,
+                z: -12,
+            };
+            let stone = ironleaf_model::blocks::default_state_by_name("stone")
+                .map(|s| BlockState(s.0))
+                .ok_or(WorldError::Unavailable)?;
+            let insert = |store: &mut ChunkStore| -> Result<(), WorldError> {
+                store.load_chunk(center)?;
+                store.set_block(roof, stone)?;
+                store.set_block(beside_lamp, stone)?;
+                Ok(())
+            };
+            match order {
+                Order::Preload => insert(&mut store)?,
+                Order::Reload => {
+                    store.load_chunk(center)?;
+                }
+                Order::Stream => {}
+            }
+            let faces = illuminate_neighbors(&mut store, &mut engine)?;
+            if matches!(order, Order::Reload) {
+                // Retained light-only sections can still contain full sun
+                // and light from the adjacent lamp after eviction.
+                engine.load_chunk(&store, center, vanilla_light_shape_props);
+                assert_eq!(engine.sky_light(roof), 15);
+                assert_eq!(engine.block_light(beside_lamp), 14);
+                engine.unload_chunk(center);
+                assert!(store.unload_chunk(center));
+            }
+            if !matches!(order, Order::Preload) {
+                insert(&mut store)?;
+            }
+            engine.initialize_chunk(&store, center, &vanilla_light_shape_props);
+            engine.propagate_light_sources(&store, center, &vanilla_light_shape_props);
+            assert!((0..8192).any(|_| engine.advance_stream_light(&store, 127).is_some()));
+            let all = std::iter::once(center).chain(faces.into_iter().map(|(at, _)| at));
+            let exported: Vec<_> = all
+                .map(|at| engine.export_chunk_light(at).ok_or(WorldError::Unavailable))
+                .collect::<Result<_, _>>()?;
+            assert_eq!(exported[0].sky_light(8, height, 9), 0, "{order:?}");
+            assert_eq!(exported[0].sky_light(8, height - 1, 9), 14, "{order:?}");
+            assert_eq!(exported[0].block_light(0, -48, 4), 0, "{order:?}");
+            Ok(exported)
+        }
+        for y in [32, 48, 64] {
+            let fresh = load(Order::Stream, y)?;
+            for order in [Order::Preload, Order::Reload] {
+                let alternate = load(order, y)?;
+                for (i, (a, b)) in fresh.iter().zip(&alternate).enumerate() {
+                    assert!(a == b, "{order:?} at Y {y}, light differed in chunk {i}");
+                }
+            }
+        }
         Ok(())
     }
 

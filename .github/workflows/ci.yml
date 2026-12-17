@@ -130,6 +130,12 @@ jobs:
             --config profile.test.package.ironleaf-integration.opt-level=2)
           native_flags=(-p ironleaf-playtest-host --features railway-playtest)
           cargo build "${opts[@]}" "${native_flags[@]}" --bin ironleaf-railway-playtest
+          cargo test "${opts[@]}" "${native_flags[@]}" --test launcher_mode | tee "$STORAGE_OWNED/launcher"
+          grep -Fq 'persistent_preflight_reports_effective_permissions_and_connection_budget ... ok' "$STORAGE_OWNED/launcher"
+          grep -Fq 'bounded_preflight_reports_the_selected_play_and_whole_session_limits ... ok' "$STORAGE_OWNED/launcher"
+          cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase5:: | tee "$STORAGE_OWNED/pose"
+          grep -Fq 'current_peer_pose_follows_respawns_and_dimension_reentry ... ok' "$STORAGE_OWNED/pose"
+          grep -Fq 'initial_permission_counts_and_chat_match_the_configured_policy ... ok' "$STORAGE_OWNED/pose"
           if [[ "$TOOLCHAIN" = "1.89.0" ]]; then
             cargo test "${opts[@]}" --workspace
             cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase2:: | tee "$STORAGE_OWNED/multiplayer"

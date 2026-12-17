@@ -199,6 +199,19 @@ fn parse_uuid_bytes(value: &str) -> Result<[u8; 16], MembershipError> {
     Ok(bytes)
 }
 
+/// Admission has already checked membership. The same policy feeds
+/// both the player's command level and the aggregate startup report.
+pub(crate) fn initial_permission_level(
+    operators: Option<&MultiUuidAllowlist>,
+    uuid: &[u8; 16],
+) -> u8 {
+    match operators {
+        None => 2,
+        Some(list) if list.contains(uuid) => 4,
+        Some(_) => 0,
+    }
+}
+
 impl MultiUuidAllowlist {
     pub fn single(value: &str) -> Result<Self, MembershipError> {
         let bytes = parse_uuid_bytes(value)?;
@@ -382,6 +395,32 @@ impl RailwayConfig {
         self.yard_policy = yard_policy;
         self
     }
+    /// The persistent listener selects the multiplayer connection budget
+    /// independently of the short worker policy in the environment.
+    pub fn connection_policy(&self) -> SessionPolicy {
+        if self.overworld_multiplayer() {
+            SessionPolicy::Multiplayer
+        } else {
+            self.session_policy()
+        }
+    }
+
+    /// Measured from accepting one connection, including the login phase.
+    pub fn connection_deadline(&self, accepted: Instant) -> Instant {
+        accepted + Duration::from_secs(self.connection_policy().whole_seconds())
+    }
+
+    /// Return counts at permission levels 0, 2 and 4. No UUIDs leave
+    /// the membership boundary for reporting.
+    pub fn multiplayer_permission_counts(&self) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for (uuid, _) in &self.multi_membership.entries {
+            let level = initial_permission_level(self.operators(), uuid);
+            counts[usize::from(level / 2)] += 1;
+        }
+        counts
+    }
+
     pub fn session_policy(&self) -> SessionPolicy {
         self.session_policy
     }
@@ -549,6 +588,33 @@ pub fn accept_deadline_for_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiplayer_deadline_is_per_connection_and_ignores_short_worker_budgets()
+    -> Result<(), RailwayConfigError> {
+        let accepted = Instant::now();
+        for (policy, seconds) in [
+            (SessionPolicy::Railway60, 78),
+            (SessionPolicy::Alpha30, 1830),
+        ] {
+            let short = RailwayConfig::new("01010101-0101-0101-0101-010101010101")
+                .map_err(|_| RailwayConfigError)?
+                .with_session_policy(policy)?;
+            assert_eq!(
+                short.connection_deadline(accepted),
+                accepted + Duration::from_secs(seconds)
+            );
+            let multi = short.with_world_mode(RailwayWorldMode::OverworldMultiplayer);
+            let end = multi.connection_deadline(accepted);
+            assert!(accepted + Duration::from_secs(seconds) < end);
+            assert_eq!(end, accepted + Duration::from_secs(86_400));
+            assert_eq!(
+                multi.connection_deadline(end),
+                end + Duration::from_secs(86_400)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn animal_recovery_requires_explicit_persistent_multiplayer_generation()
     -> Result<(), RailwayConfigError> {

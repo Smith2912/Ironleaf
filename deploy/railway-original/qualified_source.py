@@ -7,9 +7,17 @@ import subprocess
 import sys
 
 REPO = "Smith2912/Ironleaf"
+# GitHub can report a successful workflow containing skipped jobs. Verify
+# every required matrix entry using its expanded display name.
 REQUIRED = {
-    ".github/workflows/ci.yml": "Format, Clippy & Workspace Build",
-    ".github/workflows/ironleaf-alpha-qualification.yml": "qualify",
+    ".github/workflows/ci.yml": (
+        "Format, Clippy & Workspace Build",
+        "Isolated integration tests (disabled)",
+        "Isolated integration tests (enabled)",
+        "Railway native smoke (Rust 1.89.0)",
+        "Railway native smoke (Rust 1.99.0)",
+    ),
+    ".github/workflows/ironleaf-alpha-qualification.yml": ("qualify",),
 }
 
 
@@ -42,7 +50,7 @@ def qualified_source(sha, fetch=github):
         fetch(f"runs?head_sha={sha}&event=push&branch=main&per_page=100"), "workflow_runs"
     )
     checks = []
-    for path, name in REQUIRED.items():
+    for path, names in REQUIRED.items():
         matches = [r for r in runs if r["path"] == path]
         if not matches:
             raise ValueError(f"missing {path}")
@@ -61,10 +69,14 @@ def qualified_source(sha, fetch=github):
         jobs = complete_page(
             fetch(f"runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs"
         )
-        required = [j for j in jobs if j["name"] == name]
-        if len(required) != 1 or (required[0]["run_id"], required[0]["run_attempt"]) != (run_id, attempt):
-            raise ValueError(f"missing or ambiguous job for {path}")
-        require_success(required[0], sha, name)
+        for name in names:
+            required = [j for j in jobs if j["name"] == name]
+            if len(required) != 1:
+                raise ValueError(f"missing or ambiguous job {name} for {path}")
+            job = required[0]
+            if (job["run_id"], job["run_attempt"]) != (run_id, attempt):
+                raise ValueError(f"wrong workflow attempt for {name}")
+            require_success(job, sha, name)
         checks.append(f"https://github.com/{REPO}/actions/runs/{run_id}/attempts/{attempt}")
     return {"repo": REPO, "branch": "main", "commitSha": sha}, checks
 

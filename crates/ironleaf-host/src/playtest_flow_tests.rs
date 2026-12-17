@@ -26,7 +26,7 @@ fn send(
 
 #[test]
 fn command_after_484_actions_regression() -> Result<(), String> {
-    let (mut c, t) = ready()?;
+    let (mut c, t) = virtual_ready()?;
     for n in 1..=484_u64 {
         set_time(&mut c, n * 10_000_000);
         send(&mut c, &t, tick_frame())?;
@@ -166,9 +166,9 @@ fn assert_final(c: &BoundedConnection<Script>) -> Result<(), String> {
 }
 #[test]
 fn configuration_loading_normal_actions_reconcile_and_terminal_flow() -> Result<(), String> {
-    // ready() drives actual ConfigurationExchange known-packs/finish and bounded
+    // virtual_ready() drives actual ConfigurationExchange known-packs/finish and bounded
     // bootstrap/batch/loaded/teleport. No authentication receipt is fabricated.
-    let (mut c, t) = ready()?;
+    let (mut c, t) = virtual_ready()?;
     let baseline_actions = c.observation().actions;
     let write_start = t.borrow().writes.len();
     for frame in normal_frames()? {

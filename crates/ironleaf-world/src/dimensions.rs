@@ -111,6 +111,26 @@ impl VanillaBiomeGrid {
 // DimensionState
 // ---------------------------------------------------------------------------
 
+fn terrain_store(geometry: DimensionGeometry, capacity: usize) -> ChunkStore {
+    ChunkStore::new_with_geometry(geometry, BlockState(0), capacity, NORMAL_BLOCK_COUNT)
+}
+
+/// Only the terrain worker pre-packs the block sections. Both paths install
+/// metadata and replay edits against the current world on the owning thread.
+struct PendingTerrain {
+    generated: GeneratedChunk,
+    staged: Option<ChunkStore>,
+}
+
+impl From<GeneratedChunk> for PendingTerrain {
+    fn from(generated: GeneratedChunk) -> Self {
+        Self {
+            generated,
+            staged: None,
+        }
+    }
+}
+
 pub struct DimensionState {
     dimension: DimensionId,
     geometry: DimensionGeometry,
@@ -145,12 +165,7 @@ impl DimensionState {
     ) -> Result<Self, DimensionError> {
         let geometry = dimension.geometry();
         let capped_chunks = max_chunks.max(1);
-        let store = ChunkStore::new_with_geometry(
-            geometry,
-            BlockState(0),
-            capped_chunks,
-            NORMAL_BLOCK_COUNT,
-        );
+        let store = terrain_store(geometry, capped_chunks);
         let generator = VanillaChunkGenerator::new(dimension, seed)?;
         let spawn_pos = match dimension {
             DimensionId::Overworld => find_dry_spawn_column(seed),
@@ -488,11 +503,11 @@ impl DimensionState {
         let Some(mut chunk) = worker.receive(&mut self.generator, false)? else {
             return Ok(None);
         };
-        let pos = chunk.position;
+        let pos = chunk.generated.position;
         if self.store.is_loaded(pos) {
             return Ok(None);
         }
-        chunk.status = ChunkStatus::Full;
+        chunk.generated.status = ChunkStatus::Full;
         self.install_generated_chunk_inner(chunk, false)?;
         self.stream_light = Some(pos);
         Ok(Some(pos))
@@ -504,15 +519,15 @@ impl DimensionState {
         &mut self,
         pos: ChunkPos,
         target: ChunkStatus,
-    ) -> Result<GeneratedChunk, DimensionError> {
+    ) -> Result<PendingTerrain, DimensionError> {
         if let Some(worker) = &mut self.terrain_worker
             && let Some(ready) = worker.receive(&mut self.generator, true)?
-            && ready.position == pos
+            && ready.generated.position == pos
             && target == ChunkStatus::Features
         {
             return Ok(ready);
         }
-        Ok(self.generator.generate_chunk_to_status(pos, target)?)
+        Ok(self.generator.generate_chunk_to_status(pos, target)?.into())
     }
 
     pub fn ensure_chunk_to_status(
@@ -534,9 +549,9 @@ impl DimensionState {
         } else {
             target
         };
-        let mut generated = self.generate_now(chunk, gen_target)?;
-        generated.status = target;
-        self.install_generated_chunk(generated)
+        let mut pending = self.generate_now(chunk, gen_target)?;
+        pending.generated.status = target;
+        self.install_generated_chunk_inner(pending, true)
     }
 
     fn ensure_chunk_deferred_light(
@@ -553,9 +568,9 @@ impl DimensionState {
         } else {
             target
         };
-        let mut generated = self.generate_now(chunk, gen_target)?;
-        generated.status = target;
-        let status = self.install_generated_chunk_inner(generated, false)?;
+        let mut pending = self.generate_now(chunk, gen_target)?;
+        pending.generated.status = target;
+        let status = self.install_generated_chunk_inner(pending, false)?;
         Ok((status, true))
     }
 
@@ -567,12 +582,12 @@ impl DimensionState {
         &mut self,
         generated: GeneratedChunk,
     ) -> Result<ChunkStatus, DimensionError> {
-        self.install_generated_chunk_inner(generated, true)
+        self.install_generated_chunk_inner(generated.into(), true)
     }
 
     fn install_generated_chunk_inner(
         &mut self,
-        generated: GeneratedChunk,
+        PendingTerrain { generated, staged }: PendingTerrain,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {
         self.finish_stream_light();
@@ -607,7 +622,11 @@ impl DimensionState {
             }
         }
 
-        self.store.restore_chunk(&generated.snapshot)?;
+        // Preserve the ordinary validation path for synchronous loads and
+        // for callers that replaced the store while the job was in flight.
+        if !staged.is_some_and(|source| self.store.adopt_staged_chunk(source, pos)) {
+            self.store.restore_chunk(&generated.snapshot)?;
+        }
         self.chunk_lru.retain(|&c| c != pos);
         self.chunk_lru.push_back(pos);
         self.chunk_status.insert(pos, status);
@@ -1228,6 +1247,61 @@ mod tests {
 
     use super::*;
     use crate::vanilla_biomes::{BIOME_END_HIGHLANDS, BIOME_NETHER_WASTES};
+
+    #[test]
+    fn staged_columns_recheck_the_live_store_before_transfer() -> Result<(), DimensionError> {
+        let at = ChunkPos { x: 0, z: 0 };
+        let other = ChunkPos { x: 1, z: 0 };
+        let cell = BlockPos { x: 2, y: 72, z: 8 };
+        let mut source = terrain_store(DimensionGeometry::OVERWORLD, 1);
+        source.load_chunk(at)?;
+        source.set_block(cell, BlockState(3))?;
+        let mut dest = terrain_store(DimensionGeometry::OVERWORLD, 1);
+        assert!(!dest.adopt_staged_chunk(source.clone(), other));
+        assert_eq!(dest.loaded_chunks(), 0);
+        dest.load_chunk(other)?;
+        assert!(!dest.adopt_staged_chunk(source.clone(), at));
+        assert!(dest.is_loaded(other));
+        for mut incompatible in [
+            ChunkStore::new(BlockState(0), 1, 0),
+            ChunkStore::new(BlockState(1), 1, NORMAL_BLOCK_COUNT),
+            terrain_store(DimensionId::Nether.geometry(), 1),
+        ] {
+            assert!(!incompatible.adopt_staged_chunk(source.clone(), at));
+            assert_eq!(incompatible.loaded_chunks(), 0);
+        }
+        dest.unload_chunk(other);
+        assert!(dest.adopt_staged_chunk(source.clone(), at));
+        assert!(Arc::ptr_eq(&source.chunks[&at], &dest.chunks[&at]));
+        dest.set_block(cell, BlockState(5))?;
+        assert_eq!(source.block(cell)?, BlockState(3));
+        assert_eq!(dest.block(cell)?, BlockState(5));
+        Ok(())
+    }
+
+    #[test]
+    fn synchronous_load_reuses_the_waiting_terrain_job() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 0, 1)?;
+        let at = ChunkPos { x: 3, z: 5 };
+        state.request_chunk(at)?;
+        state.request_chunk(ChunkPos { x: 4, z: 5 })?;
+        let mut pending = state.generate_now(at, ChunkStatus::Features)?;
+        let staged = pending
+            .staged
+            .as_ref()
+            .ok_or(DimensionError::TerrainWorker)?;
+        let blocks = Arc::clone(&staged.chunks[&at]);
+        assert_eq!(staged.loaded_chunks(), 1);
+        assert!(!state.store().is_loaded(at));
+        assert!(state.light_data(at).is_none());
+        pending.generated.status = ChunkStatus::Full;
+        state.install_generated_chunk_inner(pending, true)?;
+        assert!(Arc::ptr_eq(&blocks, &state.store().chunks[&at]));
+        assert!(state.light_data(at).is_some());
+        assert!(state.poll_chunk()?.is_none());
+        assert_eq!(state.store().loaded_chunks(), 1);
+        Ok(())
+    }
 
     #[test]
     fn dimension_manager_owns_independent_overworld_nether_end_stores() -> Result<(), DimensionError>

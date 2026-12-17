@@ -238,6 +238,13 @@ sys.exit(codes[index] if index < len(codes) else 78)
                     self.assertEqual(entry, f'timeout={expected_timeout}')
                 elif entry.startswith('prlimit='):
                     self.assertEqual(entry, f'prlimit={expected_cpu}')
+        if limits:
+            if world_mode == 'overworld-multiplayer':
+                self.assertIn('worker_as_bytes=1610612736 worker_nofile=1024 worker_timeout=none worker_cpu_limit=none',
+                              result.stderr)
+            else:
+                self.assertIn(f'worker_as_bytes=1073741824 worker_nofile=128 worker_timeout={expected_timeout} '
+                              f'worker_cpu_limit={expected_cpu.removeprefix("--cpu=")}', result.stderr)
         for event in events:
             for key in ('IRONLEAF_TEST_SECRET', 'HTTPS_PROXY', 'OPENSSL_CONF'):
                 self.assertNotIn(key, event['environment'])

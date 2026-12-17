@@ -1,17 +1,21 @@
 //! One in-flight terrain job per streaming dimension. The generator travels
 //! with the job so synchronous loads and streaming share decoration history.
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 
 type Generator = Box<VanillaChunkGenerator>;
 type Job = (Generator, ChunkPos);
-type Completed = (Generator, Result<GeneratedChunk, GeneratorError>);
+type Completed = (Generator, Result<PendingTerrain, DimensionError>);
 
 pub(super) struct TerrainWorker {
     jobs: Option<SyncSender<Job>>,
     results: Receiver<Completed>,
     thread: Option<thread::JoinHandle<()>>,
+    published: Arc<AtomicUsize>,
+    received: usize,
     // While the generator is busy, the main thread can still use its
     // dimension's immutable seed, biome and structure queries.
     spare: Option<Generator>,
@@ -20,17 +24,35 @@ pub(super) struct TerrainWorker {
 impl TerrainWorker {
     pub fn new(generator: &VanillaChunkGenerator) -> Result<Self, DimensionError> {
         let spare = Box::new(generator.without_cache());
+        // This template always stays empty. Its clones share only empty
+        // sections, never live blocks, edits, entities or lighting.
+        let template = terrain_store(generator.geometry(), 1);
         let (jobs, input) = mpsc::sync_channel::<Job>(1);
         let (output, results) = mpsc::sync_channel(1);
+        let published = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::clone(&published);
         let thread = thread::Builder::new()
             .name("ironleaf-terrain".into())
             .spawn(move || {
+                let mut sequence = 0usize;
                 while let Ok((mut generator, pos)) = input.recv() {
                     // Lighting uses the live neighbors after installation.
-                    let result = generator.generate_chunk_to_status(pos, ChunkStatus::Features);
+                    let result = generator
+                        .generate_chunk_to_status(pos, ChunkStatus::Features)
+                        .map_err(DimensionError::from)
+                        .and_then(|generated| {
+                            let mut staged = template.clone();
+                            staged.restore_chunk(&generated.snapshot)?;
+                            Ok(PendingTerrain {
+                                generated,
+                                staged: Some(staged),
+                            })
+                        });
                     if output.send((generator, result)).is_err() {
                         break;
                     }
+                    sequence = sequence.wrapping_add(1);
+                    finished.store(sequence, Ordering::Release);
                 }
             })
             .map_err(|_| DimensionError::TerrainWorker)?;
@@ -38,6 +60,8 @@ impl TerrainWorker {
             jobs: Some(jobs),
             results,
             thread: Some(thread),
+            published,
+            received: 0,
             spare: Some(spare),
         })
     }
@@ -71,8 +95,23 @@ impl TerrainWorker {
         &mut self,
         generator: &mut VanillaChunkGenerator,
         wait: bool,
-    ) -> Result<Option<GeneratedChunk>, DimensionError> {
+    ) -> Result<Option<PendingTerrain>, DimensionError> {
         if self.spare.is_some() {
+            return Ok(None);
+        }
+        // Most polls find the generator busy. Keep those polls off the result
+        // channel until send has returned. A synchronous receive can take a
+        // result before its publisher signals, so match the exact job instead
+        // of a ready bit. Only one job can be outstanding, even across wrap.
+        let next = self.received.wrapping_add(1);
+        if !wait && self.published.load(Ordering::Acquire) != next {
+            if self
+                .thread
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
+            {
+                return Err(DimensionError::TerrainWorker);
+            }
             return Ok(None);
         }
         let (mut returned, result) = if wait {
@@ -86,6 +125,7 @@ impl TerrainWorker {
                 Err(TryRecvError::Disconnected) => return Err(DimensionError::TerrainWorker),
             }
         };
+        self.received = next;
         std::mem::swap(generator, &mut returned);
         self.spare = Some(returned);
         Ok(Some(result?))
@@ -99,5 +139,96 @@ impl Drop for TerrainWorker {
             // One job at most, and the result channel has one free slot.
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_waits_for_this_publication_even_after_a_synchronous_claim()
+    -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
+        let mut worker = TerrainWorker::new(&state.generator)?;
+        // Control the gap between queuing a result and publishing its number.
+        let (send, results) = mpsc::sync_channel(1);
+        worker.results = results;
+        worker.received = usize::MAX - 1;
+        worker.published.store(worker.received, Ordering::Release);
+        let queue = |worker: &mut TerrainWorker| {
+            let job = worker.spare.take().ok_or(DimensionError::TerrainWorker)?;
+            send.send((job, Err(DimensionError::TerrainWorker)))
+                .map_err(|_| DimensionError::TerrainWorker)
+        };
+        queue(&mut worker)?;
+        assert!(worker.receive(&mut state.generator, false)?.is_none());
+        assert!(matches!(
+            worker.receive(&mut state.generator, true),
+            Err(DimensionError::TerrainWorker)
+        ));
+        assert_eq!(worker.received, usize::MAX);
+        queue(&mut worker)?;
+        worker.published.store(usize::MAX, Ordering::Release);
+        assert!(worker.receive(&mut state.generator, false)?.is_none());
+        worker.published.store(0, Ordering::Release);
+        assert!(matches!(
+            worker.receive(&mut state.generator, false),
+            Err(DimensionError::TerrainWorker)
+        ));
+        assert_eq!(worker.received, 0);
+        assert!(worker.spare.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_worker_cannot_leave_an_unpublished_request_waiting() -> Result<(), DimensionError>
+    {
+        let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
+        let mut worker = TerrainWorker::new(&state.generator)?;
+        let _held = worker.spare.take();
+        worker.jobs.take();
+        let handle = worker
+            .thread
+            .as_ref()
+            .ok_or(DimensionError::TerrainWorker)?;
+        let started = std::time::Instant::now();
+        while !handle.is_finished() {
+            assert!(started.elapsed().as_secs() < 10);
+            thread::yield_now();
+        }
+        assert!(matches!(
+            worker.receive(&mut state.generator, false),
+            Err(DimensionError::TerrainWorker)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn late_terrain_cannot_replace_a_resident_edit() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
+        let pos = ChunkPos { x: -1, z: 0 };
+        let cell = BlockPos {
+            x: -1,
+            y: 111,
+            z: 0,
+        };
+        state.request_chunk(pos)?;
+        state.store_mut().load_chunk(pos)?;
+        state.store_mut().set_block(cell, BlockState(7))?;
+        let start = std::time::Instant::now();
+        while state
+            .terrain_worker
+            .as_ref()
+            .is_some_and(|w| w.spare.is_none())
+        {
+            assert!(start.elapsed() < std::time::Duration::from_secs(60));
+            assert!(state.poll_chunk()?.is_none());
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(state.store().block(cell)?, BlockState(7));
+        assert_eq!(state.pending_stream_light(), None);
+        assert!(state.biome_grid(pos).is_none());
+        Ok(())
     }
 }
