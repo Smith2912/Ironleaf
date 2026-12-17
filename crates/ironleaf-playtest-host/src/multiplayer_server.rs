@@ -812,6 +812,19 @@ impl MultiplayerWorld {
     ) -> Result<Self, String> {
         coordinator.set_auto_checkpoint_interval(Some(CHECKPOINT_INTERVAL_TICKS));
         coordinator.set_mob_spawning_enabled(false);
+        // A restored dimension may already have cached terrain before
+        // anyone visits it. Explicitly start all viewer windows empty.
+        for dim in [
+            VanillaDimensionId::Overworld,
+            VanillaDimensionId::Nether,
+            VanillaDimensionId::End,
+        ] {
+            coordinator
+                .runtime_mut()
+                .dimensions
+                .dimension_mut(dim)
+                .prioritize_simulation_chunks(&[], 0, 0, None);
+        }
 
         let world_seed = config.world_seed();
         let profile = Box::new(CandidateCoreProfile::new().map_err(|e| format!("{e:?}"))?);
@@ -11264,6 +11277,7 @@ mod runtime_server {
         pub saved: usize,
         pub matched: usize,
         pub current: [usize; 3],
+        pub dormant: [usize; 3],
     }
 
     impl AnimalSample {
@@ -11283,16 +11297,24 @@ mod runtime_server {
     pub(super) fn sample_animals(coordinator: &MultiplayerWorldCoordinator) -> AnimalSample {
         use ironleaf_sim::entities::EntityCategory;
         let mut sample = AnimalSample::default();
-        for (count, dim) in sample.current.iter_mut().zip([
+        for (index, dim) in [
             VanillaDimensionId::Overworld,
             VanillaDimensionId::Nether,
             VanillaDimensionId::End,
-        ]) {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let state = coordinator.runtime().dimensions.dimension(dim);
             let mut live = BTreeMap::new();
             let entities = &coordinator.runtime().dim_runtime(dim).entities;
             for e in entities.entities() {
                 if !e.removed && e.meta().category == EntityCategory::Creature {
-                    *count += 1;
+                    sample.current[index] += 1;
+                    let [x, y, z] = e.pos.map(|v| v.floor() as i32);
+                    if !state.is_mob_ticking(BlockPos { x, y, z }) {
+                        sample.dormant[index] += 1;
+                    }
                     *live.entry((e.uuid, e.type_id.0)).or_insert(0_usize) += 1;
                 }
             }
@@ -11456,11 +11478,16 @@ mod runtime_server {
                         if first_sample || active_ticks > 0 || errors != 0 || s.sent != 0 {
                             first_sample = false;
                             let queued: usize = w.players.values().map(|p|p.pending_chunks.len()).sum();
-                            let entities = w.coordinator.runtime().dim_runtime(VanillaDimensionId::Overworld).entities.non_player_count();
+                            let shard = &w.coordinator.runtime().dim_runtime(VanillaDimensionId::Overworld).entities;
+                            let entities = shard.non_player_count();
+                            let pending_loot = shard.pending_loot_count();
                             let sample = sample_animals(&w.coordinator);
                             let [overworld, nether, end] = sample.current;
+                            let dormant = sample.dormant[0];
+                            let natural_slots = ironleaf_sim::mob_behaviors::NATURAL_SPAWN_LIMIT.saturating_sub(entities);
+                            let creature_slots = natural_slots.min(ironleaf_sim::mob_behaviors::NATURAL_CREATURE_LIMIT.saturating_sub(overworld));
                             let tps = f64::from(active_ticks) / active_time.max(TICK_INTERVAL).as_secs_f64();
-                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end} block_corrections={} downhill_corrections={} edge_descents={} entity_hits={} mob_sounds={} respawns={} cold_respawns={} max_respawn_ms={}",
+                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end} block_corrections={} downhill_corrections={} edge_descents={} entity_hits={} mob_sounds={} respawns={} cold_respawns={} max_respawn_ms={} overworld_dormant_animals={dormant} overworld_natural_slots={natural_slots} overworld_creature_slots={creature_slots} overworld_pending_loot={pending_loot}",
                                 f64::from(ticks)/elapsed.as_secs_f64(), w.players.is_empty(),
                                 max_tick.as_millis(), max_gap.as_millis(),
                                 s.max_slice.as_millis(), s.sent, s.generated, queued, w.players.len(), entities, s.corrections, errors,
@@ -11772,6 +11799,16 @@ mod tests {
         let mut world = open()?;
         let restored = runtime_server::sample_animals(&world.coordinator);
         assert_eq!(restored.current, [2, 1, 1]);
+        assert_eq!(restored.dormant, restored.current);
+        world
+            .coordinator
+            .runtime_mut()
+            .dimensions
+            .dimension_mut(ow)
+            .prioritize_simulation_chunks(&[ChunkPos { x: 0, z: 0 }], 1, 1, None);
+        let occupied = runtime_server::sample_animals(&world.coordinator);
+        assert_eq!(occupied.dormant, [0, 1, 1]);
+        assert_eq!(occupied.matched, 4);
         assert_eq!((restored.saved, restored.matched), (4, 4));
         assert!(restored.verify_restore().is_ok());
         // Changing one identity without changing the population must be visible.

@@ -394,6 +394,11 @@ pub trait WorldAccess {
     fn is_position_loaded(&self, pos: BlockPos) -> bool {
         self.geometry().contains_y(pos.y)
     }
+    /// A cached block can be visible outside every player's simulation
+    /// window. Standalone worlds default to their loaded terrain.
+    fn is_mob_ticking(&self, pos: BlockPos) -> bool {
+        self.is_position_loaded(pos)
+    }
     /// Minimum X/Z and maximum X/Z of the playable region.
     fn world_border(&self) -> [[f64; 2]; 2] {
         [[-29_999_984.0; 2], [29_999_984.0; 2]]

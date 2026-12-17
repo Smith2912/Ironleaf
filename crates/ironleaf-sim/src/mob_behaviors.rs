@@ -3966,6 +3966,13 @@ pub fn check_mob_despawns(shard: &mut EntityShardManager, world_tick: u64) -> Ve
 mod spawning;
 pub use spawning::{LocalMobCapCalculator, PotentialCalculator};
 
+/// Automatic spawns must leave room for immediate drops, orbs, breeding
+/// and other gameplay. These are admission limits, never eviction targets.
+/// Explicit spawns and checkpoint restores still use the full shard.
+pub const NATURAL_SPAWN_LIMIT: usize = MAX_NON_PLAYER_ENTITIES_PER_SHARD - 64;
+/// Persistent herds must not crowd all temporary mobs out of a dimension.
+pub const NATURAL_CREATURE_LIMIT: usize = MAX_NON_PLAYER_ENTITIES_PER_SHARD / 2;
+
 pub struct NaturalSpawner;
 
 /// Scope of this dimension's natural spawning pass. The global entity
@@ -4008,7 +4015,7 @@ impl NaturalSpawner {
         }) {
             let cat = e.meta().category;
             let [x, y, z] = e.pos.map(|c| c.floor() as i32);
-            if !world.is_position_loaded(BlockPos { x, y, z }) || !local.track_nearby(e.pos, cat) {
+            if !world.is_mob_ticking(BlockPos { x, y, z }) || !local.track_nearby(e.pos, cat) {
                 continue;
             }
             counts[category_index(cat)] += 1;
@@ -4096,12 +4103,30 @@ impl NaturalSpawner {
         let spawnable_chunk_count = rules.spawnable_chunks;
         let dim = world.dimension();
         let players = Self::player_positions(shard, dim);
-        if players.is_empty() || candidate_positions.is_empty() {
+        if players.is_empty()
+            || candidate_positions.is_empty()
+            || shard.non_player_count() >= NATURAL_SPAWN_LIMIT
+        {
             return Vec::new();
         }
         let spawnable_chunk_count =
             spawnable_chunk_count.min(players.len().saturating_mul(NATURAL_SPAWN_MAGIC_NUMBER));
-        let spawn_creatures = world.world_tick().is_multiple_of(CREATURE_SPAWN_INTERVAL);
+        // Local caps deliberately omit dormant and individually protected
+        // animals. Count them here, but only on a creature spawning tick.
+        let mut creature_slots = if world.world_tick().is_multiple_of(CREATURE_SPAWN_INTERVAL) {
+            let stored = shard
+                .entities()
+                .iter()
+                .filter(|e| {
+                    !e.removed
+                        && e.dimension == dim
+                        && e.meta().category == EntityCategory::Creature
+                })
+                .count();
+            NATURAL_CREATURE_LIMIT.saturating_sub(stored)
+        } else {
+            0
+        };
         let spawn_origin = world.spawn_pos();
         let spawn_center = [
             f64::from(spawn_origin.x) + 0.5,
@@ -4129,9 +4154,6 @@ impl NaturalSpawner {
         let mut spawned = Vec::new();
 
         for (c_idx, &anchor) in candidate_positions.iter().take(289).enumerate() {
-            if shard.non_player_count() >= MAX_NON_PLAYER_ENTITIES_PER_SHARD {
-                break;
-            }
             let anchor_center = [
                 f64::from(anchor.x) + 0.5,
                 f64::from(anchor.y),
@@ -4157,7 +4179,7 @@ impl NaturalSpawner {
 
             for (cat_ord, &cat) in CATEGORIES.iter().enumerate() {
                 if (cat == EntityCategory::Monster && !rules.allow_monsters)
-                    || (cat == EntityCategory::Creature && !spawn_creatures)
+                    || (cat == EntityCategory::Creature && creature_slots == 0)
                 {
                     continue;
                 }
@@ -4169,10 +4191,7 @@ impl NaturalSpawner {
                 if entries.is_empty() {
                     continue;
                 }
-                for group in 0..3_u64 {
-                    if !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count) {
-                        break;
-                    }
+                'packs: for group in 0..3_u64 {
                     let step_seed = splitmix64(
                         seed ^ group.wrapping_mul(0xa076_1d64_78bd_642f)
                             ^ (c_idx as u64).wrapping_mul(0x9E37_79B9)
@@ -4184,6 +4203,9 @@ impl NaturalSpawner {
                     let Some(meta) = picked.entity.meta() else {
                         continue;
                     };
+                    if meta.category != cat {
+                        continue;
+                    }
                     if !meta.spawnable_far_from_player && nearest_d2 > despawn_dist * despawn_dist {
                         continue;
                     }
@@ -4212,7 +4234,7 @@ impl NaturalSpawner {
                             .map(|p| dist_sq_3d(p_center, *p))
                             .min_by(|a, b| a.total_cmp(b))
                             .unwrap_or(0.0);
-                        if !world.is_position_loaded(pos)
+                        if !world.is_mob_ticking(pos)
                             || p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
                             || (!meta.spawnable_far_from_player
                                 && p_d2 > despawn_dist * despawn_dist)
@@ -4243,12 +4265,21 @@ impl NaturalSpawner {
                         let Ok(eid) = shard.spawn_entity(picked.entity, dim, p_center) else {
                             break;
                         };
-                        counts[category_index(cat)] += 1;
                         spawned.push(eid);
+                        // Packs may cross either boundary on their first member.
+                        if shard.non_player_count() >= NATURAL_SPAWN_LIMIT {
+                            return spawned;
+                        }
+                        if cat == EntityCategory::Creature {
+                            creature_slots -= 1;
+                        }
+                        counts[category_index(cat)] += 1;
                         local.add(p_center, cat);
                         potential.add(p_center, charge);
-                        if !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count) {
-                            break;
+                        if (cat == EntityCategory::Creature && creature_slots == 0)
+                            || !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count)
+                        {
+                            break 'packs;
                         }
                     }
                 }
@@ -4290,6 +4321,10 @@ impl NaturalSpawner {
         seed: u64,
     ) -> Vec<i32> {
         let dim = world.dimension();
+        // Skip candidate terrain scans entirely when no pack can start.
+        if shard.non_player_count() >= NATURAL_SPAWN_LIMIT {
+            return Vec::new();
+        }
         let player_positions = Self::player_positions(shard, dim);
         if player_positions.is_empty() {
             return Vec::new();
@@ -4315,7 +4350,7 @@ impl NaturalSpawner {
                 let wx = (ppos[0] + dist * angle.cos()).floor() as i32;
                 let wz = (ppos[2] + dist * angle.sin()).floor() as i32;
                 let base_y = (ppos[1].floor() as i32).clamp(geom.min_y + 1, geom.max_y() - 2);
-                if !world.is_position_loaded(BlockPos {
+                if !world.is_mob_ticking(BlockPos {
                     x: wx,
                     y: base_y,
                     z: wz,
@@ -5400,6 +5435,143 @@ mod tests {
         if shard.non_player_count() > entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD {
             return Err("exceeded 512 non-player entity cap".to_string());
         }
+        Ok(())
+    }
+
+    fn exploration_pass(
+        shard: &mut EntityShardManager,
+        world: &mut TestWorld,
+        x: i32,
+        cycle: u64,
+        monsters: bool,
+    ) -> Result<Vec<i32>, String> {
+        world.world_tick = cycle * CREATURE_SPAWN_INTERVAL;
+        world.day_time = if monsters { 14_000 } else { 6_000 };
+        let grass = blocks::default_state_by_name("grass_block").ok_or("grass")?;
+        world.blocks.clear();
+        for dx in 28..83 {
+            for z in -21..22 {
+                world.blocks.insert(
+                    BlockPos {
+                        x: x + dx,
+                        y: 63,
+                        z,
+                    },
+                    grass,
+                );
+            }
+        }
+        let points: Vec<_> = (40..70)
+            .step_by(5)
+            .map(|dx| BlockPos {
+                x: x + dx,
+                y: 64,
+                z: 0,
+            })
+            .collect();
+        Ok(NaturalSpawner::spawn_for_positions_with_rules(
+            shard,
+            world,
+            None,
+            None,
+            &points,
+            NaturalSpawnRules {
+                spawnable_chunks: NATURAL_SPAWN_MAGIC_NUMBER,
+                allow_monsters: monsters,
+            },
+            cycle,
+        ))
+    }
+
+    #[test]
+    fn exploration_stops_new_herds_without_evicting_existing_animals() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        let mut shard = EntityShardManager::new();
+        let mut world = TestWorld::flat();
+        let player = shard.spawn_player([1; 16], dim, [0., 64., 0.]);
+        // The local count resets on every move. Named and ordinary animals
+        // both use storage, even outside the next player's spawn radius.
+        let mut original = Vec::new();
+        for i in 0..238 {
+            let id = shard
+                .spawn_entity(EntityTypeId::COW, dim, [-500. - f64::from(i), 64., 0.])
+                .map_err(|e| format!("{e:?}"))?;
+            let e = shard.get_mut(id).ok_or("cow")?;
+            if i % 2 == 0 {
+                e.custom_name = Some("Daisy".into());
+            }
+            original.push((id, e.uuid, e.pos, e.custom_name.clone()));
+        }
+        for step in 1..=100 {
+            let x = step * 512;
+            shard.get_mut(player).ok_or("player")?.pos[0] = f64::from(x);
+            exploration_pass(&mut shard, &mut world, x, step as u64, false)?;
+            check_mob_despawns(&mut shard, world.world_tick);
+        }
+        assert_eq!(
+            shard
+                .entities()
+                .iter()
+                .filter(|e| e.meta().category == EntityCategory::Creature)
+                .count(),
+            256
+        );
+        // Explicit additions can exceed the natural limit without blocking
+        // monsters or allowing another daytime pack.
+        let extra = shard
+            .spawn_entity(EntityTypeId::COW, dim, [-800., 64., 0.])
+            .map_err(|e| format!("{e:?}"))?;
+        shard.get_mut(player).ok_or("player")?.pos[0] = 51_712.;
+        let _ = exploration_pass(&mut shard, &mut world, 51_712, 101, false)?;
+        let night = exploration_pass(&mut shard, &mut world, 51_712, 102, true)?;
+        assert!(night.iter().any(|id| {
+            shard
+                .get(*id)
+                .is_some_and(|e| e.meta().category == EntityCategory::Monster)
+        }));
+        assert_eq!(
+            shard
+                .entities()
+                .iter()
+                .filter(|e| e.meta().category == EntityCategory::Creature)
+                .count(),
+            257
+        );
+        assert!(shard.get(extra).is_some());
+        for (id, uuid, pos, name) in original {
+            let e = shard.get(id).ok_or("missing original")?;
+            assert_eq!((e.uuid, e.pos, &e.custom_name), (uuid, pos, &name));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn natural_packs_leave_active_slots_for_items_and_xp() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        let mut shard = EntityShardManager::new();
+        let mut world = TestWorld::flat();
+        shard.spawn_player([1; 16], dim, [0., 64., 0.]);
+        let pos = [500., 64., 0.];
+        for _ in 0..447 {
+            shard
+                .spawn_entity(EntityTypeId::ITEM, dim, pos)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        for cycle in 1..=9 {
+            exploration_pass(&mut shard, &mut world, 0, cycle, true)?;
+        }
+        assert_eq!(shard.non_player_count(), 448);
+        for kind in [EntityTypeId::ITEM, EntityTypeId::EXPERIENCE_ORB]
+            .into_iter()
+            .cycle()
+            .take(64)
+        {
+            let id = shard
+                .spawn_loot(kind, dim, pos)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(shard.get(id).ok_or("unexpected overflow")?.type_id, kind);
+        }
+        assert_eq!(shard.loot_capacity(), entities::MAX_PENDING_LOOT_PER_SHARD);
         Ok(())
     }
 

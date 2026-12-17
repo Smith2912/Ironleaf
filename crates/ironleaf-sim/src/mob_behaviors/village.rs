@@ -47,6 +47,7 @@ impl PoiManager {
             {
                 continue;
             }
+            let active = e.can_tick(world);
             let EntityKindState::Mob(b) = &mut e.kind else {
                 continue;
             };
@@ -59,7 +60,9 @@ impl PoiManager {
                 (&mut v.meeting_pos, PoiKind::Meeting),
             ] {
                 if let Some(pos) = *slot {
-                    let invalid = world.is_position_loaded(pos)
+                    // Dormant residents retain their claims without scanning blocks.
+                    let invalid = active
+                        && world.is_position_loaded(pos)
                         && world
                             .get_block(pos)
                             .is_ok_and(|s| identify(s) != Some(kind));
@@ -67,6 +70,9 @@ impl PoiManager {
                         *slot = None;
                     }
                 }
+            }
+            if !active {
+                continue;
             }
             if v.workstation_pos.is_none()
                 && v.xp == 0
@@ -219,6 +225,7 @@ pub(super) fn tick_cures(shard: &mut EntityShardManager, world: &dyn WorldAccess
         if e.type_id != EntityTypeId::ZOMBIE_VILLAGER
             || !e.is_alive()
             || e.dimension != world.dimension()
+            || !e.can_tick(world)
         {
             continue;
         }

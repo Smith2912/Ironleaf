@@ -92,7 +92,35 @@ Each dimension can have one terrain job in flight. The worker validates the bloc
 
 Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. The tick thread steps player-only shards in order. Empty socket shards release their player lists. The standalone coordinator can still process independent regions with local editors or mobs in parallel.
 
-The `saved_animals` count comes from the startup checkpoint. Each matching live identity, species and dimension contributes at most once to `matched_animals`. Normal gameplay can change these counts. Ordinary wild animals count toward the natural spawn cap, which scales up to ten per player at full coverage. Spawn attempts occur every 400 ticks. The cap never removes existing animals.
+### Animal population and capacity
+
+The performance log compares `saved_animals` from startup against live identities. Each animal with the same UUID, species and dimension contributes at most once to `matched_animals`. Compare these counts before and after travel. Normal gameplay can change them. A higher current count can include new births and wild spawns.
+
+Each dimension has 512 slots for non-player entities. The server applies two extra limits to natural spawning, including every member of a pack.
+
+| Condition | Effect |
+| --- | --- |
+| 10 ordinary animals near a player at full coverage | The existing local cap limits new herds. Creature spawn attempts occur every 400 ticks. |
+| 256 creatures in the dimension | New natural creature spawns pause. Distant, named and tamed animals count here even when exempt from local caps. Other categories can still spawn. |
+| 448 occupied non-player slots | All natural packs pause, leaving 64 slots for other gameplay. |
+
+The last two thresholds are Ironleaf capacity policies. They never remove animals or reject an existing herd during loading. Capacity becomes available again when counts fall. Breeding, direct summons, encounters, projectiles and loot can use the remaining space. A dimension already at 512 may still queue earned rewards. The separate queue holds up to 512 item and XP records. Voluntary throws still require immediate space. A fresh End arena waits until there is room for all ten crystals and the dragon.
+
+In multiplayer, ordinary mob and mount ticks require loaded terrain inside at least one viewer’s simulation area. Cached outer terrain and the reserved spawn area alone do not wake animals. A second viewer can keep the same herd active. Dormant animals retain their slots and identities. Distance despawn rules for temporary mobs still apply.
+
+| Performance field | Meaning |
+| --- | --- |
+| `overworld_dormant_animals` | Current Overworld animals outside loaded simulation terrain |
+| `overworld_natural_slots` | Space below the 448 threshold |
+| `overworld_creature_slots` | Space below both thresholds, before local caps, terrain and game rules |
+| `overworld_pending_loot` | Earned item and XP records waiting for active space |
+
+For a disposable test, run the two simulation regressions and the three runtime checks with the locked workspace. The full checkpoint test opens two generations with 512 animals and 512 queued rewards in each dimension. It compares animal identities, health, positions, names, horse equipment and reward totals.
+
+```sh
+cargo test --locked --jobs 2 -p ironleaf-sim --lib -- exploration_stops natural_packs
+cargo test --locked --jobs 2 -p ironleaf-integration --lib phase6
+```
 
 ### Mob movement, sounds and damage
 
