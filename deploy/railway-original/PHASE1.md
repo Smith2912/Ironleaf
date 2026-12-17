@@ -28,7 +28,12 @@ and compares player inventories, cursors, ender chests, XP, personal spawns, mod
 remaining absorption, world settings, world spawn, maps, terrain deltas, storage
 and player locations, health and food. In each dimension it checks unique creature
 identities, species, positions, health, names, ownership and mount equipment.
-It prints aggregate counts only.
+Two dimensions can independently allocate the same UUID. A repeat within one
+dimension fails verification. The checker also compares the ordered item and
+XP records, including queued rewards and stored item data. Legacy ground
+stacks can add records on the first upgrade. The second reopen checks the
+upgraded records. Opening a save does not build a new End arena during this
+check. The checker prints aggregate counts only.
 For legacy saves it checks the upgraded settings on the second reopen. Unedited
 terrain was never stored, so verify the areas around known builds separately.
 The expected animal count uses the server's Creature category.

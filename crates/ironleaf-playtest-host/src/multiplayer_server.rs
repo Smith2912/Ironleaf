@@ -8874,6 +8874,7 @@ impl MultiplayerWorld {
     }
 
     pub(crate) fn step_world_tick(&mut self) -> Result<MultiplayerTickReport, String> {
+        let started = Instant::now();
         self.world_tick = self.world_tick.saturating_add(1);
         if self.world_tick.is_multiple_of(5) {
             self.update_maps();
@@ -8926,10 +8927,12 @@ impl MultiplayerWorld {
                 exhaustion_delta: 0.0,
             });
         }
+        let simulation = Instant::now();
         let report = self
             .coordinator
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
+        let syncing = Instant::now();
         let runtime = self.coordinator.runtime();
         for p in self.players.values_mut() {
             if let Some(rider) = runtime.players.get(&p.uuid)
@@ -9225,6 +9228,11 @@ impl MultiplayerWorld {
             }
         }
 
+        self.streams.timing.record(
+            simulation.duration_since(started),
+            syncing.duration_since(simulation),
+            syncing.elapsed(),
+        );
         Ok(report)
     }
 
@@ -9321,7 +9329,18 @@ impl MultiplayerWorld {
             x: (pos[0].floor() as i32).div_euclid(16),
             z: (pos[2].floor() as i32).div_euclid(16),
         };
-        let chunk_frame = self.stage_chunk_frame_in_dim(to, center).ok();
+        // The travel operation has loaded the target block, but a distant
+        // destination can still be missing all eight lighting neighbors.
+        // Only use the synchronous encoder when the whole halo is ready.
+        // On a scheduling failure the normal stream retries and reports it.
+        let chunk_frame = match self
+            .coordinator
+            .runtime_mut()
+            .prepare_streamed_chunk(to, center)
+        {
+            Ok(true) => self.stage_chunk_frame_in_dim(to, center).ok(),
+            _ => None,
+        };
         let teleport_id = self
             .players
             .get(&eid)
@@ -9455,6 +9474,12 @@ impl MultiplayerWorld {
             player.dragon_boss_bar_visible = next_boss_visible;
             player.sent_chunks.clear();
             player.pending_chunks.clear();
+            // A batch left over from the previous world must not block the
+            // new center. A warm center starts its own batch below.
+            player.waiting_chunk_batch_ack = false;
+            if chunk_frame.is_none() {
+                player.pending_chunks.push_back(center);
+            }
             player.pending_chunks.extend(outer);
             if let Ok(rf) = encode_multiplayer_frame(&respawn) {
                 player.push_frame(rf);
@@ -11487,11 +11512,12 @@ mod runtime_server {
                             let natural_slots = ironleaf_sim::mob_behaviors::NATURAL_SPAWN_LIMIT.saturating_sub(entities);
                             let creature_slots = natural_slots.min(ironleaf_sim::mob_behaviors::NATURAL_CREATURE_LIMIT.saturating_sub(overworld));
                             let tps = f64::from(active_ticks) / active_time.max(TICK_INTERVAL).as_secs_f64();
-                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end} block_corrections={} downhill_corrections={} edge_descents={} entity_hits={} mob_sounds={} respawns={} cold_respawns={} max_respawn_ms={} overworld_dormant_animals={dormant} overworld_natural_slots={natural_slots} overworld_creature_slots={creature_slots} overworld_pending_loot={pending_loot}",
+                            println!("Ironleaf performance tps={tps:.2} scheduler_hz={:.2} paused={} max_tick_ms={} max_gap_ms={} stream_ms={} chunks_sent={} chunks_generated={} pending={} players={} overworld_entities={} corrections={} tick_errors={} active_ticks={active_ticks} saved_animals={} matched_animals={} overworld_animals={overworld} nether_animals={nether} end_animals={end} block_corrections={} downhill_corrections={} edge_descents={} entity_hits={} mob_sounds={} respawns={} cold_respawns={} max_respawn_ms={} overworld_dormant_animals={dormant} overworld_natural_slots={natural_slots} overworld_creature_slots={creature_slots} overworld_pending_loot={pending_loot} ticks_ge_50ms={} slow_tick_prepare_us={} slow_tick_simulate_us={} slow_tick_sync_us={}",
                                 f64::from(ticks)/elapsed.as_secs_f64(), w.players.is_empty(),
                                 max_tick.as_millis(), max_gap.as_millis(),
                                 s.max_slice.as_millis(), s.sent, s.generated, queued, w.players.len(), entities, s.corrections, errors,
-                                sample.saved, sample.matched, s.block_corrections, s.downhill_corrections, s.edge_descents, s.entity_hits, s.mob_sounds, s.respawns, s.cold_respawns, s.max_respawn.as_millis());
+                                sample.saved, sample.matched, s.block_corrections, s.downhill_corrections, s.edge_descents, s.entity_hits, s.mob_sounds, s.respawns, s.cold_respawns, s.max_respawn.as_millis(),
+                                s.timing.over_budget, s.timing.prepare.as_micros(), s.timing.simulate.as_micros(), s.timing.sync.as_micros());
                         }
                         w.streams.sent = 0;
                         w.streams.generated = 0;
@@ -11505,6 +11531,7 @@ mod runtime_server {
                         w.streams.cold_respawns = 0;
                         w.streams.max_respawn = Duration::ZERO;
                         w.streams.max_slice = Duration::ZERO;
+                        w.streams.timing = Default::default();
                         ticks = 0;
                         active_ticks = 0;
                         active_time = Duration::ZERO;

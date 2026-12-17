@@ -6,6 +6,7 @@ mod phase2;
 mod phase3;
 mod phase4;
 mod phase5;
+mod phase7;
 
 const PLAYER: [u8; 16] = [1; 16];
 const DIM: VanillaDimensionId = VanillaDimensionId::Overworld;

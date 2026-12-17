@@ -13,8 +13,47 @@ const DIMENSIONS: [VanillaDimensionId; 3] = [
     VanillaDimensionId::End,
 ];
 
+/// Durations from the same slowest successful tick in the current sample.
+/// Keep constant space even when an entire interval exceeds the budget.
+#[derive(Default)]
+pub(super) struct TickTiming {
+    pub over_budget: u32,
+    pub prepare: Duration,
+    pub simulate: Duration,
+    pub sync: Duration,
+}
+
+impl TickTiming {
+    pub fn record(&mut self, prepare: Duration, simulate: Duration, sync: Duration) {
+        let total = prepare + simulate + sync;
+        if total >= TICK_INTERVAL {
+            self.over_budget = self.over_budget.saturating_add(1);
+        }
+        if total > self.prepare + self.simulate + self.sync {
+            self.prepare = prepare;
+            self.simulate = simulate;
+            self.sync = sync;
+        }
+    }
+}
+
+#[test]
+fn slowest_tick_keeps_its_own_breakdown() {
+    let ms = Duration::from_millis;
+    let mut timing = TickTiming::default();
+    timing.record(ms(2), ms(40), ms(8));
+    timing.record(ms(20), ms(28), ms(11));
+    timing.record(ms(0), ms(0), ms(49));
+    assert_eq!(timing.over_budget, 2);
+    assert_eq!(
+        (timing.prepare, timing.simulate, timing.sync),
+        (ms(20), ms(28), ms(11))
+    );
+}
+
 #[derive(Default)]
 pub(super) struct StreamState {
+    pub timing: TickTiming,
     last_player: Option<i32>,
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,

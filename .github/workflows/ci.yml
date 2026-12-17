@@ -136,6 +136,11 @@ jobs:
           cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase5:: | tee "$STORAGE_OWNED/pose"
           grep -Fq 'current_peer_pose_follows_respawns_and_dimension_reentry ... ok' "$STORAGE_OWNED/pose"
           grep -Fq 'initial_permission_counts_and_chat_match_the_configured_policy ... ok' "$STORAGE_OWNED/pose"
+          cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase7:: | tee "$STORAGE_OWNED/stability"
+          grep -Fq 'cold_dimension_change_streams_one_lit_center_without_blocking_the_peer ... ok' "$STORAGE_OWNED/stability"
+          grep -Fq 'isolated_restarts_preserve_dormant_herd_after_respawn_and_reconnect ... ok' "$STORAGE_OWNED/stability"
+          cargo test "${opts[@]}" -p ironleaf-integration --example check_backup | tee "$STORAGE_OWNED/backup"
+          grep -Fq 'crowded_dimensions_keep_local_identities_and_ordered_rewards ... ok' "$STORAGE_OWNED/backup"
           if [[ "$TOOLCHAIN" = "1.89.0" ]]; then
             cargo test "${opts[@]}" --workspace
             cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase2:: | tee "$STORAGE_OWNED/multiplayer"

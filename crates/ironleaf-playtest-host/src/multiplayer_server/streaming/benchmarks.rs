@@ -308,6 +308,14 @@ fn sprint_two_clients() -> Result<(), String> {
         world.streams.sent,
         world.streams.corrections
     );
+    let timing = &world.streams.timing;
+    eprintln!(
+        "ticks_ge_50ms={} slow_tick_prepare_us={} slow_tick_simulate_us={} slow_tick_sync_us={}",
+        timing.over_budget,
+        timing.prepare.as_micros(),
+        timing.simulate.as_micros(),
+        timing.sync.as_micros()
+    );
     assert_eq!(windows, [9, 9]);
     assert_eq!(world.streams.corrections, 0);
     for (id, ..) in clients {
