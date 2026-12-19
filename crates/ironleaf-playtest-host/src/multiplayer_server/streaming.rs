@@ -240,7 +240,8 @@ impl MultiplayerWorld {
             }
         }
         sort_chunks_for_streaming(view.make_contiguous(), center);
-        self.streams.plan_halves(state, center, radius as u32, &view);
+        self.streams
+            .plan_halves(state, center, radius as u32, &view);
         self.streams.idle_view = view;
     }
 
