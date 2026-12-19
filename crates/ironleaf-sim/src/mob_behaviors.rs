@@ -4637,7 +4637,9 @@ mod tests {
         let mut herd = Vec::new();
         for ty in [EntityTypeId::COW, EntityTypeId::PIG, EntityTypeId::CHICKEN] {
             let pos = [0.5, 64.0, 0.5 + herd.len() as f64];
-            let id = shard.spawn_entity(ty, dim, pos).map_err(|e| format!("{e:?}"))?;
+            let id = shard
+                .spawn_entity(ty, dim, pos)
+                .map_err(|e| format!("{e:?}"))?;
             herd.push(id);
         }
         let near = shard.spawn_player([2; 16], dim, [2.5, 64.0, 0.5]);
