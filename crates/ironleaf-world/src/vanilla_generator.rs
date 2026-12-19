@@ -45,6 +45,7 @@ use crate::vanilla_surface_rules::{
 use crate::{ChunkSnapshot, LocalBlockPos};
 
 mod decoration;
+pub(crate) use decoration::CarveWorker;
 use decoration::{Composed, DecorationCache};
 
 /// Checkpoint marker for immutable source decoration. Older checkpoints
@@ -875,7 +876,6 @@ impl ProtoPlan {
 }
 
 impl VanillaChunkGenerator {
-
     /// Generates a chunk up to `target_status`. Every decorated chunk
     /// includes all nine sources, even after eviction or worker replacement.
     pub fn generate_chunk_to_status(
@@ -883,22 +883,22 @@ impl VanillaChunkGenerator {
         chunk: ChunkPos,
         target_status: ChunkStatus,
     ) -> Result<GeneratedChunk, GeneratorError> {
-        self.generate_inner(chunk, target_status, false)
+        self.generate_inner(chunk, target_status, None)
     }
 
     pub(crate) fn generate_streamed_chunk(
         &mut self,
         chunk: ChunkPos,
-        parallel: bool,
+        helper: Option<&CarveWorker>,
     ) -> Result<GeneratedChunk, GeneratorError> {
-        self.generate_inner(chunk, ChunkStatus::Features, parallel)
+        self.generate_inner(chunk, ChunkStatus::Features, helper)
     }
 
     fn generate_inner(
         &mut self,
         chunk: ChunkPos,
         target_status: ChunkStatus,
-        parallel: bool,
+        helper: Option<&CarveWorker>,
     ) -> Result<GeneratedChunk, GeneratorError> {
         // Leave room for the lighting halo, feature groups, structure
         // horizon and conversion to signed block coordinates.
@@ -944,7 +944,7 @@ impl VanillaChunkGenerator {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                window.insert(npos, self.compose(npos, parallel)?);
+                window.insert(npos, self.compose(npos, helper)?);
             }
         }
 
@@ -1629,13 +1629,19 @@ mod tests {
     fn profile_unexplored() -> Result<(), GeneratorError> {
         for parallel in [false, true] {
             let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
+            let helper = if parallel {
+                Some(CarveWorker::new().ok_or(GeneratorError::TerrainHelperStopped)?)
+            } else {
+                None
+            };
             let mut digest = 0_u64;
             let mut samples = Vec::with_capacity(625);
             let start = std::time::Instant::now();
             for z in -312..-287 {
                 for x in 400..425 {
                     let before = std::time::Instant::now();
-                    let chunk = generator.generate_streamed_chunk(ChunkPos { x, z }, parallel)?;
+                    let pos = ChunkPos { x, z };
+                    let chunk = generator.generate_streamed_chunk(pos, helper.as_ref())?;
                     samples.push(before.elapsed());
                     for state in &chunk.blocks_y_fast {
                         digest = digest.rotate_left(9).wrapping_add(state.0 as u64);
@@ -1709,7 +1715,8 @@ mod tests {
         assert!(east.proto_cache.contains_key(&center));
         assert!(east.packed.chunks.is_empty());
         let a = east.generate_chunk_to_status(border, ChunkStatus::Features)?;
-        let b = west.generate_chunk_to_status(border, ChunkStatus::Features)?;
+        let helper = CarveWorker::new().ok_or(GeneratorError::TerrainHelperStopped)?;
+        let b = west.generate_streamed_chunk(border, Some(&helper))?;
         assert!(a.blocks_y_fast == b.blocks_y_fast);
         assert_eq!(a.biome_sections, b.biome_sections);
         assert_eq!(a.fluid_updates, b.fluid_updates);
@@ -1762,8 +1769,9 @@ mod tests {
         // over. The planner and noise caches remain warm.
         generator.packed = PackedProtos::default();
         generator.decorations = DecorationCache::default();
+        let helper = CarveWorker::new().ok_or(GeneratorError::TerrainHelperStopped)?;
         for (&pos, original) in chunks.iter().rev() {
-            let revisited = generator.generate_chunk_to_status(pos, ChunkStatus::Features)?;
+            let revisited = generator.generate_streamed_chunk(pos, Some(&helper))?;
             assert!(
                 original.blocks_y_fast == revisited.blocks_y_fast,
                 "terrain changed at {pos:?}"

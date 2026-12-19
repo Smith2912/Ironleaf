@@ -193,11 +193,47 @@ fn sources(chunk: ChunkPos) -> impl Iterator<Item = (u8, ChunkPos)> {
         })
 }
 
-fn finish_plans(plans: &mut Vec<ProtoPlan>) -> Result<Prepared, GeneratorError> {
-    plans
-        .drain(..)
-        .map(|plan| Ok((plan.chunk, plan.finish()?)))
-        .collect()
+// One reusable helper per Overworld terrain worker. Never enqueue a
+// second batch before consuming the first, including on local errors.
+pub(crate) struct CarveWorker {
+    jobs: Option<std::sync::mpsc::SyncSender<Vec<ProtoPlan>>>,
+    results: std::sync::mpsc::Receiver<Result<Prepared, GeneratorError>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CarveWorker {
+    pub(crate) fn new() -> Option<Self> {
+        let (jobs, input) = std::sync::mpsc::sync_channel::<Vec<ProtoPlan>>(1);
+        let (output, results) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("ironleaf-carve".into())
+            .spawn(move || {
+                while let Ok(plans) = input.recv() {
+                    let result = plans
+                        .into_iter()
+                        .map(|plan| Ok((plan.chunk, plan.finish()?)))
+                        .collect();
+                    if output.send(result).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            jobs: Some(jobs),
+            results,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for CarveWorker {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl VanillaChunkGenerator {
@@ -205,7 +241,11 @@ impl VanillaChunkGenerator {
     // source's one-chunk halo gives at most 6x6 carved chunks. Visit
     // misses in exactly the same order as decoration, including earlier
     // members of a group. Don't look past a planner replay on eviction.
-    fn prepare_sources(&mut self, chunk: ChunkPos) -> Result<Prepared, GeneratorError> {
+    fn prepare_sources(
+        &mut self,
+        chunk: ChunkPos,
+        helper: &CarveWorker,
+    ) -> Result<Prepared, GeneratorError> {
         let mut missing = Vec::new();
         let mut visit = |pos| {
             if !self.proto_cache.contains_key(&pos)
@@ -248,42 +288,40 @@ impl VanillaChunkGenerator {
         if missing.len() < 2 {
             return Ok(Prepared::new());
         }
-        let mut local = Vec::with_capacity(missing.len());
-        for pos in missing {
-            local.push(self.plan_proto(pos)?);
-        }
-        let mut other = local.split_off(local.len().div_ceil(2));
-        let (mut done, extra) = std::thread::scope(|scope| {
-            let handle = std::thread::Builder::new()
-                .name("ironleaf-carve".into())
-                .spawn_scoped(scope, || finish_plans(&mut other));
-            let first = finish_plans(&mut local);
-            let second = match handle {
-                Ok(worker) => Some(
-                    worker
-                        .join()
-                        .map_err(|_| GeneratorError::TerrainHelperStopped)??,
-                ),
-                Err(_) => None,
-            };
-            Ok::<_, GeneratorError>((first?, second))
-        })?;
-        // A restricted host may refuse to spawn. In that case the
-        // second half is still intact and the terrain worker handles it.
-        done.extend(match extra {
-            Some(map) => map,
-            None => finish_plans(&mut other)?,
-        });
+        let mut positions = missing.into_iter();
+        let count = positions.len().div_ceil(2);
+        let plans = positions
+            .by_ref()
+            .take(count)
+            .map(|pos| self.plan_proto(pos))
+            .collect::<Result<Vec<_>, _>>()?;
+        helper
+            .jobs
+            .as_ref()
+            .ok_or(GeneratorError::TerrainHelperStopped)?
+            .send(plans)
+            .map_err(|_| GeneratorError::TerrainHelperStopped)?;
+
+        // The first half is computing while we plan the second. Consume
+        // its reply even if this half fails, so later jobs stay aligned.
+        let local = positions
+            .map(|pos| Ok((pos, self.plan_proto(pos)?.finish()?)))
+            .collect::<Result<Prepared, GeneratorError>>();
+        let mut done = helper
+            .results
+            .recv()
+            .map_err(|_| GeneratorError::TerrainHelperStopped)??;
+        done.extend(local?);
         Ok(done)
     }
 
     pub(super) fn compose(
         &mut self,
         chunk: ChunkPos,
-        parallel: bool,
+        helper: Option<&CarveWorker>,
     ) -> Result<Composed, GeneratorError> {
-        let mut prepared = if parallel && self.dimension == DimensionId::Overworld {
-            self.prepare_sources(chunk)?
+        let mut prepared = if let Some(helper) = helper {
+            self.prepare_sources(chunk, helper)?
         } else {
             Prepared::new()
         };
@@ -558,6 +596,7 @@ mod tests {
                     }
                 }
                 assert_eq!(seen.len(), 9);
+                assert_eq!(seen, sources(at).map(|(_, p)| p).collect());
             }
         }
     }

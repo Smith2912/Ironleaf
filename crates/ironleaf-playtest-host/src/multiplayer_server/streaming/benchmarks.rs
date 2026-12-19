@@ -169,6 +169,8 @@ fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), Strin
     let mut streams_over_50ms = 0usize;
     let period = Duration::from_millis(50);
     let mut sent = 0;
+    let generated_before = world.streams.generated;
+    let mut first_install = None;
     let mut first_201 = None;
     while sent < target && start.elapsed() < Duration::from_secs(180) {
         let now = Instant::now();
@@ -215,6 +217,9 @@ fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), Strin
         }
         let polled = Instant::now();
         world.poll_chunk_streams()?;
+        if first_install.is_none() && world.streams.generated > generated_before {
+            first_install = Some(start.elapsed());
+        }
         streams_over_50ms += usize::from(polled.elapsed() >= Duration::from_millis(50));
         let p = world.players.get_mut(&eid).ok_or("lost player")?;
         assert!(!p.pending_disconnect, "disconnected after {sent} chunks");
@@ -244,7 +249,7 @@ fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), Strin
         .entities
         .entities();
     eprintln!(
-        "serial={serial} first_201={first_201:?} herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} streams_over_50ms={streams_over_50ms} entities={}",
+        "serial={serial} first_install={first_install:?} first_201={first_201:?} herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} streams_over_50ms={streams_over_50ms} entities={}",
         start - started,
         n as f64 / elapsed.as_secs_f64(),
         ticks[n / 2],

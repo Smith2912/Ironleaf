@@ -568,6 +568,20 @@ impl MultiplayerWorld {
                 self.prepare_simulation(dim)?;
             }
         }
+        // Give generation, outgoing batches and respawns first use of the
+        // poll above. Spend spare time advancing already-installed terrain
+        // instead of waiting through another scheduler sleep for each slice.
+        // One slice checks its 2 ms deadline every 256 propagation steps.
+        for dim in DIMENSIONS {
+            if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
+                break;
+            }
+            let rt = self.coordinator.runtime_mut();
+            if rt.dimensions.dimension(dim).pending_stream_light().is_some() {
+                rt.poll_streamed_chunk(dim)
+                    .map_err(|_| "stream lighting failed")?;
+            }
+        }
         self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
         Ok(())
     }

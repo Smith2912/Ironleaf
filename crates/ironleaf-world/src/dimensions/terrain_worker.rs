@@ -25,6 +25,7 @@ pub(super) struct TerrainWorker {
 impl TerrainWorker {
     pub fn new(generator: &VanillaChunkGenerator) -> Result<Self, DimensionError> {
         let spare = Box::new(generator.without_cache());
+        let overworld = generator.dimension() == DimensionId::Overworld;
         // This template always stays empty. Its clones share only empty
         // sections, never live blocks, edits, entities or lighting.
         let template = terrain_store(generator.geometry(), 1);
@@ -36,13 +37,18 @@ impl TerrainWorker {
             .name("ironleaf-terrain".into())
             .spawn(move || {
                 // Up to two Overworld workers, each with at most one
-                // scoped helper. Small hosts keep the original path.
-                let parallel = thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+                // reusable helper. Small hosts keep the original path.
+                let cores = thread::available_parallelism().map_or(1, |n| n.get());
+                let helper = if overworld && cores >= 4 {
+                    crate::vanilla_generator::CarveWorker::new()
+                } else {
+                    None
+                };
                 let mut sequence = 0usize;
                 while let Ok((mut generator, pos)) = input.recv() {
                     // Lighting uses the live neighbors after installation.
                     let result = generator
-                        .generate_streamed_chunk(pos, parallel)
+                        .generate_streamed_chunk(pos, helper.as_ref())
                         .map_err(DimensionError::from)
                         .and_then(|generated| {
                             let mut staged = template.clone();
