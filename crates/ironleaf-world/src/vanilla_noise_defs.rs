@@ -2019,10 +2019,22 @@ mod tests {
                     blended.xz_main_multiplier,
                     blended.y_main_multiplier,
                 );
-                let a = point(&blended.min_limit, blended.xz_multiplier, blended.y_multiplier);
-                let b = point(&blended.max_limit, blended.xz_multiplier, blended.y_multiplier);
+                let a = point(
+                    &blended.min_limit,
+                    blended.xz_multiplier,
+                    blended.y_multiplier,
+                );
+                let b = point(
+                    &blended.max_limit,
+                    blended.xz_multiplier,
+                    blended.y_multiplier,
+                );
                 let choice = (mix + 0.5).clamp(0.0, 1.0);
-                let expected = if choice == 1.0 { b } else { a + choice * (b - a) };
+                let expected = if choice == 1.0 {
+                    b
+                } else {
+                    a + choice * (b - a)
+                };
                 assert_eq!(actual.to_bits(), expected.to_bits());
             }
         }

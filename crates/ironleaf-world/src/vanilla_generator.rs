@@ -184,6 +184,7 @@ pub enum GeneratorError {
     Surface(SurfaceRuleError),
     Feature(FeatureError),
     UnsupportedBiomeConfig,
+    TerrainHelperStopped,
     LightSnapshot(crate::SnapshotError),
     MissingLightChunk(ChunkPos),
 }
@@ -267,10 +268,9 @@ pub struct VanillaChunkGenerator {
     gen_height: usize,
     sea_level: i32,
     surface_rule: NamedMaterialRuleId,
-    preliminary_surface_graph: DensityGraphId,
     router: Arc<VanillaNoiseRouter>,
     biome_source: VanillaBiomeSource,
-    surface_system: SurfaceSystem,
+    surface_system: Arc<SurfaceSystem>,
     structure_planner: StructurePlanner,
     feature_eval: FeatureEvalContext,
     // Adjacent 17x17 carver windows overlap. Cache the six climate inputs,
@@ -374,10 +374,9 @@ impl VanillaChunkGenerator {
             gen_height: ns.height.max(1) as usize,
             sea_level,
             surface_rule,
-            preliminary_surface_graph: prelim_graph,
             router: Arc::new(router),
             biome_source,
-            surface_system,
+            surface_system: Arc::new(surface_system),
             structure_planner,
             feature_eval: FeatureEvalContext::new(),
             carver_climate: Vec::new(),
@@ -400,7 +399,6 @@ impl VanillaChunkGenerator {
             gen_height: self.gen_height,
             sea_level: self.sea_level,
             surface_rule: self.surface_rule,
-            preliminary_surface_graph: self.preliminary_surface_graph,
             router: Arc::clone(&self.router),
             biome_source: self.biome_source.clone(),
             surface_system: self.surface_system.clone(),
@@ -590,14 +588,24 @@ impl VanillaChunkGenerator {
         &mut self,
         chunk: ChunkPos,
         pin_center: Option<ChunkPos>,
+        prepared: &mut BTreeMap<ChunkPos, ProtoChunkData>,
     ) -> Result<(), GeneratorError> {
         self.restore_proto(chunk, pin_center);
         if self.proto_cache.contains_key(&chunk) {
             self.touch_proto_cache(chunk);
             return Ok(());
         }
-        #[cfg(test)]
-        let mut clock = std::time::Instant::now();
+        let data = match prepared.remove(&chunk) {
+            Some(data) => data,
+            None => self.plan_proto(chunk)?.finish()?,
+        };
+        self.insert_proto_cache(chunk, data, pin_center);
+        Ok(())
+    }
+
+    // Keep structure and climate decisions on the owning generator. In
+    // particular, equal-distance biome matches depend on the previous leaf.
+    fn plan_proto(&mut self, chunk: ChunkPos) -> Result<ProtoPlan, GeneratorError> {
         let structure_starts = self.structure_starts(chunk);
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
@@ -605,8 +613,6 @@ impl VanillaChunkGenerator {
 
         let mut sctx = SamplerContext::cached();
 
-        #[cfg(test)]
-        mark(&mut clock, 0);
         // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections + 1-quart neighbor padding for BiomeManager Voronoi zoom)
         let sec_count = self.geometry.section_count;
         let q_min_x = quart_from_block(chunk.x << 4);
@@ -672,67 +678,7 @@ impl VanillaChunkGenerator {
         let surface_biome =
             biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
 
-        let biome_mgr = BiomeManager::from_world_seed(self.seed);
-        let biome_at_block = |bx: i32, by: i32, bz: i32| -> BiomeId {
-            // Zoom chooses one of eight quart corners. A uniform cube
-            // has the same answer for every seed, including Y clamping.
-            let x = ((bx - 2) >> 2) - q_min_x + 1;
-            let z = ((bz - 2) >> 2) - q_min_z + 1;
-            if (0..5).contains(&x) && (0..5).contains(&z) {
-                let y = ((by - 2) >> 2) - q_min_y;
-                let last = q_height as i32 - 1;
-                let y0 = y.clamp(0, last) as usize;
-                let y1 = (y + 1).clamp(0, last) as usize;
-                let base = (x + z * 6) as usize * q_height;
-                let first = padded_biomes[base + y0];
-                if [0, 1, 6, 7].into_iter().all(|offset| {
-                    let column = base + offset * q_height;
-                    padded_biomes[column + y0] == first && padded_biomes[column + y1] == first
-                }) {
-                    return first;
-                }
-            }
-            biome_mgr.get_biome(bx, by, bz, |qx, qy, qz| {
-                let px = (qx - (q_min_x - 1)).clamp(0, 5) as usize;
-                let pz = (qz - (q_min_z - 1)).clamp(0, 5) as usize;
-                let py = (qy - q_min_y).clamp(0, q_height as i32 - 1) as usize;
-                padded_biomes[(px + pz * 6) * q_height + py]
-            })
-        };
-
-        #[cfg(test)]
-        mark(&mut clock, 1);
-        // 3. Noise (with Beardifier hook attached to SamplerContext)
-        let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
-        let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
-        let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
-        let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
-        let mut fluid_updates = noise_chunk.compute(router, &mut noise_ctx, &mut blocks_y_fast)?;
-
-        #[cfg(test)]
-        mark(&mut clock, 2);
-        // 4. Surface
-        let mut rs = router.random_state().clone();
-        let surf_ctx = SurfaceGenerationContext {
-            min_gen_y: self.gen_min_y,
-            gen_depth: self.gen_height as i32,
-            sea_level: self.sea_level,
-        };
-        self.surface_system.build_surface(
-            chunk,
-            surf_ctx,
-            &mut rs,
-            router.arena(),
-            &mut noise_ctx,
-            self.surface_rule,
-            biome_at_block,
-            &mut blocks_y_fast,
-        )?;
-
-        #[cfg(test)]
-        mark(&mut clock, 3);
-        // 5. Carvers (Overworld + Nether; End has no carvers)
-        if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
+        let mask = if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
             let carv_ctx = if dimension == DimensionId::Overworld {
                 CarvingContext::OVERWORLD
             } else {
@@ -774,59 +720,161 @@ impl VanillaChunkGenerator {
                 },
                 &mut mask,
             );
-            if !mask.is_empty() {
-                let mut carv_surf_ctx = SamplerContext::cached();
-                let mut carv_updates = apply_carving_mask_with_gradient(
-                    chunk,
-                    self.gen_min_y,
-                    self.gen_height,
-                    &mask,
-                    noise_chunk.aquifer_mut(),
-                    router.arena(),
-                    &mut noise_ctx,
-                    &mut blocks_y_fast,
-                    |wx, wy, wz, under_fluid, gx, gz| {
-                        let b = biome_at_block(wx, wy, wz);
-                        self.surface_system
-                            .top_material_with_gradient(
-                                surf_ctx,
-                                &mut rs,
-                                router.arena(),
-                                &mut carv_surf_ctx,
-                                self.surface_rule,
-                                b,
-                                wx,
-                                wy,
-                                wz,
-                                under_fluid,
-                                gx,
-                                gz,
-                            )
-                            .ok()
-                            .flatten()
-                    },
-                );
-                fluid_updates.append(&mut carv_updates);
+            Some(mask)
+        } else {
+            None
+        };
+        Ok(ProtoPlan {
+            chunk,
+            structure_starts,
+            mask,
+            padded_biomes,
+            biomes_quart,
+            biome_sections,
+            surface_biome,
+            router: Arc::clone(&self.router),
+            surface_system: Arc::clone(&self.surface_system),
+            surface_rule: self.surface_rule,
+            seed: self.seed,
+            gen_height: self.gen_height,
+            gen_min_y: self.gen_min_y,
+            sea_level: self.sea_level,
+            q_min_y,
+        })
+    }
+}
+
+// One independent noise and surface job. No live store, mutable planner,
+// feature writes or generator cache can cross this boundary.
+struct ProtoPlan {
+    chunk: ChunkPos,
+    structure_starts: Vec<StructureStart>,
+    mask: Option<CarvingMask>,
+    padded_biomes: Vec<BiomeId>,
+    biomes_quart: Vec<BiomeId>,
+    biome_sections: Vec<[i32; 64]>,
+    surface_biome: BiomeId,
+    router: Arc<VanillaNoiseRouter>,
+    surface_system: Arc<SurfaceSystem>,
+    surface_rule: NamedMaterialRuleId,
+    seed: i64,
+    gen_height: usize,
+    gen_min_y: i32,
+    sea_level: i32,
+    q_min_y: i32,
+}
+
+impl ProtoPlan {
+    fn finish(self) -> Result<ProtoChunkData, GeneratorError> {
+        let chunk = self.chunk;
+        let structure_starts = self.structure_starts;
+        let router = self.router.as_ref();
+        let padded_biomes = self.padded_biomes;
+        let q_height = padded_biomes.len() / 36;
+        let q_min_x = quart_from_block(chunk.x << 4);
+        let q_min_z = quart_from_block(chunk.z << 4);
+        let q_min_y = self.q_min_y;
+        let biome_mgr = BiomeManager::from_world_seed(self.seed);
+        let biome_at_block = |bx: i32, by: i32, bz: i32| -> BiomeId {
+            // Zoom chooses one of eight quart corners. A uniform cube
+            // has the same answer for every seed, including Y clamping.
+            let x = ((bx - 2) >> 2) - q_min_x + 1;
+            let z = ((bz - 2) >> 2) - q_min_z + 1;
+            if (0..5).contains(&x) && (0..5).contains(&z) {
+                let y = ((by - 2) >> 2) - q_min_y;
+                let last = q_height as i32 - 1;
+                let y0 = y.clamp(0, last) as usize;
+                let y1 = (y + 1).clamp(0, last) as usize;
+                let base = (x + z * 6) as usize * q_height;
+                let first = padded_biomes[base + y0];
+                if [0, 1, 6, 7].into_iter().all(|offset| {
+                    let column = base + offset * q_height;
+                    padded_biomes[column + y0] == first && padded_biomes[column + y1] == first
+                }) {
+                    return first;
+                }
             }
+            biome_mgr.get_biome(bx, by, bz, |qx, qy, qz| {
+                let px = (qx - (q_min_x - 1)).clamp(0, 5) as usize;
+                let pz = (qz - (q_min_z - 1)).clamp(0, 5) as usize;
+                let py = (qy - q_min_y).clamp(0, q_height as i32 - 1) as usize;
+                padded_biomes[(px + pz * 6) * q_height + py]
+            })
+        };
+
+        // 3. Noise (with Beardifier hook attached to SamplerContext)
+        let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
+        let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
+        let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
+        let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
+        let mut fluid_updates = noise_chunk.compute(router, &mut noise_ctx, &mut blocks_y_fast)?;
+
+        // 4. Surface
+        let mut rs = router.random_state().clone();
+        let surf_ctx = SurfaceGenerationContext {
+            min_gen_y: self.gen_min_y,
+            gen_depth: self.gen_height as i32,
+            sea_level: self.sea_level,
+        };
+        self.surface_system.build_surface(
+            chunk,
+            surf_ctx,
+            &mut rs,
+            router.arena(),
+            &mut noise_ctx,
+            self.surface_rule,
+            biome_at_block,
+            &mut blocks_y_fast,
+        )?;
+
+        // 5. Carvers (Overworld + Nether; End has no carvers)
+        if let Some(mask) = self.mask.filter(|m| !m.is_empty()) {
+            let mut carv_surf_ctx = SamplerContext::cached();
+            let mut carv_updates = apply_carving_mask_with_gradient(
+                chunk,
+                self.gen_min_y,
+                self.gen_height,
+                &mask,
+                noise_chunk.aquifer_mut(),
+                router.arena(),
+                &mut noise_ctx,
+                &mut blocks_y_fast,
+                |wx, wy, wz, under_fluid, gx, gz| {
+                    let b = biome_at_block(wx, wy, wz);
+                    self.surface_system
+                        .top_material_with_gradient(
+                            surf_ctx,
+                            &mut rs,
+                            router.arena(),
+                            &mut carv_surf_ctx,
+                            self.surface_rule,
+                            b,
+                            wx,
+                            wy,
+                            wz,
+                            under_fluid,
+                            gx,
+                            gz,
+                        )
+                        .ok()
+                        .flatten()
+                },
+            );
+            fluid_updates.append(&mut carv_updates);
         }
 
-        #[cfg(test)]
-        mark(&mut clock, 4);
-        let _ = self.preliminary_surface_graph;
-        self.insert_proto_cache(
-            chunk,
-            ProtoChunkData {
-                blocks_y_fast,
-                biomes_quart,
-                biome_sections,
-                surface_biome,
-                structure_starts: Some(structure_starts),
-                fluid_updates,
-            },
-            pin_center,
-        );
-        Ok(())
+        Ok(ProtoChunkData {
+            blocks_y_fast,
+            biomes_quart: self.biomes_quart,
+            biome_sections: self.biome_sections,
+            surface_biome: self.surface_biome,
+            structure_starts: Some(structure_starts),
+            fluid_updates,
+        })
     }
+}
+
+impl VanillaChunkGenerator {
 
     /// Generates a chunk up to `target_status`. Every decorated chunk
     /// includes all nine sources, even after eviction or worker replacement.
@@ -834,6 +882,23 @@ impl VanillaChunkGenerator {
         &mut self,
         chunk: ChunkPos,
         target_status: ChunkStatus,
+    ) -> Result<GeneratedChunk, GeneratorError> {
+        self.generate_inner(chunk, target_status, false)
+    }
+
+    pub(crate) fn generate_streamed_chunk(
+        &mut self,
+        chunk: ChunkPos,
+        parallel: bool,
+    ) -> Result<GeneratedChunk, GeneratorError> {
+        self.generate_inner(chunk, ChunkStatus::Features, parallel)
+    }
+
+    fn generate_inner(
+        &mut self,
+        chunk: ChunkPos,
+        target_status: ChunkStatus,
+        parallel: bool,
     ) -> Result<GeneratedChunk, GeneratorError> {
         // Leave room for the lighting halo, feature groups, structure
         // horizon and conversion to signed block coordinates.
@@ -844,7 +909,7 @@ impl VanillaChunkGenerator {
             return Err(FeatureError::InvalidChunkDimensions.into());
         }
         if target_status < ChunkStatus::Features {
-            self.ensure_proto_carved_with_pin(chunk, None)?;
+            self.ensure_proto_carved_with_pin(chunk, None, &mut BTreeMap::new())?;
             let proto = self
                 .proto_cache
                 .get(&chunk)
@@ -879,7 +944,7 @@ impl VanillaChunkGenerator {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                window.insert(npos, self.compose(npos)?);
+                window.insert(npos, self.compose(npos, parallel)?);
             }
         }
 
@@ -1552,22 +1617,6 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-std::thread_local! {
-    pub(crate) static STAGES: std::cell::Cell<[std::time::Duration; 27]> =
-        const { std::cell::Cell::new([std::time::Duration::ZERO; 27]) };
-}
-
-#[cfg(test)]
-pub(crate) fn mark(clock: &mut std::time::Instant, stage: usize) {
-    STAGES.with(|s| {
-        let mut data = s.get();
-        data[stage] += clock.elapsed();
-        s.set(data);
-    });
-    *clock = std::time::Instant::now();
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vanilla_biomes::{BIOME_THE_END, BIOME_THE_VOID, BiomeDimension, biome_meta};
@@ -1578,30 +1627,38 @@ mod tests {
     #[test]
     #[ignore = "release benchmark for an unexplored 25x25 view"]
     fn profile_unexplored() -> Result<(), GeneratorError> {
-        let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
-        let mut digest = 0_u64;
-        let start = std::time::Instant::now();
-        for z in -312..-287 {
-            for x in 400..425 {
-                let chunk =
-                    generator.generate_chunk_to_status(ChunkPos { x, z }, ChunkStatus::Features)?;
-                for state in &chunk.blocks_y_fast {
-                    digest = digest.rotate_left(9).wrapping_add(state.0 as u64);
-                }
-                for id in chunk
-                    .biome_sections
-                    .iter()
-                    .flatten()
-                    .chain(chunk.fluid_updates.iter().flatten())
-                {
-                    digest = digest.rotate_left(7).wrapping_add(*id as u64);
+        for parallel in [false, true] {
+            let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
+            let mut digest = 0_u64;
+            let mut samples = Vec::with_capacity(625);
+            let start = std::time::Instant::now();
+            for z in -312..-287 {
+                for x in 400..425 {
+                    let before = std::time::Instant::now();
+                    let chunk = generator.generate_streamed_chunk(ChunkPos { x, z }, parallel)?;
+                    samples.push(before.elapsed());
+                    for state in &chunk.blocks_y_fast {
+                        digest = digest.rotate_left(9).wrapping_add(state.0 as u64);
+                    }
+                    for id in chunk
+                        .biome_sections
+                        .iter()
+                        .flatten()
+                        .chain(chunk.fluid_updates.iter().flatten())
+                    {
+                        digest = digest.rotate_left(7).wrapping_add(*id as u64);
+                    }
                 }
             }
+            let wall = start.elapsed();
+            assert_eq!(digest, 0xe84c_3de1_af08_e007);
+            let first = samples[0];
+            samples.sort_unstable();
+            eprintln!(
+                "unexplored parallel={parallel} wall={wall:?} digest={digest:x} first={first:?} p50={:?} p95={:?} max={:?}",
+                samples[312], samples[593], samples[624]
+            );
         }
-        let wall = start.elapsed();
-        assert_eq!(digest, 0xe84c_3de1_af08_e007);
-        let stages = STAGES.with(|s| s.get());
-        eprintln!("unexplored 625 wall={wall:?} digest={digest:x} stages={stages:?}");
         Ok(())
     }
 

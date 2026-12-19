@@ -35,11 +35,14 @@ impl TerrainWorker {
         let thread = thread::Builder::new()
             .name("ironleaf-terrain".into())
             .spawn(move || {
+                // Up to two Overworld workers, each with at most one
+                // scoped helper. Small hosts keep the original path.
+                let parallel = thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
                 let mut sequence = 0usize;
                 while let Ok((mut generator, pos)) = input.recv() {
                     // Lighting uses the live neighbors after installation.
                     let result = generator
-                        .generate_chunk_to_status(pos, ChunkStatus::Features)
+                        .generate_streamed_chunk(pos, parallel)
                         .map_err(DimensionError::from)
                         .and_then(|generated| {
                             let mut staged = template.clone();

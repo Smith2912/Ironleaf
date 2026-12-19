@@ -176,9 +176,118 @@ fn source_group(source: ChunkPos) -> [ChunkPos; 4] {
     ]
 }
 
+type Prepared = BTreeMap<ChunkPos, ProtoChunkData>;
+
+fn sources(chunk: ChunkPos) -> impl Iterator<Item = (u8, ChunkPos)> {
+    [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+        .into_iter()
+        .enumerate()
+        .flat_map(move |(group, (dx, dz))| {
+            source_group(ChunkPos {
+                x: chunk.x + dx,
+                z: chunk.z + dz,
+            })
+            .into_iter()
+            .filter(move |s| s.x.abs_diff(chunk.x) <= 1 && s.z.abs_diff(chunk.z) <= 1)
+            .map(move |s| (group as u8 + 1, s))
+        })
+}
+
+fn finish_plans(plans: &mut Vec<ProtoPlan>) -> Result<Prepared, GeneratorError> {
+    plans
+        .drain(..)
+        .map(|plan| Ok((plan.chunk, plan.finish()?)))
+        .collect()
+}
+
 impl VanillaChunkGenerator {
-    pub(super) fn compose(&mut self, chunk: ChunkPos) -> Result<Composed, GeneratorError> {
-        self.ensure_proto_carved_with_pin(chunk, None)?;
+    // A 3x3 source window intersects four 2x2 groups. Including each
+    // source's one-chunk halo gives at most 6x6 carved chunks. Visit
+    // misses in exactly the same order as decoration, including earlier
+    // members of a group. Don't look past a planner replay on eviction.
+    fn prepare_sources(&mut self, chunk: ChunkPos) -> Result<Prepared, GeneratorError> {
+        let mut missing = Vec::new();
+        let mut visit = |pos| {
+            if !self.proto_cache.contains_key(&pos)
+                && !self.packed.chunks.contains_key(&pos)
+                && !missing.contains(&pos)
+            {
+                missing.push(pos);
+            }
+        };
+        visit(chunk);
+        let mut seen = BTreeSet::new();
+        for (_, target) in sources(chunk) {
+            if self.decorations.sources.contains_key(&target) {
+                continue;
+            }
+            for source in source_group(target) {
+                if seen.insert(source) && !self.decorations.sources.contains_key(&source) {
+                    if self.packed.chunks.contains_key(&source)
+                        || self
+                            .proto_cache
+                            .get(&source)
+                            .is_some_and(|p| p.structure_starts.is_none())
+                    {
+                        return Ok(Prepared::new());
+                    }
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            visit(ChunkPos {
+                                x: source.x + dx,
+                                z: source.z + dz,
+                            });
+                        }
+                    }
+                }
+                if source == target {
+                    break;
+                }
+            }
+        }
+        if missing.len() < 2 {
+            return Ok(Prepared::new());
+        }
+        let mut local = Vec::with_capacity(missing.len());
+        for pos in missing {
+            local.push(self.plan_proto(pos)?);
+        }
+        let mut other = local.split_off(local.len().div_ceil(2));
+        let (mut done, extra) = std::thread::scope(|scope| {
+            let handle = std::thread::Builder::new()
+                .name("ironleaf-carve".into())
+                .spawn_scoped(scope, || finish_plans(&mut other));
+            let first = finish_plans(&mut local);
+            let second = match handle {
+                Ok(worker) => Some(
+                    worker
+                        .join()
+                        .map_err(|_| GeneratorError::TerrainHelperStopped)??,
+                ),
+                Err(_) => None,
+            };
+            Ok::<_, GeneratorError>((first?, second))
+        })?;
+        // A restricted host may refuse to spawn. In that case the
+        // second half is still intact and the terrain worker handles it.
+        done.extend(match extra {
+            Some(map) => map,
+            None => finish_plans(&mut other)?,
+        });
+        Ok(done)
+    }
+
+    pub(super) fn compose(
+        &mut self,
+        chunk: ChunkPos,
+        parallel: bool,
+    ) -> Result<Composed, GeneratorError> {
+        let mut prepared = if parallel && self.dimension == DimensionId::Overworld {
+            self.prepare_sources(chunk)?
+        } else {
+            Prepared::new()
+        };
+        self.ensure_proto_carved_with_pin(chunk, None, &mut prepared)?;
         let base = self
             .proto_cache
             .get(&chunk)
@@ -191,22 +300,11 @@ impl VanillaChunkGenerator {
                 ..Extras::default()
             },
         };
-        // A 3×3 source window intersects exactly four disjoint 2×2
-        // groups, identified by its four corners.
         let mut owners = vec![0; out.blocks_y_fast.len()];
-        for (group, (dx, dz)) in [(-1, -1), (-1, 1), (1, -1), (1, 1)].into_iter().enumerate() {
-            let sources = source_group(ChunkPos {
-                x: chunk.x + dx,
-                z: chunk.z + dz,
-            });
-            for source in sources {
-                if source.x.abs_diff(chunk.x) > 1 || source.z.abs_diff(chunk.z) > 1 {
-                    continue;
-                }
-                let writes = self.decoration(source)?;
-                let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
-                out.apply(&writes.fragments[slot], &mut owners, group as u8 + 1);
-            }
+        for (group, source) in sources(chunk) {
+            let writes = self.decoration(source, &mut prepared)?;
+            let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
+            out.apply(&writes.fragments[slot], &mut owners, group);
         }
         if self.dimension == DimensionId::Overworld {
             crate::vanilla_features::check_surface_flora(&mut out.blocks_y_fast, self.gen_height);
@@ -215,18 +313,22 @@ impl VanillaChunkGenerator {
         Ok(out)
     }
 
-    fn decoration(&mut self, target: ChunkPos) -> Result<Arc<Decoration>, GeneratorError> {
+    fn decoration(
+        &mut self,
+        target: ChunkPos,
+        prepared: &mut Prepared,
+    ) -> Result<Arc<Decoration>, GeneratorError> {
         if let Some(writes) = self.decorations.sources.get(&target) {
             return Ok(Arc::clone(writes));
         }
         let mut earlier = Vec::with_capacity(3);
         for source in source_group(target) {
             if source == target {
-                return self.evaluate_source(source, &earlier);
+                return self.evaluate_source(source, &earlier, prepared);
             }
             earlier.push(match self.decorations.sources.get(&source) {
                 Some(writes) => Arc::clone(writes),
-                None => self.evaluate_source(source, &earlier)?,
+                None => self.evaluate_source(source, &earlier, prepared)?,
             });
         }
         Err(FeatureError::EmptyChunkStorage.into())
@@ -236,6 +338,7 @@ impl VanillaChunkGenerator {
         &mut self,
         target: ChunkPos,
         earlier: &[Arc<Decoration>],
+        prepared: &mut Prepared,
     ) -> Result<Arc<Decoration>, GeneratorError> {
         let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
         let mut window_biomes = [BIOME_PLAINS; 9];
@@ -246,7 +349,7 @@ impl VanillaChunkGenerator {
                     x: target.x + dx,
                     z: target.z + dz,
                 };
-                self.ensure_proto_carved_with_pin(npos, Some(target))?;
+                self.ensure_proto_carved_with_pin(npos, Some(target), prepared)?;
                 let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
                 if let Some(proto) = self.proto_cache.get(&npos) {
                     window_chunks[slot] = proto.blocks_y_fast.clone();
@@ -263,8 +366,6 @@ impl VanillaChunkGenerator {
             }
         }
 
-        #[cfg(test)]
-        let mut clock = std::time::Instant::now();
         let center_starts = self
             .proto_cache
             .get_mut(&target)
@@ -296,8 +397,6 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
-        #[cfg(test)]
-        super::mark(&mut clock, 6);
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,
@@ -307,8 +406,6 @@ impl VanillaChunkGenerator {
             &mut self.feature_eval,
         );
 
-        #[cfg(test)]
-        super::mark(&mut clock, 7);
         let mut writes = Decoration {
             source: target,
             fragments: std::array::from_fn(|slot| Fragment {

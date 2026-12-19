@@ -798,7 +798,10 @@ impl WorldGenRegion for StagedChunkRegion {
         let lz = (z & 15) as usize;
         let col_base = (lx + (lz << 4)) * self.height;
         let col = &self.chunks[slot][col_base..col_base + self.height];
-        if matches!(kind, HeightmapType::OceanFloor | HeightmapType::OceanFloorWg) {
+        if matches!(
+            kind,
+            HeightmapType::OceanFloor | HeightmapType::OceanFloorWg
+        ) {
             let height = self.ocean_floor[slot * 256 + lx + (lz << 4)].get_or_init(|| {
                 col.iter()
                     .rposition(|&st| st != VanillaBlockState::AIR && blocks::blocks_motion(st))
@@ -2390,8 +2393,6 @@ pub fn apply_biome_decoration_with_structures(
     let mut possible_indices: Vec<usize> = Vec::new();
 
     for step in 0..GenerationStep::COUNT {
-        #[cfg(test)]
-        let mut clock = std::time::Instant::now();
         let step_enum = GenerationStep::ALL[step];
         if !structure_starts.is_empty() {
             let mut sink = RegionStructureSink::new(region);
@@ -2447,8 +2448,6 @@ pub fn apply_biome_decoration_with_structures(
                 );
             }
         }
-        #[cfg(test)]
-        crate::vanilla_generator::mark(&mut clock, 8 + step);
     }
 
     structure_meta
