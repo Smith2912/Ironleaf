@@ -5339,8 +5339,11 @@ impl EntityShardManager {
 
         self.mob_deaths.clear();
         for ent in self.purge_removed() {
-            if !ent.silent && ent.health <= 0.0 && ent.max_health > 0.0 && ent.meta().mob {
-                self.mob_deaths.push((ent.id, ent.type_id, ent.pos));
+            if ent.health <= 0.0 && ent.max_health > 0.0 && ent.meta().mob {
+                events.mob_died(ent.id);
+                if !ent.silent {
+                    self.mob_deaths.push((ent.id, ent.type_id, ent.pos));
+                }
             }
         }
     }

@@ -39,6 +39,9 @@ pub(super) struct View {
     // At most the shard's 512 live non-player slots. Retire missing and
     // recycled IDs before admitting any newly visible entity.
     known: BTreeMap<i32, [u8; 16]>,
+    // Only the client keeps a dying body. The server frees its slot and
+    // awards drops immediately. This map is a subset of known.
+    dying: BTreeMap<i32, u64>,
     metadata: BTreeSet<i32>,
     // Death reports arrive after this tick's removal events.
     retired: BTreeSet<i32>,
@@ -51,6 +54,9 @@ impl View {
     }
     pub(super) fn knows(&self, id: i32) -> bool {
         self.known.contains_key(&id)
+    }
+    pub(super) fn dying(&self, id: i32) -> bool {
+        self.dying.contains_key(&id)
     }
     pub(super) fn just_removed(&self, id: i32) -> bool {
         self.retired.contains(&id)
@@ -110,6 +116,9 @@ impl PlayerSessionState {
         {
             return true;
         }
+        if self.view.known.len() >= ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD {
+            return false;
+        }
         let Some(frames) = encode_entity_spawn_frames(snapshot) else {
             return false;
         };
@@ -120,6 +129,15 @@ impl PlayerSessionState {
         self.movement.spawn(snapshot);
         self.view.known.insert(id, snapshot.uuid);
         true
+    }
+
+    pub(super) fn begin_death(&mut self, id: i32, tick: u64, frame: &[u8]) {
+        if self.view.knows(id) && !self.view.dying(id) && self.push_entity_frame(frame) {
+            self.view.dying.insert(id, tick.saturating_add(20));
+            self.movement.remove(id);
+            self.view.metadata.remove(&id);
+            self.view.links.remove(&id);
+        }
     }
 
     pub(super) fn forget_entities(&mut self, ids: Vec<i32>) -> bool {
@@ -136,6 +154,7 @@ impl PlayerSessionState {
         }
         self.push_frame(frame);
         for id in ids {
+            self.view.dying.remove(&id);
             if self.view.known.remove(&id).is_some()
                 && self.view.retired.len()
                     < ironleaf_sim::entities::MAX_NON_PLAYER_ENTITIES_PER_SHARD
@@ -218,6 +237,10 @@ impl PlayerSessionState {
             .known
             .iter()
             .filter(|(id, uuid)| {
+                // A recycled ID must leave before the replacement spawns.
+                if let Some(until) = self.view.dying.get(id) {
+                    return rt.world_tick >= *until || entities.contains_key(id);
+                }
                 entities
                     .get(id)
                     .is_none_or(|e| e.uuid != **uuid || !self.received_terrain(e.pos))

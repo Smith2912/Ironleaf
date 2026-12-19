@@ -399,6 +399,10 @@ pub trait WorldAccess {
     fn is_mob_ticking(&self, pos: BlockPos) -> bool {
         self.is_position_loaded(pos)
     }
+    /// Natural spawning needs both active terrain and completed lighting.
+    fn is_spawnable_chunk(&self, pos: BlockPos) -> bool {
+        self.is_mob_ticking(pos)
+    }
     /// Minimum X/Z and maximum X/Z of the playable region.
     fn world_border(&self) -> [[f64; 2]; 2] {
         [[-29_999_984.0; 2], [29_999_984.0; 2]]
@@ -421,6 +425,10 @@ pub trait WorldAccess {
     fn schedule_fluid_tick(&mut self, _pos: BlockPos, _delay: u32, _priority: i8) {}
     fn world_tick(&self) -> u64 {
         0
+    }
+    /// Completed lighting for simulation decisions, when available.
+    fn local_light(&self) -> Option<&dyn LightLookup> {
+        None
     }
     fn day_time(&self) -> u64 {
         0
@@ -474,6 +482,7 @@ pub trait LightLookup {
 }
 
 pub trait EntityWorldAccess {
+    fn mob_died(&mut self, _id: i32) {}
     fn projectile_landed(&mut self, _pos: [f64; 3], _owner: Option<i32>) {}
     fn shear_at(&mut self, _pos: BlockPos, _seed: u64) -> bool {
         false

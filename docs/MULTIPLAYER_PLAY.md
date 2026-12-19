@@ -108,7 +108,7 @@ Each dimension has 512 slots for non-player entities. The server applies two ext
 
 | Condition | Effect |
 | --- | --- |
-| 10 ordinary animals near a player at full coverage | The existing local cap limits new herds. Creature spawn attempts occur every 400 ticks. |
+| 10 ordinary animals and 70 monsters per full 17×17 area | Count the union of lit, active spawning chunks once for global caps. Nearby players also have individual caps. Ordinary animal attempts occur every 400 ticks. |
 | 256 creatures in the dimension | New natural creature spawns pause. Distant, named and tamed animals count here even when exempt from local caps. Other categories can still spawn. |
 | 448 occupied non-player slots | All natural packs pause, leaving 64 slots for other gameplay. |
 
@@ -130,7 +130,13 @@ cargo test --locked --jobs 2 -p ironleaf-sim --lib -- exploration_stops natural_
 cargo test --locked --jobs 2 -p ironleaf-integration --lib phase6
 ```
 
+Only new natural spawns use the revised limits. Cached chunks outside active spawning windows no longer contribute. A spawn pass samples up to 32 heights per player in separate columns (288 probes total), including underground spaces. Each pack attempt shares a group limit across retries at the same anchor. This is a bounded approximation of natural spawning. There is no population cleanup on load.
+
 ### Mob movement, sounds and damage
+
+Full skylight can ignite susceptible mobs in daytime. The fire timer now reaches its damage interval every 20 ticks. Shade prevents ignition, water extinguishes fire, and fire-immune species are excluded. Spiders use local brightness. Drowned can pursue swimmers vertically, ignore dry targets by day, look for nearby water while idle and pursue dry targets at night. The short shoreline search, day boundaries and trident selection remain approximations.
+
+For ordinary mob deaths, observers receive entity event 3. Removal follows 20 ticks later. This only retains the visible body on the client. Saves, loot and simulation use the immediate death. A despawn, replacement ID or dimension change does not wait for the animation. A congested connection can skip optional animation frames.
 
 On dry ground, walkers alternate short walks and rests. Pursuit adds less horizontal acceleration on the ground and still less while airborne. The steering change leaves player-controlled riding, jumps, knockback and water drag independent. Tests measure sustained movement on a flat surface. Terrain, movement effects and collisions change the observed speed.
 

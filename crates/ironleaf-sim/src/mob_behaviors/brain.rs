@@ -163,7 +163,6 @@ pub(super) fn select_target(
         ty,
         T::ZOMBIE
             | T::HUSK
-            | T::DROWNED
             | T::ZOMBIE_VILLAGER
             | T::VINDICATOR
             | T::PILLAGER
@@ -202,16 +201,14 @@ pub(super) fn select_target(
                         || matches!(t, T::WITHER_SKELETON | T::WITHER))
             }
             T::ZOMBIFIED_PIGLIN => brain.anger_ticks > 0 && brain.anger_target_uuid == Some(s.uuid),
+            T::DROWNED => {
+                (!bright || s.in_water) && matches!(t, T::PLAYER | T::VILLAGER | T::TURTLE)
+            }
             T::SPIDER | T::CAVE_SPIDER => (!bright || brain.anger_ticks > 0) && t == T::PLAYER,
             T::ZOGLIN => s.health > 0.0 && !matches!(t, T::ZOGLIN | T::CREEPER),
             T::VEX => matches!(t, T::PLAYER | T::VILLAGER | T::IRON_GOLEM),
             T::ENDERMAN => Some(s.id) == brain.target_entity_id && brain.anger_ticks > 0,
-            _ => {
-                monster
-                    && (t == T::PLAYER
-                        || (attacks_villagers && t == T::VILLAGER)
-                        || (ty == T::DROWNED && t == T::TURTLE))
-            }
+            _ => monster && (t == T::PLAYER || (attacks_villagers && t == T::VILLAGER)),
         }
     };
     nearby

@@ -2243,6 +2243,18 @@ impl<'a> DimWorldBridge<'a> {
 }
 
 impl WorldAccess for DimWorldBridge<'_> {
+    fn local_light(&self) -> Option<&dyn LightLookup> {
+        Some(&*self.dim_state)
+    }
+
+    fn is_spawnable_chunk(&self, pos: BlockPos) -> bool {
+        self.dim_state.is_mob_ticking(pos)
+            && self
+                .dim_state
+                .light_data(ironleaf_world::chunk_position(pos))
+                .is_some()
+    }
+
     fn is_mob_ticking(&self, pos: BlockPos) -> bool {
         self.dim_state.is_mob_ticking(pos)
     }
@@ -5307,6 +5319,13 @@ impl WorldRuntime {
         };
         entity.health = 0.0;
         entity.removed = true;
+        if entity.meta().mob {
+            self.pending_events.push(RuntimeEvent::EntityEvent {
+                dimension: dim,
+                entity_id: id,
+                status: 3,
+            });
+        }
         Ok(true)
     }
 
@@ -8600,7 +8619,16 @@ impl WorldRuntime {
                 let mut entity_ev = BufferedEntityEvents::new(dim);
                 if self.gamerules.rule_bool("spawn_mobs") {
                     let state = &*bridge.dim_state;
-                    let chunks = state.store().loaded_chunks();
+                    let centers: Vec<_> = self
+                        .players
+                        .values()
+                        .filter(|p| p.dimension == dim && p.health > 0.0 && !p.spectator)
+                        .map(|p| ChunkPos {
+                            x: (p.position[0].floor() as i32) >> 4,
+                            z: (p.position[2].floor() as i32) >> 4,
+                        })
+                        .collect();
+                    let chunks = state.spawning_chunks(&centers);
                     mob_behaviors::NaturalSpawner::spawn_around_players_with_rules(
                         &mut rt.entities,
                         &bridge,
@@ -8704,6 +8732,16 @@ impl WorldRuntime {
                     }
                 }
                 trident::recover_landed(&mut rt.entities, &mut rt.dropped_stacks);
+                // Direct kills already emitted their death event before this
+                // tick. Physical removal may happen one tick later.
+                entity_ev.events.retain(|event| match event {
+                    RuntimeEvent::EntityEvent {
+                        entity_id,
+                        status: 3,
+                        ..
+                    } => before_ids.contains(entity_id),
+                    _ => true,
+                });
                 entity_ev.flush_into(
                     &mut rt.entities,
                     &mut self.pending_events,
@@ -14554,6 +14592,14 @@ impl BufferedEntityEvents {
 }
 
 impl EntityWorldAccess for BufferedEntityEvents {
+    fn mob_died(&mut self, entity_id: i32) {
+        self.events.push(RuntimeEvent::EntityEvent {
+            dimension: self.dimension,
+            entity_id,
+            status: 3,
+        });
+    }
+
     fn projectile_landed(&mut self, pos: [f64; 3], owner: Option<i32>) {
         if self.impacts.len() < 256 {
             self.impacts.push((event_position(pos), owner));

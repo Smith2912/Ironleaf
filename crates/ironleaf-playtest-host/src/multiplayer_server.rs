@@ -9797,6 +9797,20 @@ impl MultiplayerWorld {
                     entity_id,
                     status,
                 } => {
+                    if status == 3 {
+                        let tick = self.coordinator.runtime().world_tick;
+                        let event = ClientboundMultiplayer::EntityEvent {
+                            entity_id,
+                            event_id: 3,
+                        };
+                        if let Ok(frame) = encode_multiplayer_frame(&event) {
+                            for p in self.players.values_mut().filter(|p| p.dimension == dimension)
+                            {
+                                p.begin_death(entity_id, tick, &frame);
+                            }
+                        }
+                        continue;
+                    }
                     let wire_eid = self
                         .coordinator
                         .runtime()
@@ -10237,7 +10251,9 @@ impl MultiplayerWorld {
                         .values_mut()
                         .filter(|p| p.dimension == dimension && p.view.knows(entity_id))
                     {
-                        player.forget_entities(vec![entity_id]);
+                        if !player.view.dying(entity_id) {
+                            player.forget_entities(vec![entity_id]);
+                        }
                     }
                 }
                 RuntimeEvent::EntityMetadataUpdated {
@@ -14037,19 +14053,22 @@ mod tests {
         let bob_kill_frames =
             decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
         let mut saw_pig_hurt = false;
-        let mut saw_pig_remove = false;
+        let mut saw_death = false;
         for (id, payload) in &bob_kill_frames {
             match decode_clientbound(*id, payload).map_err(|e| format!("{e:?}"))? {
                 ClientboundMultiplayer::DamageEvent { entity_id, .. } if entity_id == pig_id => {
                     saw_pig_hurt = true;
                 }
-                ClientboundMultiplayer::RemoveEntities(ids) if ids.contains(&pig_id) => {
-                    saw_pig_remove = true;
+                ClientboundMultiplayer::EntityEvent {
+                    entity_id,
+                    event_id: 3,
+                } if entity_id == pig_id => {
+                    saw_death = true;
                 }
                 _ => {}
             }
         }
-        assert!(saw_pig_hurt && saw_pig_remove);
+        assert!(saw_pig_hurt && saw_death);
         assert_eq!(
             world
                 .coordinator
@@ -17356,6 +17375,58 @@ mod tests {
             }
         }
         Ok(heard)
+    }
+
+    #[test]
+    fn mob_sun_death_keeps_only_the_visible_body_for_twenty_ticks() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let rt = world.coordinator.runtime_mut();
+        rt.day_time = 6000;
+        let id = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [12.5, 135., 8.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let zombie = rt.overworld.entities.get_mut(id).ok_or("zombie")?;
+        zombie.silent = true;
+        zombie.health = 1.0;
+        let pig = rt
+            .spawn_mob(dim, EntityTypeId::PIG, [11.5, 135., 4.5])
+            .map_err(|e| format!("{e:?}"))?;
+        world.step_world_tick()?;
+        assert!(world.players[&eid].view.knows(id));
+        assert!(world.players[&eid].view.knows(pig));
+        let rt = world.coordinator.runtime_mut();
+        rt.overworld.entities.get_mut(pig).ok_or("pig")?.removed = true;
+        let mut deaths = Vec::new();
+        let mut removals = Vec::new();
+        for tick in 1..=40 {
+            world.step_world_tick()?;
+            let listener = world.players.get_mut(&eid).ok_or("listener")?;
+            assert!(!listener.view.knows(pig));
+            for (packet, payload) in decode_all_outbound(&mut listener.outbound)? {
+                match multiplayer_packets::decode_clientbound(packet, &payload) {
+                    Ok(ClientboundMultiplayer::EntityEvent {
+                        entity_id,
+                        event_id: 3,
+                    }) => {
+                        assert_ne!(entity_id, pig);
+                        if entity_id == id {
+                            deaths.push(tick);
+                        }
+                    }
+                    Ok(ClientboundMultiplayer::RemoveEntities(ids)) if ids.contains(&id) => {
+                        removals.push(tick);
+                    }
+                    _ => {}
+                }
+            }
+            if tick >= 20 {
+                assert!(world.coordinator.runtime().entity_snapshot(dim, id).is_none());
+            }
+        }
+        assert_eq!(deaths, [20]);
+        assert_eq!(removals, [40]);
+        Ok(())
     }
 
     #[test]

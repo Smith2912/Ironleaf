@@ -254,6 +254,27 @@ impl DimensionState {
                 .is_none_or(|chunks| chunks.get(&chunk) == Some(&ChunkPriority::Viewer))
     }
 
+    /// Count the union of lit, simulated 17x17 spawning windows once,
+    /// without constructing a set per viewer or counting distant cached land.
+    pub fn spawning_chunks(&self, centers: &[ChunkPos]) -> usize {
+        if centers.is_empty() {
+            return 0;
+        }
+        self.light_chunks
+            .keys()
+            .filter(|p| {
+                centers
+                    .iter()
+                    .any(|c| p.x.abs_diff(c.x).max(p.z.abs_diff(c.z)) <= 8)
+                    && self.store.is_loaded(**p)
+                    && self
+                        .simulation_chunks
+                        .as_ref()
+                        .is_none_or(|chunks| chunks.get(*p) == Some(&ChunkPriority::Viewer))
+            })
+            .count()
+    }
+
     /// Budget even completely disjoint player squares. Leave space for a
     /// 5x5 spawn halo and two cold join/respawn batches (including light).
     pub fn simulation_radius(&self, viewers: usize, view_radius: u32) -> u32 {
@@ -1593,7 +1614,9 @@ mod tests {
             assert!(state.store().is_loaded(at(x)));
             assert!(state.light_data(at(x)).is_some());
         }
+        assert_eq!(state.spawning_chunks(&[at(0), at(8)]), 2);
         state.prioritize_visible_chunks(&[at(1)], 2);
+        assert_eq!(state.spawning_chunks(&[at(1)]), 1);
         state.ensure_chunk(at(2))?;
         assert!(!state.store().is_loaded(at(8)));
         assert!(state.store_mut().unload_chunk(at(7)));

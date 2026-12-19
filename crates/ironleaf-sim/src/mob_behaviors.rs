@@ -1350,6 +1350,7 @@ struct TargetSnap {
     is_baby: bool,
     has_slowness: bool,
     has_poison: bool,
+    in_water: bool,
     alive: bool,
 }
 
@@ -1427,6 +1428,35 @@ fn dry_footing(world: &dyn WorldAccess, next: BlockPos) -> bool {
     false
 }
 
+fn daylight(world: &dyn WorldAccess) -> bool {
+    world.dimension() == DimensionId::Overworld
+        && !(12_500..23_500).contains(&(world.day_time() % 24_000))
+        && !world.is_thundering()
+}
+
+fn in_water(world: &dyn WorldAccess, pos: [f64; 3]) -> bool {
+    let [x, y, z] = pos.map(|v| v.floor() as i32);
+    let p = BlockPos { x, y, z };
+    world.is_position_loaded(p)
+        && world
+            .get_block(p)
+            .is_ok_and(|s| fluid_at(s).is_some_and(|(f, _, _)| f.is_water()))
+}
+
+// Sample only loaded columns when choosing a new idle heading.
+fn toward_water(world: &dyn WorldAccess, pos: [f64; 3]) -> Option<[f64; 2]> {
+    for distance in 1..=6 {
+        for [dx, dz] in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
+            let x = pos[0] + dx * f64::from(distance);
+            let z = pos[2] + dz * f64::from(distance);
+            if in_water(world, [x, pos[1], z]) || in_water(world, [x, pos[1] - 1.0, z]) {
+                return Some([dx, dz]);
+            }
+        }
+    }
+    None
+}
+
 /// Steering for idle mobs and free mounts. Physics still runs exactly once
 /// per entity. In particular a mount is stepped by tick_non_mob_entities.
 fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, looking: bool) {
@@ -1450,7 +1480,14 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
     let rested = strolling && *timer == 1 && *dir == [0.0; 2];
     if *timer == 0 || rested || ((seeks_air || panic) && *dir == [0.0; 2]) {
         let s = splitmix64(world.world_tick() ^ (ent.id as u64).wrapping_mul(0x517C_C1B7));
-        if seeks_air && let Some(bank) = nearby_bank(world, ent.pos) {
+        if ent.type_id == EntityTypeId::DROWNED
+            && !ent.in_water
+            && daylight(world)
+            && let Some(water) = toward_water(world, ent.pos)
+        {
+            *dir = water;
+            *timer = 30;
+        } else if seeks_air && let Some(bank) = nearby_bank(world, ent.pos) {
             *dir = bank;
             *timer = 45;
         } else if !rested && strolling && !s.is_multiple_of(4) {
@@ -1475,6 +1512,18 @@ fn idle_wander(ent: &mut EntityInstance, world: &dyn WorldAccess, speed: f64, lo
         return;
     }
     if walker && !ent.in_water && !ent.on_ground {
+        return;
+    }
+    if ent.type_id == EntityTypeId::DROWNED
+        && ent.in_water
+        && daylight(world)
+        && !in_water(
+            world,
+            [ent.pos[0] + dir[0], ent.pos[1], ent.pos[2] + dir[1]],
+        )
+    {
+        *dir = [0.0; 2];
+        *timer = 4;
         return;
     }
     if animal && !ent.in_water {
@@ -1599,8 +1648,7 @@ pub fn tick_shard_entities(
     events: &mut dyn EntityWorldAccess,
 ) -> Vec<MobAiStepReport> {
     let world_tick = world.world_tick();
-    let day_time = world.day_time() % 24_000;
-    let is_daylight = day_time < 12_500;
+    let is_daylight = daylight(world);
     let mut reports = Vec::new();
     // Players do not run non-player physics, which normally counts down
     // hit immunity. Tick them once before both melee and projectile hits.
@@ -1642,6 +1690,12 @@ pub fn tick_shard_entities(
                 pitch: e.pitch,
                 health: e.health,
                 is_undead: e.meta().is_undead,
+                // Player bodies bypass non-player fluid physics.
+                in_water: if e.type_id == EntityTypeId::PLAYER {
+                    in_water(world, e.pos)
+                } else {
+                    e.in_water
+                },
                 crouching,
                 wearing_gold: matches!(
                     e.kind,
@@ -1821,35 +1875,21 @@ pub fn tick_shard_entities(
             ent.vel = [0.0; 3];
         }
 
-        // Daylight burn check.
+        // Physics decrements before checking for a damage pulse. Topping
+        // up 159 to 160 every tick used to prevent *every* pulse.
         if meta.burns_in_daylight
+            && !meta.fire_immune
             && is_daylight
             && !ent.in_water
-            && ent.dimension == DimensionId::Overworld
+            && (ent.fire_ticks <= 140 || world.is_raining())
         {
-            let head = BlockPos {
-                x: ent.pos[0].floor() as i32,
-                y: (ent.pos[1] + f64::from(meta.height) - 0.1).floor() as i32,
-                z: ent.pos[2].floor() as i32,
-            };
-            let mut sky_open = true;
-            for cy in (head.y + 1)..=(head.y + 16) {
-                if world
-                    .get_block(BlockPos {
-                        x: head.x,
-                        y: cy,
-                        z: head.z,
-                    })
-                    .is_ok_and(blocks_motion)
-                {
-                    sky_open = false;
-                    break;
-                }
-            }
-            if sky_open && ent.fire_ticks < 160 {
-                ent.fire_ticks = 160;
+            let [x, y, z] = ent.eye_pos().map(|v| v.floor() as i32);
+            let head = BlockPos { x, y, z };
+            if exposed_to_sky(world, head) {
+                let burning = !world.is_raining();
+                ent.fire_ticks = if burning { 160 } else { 0 };
                 ent.data
-                    .set_shared_flag(entities::SHARED_FLAG_ON_FIRE, true);
+                    .set_shared_flag(entities::SHARED_FLAG_ON_FIRE, burning);
             }
         }
 
@@ -2347,7 +2387,17 @@ pub fn tick_shard_entities(
                 {
                     pending_zpiglin_aggro.push((ent_pos, uuid));
                 }
-                let bright = is_daylight && ent.dimension == DimensionId::Overworld;
+                let spider = matches!(type_id, EntityTypeId::SPIDER | EntityTypeId::CAVE_SPIDER);
+                let bright = if spider {
+                    let [x, y, z] = ent_eye.map(|v| v.floor() as i32);
+                    let pos = BlockPos { x, y, z };
+                    world.local_light().map_or_else(
+                        || is_daylight && can_see_sky(world, pos),
+                        |l| l.raw_brightness(pos, sky_dimming(world)) >= 8,
+                    )
+                } else {
+                    is_daylight
+                };
                 desired_target = brain::select_target(
                     type_id, ent_id, ent_pos, brain, &snaps, follow_sq, bright,
                 );
@@ -2440,7 +2490,10 @@ pub fn tick_shard_entities(
             (Goal::Hold, hold),
             (
                 Goal::Float,
-                ent.in_water && !meta.is_aquatic && !ent.no_gravity,
+                ent.in_water
+                    && type_id != EntityTypeId::DROWNED
+                    && !meta.is_aquatic
+                    && !ent.no_gravity,
             ),
             (Goal::Flee, flee_from.is_some()),
             (
@@ -2573,6 +2626,17 @@ pub fn tick_shard_entities(
             let dz = target.pos[2] - ent_pos[2];
             ent.yaw = yaw_from_delta(dx, dz);
             ent.head_yaw = ent.yaw;
+
+            // Counter the bottom walker's downward drift while pursuing a
+            // swimmer. Night pursuit can also lead up to a dry bank.
+            let swimming = type_id == EntityTypeId::DROWNED && ent.in_water;
+            if swimming {
+                ent.vel[1] += 0.025 + dy.clamp(-1.0, 1.0) * 0.035;
+                if d2 > 2.25 {
+                    ent.vel[0] += dx / dist * 0.018;
+                    ent.vel[2] += dz / dist * 0.018;
+                }
+            }
 
             // Shulker peek, homing bullet, and hurt teleport.
             if type_id == EntityTypeId::SHULKER {
@@ -3048,7 +3112,7 @@ pub fn tick_shard_entities(
                             damage_dealt = dmg;
                         }
                     }
-                } else if d2 > 2.25 && !is_ranged {
+                } else if d2 > 2.25 && !is_ranged && !swimming {
                     let size = ent.dimensions();
                     if let EntityKindState::Mob(ref mut b) = ent.kind
                         && let Some(steer) =
@@ -3678,8 +3742,25 @@ pub fn biome_spawn_entries(biome: BiomeId, category: EntityCategory) -> &'static
     }
 }
 
-/// Checks MC 26.3 `Monster.isDarkEnoughToSpawn` rules using `LightLookup` when available,
-/// falling back to dimension/daylight/roof-occlusion checks otherwise.
+fn exposed_to_sky(world: &dyn WorldAccess, pos: BlockPos) -> bool {
+    world.is_position_loaded(pos)
+        && world
+            .local_light()
+            .map_or_else(|| can_see_sky(world, pos), |l| l.sky_light(pos) == 15)
+}
+
+fn sky_dimming(world: &dyn WorldAccess) -> u8 {
+    let night = if world.dimension() == DimensionId::Overworld
+        && (12_500..23_500).contains(&(world.day_time() % 24_000))
+    {
+        11
+    } else {
+        0
+    };
+    let storm = if world.is_thundering() { 10 } else { 0 };
+    world.sky_darkness().max(night).max(storm)
+}
+
 #[inline]
 pub fn can_see_sky(world: &dyn WorldAccess, pos: BlockPos) -> bool {
     let geom = world.geometry();
@@ -3719,15 +3800,7 @@ pub fn is_dark_enough_to_spawn(
         if block_l > max_block {
             return false;
         }
-        let day_t = world.day_time() % 24_000;
-        let night_dark: u8 = if (13_000..=23_000).contains(&day_t) {
-            11
-        } else {
-            0
-        };
-        let thunder_dark: u8 = if world.is_thundering() { 10 } else { 0 };
-        let eff_dark = world.sky_darkness().max(thunder_dark).max(night_dark);
-        let raw = ll.raw_brightness(pos, eff_dark);
+        let raw = ll.raw_brightness(pos, sky_dimming(world));
         return match dim {
             DimensionId::Nether => raw <= 11,
             DimensionId::Overworld | DimensionId::End => {
@@ -3740,8 +3813,7 @@ pub fn is_dark_enough_to_spawn(
     if matches!(dim, DimensionId::Nether | DimensionId::End) {
         return true;
     }
-    let day_t = world.day_time() % 24_000;
-    if !(0..12_500).contains(&day_t) || world.sky_darkness() >= 10 {
+    if !daylight(world) || world.sky_darkness() >= 10 {
         return true;
     }
     !can_see_sky(world, pos)
@@ -3833,9 +3905,9 @@ pub fn can_spawn_at_pos(
                 return fluid_at(cur).is_some_and(|(f, _, _)| f.is_lava());
             }
             let bright_ok = if let Some(ll) = light {
-                ll.raw_brightness(pos, 0) > 8
+                ll.raw_brightness(pos, sky_dimming(world)) > 8
             } else {
-                (world.day_time() % 24_000) < 12_500
+                daylight(world) && can_see_sky(world, pos)
             };
             if !bright_ok {
                 return false;
@@ -3964,8 +4036,9 @@ pub fn check_mob_despawns(shard: &mut EntityShardManager, world_tick: u64) -> Ve
             }
         }
     }
-    if !despawned.is_empty() {
-        let _ = shard.purge_removed();
+    // Leave actual deaths for the physics purge and its one-tick reports.
+    for &id in &despawned {
+        let _ = shard.remove_entity(id);
     }
     despawned
 }
@@ -4002,7 +4075,7 @@ impl NaturalSpawner {
         shard
             .entities()
             .iter()
-            .filter(|e| !e.removed && e.type_id == EntityTypeId::PLAYER && e.dimension == dim)
+            .filter(|e| e.is_alive() && e.type_id == EntityTypeId::PLAYER && e.dimension == dim)
             .map(|e| e.pos)
             .collect()
     }
@@ -4198,6 +4271,7 @@ impl NaturalSpawner {
                 if entries.is_empty() {
                     continue;
                 }
+                let mut group_total = 0;
                 'packs: for group in 0..3_u64 {
                     let step_seed = splitmix64(
                         seed ^ group.wrapping_mul(0xa076_1d64_78bd_642f)
@@ -4210,7 +4284,7 @@ impl NaturalSpawner {
                     let Some(meta) = picked.entity.meta() else {
                         continue;
                     };
-                    if meta.category != cat {
+                    if meta.category != cat || group_total >= meta.limit_per_chunk {
                         continue;
                     }
                     if !meta.spawnable_far_from_player && nearest_d2 > despawn_dist * despawn_dist {
@@ -4241,7 +4315,7 @@ impl NaturalSpawner {
                             .map(|p| dist_sq_3d(p_center, *p))
                             .min_by(|a, b| a.total_cmp(b))
                             .unwrap_or(0.0);
-                        if !world.is_mob_ticking(pos)
+                        if !world.is_spawnable_chunk(pos)
                             || p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
                             || (!meta.spawnable_far_from_player
                                 && p_d2 > despawn_dist * despawn_dist)
@@ -4249,6 +4323,16 @@ impl NaturalSpawner {
                             continue;
                         }
                         let actual = biomes.and_then(|b| b.biome_at(pos)).unwrap_or(biome);
+                        if picked.entity == EntityTypeId::DROWNED {
+                            // Rivers and dripstone caves permit shallower water.
+                            let shallow = matches!(actual.0, 37 | 52);
+                            if (!shallow && pos.y >= 58)
+                                || !splitmix64(p_seed).is_multiple_of(if shallow { 15 } else { 40 })
+                                || !in_water(world, [p_center[0], p_center[1] + 1.0, p_center[2]])
+                            {
+                                continue;
+                            }
+                        }
                         let (charge, budget) =
                             PotentialCalculator::cost(actual, picked.entity).unwrap_or((0.0, 0.0));
                         let bounds = entities::EntityAabb::from_pos_size(
@@ -4273,6 +4357,7 @@ impl NaturalSpawner {
                             break;
                         };
                         spawned.push(eid);
+                        group_total += 1;
                         // Packs may cross either boundary on their first member.
                         if shard.non_player_count() >= NATURAL_SPAWN_LIMIT {
                             return spawned;
@@ -4283,7 +4368,8 @@ impl NaturalSpawner {
                         counts[category_index(cat)] += 1;
                         local.add(p_center, cat);
                         potential.add(p_center, charge);
-                        if (cat == EntityCategory::Creature && creature_slots == 0)
+                        if group_total >= meta.limit_per_chunk
+                            || (cat == EntityCategory::Creature && creature_slots == 0)
                             || !Self::can_spawn_for_category(&counts, cat, spawnable_chunk_count)
                         {
                             break 'packs;
@@ -4337,17 +4423,23 @@ impl NaturalSpawner {
             return Vec::new();
         }
         let geom = world.geometry();
-        let mut candidates = Vec::with_capacity(289);
+        // Sample one height instead of searching every column for ground
+        // near the player, which concentrated entire caps on the surface.
+        // At most 288 probes and two block reads per probe across all viewers.
+        let viewers = player_positions.len().min(36);
+        let probes = (288 / viewers).min(32);
+        let height = (geom.max_y() - geom.min_y - 2).max(1) as u64;
+        let mut candidates = Vec::with_capacity(viewers * probes);
         // Rotate the bounded window so every active player gets spawn attempts.
         let offset = world.world_tick() as usize % player_positions.len();
         for (pi, ppos) in player_positions
             .iter()
             .cycle()
             .skip(offset)
-            .take(player_positions.len().min(36))
+            .take(viewers)
             .enumerate()
         {
-            for attempt in 0..8_u64 {
+            for attempt in 0..probes as u64 {
                 let s = splitmix64(
                     seed ^ (pi as u64).wrapping_mul(0xD1B5_4A32)
                         ^ attempt.wrapping_mul(0x94D0_49BB),
@@ -4356,34 +4448,17 @@ impl NaturalSpawner {
                 let angle = (((s >> 8) & 0xFF) as f64) * (core::f64::consts::TAU / 256.0);
                 let wx = (ppos[0] + dist * angle.cos()).floor() as i32;
                 let wz = (ppos[2] + dist * angle.sin()).floor() as i32;
-                let base_y = (ppos[1].floor() as i32).clamp(geom.min_y + 1, geom.max_y() - 2);
-                if !world.is_mob_ticking(BlockPos {
-                    x: wx,
-                    y: base_y,
-                    z: wz,
-                }) {
+                let y = geom.min_y + 1 + ((s >> 16) % height) as i32;
+                let pos = BlockPos { x: wx, y, z: wz };
+                if !world.is_spawnable_chunk(pos) {
                     continue;
                 }
-                // Scan a small vertical window around player Y for valid ground/fluid surface.
-                for dy in -8..=8_i32 {
-                    let cy = (base_y + dy).clamp(geom.min_y + 1, geom.max_y() - 2);
-                    let pos = BlockPos {
-                        x: wx,
-                        y: cy,
-                        z: wz,
-                    };
-                    let below = BlockPos {
-                        x: wx,
-                        y: cy - 1,
-                        z: wz,
-                    };
-                    if let (Ok(st), Ok(bst)) = (world.get_block(pos), world.get_block(below))
-                        && !blocks_motion(st)
-                        && (blocks_motion(bst) || fluid_at(st).is_some())
-                    {
-                        candidates.push(pos);
-                        break;
-                    }
+                let below = BlockPos { y: y - 1, ..pos };
+                if let Ok(st) = world.get_block(pos)
+                    && !blocks_motion(st)
+                    && (fluid_at(st).is_some() || world.get_block(below).is_ok_and(blocks_motion))
+                {
+                    candidates.push(pos);
                 }
             }
         }
@@ -5143,6 +5218,124 @@ mod tests {
     }
 
     #[test]
+    fn sunlight_pulses_until_death_but_respects_night_water_roofs_and_immunity()
+    -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        let mut ops = MockEntityOps::default();
+        for (kind, time, roof, wet, burns) in [
+            (EntityTypeId::ZOMBIE, 6000, false, false, true),
+            (EntityTypeId::SKELETON, 6000, false, false, true),
+            (EntityTypeId::DROWNED, 6000, false, false, true),
+            (EntityTypeId::DROWNED, 6000, false, true, false),
+            (EntityTypeId::SKELETON, 6000, true, false, false),
+            (EntityTypeId::ZOMBIE, 18000, false, false, false),
+            (EntityTypeId::HUSK, 6000, false, false, false),
+            (EntityTypeId::WITHER_SKELETON, 6000, false, false, false),
+        ] {
+            let mut world = TestWorld::flat();
+            world.day_time = time;
+            let water = blocks::fluid_to_block_state(ironleaf_model::FluidId::WATER, 8, false);
+            if roof || wet {
+                for x in -4..=4 {
+                    for z in -4..=4 {
+                        if roof {
+                            world
+                                .blocks
+                                .insert(BlockPos { x, y: 100, z }, VanillaBlockState(1));
+                        } else {
+                            world.blocks.insert(BlockPos { x, y: 64, z }, water);
+                        }
+                    }
+                }
+            }
+            let mut shard = EntityShardManager::new();
+            let id = shard
+                .spawn_entity(kind, dim, [0.5, 64., 0.5])
+                .map_err(|e| format!("{e:?}"))?;
+            for tick in 1..=41 {
+                world.world_tick = tick;
+                tick_shard_entities(&mut shard, &mut world, &mut ops);
+            }
+            let e = shard.get(id).ok_or("early death")?;
+            let damage = e.max_health - e.health;
+            assert_eq!(damage, if burns { 2.0 } else { 0.0 }, "{kind:?}");
+            assert_eq!(e.fire_ticks > 0, burns, "{kind:?}");
+            if burns {
+                for tick in 42..=401 {
+                    world.world_tick = tick;
+                    tick_shard_entities(&mut shard, &mut world, &mut ops);
+                }
+                assert!(shard.get(id).is_none(), "{kind:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn drowned_prefers_swimmers_by_day_and_can_hunt_on_land_at_night() -> Result<(), String> {
+        let dim = DimensionId::Overworld;
+        let mut world = TestWorld::flat();
+        world.day_time = 6000;
+        let mut ops = MockEntityOps::default();
+        let mut shard = EntityShardManager::new();
+        let id = shard
+            .spawn_entity(EntityTypeId::DROWNED, dim, [0.5, 64., 0.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let dry = shard.spawn_player([1; 16], dim, [-3.5, 64., 0.5]);
+        let wet = shard.spawn_player([2; 16], dim, [7.5, 65., 0.5]);
+        let water = blocks::fluid_to_block_state(ironleaf_model::FluidId::WATER, 8, false);
+        for x in 0..=8 {
+            for y in 64..=66 {
+                world.blocks.insert(BlockPos { x, y, z: 0 }, water);
+            }
+        }
+        let target = |shard: &EntityShardManager| {
+            shard.get(id).and_then(|e| match &e.kind {
+                EntityKindState::Mob(b) => b.target_entity_id,
+                _ => None,
+            })
+        };
+        for tick in 1..=10 {
+            world.world_tick = tick;
+            tick_shard_entities(&mut shard, &mut world, &mut ops);
+            assert_eq!(target(&shard), Some(wet));
+        }
+        let e = shard.get(id).ok_or("drowned")?;
+        assert!(e.in_water && e.pos[0] > 0.5 && e.pos[1] > 64.);
+        shard.get_mut(wet).ok_or("swimmer")?.pos = [10., 64., 0.5];
+        world.world_tick += 1;
+        tick_shard_entities(&mut shard, &mut world, &mut ops);
+        assert_eq!(target(&shard), None);
+        world.day_time = 18000;
+        world.world_tick += 1;
+        tick_shard_entities(&mut shard, &mut world, &mut ops);
+        assert_eq!(target(&shard), Some(dry));
+        Ok(())
+    }
+
+    #[test]
+    fn night_reduces_passive_spawn_light_even_with_full_raw_sky() -> Result<(), String> {
+        struct Sky;
+        impl LightLookup for Sky {
+            fn sky_light(&self, _: BlockPos) -> u8 {
+                15
+            }
+            fn block_light(&self, _: BlockPos) -> u8 {
+                0
+            }
+        }
+        let mut world = TestWorld::flat();
+        let pos = BlockPos { x: 0, y: 64, z: 0 };
+        let grass = blocks::default_state_by_name("grass_block").ok_or("grass")?;
+        world.blocks.insert(BlockPos { y: 63, ..pos }, grass);
+        let cow = |w: &TestWorld| can_spawn_at_pos(w, Some(&Sky), EntityTypeId::COW, pos, 42);
+        assert!(!cow(&world));
+        world.day_time = 6000;
+        assert!(cow(&world));
+        Ok(())
+    }
+
+    #[test]
     fn boat_paddling_and_water_buoyancy() -> Result<(), String> {
         let mut world = TestWorld::flat();
         let mut ops = MockEntityOps::default();
@@ -5757,6 +5950,9 @@ mod tests {
             !spawned.is_empty(),
             "expected monster pack to spawn at 45 blocks in dark"
         );
+
+        let monsters = NaturalSpawner::category_counts(&shard, &world);
+        assert!(monsters[category_index(EntityCategory::Monster)] <= 4);
 
         // Instant despawn beyond 128 blocks, while named/persistent mob is exempt.
         let named_id = shard
