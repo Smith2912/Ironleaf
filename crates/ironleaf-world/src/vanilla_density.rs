@@ -3677,12 +3677,13 @@ impl CompiledDensityArena {
                         let bz = f64::from(volume.block_z(iz)) * xz_s;
                         for ix in 0..volume.size_x {
                             let bx = f64::from(volume.block_x(ix)) * xz_s;
+                            let Ok(xz) = layer.noise.prepare_xz(bx, bz) else {
+                                idx += volume.size_y;
+                                continue;
+                            };
                             for iy in 0..volume.size_y {
                                 let by = f64::from(volume.block_y(iy)) * y_s;
-                                let s = layer
-                                    .noise
-                                    .sample_unsmeared_volume_point([bx, by, bz])
-                                    .unwrap_or(0.0);
+                                let s = layer.noise.volume_point_with_xz(&xz, by).unwrap_or(0.0);
                                 out[idx] += amp * s;
                                 idx += 1;
                             }

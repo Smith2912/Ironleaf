@@ -1748,48 +1748,50 @@ impl BlendedNoiseSampler {
             let bz = f64::from(min_z + (iz as i32) * step_z);
             for ix in 0..size_x {
                 let bx = f64::from(min_x + (ix as i32) * step_x);
+                // These stacks have 8, 16 and 16 octaves. Keep the X/Z
+                // permutations on the stack for the whole Y column.
+                let prepare = |layers: &[SmearedNoiseLayer], scale: f64| {
+                    let mut column = [None; 16];
+                    for (dest, layer) in column.iter_mut().zip(layers) {
+                        let x = bx * scale * layer.frequency;
+                        let z = bz * scale * layer.frequency;
+                        *dest = layer.noise.prepare_xz(x, z).ok();
+                    }
+                    column
+                };
+                let main = prepare(&self.main, self.xz_main_multiplier);
+                let lo = prepare(&self.min_limit, self.xz_multiplier);
+                let hi = prepare(&self.max_limit, self.xz_multiplier);
                 for iy in 0..size_y {
                     let by = f64::from(min_y + (iy as i32) * step_y);
-                    let main_val = Self::sample_stack(
-                        &self.main,
-                        bx * self.xz_main_multiplier,
-                        by * self.y_main_multiplier,
-                        bz * self.xz_main_multiplier,
-                        true,
-                    );
-                    let choice = (main_val + 0.5).clamp(0.0, 1.0);
-                    let val = if choice == 0.0 {
-                        Self::sample_stack(
-                            &self.min_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        )
-                    } else if choice == 1.0 {
-                        Self::sample_stack(
-                            &self.max_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        )
+                    let sample = |layers: &[SmearedNoiseLayer],
+                                  column: &[Option<crate::perlin_noise::PreparedPerlinXz>],
+                                  scale: f64| {
+                        let mut sum = 0.0;
+                        for (layer, xz) in layers.iter().zip(column) {
+                            if let Some(xz) = xz {
+                                let y = by * scale * layer.frequency;
+                                let value = layer
+                                    .noise
+                                    .smeared_column_point(xz, y, layer.fudge_y_scale, true)
+                                    .unwrap_or(0.0);
+                                sum += layer.amplitude * value;
+                            }
+                        }
+                        sum
+                    };
+                    let v = sample(&self.main, &main, self.y_main_multiplier);
+                    let choice = (v + 0.5).clamp(0.0, 1.0);
+                    let val = if choice == 1.0 {
+                        sample(&self.max_limit, &hi, self.y_multiplier)
                     } else {
-                        let first = Self::sample_stack(
-                            &self.min_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        );
-                        let second = Self::sample_stack(
-                            &self.max_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        );
-                        first + choice * (second - first)
+                        let first = sample(&self.min_limit, &lo, self.y_multiplier);
+                        if choice == 0.0 {
+                            first
+                        } else {
+                            let second = sample(&self.max_limit, &hi, self.y_multiplier);
+                            first + choice * (second - first)
+                        }
                     };
                     if let Some(slot) = out.get_mut(idx) {
                         *slot = val;
@@ -1998,6 +2000,32 @@ mod tests {
         let blended = BlendedNoiseSampler::new(&mut terrain_rng, 0.25, 0.125, 80.0, 160.0, 8.0)?;
         let bv = blended.sample(4, 64, -8);
         assert!(bv.is_finite());
+        for (x, z) in [(0, 0), (-17, 57), (28_999_996, -29_000_000)] {
+            let mut out = [0.0; 49];
+            blended.sample_volume_into(&mut out, 1, 49, 1, x, -64, z, 4, 8, 4);
+            for (i, actual) in out.iter().enumerate() {
+                let y = (i as i32 * 8) - 64;
+                let point = |layers: &[SmearedNoiseLayer], sx: f64, sy: f64| {
+                    BlendedNoiseSampler::sample_stack(
+                        layers,
+                        f64::from(x) * sx,
+                        f64::from(y) * sy,
+                        f64::from(z) * sx,
+                        true,
+                    )
+                };
+                let mix = point(
+                    &blended.main,
+                    blended.xz_main_multiplier,
+                    blended.y_main_multiplier,
+                );
+                let a = point(&blended.min_limit, blended.xz_multiplier, blended.y_multiplier);
+                let b = point(&blended.max_limit, blended.xz_multiplier, blended.y_multiplier);
+                let choice = (mix + 0.5).clamp(0.0, 1.0);
+                let expected = if choice == 1.0 { b } else { a + choice * (b - a) };
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
         Ok(())
     }
 }

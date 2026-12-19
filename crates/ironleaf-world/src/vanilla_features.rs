@@ -513,6 +513,8 @@ pub trait WorldGenRegion {
 #[derive(Debug, Clone)]
 pub struct StagedChunkRegion {
     biome_manager: BiomeManager,
+    // Lazy ocean-floor offsets for repeated ore probes in the 3x3 window.
+    ocean_floor: Vec<OnceLock<usize>>,
     world_seed: i64,
     center_chunk: ChunkPos,
     min_y: i32,
@@ -546,6 +548,7 @@ impl StagedChunkRegion {
         let chunks = std::array::from_fn(|_| vec![fill_block; chunk_len]);
         Ok(Self {
             biome_manager: BiomeManager::from_world_seed(world_seed),
+            ocean_floor: vec![OnceLock::new(); 9 * 256],
             world_seed,
             center_chunk,
             min_y,
@@ -581,6 +584,7 @@ impl StagedChunkRegion {
         }
         Ok(Self {
             biome_manager: BiomeManager::from_world_seed(world_seed),
+            ocean_floor: vec![OnceLock::new(); 9 * 256],
             world_seed,
             center_chunk,
             min_y,
@@ -664,6 +668,7 @@ impl StagedChunkRegion {
         // A mutable slice may change any cell. Every chunk has 256
         // columns, so the final mask word is always complete.
         self.write_mask[slot].fill(u64::MAX);
+        self.ocean_floor[slot * 256..(slot + 1) * 256].fill_with(OnceLock::new);
         Some(&mut self.chunks[slot])
     }
 
@@ -735,6 +740,17 @@ impl WorldGenRegion for StagedChunkRegion {
         let Some((slot, idx)) = self.slot_and_idx(x, y, z) else {
             return false;
         };
+        let floor = &mut self.ocean_floor[slot * 256 + idx / self.height];
+        if let Some(&top) = floor.get() {
+            let offset = idx % self.height + 1;
+            if offset >= top {
+                if blocks::blocks_motion(state) {
+                    *floor = OnceLock::from(offset);
+                } else if offset == top {
+                    floor.take();
+                }
+            }
+        }
         self.chunks[slot][idx] = state;
         if let Some(word) = self.write_mask[slot].get_mut(idx / 64) {
             *word |= 1u64 << (idx % 64);
@@ -782,6 +798,14 @@ impl WorldGenRegion for StagedChunkRegion {
         let lz = (z & 15) as usize;
         let col_base = (lx + (lz << 4)) * self.height;
         let col = &self.chunks[slot][col_base..col_base + self.height];
+        if matches!(kind, HeightmapType::OceanFloor | HeightmapType::OceanFloorWg) {
+            let height = self.ocean_floor[slot * 256 + lx + (lz << 4)].get_or_init(|| {
+                col.iter()
+                    .rposition(|&st| st != VanillaBlockState::AIR && blocks::blocks_motion(st))
+                    .map_or(0, |i| i + 1)
+            });
+            return self.min_y + *height as i32;
+        }
         for y_off in (0..self.height).rev() {
             let st = col[y_off];
             if st == VanillaBlockState::AIR {
@@ -2507,6 +2531,35 @@ mod tests {
             .map(|s| biome_features_for_step(BIOME_THE_END, s).len())
             .sum();
         assert!(end_total > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ore_probes_follow_point_and_bulk_edits() -> Result<(), FeatureError> {
+        let air = VanillaBlockState::AIR;
+        let stone = crate::vanilla_router::BLOCK_STONE;
+        let mut region = StagedChunkRegion::new_filled(
+            0,
+            ChunkPos { x: 0, z: 0 },
+            -4,
+            16,
+            0,
+            air,
+            BIOME_PLAINS,
+        )?;
+        let floor = |r: &StagedChunkRegion| r.get_height(HeightmapType::OceanFloorWg, -1, 3);
+        assert_eq!(floor(&region), -4);
+        assert!(region.set_block(-1, 7, 3, stone));
+        assert!(region.set_block(-1, 1, 3, stone));
+        assert_eq!(floor(&region), 8);
+        assert!(region.set_block(-1, 7, 3, air));
+        assert_eq!(floor(&region), 2);
+        let column = region
+            .chunk_blocks_mut(-1, 0)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        column[(15 + 3 * 16) * 16 + 15] = stone;
+        assert_eq!(floor(&region), 12);
+        assert_eq!(region.get_height(HeightmapType::OceanFloor, 15, 3), -4);
         Ok(())
     }
 

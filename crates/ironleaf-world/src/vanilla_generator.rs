@@ -674,6 +674,24 @@ impl VanillaChunkGenerator {
 
         let biome_mgr = BiomeManager::from_world_seed(self.seed);
         let biome_at_block = |bx: i32, by: i32, bz: i32| -> BiomeId {
+            // Zoom chooses one of eight quart corners. A uniform cube
+            // has the same answer for every seed, including Y clamping.
+            let x = ((bx - 2) >> 2) - q_min_x + 1;
+            let z = ((bz - 2) >> 2) - q_min_z + 1;
+            if (0..5).contains(&x) && (0..5).contains(&z) {
+                let y = ((by - 2) >> 2) - q_min_y;
+                let last = q_height as i32 - 1;
+                let y0 = y.clamp(0, last) as usize;
+                let y1 = (y + 1).clamp(0, last) as usize;
+                let base = (x + z * 6) as usize * q_height;
+                let first = padded_biomes[base + y0];
+                if [0, 1, 6, 7].into_iter().all(|offset| {
+                    let column = base + offset * q_height;
+                    padded_biomes[column + y0] == first && padded_biomes[column + y1] == first
+                }) {
+                    return first;
+                }
+            }
             biome_mgr.get_biome(bx, by, bz, |qx, qy, qz| {
                 let px = (qx - (q_min_x - 1)).clamp(0, 5) as usize;
                 let pz = (qz - (q_min_z - 1)).clamp(0, 5) as usize;

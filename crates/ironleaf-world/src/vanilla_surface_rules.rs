@@ -833,8 +833,6 @@ impl SurfaceSystem {
             min_y,
             chunk_min_z,
         );
-        #[cfg(test)]
-        let mut clock = std::time::Instant::now();
         let compiled_rule = CompiledMaterialRule::compile_named(
             rule_id,
             self,
@@ -844,8 +842,6 @@ impl SurfaceSystem {
             gen_ctx,
             volume,
         )?;
-        #[cfg(test)]
-        crate::vanilla_generator::mark(&mut clock, 24);
         let mut ctx = MaterialRuleContext::new(
             self,
             random_state,
@@ -856,8 +852,6 @@ impl SurfaceSystem {
             self.preliminary_surface_graph,
         )?;
 
-        #[cfg(test)]
-        crate::vanilla_generator::mark(&mut clock, 25);
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -924,18 +918,10 @@ impl SurfaceSystem {
                         stone_above_depth += 1;
                         let stone_depth_below = y - next_ceiling_stone_y + 1;
                         ctx.update_y(stone_above_depth, stone_depth_below, water_height, y);
-                        // Most buried stone never reaches a biome condition.
-                        // Resolve Voronoi zoom at most once for this block.
-                        let mut cached = None;
-                        let mut biome =
-                            || *cached.get_or_insert_with(|| biome_at(block_x, y, block_z));
-                        if let Some(new_state) = compiled_rule.eval_rule(
-                            compiled_rule.root,
-                            &mut ctx,
-                            arena,
-                            sampler_ctx,
-                            &mut biome,
-                        ) {
+                        let biome = biome_at(block_x, y, block_z);
+                        if let Some(new_state) =
+                            compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
+                        {
                             blocks_y_fast[col_base + y_off] = new_state;
                         }
                     }
@@ -1340,7 +1326,7 @@ impl CompiledMaterialRule {
         sampler_ctx: &mut SamplerContext<'_>,
         biome: BiomeId,
     ) -> Option<VanillaBlockState> {
-        self.eval_rule(self.root, ctx, arena, sampler_ctx, &mut || biome)
+        self.eval_rule(self.root, ctx, arena, sampler_ctx, biome)
     }
 
     fn eval_rule(
@@ -1349,7 +1335,7 @@ impl CompiledMaterialRule {
         ctx: &mut MaterialRuleContext<'_>,
         arena: &CompiledDensityArena,
         sampler_ctx: &mut SamplerContext<'_>,
-        biome: &mut dyn FnMut() -> BiomeId,
+        biome: BiomeId,
     ) -> Option<VanillaBlockState> {
         match &self.rules[idx] {
             CompiledRule::Bandlands => {
@@ -1444,14 +1430,14 @@ impl CompiledMaterialRule {
         ctx: &mut MaterialRuleContext<'_>,
         arena: &CompiledDensityArena,
         sampler_ctx: &mut SamplerContext<'_>,
-        biome: &mut dyn FnMut() -> BiomeId,
+        biome: BiomeId,
     ) -> bool {
         match &self.conds[idx] {
             CompiledCond::AbovePreliminarySurface => {
                 ctx.block_y >= ctx.min_surface_level(arena, sampler_ctx)
             }
-            CompiledCond::Biome(list) => list.contains(&biome()),
-            CompiledCond::BiomeVec(list) => list.contains(&biome()),
+            CompiledCond::Biome(list) => list.contains(&biome),
+            CompiledCond::BiomeVec(list) => list.contains(&biome),
             CompiledCond::Hole => ctx.surface_depth <= 0,
             CompiledCond::NoiseThreshold {
                 sampler,
@@ -1498,7 +1484,7 @@ impl CompiledMaterialRule {
                 stone_depth <= 1 + *offset + surface_depth + sec_depth
             }
             CompiledCond::Temperature => cold_enough_to_snow(
-                biome(),
+                biome,
                 ctx.block_x,
                 ctx.block_y,
                 ctx.block_z,

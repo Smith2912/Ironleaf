@@ -106,6 +106,17 @@ impl PerlinNoise {
         y: f64,
         scale: f64,
     ) -> Result<f32, SmearError> {
+        self.smeared_column_point(xz, y, scale, false)
+    }
+
+    #[inline]
+    pub(crate) fn smeared_column_point(
+        &self,
+        xz: &PreparedPerlinXz,
+        y: f64,
+        scale: f64,
+        volume: bool,
+    ) -> Result<f32, SmearError> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(SmearError::InvalidScale);
         }
@@ -126,7 +137,20 @@ impl PerlinNoise {
         }
         let fudge = f64::from(floor as i32) * scale;
         let fy = (rel_y - fudge) as f32;
-        Ok(self.sample_cell_prepared(xz, cell_y, fy, rel_y as f32, false))
+        Ok(self.sample_cell_prepared(xz, cell_y, fy, rel_y as f32, volume))
+    }
+
+    #[inline]
+    pub(crate) fn volume_point_with_xz(
+        &self,
+        xz: &PreparedPerlinXz,
+        y: f64,
+    ) -> Result<f32, NoiseError> {
+        admit([0.0, y, 0.0])?;
+        let shifted = normal_wrap(y) + self.offsets[1];
+        let floor = shifted.floor();
+        let fy = (shifted - floor) as f32;
+        Ok(self.sample_cell_prepared(xz, floor as i32, fy, fy, true))
     }
 
     /// Normal, debug-disabled scalar 3D path. Fractions are cast separately to
