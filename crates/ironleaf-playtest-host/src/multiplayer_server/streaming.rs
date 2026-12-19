@@ -57,6 +57,11 @@ pub(super) struct StreamState {
     last_player: Option<i32>,
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
+    // Only for a single large Overworld view. At most 27² unique positions,
+    // including the light border. Jobs themselves stay in the two workers.
+    halves: [VecDeque<ChunkPos>; 2],
+    #[cfg(test)]
+    serial_control: bool,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -121,6 +126,52 @@ impl MultiplayerWorld {
                 spawn,
             );
         self.streams.cold.insert(dim, cold.into());
+        if dim != VanillaDimensionId::Overworld {
+            return;
+        }
+        for queue in &mut self.streams.halves {
+            queue.clear();
+        }
+        #[cfg(test)]
+        if self.streams.serial_control {
+            return;
+        }
+        let [center] = centers.as_slice() else {
+            return;
+        };
+        let Some(viewer) = self
+            .players
+            .values()
+            .find(|p| p.dimension == dim && !p.pending_disconnect)
+        else {
+            return;
+        };
+        let state = rt.dimensions.dimension_mut(dim);
+        let radius = self.streaming_radius.max(0) as u32;
+        if viewer.pending_chunks.is_empty() || !state.split_single_view(*center, radius) {
+            return;
+        }
+        // Preserve each half's original request order, including halo work.
+        // The wire queue is still consumed strictly from the front.
+        let mut seen = [[false; 27]; 27];
+        for p in viewer.pending_chunks.iter().take(625) {
+            if p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > radius {
+                continue;
+            }
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = ChunkPos {
+                        x: p.x.saturating_add(dx),
+                        z: p.z.saturating_add(dz),
+                    };
+                    let x = (pos.x - center.x + 13) as usize;
+                    let z = (pos.z - center.z + 13) as usize;
+                    if !std::mem::replace(&mut seen[z][x], true) && !state.store().is_loaded(pos) {
+                        self.streams.halves[usize::from(x < 13)].push_back(pos);
+                    }
+                }
+            }
+        }
     }
 
     // A client may request a smaller view or already hold a previously
@@ -130,6 +181,19 @@ impl MultiplayerWorld {
             return Ok(());
         };
         let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
+        if dim == VanillaDimensionId::Overworld {
+            for queue in &mut self.streams.halves {
+                while let Some(&pos) = queue.front() {
+                    if !state.store().is_loaded(pos) {
+                        state
+                            .request_chunk(pos)
+                            .map_err(|_| "view terrain request failed")?;
+                        break;
+                    }
+                    queue.pop_front();
+                }
+            }
+        }
         while let Some(&pos) = cold.front() {
             if !state.store().is_loaded(pos) {
                 state

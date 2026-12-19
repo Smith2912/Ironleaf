@@ -209,6 +209,31 @@ mod tests {
     }
 
     #[test]
+    fn single_view_uses_both_slots_and_resets_on_overlap() -> Result<(), DimensionError> {
+        let center = ChunkPos { x: -16, z: 1 };
+        let west = ChunkPos { x: -17, z: 1 };
+        let mut small = DimensionState::new(DimensionId::Overworld, 7, 512)?;
+        assert!(!small.split_single_view(center, 12));
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        state.prioritize_visible_chunks(&[center], 12);
+        assert!(state.split_single_view(center, 12));
+        state.request_chunk(center)?;
+        state.request_chunk(west)?;
+        state.prioritize_visible_chunks(&[west, center], 12);
+        assert!(state.split_at.is_none());
+        state.request_chunk(west)?;
+        assert_eq!(
+            state.terrain_worker.as_ref().and_then(|w| w.pending),
+            Some(center)
+        );
+        assert_eq!(
+            state.distant.as_ref().and_then(|d| d.worker.pending),
+            Some(west)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn split_jobs_survive_a_view_change_without_duplicates() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 32)?;
         let near = ChunkPos { x: -16, z: 0 };

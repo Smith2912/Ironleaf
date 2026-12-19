@@ -151,6 +151,7 @@ pub struct DimensionState {
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
     primary_view: Option<(ChunkPos, u32)>,
+    split_at: Option<i32>,
     distant: Option<Box<DistantTerrain>>,
     distant_first: bool,
     // At most one staged chunk per dimension. No speculative light is
@@ -201,6 +202,7 @@ impl DimensionState {
             generator,
             terrain_worker: None,
             primary_view: None,
+            split_at: None,
             distant: None,
             distant_first: false,
             stream_light: None,
@@ -278,6 +280,7 @@ impl DimensionState {
         simulation_radius: u32,
         spawn: Option<ChunkPos>,
     ) -> Vec<ChunkPos> {
+        self.split_at = None;
         // Only split disjoint lighting footprints. Keep nearby viewers on
         // the same generator so they share decoration and carving work.
         let halo = view_radius.saturating_add(1);
@@ -498,6 +501,21 @@ impl DimensionState {
         self.chunk_lru.retain(|cp| store.is_loaded(*cp));
     }
 
+    /// Reuse the second Overworld worker for the western half of a single
+    /// large view. Leave room for the full lighting border and the same
+    /// spawn and arrival reserves as simulation_radius. Reset on every move.
+    pub fn split_single_view(&mut self, center: ChunkPos, radius: u32) -> bool {
+        if self.dimension != DimensionId::Overworld
+            || self.primary_view.is_some()
+            || !(8..=12).contains(&radius)
+            || self.max_chunks < (2 * radius + 3).pow(2) as usize + 75
+        {
+            return false;
+        }
+        self.split_at = Some(center.x);
+        true
+    }
+
     /// Keep one job per worker, even if a teleport changes the routing
     /// while a request is in flight. Busy workers never accumulate a backlog.
     pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
@@ -507,8 +525,10 @@ impl DimensionState {
         {
             return Ok(());
         }
-        if let Some((center, halo)) = self.primary_view
-            && pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
+        if self.split_at.is_some_and(|x| pos.x < x)
+            || self.primary_view.is_some_and(|(center, halo)| {
+                pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
+            })
         {
             if self.distant.is_none() {
                 self.distant = Some(Box::new(DistantTerrain {
