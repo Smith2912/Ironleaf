@@ -1227,10 +1227,15 @@ impl ChunkEditor {
         position: BlockPos,
         state: BlockState,
     ) -> Result<(), EditError> {
-        let chunk = chunk_position(position);
         if !self.has_persisted_delta(position) && self.persisted_delta_count >= MAX_REGION_DELTAS {
             return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
         }
+        self.insert_checked_delta(position, state);
+        Ok(())
+    }
+
+    fn insert_checked_delta(&mut self, position: BlockPos, state: BlockState) {
+        let chunk = chunk_position(position);
         let chunk_map = Arc::make_mut(
             Arc::make_mut(&mut self.persisted_deltas)
                 .entry(chunk)
@@ -1239,7 +1244,6 @@ impl ChunkEditor {
         if chunk_map.insert(position, state).is_none() {
             self.persisted_delta_count += 1;
         }
-        Ok(())
     }
 
     /// Captures a sorted owned snapshot. Existing ChunkStore snapshot allocation
@@ -1519,6 +1523,53 @@ impl ChunkEditor {
                 .collect(),
         );
         self.persisted_delta_count = deltas.len();
+        self.persisted_generation = Some(generation);
+        self.dirty = false;
+        self.clear_wire_caches();
+        Ok(())
+    }
+
+    /// Apply a live batch without flattening and replaying the dimension's
+    /// entire edit history. The last write at each position wins, including
+    /// explicit air. Validate capacity and stage resident edits before
+    /// publishing any changes to the copy-on-write checkpoint maps.
+    pub(crate) fn merge_vanilla_streaming_deltas(
+        &mut self,
+        deltas: &[(BlockPos, VanillaBlockState)],
+        generation: u64,
+    ) -> Result<(), EditError> {
+        if self.streaming_radius.is_none() {
+            return Err(EditError::InvalidRegion);
+        }
+        if generation == 0 {
+            return Err(EditError::InvalidGeneration);
+        }
+        let mut updates = BTreeMap::new();
+        let mut count = self.persisted_delta_count;
+        for &(pos, state) in deltas {
+            if updates.insert(pos, state).is_none() && !self.has_persisted_delta(pos) {
+                count += 1;
+                if count > MAX_REGION_DELTAS {
+                    return Err(EditError::SnapshotCapture(SnapshotCaptureError::Capacity));
+                }
+            }
+        }
+        let geometry = self.geometry();
+        let mut resident = self.world.clone();
+        for (&pos, &state) in &updates {
+            if !geometry.contains_y(pos.y) || !state.is_valid() {
+                return Err(EditError::InvalidRegion);
+            }
+            if resident.is_loaded(chunk_position(pos)) {
+                resident
+                    .set_block(pos, state.as_block_state())
+                    .map_err(|_| EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+            }
+        }
+        for (pos, state) in updates {
+            self.insert_checked_delta(pos, state.as_block_state());
+        }
+        self.world = resident;
         self.persisted_generation = Some(generation);
         self.dirty = false;
         self.clear_wire_caches();
@@ -2189,6 +2240,42 @@ mod disposable_region_tests {
                 entries: vec![(LocalBlockPos { x: 0, y: 60, z: 0 }, SOLID)],
             })
             .collect()
+    }
+
+    #[test]
+    fn live_delta_merge_is_atomic_and_shares_untouched_chunks() -> Result<(), EditError> {
+        let mut editor = ChunkEditor::new_vanilla_streaming_with_geometry(
+            DimensionGeometry::NETHER,
+            CENTER,
+            1,
+            snapshots(),
+        )?;
+        let here = BlockPos {
+            x: -16,
+            y: 60,
+            z: 0,
+        };
+        let far = BlockPos { x: 513, ..here };
+        let solid = VanillaBlockState(1);
+        let air = VanillaBlockState::AIR;
+        editor.apply_vanilla_streaming_deltas(&[(here, solid), (far, solid)], 1)?;
+        let saved = Arc::clone(&editor.persisted_deltas);
+        editor.merge_vanilla_streaming_deltas(&[(here, solid), (here, air)], 2)?;
+        let remote = chunk_position(far);
+        let untouched = &editor.persisted_deltas[&remote];
+        assert!(Arc::ptr_eq(&saved[&remote], untouched));
+        assert_eq!(saved[&CENTER][&here], SOLID);
+        assert_eq!(editor.persisted_delta_count, 2);
+        assert_eq!(editor.world.block(here), Ok(AIR));
+        let invalid = BlockPos { y: 256, ..far };
+        assert_eq!(
+            editor.merge_vanilla_streaming_deltas(&[(here, solid), (invalid, air)], 3),
+            Err(EditError::InvalidRegion)
+        );
+        assert_eq!(editor.world.block(here), Ok(AIR));
+        assert_eq!(editor.streaming_deltas(), vec![(here, AIR), (far, SOLID)]);
+        assert_eq!(editor.persisted_generation(), Some(2));
+        Ok(())
     }
 
     #[test]

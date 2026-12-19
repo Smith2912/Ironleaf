@@ -150,6 +150,11 @@ pub(super) fn select_target(
     range_sq: f64,
     bright: bool,
 ) -> Option<TargetSnap> {
+    // These passive species can never match the attack predicate below.
+    // Their look, panic, breeding and movement goals are handled separately.
+    if matches!(ty, T::COW | T::PIG | T::SHEEP | T::CHICKEN | T::MOOSHROOM) {
+        return None;
+    }
     let range = if ty == T::GHAST { 4096.0 } else { range_sq };
     let monster = ty
         .meta()

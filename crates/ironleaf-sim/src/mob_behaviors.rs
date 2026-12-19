@@ -1659,6 +1659,15 @@ pub fn tick_shard_entities(
         })
         .collect();
 
+    // The player sensor fires for a whole newly loaded herd on the same
+    // tick. Preserve scan order and ties without scanning every animal for
+    // each sensor. Reuse one scratch list for the eight possible goals.
+    let players: Vec<_> = snaps
+        .iter()
+        .filter(|s| s.alive && s.type_id == EntityTypeId::PLAYER)
+        .collect();
+    let mut specs = Vec::with_capacity(8);
+
     struct PendingMobDamage {
         target_id: i32,
         damage: f32,
@@ -1949,13 +1958,9 @@ pub fn tick_shard_entities(
         let follow_sq = ent_follow * ent_follow;
 
         extra.brain.sense(Sensor::Players, world_tick, || {
-            snaps
+            players
                 .iter()
-                .filter(|p| {
-                    p.alive
-                        && p.type_id == EntityTypeId::PLAYER
-                        && dist_sq_3d(p.pos, ent_pos) <= follow_sq
-                })
+                .filter(|p| dist_sq_3d(p.pos, ent_pos) <= follow_sq)
                 .min_by(|a, b| dist_sq_3d(a.pos, ent_pos).total_cmp(&dist_sq_3d(b.pos, ent_pos)))
                 .map(|p| p.id)
         });
@@ -2456,10 +2461,12 @@ pub fn tick_shard_entities(
             ),
             (Goal::Wander, true),
         ];
-        let specs: Vec<_> = eligible
-            .into_iter()
-            .filter_map(|(g, on)| on.then_some(g.spec()))
-            .collect();
+        specs.clear();
+        for (goal, enabled) in eligible {
+            if enabled {
+                specs.push(goal.spec());
+            }
+        }
         mind.goals.tick(&specs, 0);
         if mind.goals.active(Goal::Hold) {
             continue;
@@ -2478,7 +2485,7 @@ pub fn tick_shard_entities(
         }
         if mind.goals.active(Goal::Look)
             && let Some(id) = mind.recall(MemoryModuleType::NearestPlayer, world_tick)
-            && let Some(p) = snaps.iter().find(|p| p.id == id && p.alive)
+            && let Some(p) = players.iter().find(|p| p.id == id)
         {
             ent.head_yaw = yaw_from_delta(p.pos[0] - ent_pos[0], p.pos[2] - ent_pos[2]);
         }
@@ -4617,6 +4624,28 @@ mod tests {
                 "expected >= 6 wandering trader offers, got {}",
                 wt_offers.len()
             ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn herd_senses_the_nearest_player_without_selecting_an_attack() -> Result<(), String> {
+        let mut world = TestWorld::flat();
+        let mut shard = EntityShardManager::new();
+        let dim = DimensionId::Overworld;
+        shard.spawn_player([1; 16], dim, [7.5, 64.0, 0.5]);
+        let mut herd = Vec::new();
+        for ty in [EntityTypeId::COW, EntityTypeId::PIG, EntityTypeId::CHICKEN] {
+            let pos = [0.5, 64.0, 0.5 + herd.len() as f64];
+            let id = shard.spawn_entity(ty, dim, pos).map_err(|e| format!("{e:?}"))?;
+            herd.push(id);
+        }
+        let near = shard.spawn_player([2; 16], dim, [2.5, 64.0, 0.5]);
+        tick_shard_entities(&mut shard, &mut world, &mut MockEntityOps::default());
+        for id in herd {
+            let mind = &shard.mob_extra.get(&id).ok_or("brain")?.brain;
+            assert_eq!(mind.recall(MemoryModuleType::NearestPlayer, 0), Some(near));
+            assert_eq!(mind.recall(MemoryModuleType::AttackTarget, 0), None);
         }
         Ok(())
     }

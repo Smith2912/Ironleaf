@@ -2826,8 +2826,8 @@ impl WorldRuntime {
     }
 
     /// Nonblocking readiness check for the center and its light halo.
-    /// Only one missing chunk can be outstanding per dimension, even when
-    /// several players are waiting for the same terrain.
+    /// Disjoint Overworld windows can prepare in parallel. Multiple viewers
+    /// requesting the same terrain still share a single in-flight job.
     pub fn prepare_streamed_chunk(
         &mut self,
         dim: DimensionId,

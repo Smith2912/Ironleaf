@@ -1,5 +1,5 @@
-//! One in-flight terrain job per streaming dimension. The generator travels
-//! with the job so synchronous loads and streaming share decoration history.
+//! One in-flight job per worker. A second Overworld worker can serve
+//! disjoint viewers using the same seed and an independent bounded cache.
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +16,7 @@ pub(super) struct TerrainWorker {
     thread: Option<thread::JoinHandle<()>>,
     published: Arc<AtomicUsize>,
     received: usize,
+    pub(super) pending: Option<ChunkPos>,
     // While the generator is busy, the main thread can still use its
     // dimension's immutable seed, biome and structure queries.
     spare: Option<Generator>,
@@ -62,6 +63,7 @@ impl TerrainWorker {
             thread: Some(thread),
             published,
             received: 0,
+            pending: None,
             spare: Some(spare),
         })
     }
@@ -88,6 +90,7 @@ impl TerrainWorker {
             self.spare = Some(returned);
             return Err(DimensionError::TerrainWorker);
         }
+        self.pending = Some(pos);
         Ok(())
     }
 
@@ -125,6 +128,7 @@ impl TerrainWorker {
                 Err(TryRecvError::Disconnected) => return Err(DimensionError::TerrainWorker),
             }
         };
+        self.pending = None;
         self.received = next;
         std::mem::swap(generator, &mut returned);
         self.spare = Some(returned);
@@ -201,6 +205,39 @@ mod tests {
             worker.receive(&mut state.generator, false),
             Err(DimensionError::TerrainWorker)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn split_jobs_survive_a_view_change_without_duplicates() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 32)?;
+        let near = ChunkPos { x: -16, z: 0 };
+        let far = ChunkPos { x: 16, z: 0 };
+        state.prioritize_visible_chunks(&[near, far], 12);
+        state.request_chunk(near)?;
+        state.request_chunk(far)?;
+        let pending = |s: &DimensionState| {
+            (
+                s.terrain_worker.as_ref().and_then(|w| w.pending),
+                s.distant.as_ref().and_then(|d| d.worker.pending),
+            )
+        };
+        assert_eq!(pending(&state), (Some(near), Some(far)));
+        // The primary worker is now free, but the far job still belongs
+        // to its original worker even after the viewer list changes.
+        let ready = state.generate_now(near, ChunkStatus::Features)?;
+        assert_eq!(ready.generated.position, near);
+        state.prioritize_visible_chunks(&[far], 12);
+        state.request_chunk(far)?;
+        assert_eq!(pending(&state), (None, Some(far)));
+        let start = std::time::Instant::now();
+        while state.poll_chunk()? != Some(far) {
+            assert!(start.elapsed().as_secs() < 60);
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(pending(&state), (None, None));
+        assert_eq!(state.pending_stream_light(), Some(far));
+        assert_eq!(state.store().loaded_chunks(), 1);
         Ok(())
     }
 

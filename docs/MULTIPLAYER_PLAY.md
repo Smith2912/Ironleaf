@@ -90,9 +90,13 @@ World spawn and its lighting neighbors use at most 25 additional slots. When a r
 
 During a dimension change, the server sends the destination chunk immediately if its lighting neighbors are ready. Otherwise it queues the center first and lets the terrain worker fill in missing neighbors. The first batch in the new dimension does not wait for an acknowledgement from the old dimension. Locating a portal, loading the target block and initializing a dimension for the first time can still take synchronous work.
 
-Each dimension can have one terrain job in flight. The worker validates the block snapshot and packs the sections in a private store with room for one chunk. The main thread rechecks the destination before accepting the result. If the chunk has already loaded, the late result is discarded. Saved edits are replayed before lighting begins.
+Each dimension normally has one terrain job in flight. When Overworld viewers have disjoint lighting footprints, one additional worker serves requests outside the first player's view and its lighting border. The second worker has an independent generator cache with the same limits (128 hot chunks, up to 48 MiB of packed runs and 16 MiB of cached decoration data, plus metadata and working memory). It stays available for reuse. Requests for the same position share one job even if the players move. Only one result enters the live world per poll, with alternating priority when both workers finish.
+
+Each worker validates the block snapshot and packs the sections in a private store with room for one chunk. The main thread rechecks the destination before accepting the result. If the chunk has already loaded, the late result is discarded. Saved edits are replayed before lighting begins.
 
 Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. The tick thread steps player-only shards in order. Empty socket shards release their player lists. The standalone coordinator can still process independent regions with local editors or mobs in parallel.
+
+Live block changes update the affected entries in the editor's saved delta maps. Each batch checks capacity and validates resident writes before publishing. Unchanged chunks retain their original maps, including player edits outside the current window.
 
 The 15-second performance sample counts successful game ticks lasting at least 50 ms in `ticks_ge_50ms`. The three `slow_tick_*_us` fields describe the **same slowest completed tick**, in microseconds. `prepare` covers inputs and vitals, `simulate` covers the world coordinator, and `sync` covers events, player and entity updates and outgoing packets. These fields exclude time waiting for the scheduler and separate terrain polls. Compare them with `max_gap_ms`, `tick_errors` and `stream_ms`.
 
