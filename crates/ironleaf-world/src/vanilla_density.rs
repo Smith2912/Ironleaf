@@ -113,6 +113,10 @@ impl From<NoiseBuildError> for DensityError {
 
 /// Optional external field hooks (`Beardifier`, `Blender`) for `SamplerContext`.
 pub trait DensityFieldHook {
+    /// Only skip sampling when a hook explicitly guarantees a zero field.
+    fn has_beardifier(&self) -> bool {
+        true
+    }
     fn beardifier(&self, _x: i32, _y: i32, _z: i32) -> f32 {
         0.0
     }
@@ -133,7 +137,11 @@ pub trait DensityFieldHook {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoopFieldHook;
 
-impl DensityFieldHook for NoopFieldHook {}
+impl DensityFieldHook for NoopFieldHook {
+    fn has_beardifier(&self) -> bool {
+        false
+    }
+}
 
 /// Y-fast sampling volume matching `DensityVolume.java` (`70d65961`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3655,6 +3663,8 @@ impl CompiledDensityArena {
                 xz_scale,
                 y_scale,
             } => {
+                #[cfg(test)]
+                let mut clock = std::time::Instant::now();
                 out.fill(0.0);
                 // Scale coordinates via step_x/y/z in NormalNoiseSampler::add_to_volume
                 let noise = &self.noises[noise_idx];
@@ -3679,6 +3689,8 @@ impl CompiledDensityArena {
                         }
                     }
                 }
+                #[cfg(test)]
+                crate::vanilla_generator::mark(&mut clock, 19);
             }
             CompiledOp::NoiseShiftedXz {
                 noise_idx,
@@ -3687,6 +3699,8 @@ impl CompiledDensityArena {
                 shift_x,
                 shift_z,
             } => {
+                #[cfg(test)]
+                let mut clock = std::time::Instant::now();
                 self.eval_volume(ctx, shift_x, volume, out);
                 let mut sz_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, shift_z, volume, &mut sz_buf);
@@ -3706,6 +3720,8 @@ impl CompiledDensityArena {
                     }
                 }
                 ctx.release_buffer(sz_buf);
+                #[cfg(test)]
+                crate::vanilla_generator::mark(&mut clock, 21);
             }
             CompiledOp::NoiseShiftedXyz {
                 noise_idx,
@@ -3793,6 +3809,8 @@ impl CompiledDensityArena {
                 ctx.release_buffer(trans);
             }
             CompiledOp::OldBlendedNoise { blended_idx } => {
+                #[cfg(test)]
+                let mut clock = std::time::Instant::now();
                 self.blended_noises[blended_idx].sample_volume_into(
                     out,
                     volume.size_x,
@@ -3805,6 +3823,8 @@ impl CompiledDensityArena {
                     volume.step_y,
                     volume.step_z,
                 );
+                #[cfg(test)]
+                crate::vanilla_generator::mark(&mut clock, 20);
             }
             CompiledOp::EndOuterIslands => {
                 for iz in 0..volume.size_z {
@@ -3837,6 +3857,8 @@ impl CompiledDensityArena {
                 lower_bound,
                 cell_height,
             } => {
+                #[cfg(test)]
+                let mut clock = std::time::Instant::now();
                 if volume.size_y == 1 {
                     self.eval_volume(ctx, upper_bound, volume, out);
                     let mut idx = 0_usize;
@@ -3884,6 +3906,8 @@ impl CompiledDensityArena {
                     }
                     ctx.release_buffer(slice_buf);
                 }
+                #[cfg(test)]
+                crate::vanilla_generator::mark(&mut clock, 23);
             }
             CompiledOp::SliceX { coordinate, input } => {
                 if volume.size_x == 1 && volume.min_x == coordinate {
@@ -4134,6 +4158,10 @@ impl CompiledDensityArena {
                 }
             }
             CompiledOp::Beardifier => {
+                if !ctx.hook.has_beardifier() {
+                    out.fill(0.0);
+                    return;
+                }
                 let mut idx = 0_usize;
                 for iz in 0..volume.size_z {
                     let bz = volume.block_z(iz);

@@ -512,6 +512,7 @@ pub trait WorldGenRegion {
 /// Concrete `3x3` chunk-window implementation of `WorldGenRegion` using Y-fast block columns.
 #[derive(Debug, Clone)]
 pub struct StagedChunkRegion {
+    biome_manager: BiomeManager,
     world_seed: i64,
     center_chunk: ChunkPos,
     min_y: i32,
@@ -544,6 +545,7 @@ impl StagedChunkRegion {
         let chunk_len = 16 * 16 * height;
         let chunks = std::array::from_fn(|_| vec![fill_block; chunk_len]);
         Ok(Self {
+            biome_manager: BiomeManager::from_world_seed(world_seed),
             world_seed,
             center_chunk,
             min_y,
@@ -578,6 +580,7 @@ impl StagedChunkRegion {
             return Err(FeatureError::InvalidChunkDimensions);
         }
         Ok(Self {
+            biome_manager: BiomeManager::from_world_seed(world_seed),
             world_seed,
             center_chunk,
             min_y,
@@ -740,8 +743,7 @@ impl WorldGenRegion for StagedChunkRegion {
     }
 
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId {
-        let mgr = BiomeManager::from_world_seed(self.world_seed);
-        mgr.get_biome(x, y, z, |qx, qy, qz| {
+        self.biome_manager.get_biome(x, y, z, |qx, qy, qz| {
             let cx = qx >> 2;
             let cz = qz >> 2;
             let dx = cx - self.center_chunk.x;
@@ -782,6 +784,9 @@ impl WorldGenRegion for StagedChunkRegion {
         let col = &self.chunks[slot][col_base..col_base + self.height];
         for y_off in (0..self.height).rev() {
             let st = col[y_off];
+            if st == VanillaBlockState::AIR {
+                continue;
+            }
             let matched = match kind {
                 HeightmapType::WorldSurface | HeightmapType::WorldSurfaceWg => !blocks::is_air(st),
                 HeightmapType::OceanFloor | HeightmapType::OceanFloorWg => {
@@ -2361,6 +2366,8 @@ pub fn apply_biome_decoration_with_structures(
     let mut possible_indices: Vec<usize> = Vec::new();
 
     for step in 0..GenerationStep::COUNT {
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         let step_enum = GenerationStep::ALL[step];
         if !structure_starts.is_empty() {
             let mut sink = RegionStructureSink::new(region);
@@ -2416,6 +2423,8 @@ pub fn apply_biome_decoration_with_structures(
                 );
             }
         }
+        #[cfg(test)]
+        crate::vanilla_generator::mark(&mut clock, 8 + step);
     }
 
     structure_meta

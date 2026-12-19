@@ -273,6 +273,9 @@ pub struct VanillaChunkGenerator {
     surface_system: SurfaceSystem,
     structure_planner: StructurePlanner,
     feature_eval: FeatureEvalContext,
+    // Adjacent 17x17 carver windows overlap. Cache the six climate inputs,
+    // never the selected leaf (equal-distance ties depend on lookup order).
+    carver_climate: Vec<Option<(ChunkPos, ClimateTargetPoint)>>,
     proto_cache: BTreeMap<ChunkPos, Arc<ProtoChunkData>>,
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
@@ -377,6 +380,7 @@ impl VanillaChunkGenerator {
             surface_system,
             structure_planner,
             feature_eval: FeatureEvalContext::new(),
+            carver_climate: Vec::new(),
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
@@ -402,6 +406,7 @@ impl VanillaChunkGenerator {
             surface_system: self.surface_system.clone(),
             structure_planner: self.structure_planner.without_cache(),
             feature_eval: FeatureEvalContext::new(),
+            carver_climate: Vec::new(),
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
@@ -718,15 +723,36 @@ impl VanillaChunkGenerator {
             let (mask_min_y, mask_max_y) = carv_ctx.default_mask_bounds(7);
             let mut mask = CarvingMask::new(mask_min_y, mask_max_y);
             let mut carv_sctx = SamplerContext::cached();
+            if self.carver_climate.is_empty() {
+                self.carver_climate.resize(64 * 64, None);
+            }
             populate_carving_mask(
                 self.seed,
                 carv_ctx,
                 chunk,
                 |src_chunk| {
-                    let qx = quart_from_block(src_chunk.x << 4);
-                    let qz = quart_from_block(src_chunk.z << 4);
-                    let b = biome_source.biome_at_quart(router, &mut carv_sctx, qx, 0, qz);
-                    biome_carvers(b)
+                    let (VanillaBiomeSource::Overworld(params)
+                    | VanillaBiomeSource::Nether(params)) = biome_source
+                    else {
+                        return &[];
+                    };
+                    let slot = (src_chunk.x & 63) + (src_chunk.z & 63) * 64;
+                    let entry = &mut self.carver_climate[slot as usize];
+                    let point = match *entry {
+                        Some((pos, point)) if pos == src_chunk => point,
+                        _ => {
+                            let values = router.sample_climate_at_quart(
+                                &mut carv_sctx,
+                                src_chunk.x << 2,
+                                0,
+                                src_chunk.z << 2,
+                            );
+                            let point = ClimateTargetPoint::from_array(values);
+                            *entry = Some((src_chunk, point));
+                            point
+                        }
+                    };
+                    biome_carvers(params.find_value(point))
                 },
                 &mut mask,
             );
@@ -1509,8 +1535,8 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static STAGES: std::cell::Cell<[std::time::Duration; 8]> =
-        const { std::cell::Cell::new([std::time::Duration::ZERO; 8]) };
+    pub(crate) static STAGES: std::cell::Cell<[std::time::Duration; 27]> =
+        const { std::cell::Cell::new([std::time::Duration::ZERO; 27]) };
 }
 
 #[cfg(test)]
@@ -1555,6 +1581,7 @@ mod tests {
             }
         }
         let wall = start.elapsed();
+        assert_eq!(digest, 0xe84c_3de1_af08_e007);
         let stages = STAGES.with(|s| s.get());
         eprintln!("unexplored 625 wall={wall:?} digest={digest:x} stages={stages:?}");
         Ok(())
