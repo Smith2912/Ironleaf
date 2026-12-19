@@ -2886,6 +2886,20 @@ impl WorldRuntime {
         max_bytes: usize,
         compression_threshold: Option<usize>,
     ) -> Result<Vec<u8>, WorldRuntimeError> {
+        let threshold = compression_threshold.unwrap_or(256);
+        let frame = self.stage_shared_chunk(dim, chunk, max_bytes, threshold)?;
+        Ok(frame.to_vec())
+    }
+
+    /// Populate or borrow the bounded wire cache without allocating a
+    /// second owned packet when preparing a view before login.
+    pub fn stage_shared_chunk(
+        &mut self,
+        dim: DimensionId,
+        chunk: ChunkPos,
+        max_bytes: usize,
+        threshold: usize,
+    ) -> Result<Arc<[u8]>, WorldRuntimeError> {
         self.ensure_chunk(dim, chunk)?;
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -2905,7 +2919,6 @@ impl WorldRuntime {
             .recompute_light_with_neighbors(chunk);
 
         let limits = default_vanilla_frame_limits();
-        let threshold = compression_threshold.unwrap_or(256);
         let max_out = max_bytes.min(MAXIMUM_VANILLA_CHUNK_BYTES);
         let rt = match dim {
             DimensionId::Overworld => &mut self.overworld,
@@ -2926,7 +2939,7 @@ impl WorldRuntime {
             threshold,
             limits,
         )?;
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     /// Encodes MC 26.3 `0x31` `LightUpdate` packet payload for an already-sent adjacent chunk.

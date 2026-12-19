@@ -507,8 +507,7 @@ pub(crate) struct PlayerSessionState {
     reported_missing_map: bool,
     pub sent_chunks: BTreeSet<ChunkPos>,
     pub pending_chunks: VecDeque<ChunkPos>,
-    pub waiting_chunk_batch_ack: bool,
-    chunk_batch_limit: usize,
+    chunk_flow: streaming::ChunkFlow,
     pub dirty_motion: bool,
     pub open_container: Option<(i32, Option<BlockPos>)>,
     pub open_machine_data: Vec<(i16, i16)>,
@@ -1233,8 +1232,7 @@ impl MultiplayerWorld {
             reported_missing_map: false,
             sent_chunks: BTreeSet::new(),
             pending_chunks: VecDeque::new(),
-            waiting_chunk_batch_ack: true,
-            chunk_batch_limit: STREAMING_BATCH_CHUNKS,
+            chunk_flow: streaming::ChunkFlow::initial(),
             dirty_motion: false,
             open_container: None,
             open_machine_data: Vec::new(),
@@ -2080,15 +2078,10 @@ impl MultiplayerWorld {
             }
             0x0b => {
                 // ChunkBatchReceived(f32 rate)
-                if payload.len() == 4 {
-                    let rate = f32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                    if rate.is_finite()
-                        && rate > 0.0
-                        && let Some(player) = self.players.get_mut(&entity_id)
-                    {
-                        player.waiting_chunk_batch_ack = false;
-                        player.chunk_batch_limit = (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
-                    }
+                if let Ok(bytes) = <[u8; 4]>::try_from(payload)
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                {
+                    player.chunk_flow.acknowledge(f32::from_be_bytes(bytes));
                 }
             }
             multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID if payload.is_empty() => {
@@ -6990,7 +6983,7 @@ impl MultiplayerWorld {
         player.sent_chunks.extend(inner_chunks);
         player.pending_chunks.clear();
         player.pending_chunks.extend(outer);
-        player.waiting_chunk_batch_ack = true;
+        player.chunk_flow = streaming::ChunkFlow::initial();
         for frame in frames {
             player.push_frame(frame);
         }
@@ -9476,7 +9469,7 @@ impl MultiplayerWorld {
             player.pending_chunks.clear();
             // A batch left over from the previous world must not block the
             // new center. A warm center starts its own batch below.
-            player.waiting_chunk_batch_ack = false;
+            player.chunk_flow = streaming::ChunkFlow::default();
             if chunk_frame.is_none() {
                 player.pending_chunks.push_back(center);
             }
@@ -9504,7 +9497,7 @@ impl MultiplayerWorld {
                 player.push_frame(cf);
                 if let Some(bf) = batch_finish {
                     player.push_frame(bf);
-                    player.waiting_chunk_batch_ack = true;
+                    player.chunk_flow = streaming::ChunkFlow::initial();
                 }
             }
             if let Some(rem) = remove_old_frame {
@@ -11072,7 +11065,7 @@ mod runtime_server {
             }
         }
 
-        // Only authenticated, allowlisted clients can warm a join window.
+        // Only authenticated, allowlisted clients can request a join window.
         // Yield between requests so other players keep moving and receiving
         // packets while a returning player's saved terrain is generated.
         let terrain_deadline = (Instant::now() + CONFIG_WINDOW).min(whole_deadline);
@@ -11454,14 +11447,20 @@ mod runtime_server {
         );
 
         let local = tokio::task::LocalSet::new();
+        world.borrow_mut().begin_idle_view();
         let streaming_world = world.clone();
         local.spawn_local(async move {
             loop {
                 let result = streaming_world.borrow_mut().poll_chunk_streams();
                 let pause = if let Err(reason) = result {
+                    if streaming_world.borrow().warming_view() {
+                        streaming_world.borrow_mut().stop_idle_view();
+                    }
                     eprintln!("Ironleaf chunk stream warning: {reason}");
                     Duration::from_secs(1)
-                } else if streaming_world.borrow().players.is_empty() {
+                } else if streaming_world.borrow().players.is_empty()
+                    && !streaming_world.borrow().warming_view()
+                {
                     TICK_INTERVAL
                 } else {
                     IO_POLL_BURST
@@ -14456,7 +14455,7 @@ mod tests {
                 )
         }));
         let player = world.players.get(&e1).ok_or("missing e1 after respawn")?;
-        assert!(player.waiting_chunk_batch_ack);
+        assert!(player.chunk_flow.waiting());
         assert_eq!(player.sent_chunks.len(), 9);
         assert_eq!(player.last_air_ticks, 300);
 

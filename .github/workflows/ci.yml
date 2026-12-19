@@ -95,14 +95,15 @@ jobs:
             --test-threads=1 terrain_worker:: moving_views_keep_nearby_chunks \
             forked_view_shares_hot_terrain forest_corner_survives_decoration_cache_turnover
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
-            --test-threads=1 phase7:: slowest_tick_keeps_its_own_breakdown \
+            --test-threads=1 phase7:: slowest_tick_keeps_its_own_breakdown chunk_flow_obeys \
             mob_sun_death wave4_sharded_mobs_packets \
             wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush | tee "$RUNNER_TEMP/arrival.log"
           grep -Fq 'wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush ... ok' "$RUNNER_TEMP/arrival.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
             --ignored --test-threads=1 --nocapture simulation_separate_views \
-            simulation_overlap_views sprint_two_clients stream_full_cold_view | tee "$RUNNER_TEMP/streaming.log"
-          grep -Fq 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+            simulation_overlap_views sprint_two_clients stream_full_cold_view stream_warm_view \
+            | tee "$RUNNER_TEMP/streaming.log"
+          grep -Fq 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

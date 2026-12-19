@@ -385,7 +385,7 @@ pub(super) fn descend_after_stream(w: &mut MultiplayerWorld, ids: [i32; 2]) -> R
             for id in ids {
                 let p = w.players.get_mut(&id).ok_or("session")?;
                 p.outbound.clear();
-                if p.waiting_chunk_batch_ack {
+                if p.chunk_flow.waiting() {
                     w.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
                 }
             }

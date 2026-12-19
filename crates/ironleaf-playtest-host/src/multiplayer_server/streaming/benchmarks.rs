@@ -2,6 +2,110 @@
 use super::*;
 
 #[test]
+#[ignore = "one idle warm-up, then two 25x25 joins with 75 ms acknowledgement delay"]
+fn stream_warm_view() -> Result<(), String> {
+    let cfg = super::super::tests::test_config()?;
+    let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
+    let dim = VanillaDimensionId::Overworld;
+    let rt = world.coordinator.runtime_mut();
+    rt.spawn_mob(dim, EntityTypeId::COW, [6.5, 75., 8.5])
+        .map_err(|e| format!("{e:?}"))?;
+    let before = rt.to_checkpoint_v3(1).map_err(|e| format!("{e:?}"))?;
+    let start = Instant::now();
+    world.begin_idle_view();
+    assert!(world.warming_view());
+    while world.warming_view() {
+        assert!(start.elapsed() < Duration::from_secs(180));
+        world.poll_chunk_streams()?;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed = start.elapsed();
+    let rt = world.coordinator.runtime();
+    let after = rt.to_checkpoint_v3(1).map_err(|e| format!("{e:?}"))?;
+    assert!(before == after, "idle terrain changed the checkpoint");
+    let state = rt.dimensions.dimension(dim);
+    assert!(!state.is_mob_ticking(rt.default_spawn_pos));
+    eprintln!(
+        "idle_prepare_ms={} generated={} checkpoint_unchanged=true",
+        elapsed.as_millis(),
+        world.streams.generated
+    );
+
+    // A cached packet must not mask a later edit.
+    let center = ironleaf_world::chunk_position(rt.default_spawn_pos);
+    let mut block = rt.default_spawn_pos;
+    block.y = 160;
+    let old = world.stage_chunk_frame(center)?;
+    let stone = vanilla_blocks::default_state_by_name("stone").ok_or("stone")?;
+    world
+        .coordinator
+        .runtime_mut()
+        .set_block(dim, block, stone)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(old != world.stage_chunk_frame(center)?);
+
+    let generated = world.streams.generated;
+    for serial in [true, false] {
+        let start = Instant::now();
+        let id = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
+        let join = start.elapsed();
+        let viewer = world.players.get_mut(&id).ok_or("viewer")?;
+        assert_eq!(viewer.sent_chunks.len(), 9);
+        viewer.chunk_flow.stop_and_wait = serial;
+        viewer.outbound.clear();
+        let teleport = viewer.pending_teleport_id.ok_or("teleport")?;
+        world.handle_accept_teleportation(id, teleport, None);
+        world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
+        let delay = Duration::from_millis(75);
+        let mut deadlines = VecDeque::from([Instant::now() + delay]);
+        let mut next = Instant::now();
+        let mut first_201 = None;
+        let mut peak = 0;
+        let mut sent = 9;
+        let mut ticks = 0;
+        while sent < 625 {
+            let now = Instant::now();
+            assert!(start.elapsed() < Duration::from_secs(60));
+            while deadlines.front().is_some_and(|&at| at <= now) {
+                deadlines.pop_front();
+                world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+            }
+            if now >= next {
+                world.step_world_tick()?;
+                ticks += 1;
+                next += Duration::from_millis(50);
+            }
+            world.poll_chunk_streams()?;
+            let p = world.players.get_mut(&id).ok_or("lost viewer")?;
+            assert!(!p.pending_disconnect);
+            if p.sent_chunks.len() > sent {
+                assert!(p.sent_chunks.len() - sent <= STREAMING_BATCH_CHUNKS);
+                deadlines.push_back(Instant::now() + delay);
+                sent = p.sent_chunks.len();
+                if sent >= 201 {
+                    first_201.get_or_insert(start.elapsed().as_millis());
+                }
+            }
+            assert_eq!(deadlines.len(), p.chunk_flow.outstanding.len());
+            peak = peak.max(deadlines.len());
+            p.outbound.clear();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(peak, if serial { 1 } else { PIPELINE_BATCHES });
+        assert_eq!(world.streams.generated, generated);
+        assert_eq!(world.streams.corrections, 0);
+        eprintln!(
+            "warm serial={serial} join_us={} first201_ms={first_201:?} all625_ms={} ack_ms=75 peak={peak} ticks={ticks}",
+            join.as_micros(),
+            elapsed.as_millis()
+        );
+        world.remove_player(id);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "wall-clock chunk streaming benchmark"]
 fn stream_cold_view() -> Result<(), String> {
     stream_view(0, 201)
@@ -120,7 +224,7 @@ fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), Strin
         }
         p.outbound.clear();
         let keepalive = p.last_keepalive_id;
-        if p.waiting_chunk_batch_ack {
+        if p.chunk_flow.waiting() {
             world.handle_client_packet(eid, 0x0b, &16_f32.to_be_bytes());
         }
         if let Some(id) = keepalive {
@@ -288,7 +392,7 @@ fn sprint_two_clients() -> Result<(), String> {
             assert!(!p.pending_disconnect);
             let keepalive = p.last_keepalive_id;
             p.outbound.clear();
-            if p.waiting_chunk_batch_ack && Instant::now() >= ack[i] {
+            if p.chunk_flow.waiting() && Instant::now() >= ack[i] {
                 world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
                 ack[i] = Instant::now() + Duration::from_millis(75);
             }

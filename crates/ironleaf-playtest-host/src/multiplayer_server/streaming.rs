@@ -5,6 +5,96 @@ use super::*;
 
 const STREAM_SLICE: Duration = Duration::from_millis(5);
 
+// The first batch after join or respawn is a barrier. A large view may
+// subsequently overlap at most four batches, if the client asks for full
+// batches and the previous frames have drained from the session queue.
+const PIPELINE_BYTES: usize = 1024 * 1024;
+const PIPELINE_BATCHES: usize = 4;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ChunkFlow {
+    outstanding: VecDeque<usize>,
+    rate: usize,
+    blocked: bool,
+    #[cfg(test)]
+    stop_and_wait: bool,
+}
+
+impl ChunkFlow {
+    pub(super) fn initial() -> Self {
+        Self {
+            outstanding: VecDeque::from([PIPELINE_BYTES]),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn acknowledge(&mut self, rate: f32) {
+        if rate.is_finite() && rate > 0.0 && self.outstanding.pop_front().is_some() {
+            self.rate = (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
+            self.blocked = false;
+        }
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        !self.outstanding.is_empty()
+    }
+
+    fn allowance(&self, large: bool, drained: bool) -> usize {
+        if !self.waiting() {
+            return PIPELINE_BYTES;
+        }
+        #[cfg(test)]
+        if self.stop_and_wait {
+            return 0;
+        }
+        if !large
+            || !drained
+            || self.blocked
+            || self.rate < STREAMING_BATCH_CHUNKS
+            || self.outstanding.len() >= PIPELINE_BATCHES
+        {
+            return 0;
+        }
+        PIPELINE_BYTES.saturating_sub(self.outstanding.iter().sum())
+    }
+
+    fn limit(&self) -> usize {
+        if self.rate == 0 {
+            STREAMING_BATCH_CHUNKS
+        } else {
+            self.rate
+        }
+    }
+}
+
+#[test]
+fn chunk_flow_obeys_feedback_bytes_and_initial_barrier() {
+    let mut flow = ChunkFlow::initial();
+    for rate in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+        flow.acknowledge(rate);
+        assert_eq!(flow.allowance(true, true), 0);
+    }
+    flow.acknowledge(16.);
+    flow.outstanding.push_back(1000);
+    assert_eq!(flow.allowance(false, true), 0);
+    assert_eq!(flow.allowance(true, false), 0);
+    assert_eq!(flow.allowance(true, true), PIPELINE_BYTES - 1000);
+    flow.outstanding.push_back(PIPELINE_BYTES - 1000);
+    assert_eq!(flow.allowance(true, true), 0);
+    flow.acknowledge(2.);
+    assert_eq!(flow.limit(), 2);
+    assert_eq!(flow.allowance(true, true), 0);
+    flow.acknowledge(2.);
+    flow.acknowledge(16.);
+    assert_eq!(flow.limit(), 2, "ignore unsolicited acknowledgements");
+    flow.outstanding.push_back(1);
+    flow.acknowledge(16.);
+    flow.outstanding.extend([1; PIPELINE_BATCHES]);
+    assert_eq!(flow.allowance(true, true), 0);
+    flow.acknowledge(16.);
+    assert!(flow.allowance(true, true) > 0);
+}
+
 #[cfg(test)]
 mod benchmarks;
 const DIMENSIONS: [VanillaDimensionId; 3] = [
@@ -60,6 +150,7 @@ pub(super) struct StreamState {
     // Only for a single large Overworld view. At most 27² unique positions,
     // including the light border. Jobs themselves stay in the two workers.
     halves: [VecDeque<ChunkPos>; 2],
+    idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
     serial_control: bool,
     pending_respawns: VecDeque<i32>,
@@ -77,7 +168,116 @@ pub(super) struct StreamState {
     pub max_slice: Duration,
 }
 
+impl StreamState {
+    fn plan_halves(
+        &mut self,
+        state: &ironleaf_world::dimensions::DimensionState,
+        center: ChunkPos,
+        radius: u32,
+        pending: &VecDeque<ChunkPos>,
+    ) {
+        // Preserve each half's original request order, including halo work.
+        // The wire queue is still consumed strictly from the front.
+        let mut seen = [[false; 27]; 27];
+        for p in pending.iter().take(625) {
+            if p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > radius {
+                continue;
+            }
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = ChunkPos {
+                        x: p.x.saturating_add(dx),
+                        z: p.z.saturating_add(dz),
+                    };
+                    let x = (pos.x - center.x + 13) as usize;
+                    let z = (pos.z - center.z + 13) as usize;
+                    if !std::mem::replace(&mut seen[z][x], true) && !state.store().is_loaded(pos) {
+                        self.halves[usize::from(x < 13)].push_back(pos);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl MultiplayerWorld {
+    // One disposable view, started once after the listener opens. Prefer
+    // the sole returning player's saved Overworld location if unambiguous.
+    // A login interrupts this work. Never run ticks or checkpoint here.
+    #[cfg(any(test, feature = "railway-playtest"))]
+    pub(super) fn begin_idle_view(&mut self) {
+        let radius = self.streaming_radius;
+        if !self.players.is_empty() || !(8..=12).contains(&radius) {
+            return;
+        }
+        let dim = VanillaDimensionId::Overworld;
+        let rt = self.coordinator.runtime();
+        let roster = self
+            .coordinator
+            .loaded_checkpoint()
+            .map(|s| s.players.as_slice());
+        let center = match roster {
+            Some([p]) if VanillaDimensionId::from_key(&p.dimension_key) == Some(dim) => ChunkPos {
+                x: (p.position[0].floor() as i32) >> 4,
+                z: (p.position[2].floor() as i32) >> 4,
+            },
+            _ if rt.default_spawn_dim == dim => {
+                ironleaf_world::chunk_position(rt.default_spawn_pos)
+            }
+            _ => return,
+        };
+        let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
+        if !state.split_single_view(center, radius as u32) {
+            return;
+        }
+        let mut view = VecDeque::with_capacity(625);
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                view.push_back(ChunkPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                });
+            }
+        }
+        sort_chunks_for_streaming(view.make_contiguous(), center);
+        self.streams.plan_halves(state, center, radius as u32, &view);
+        self.streams.idle_view = view;
+    }
+
+    #[cfg(any(test, feature = "railway-playtest"))]
+    pub(super) fn warming_view(&self) -> bool {
+        !self.streams.idle_view.is_empty()
+    }
+
+    pub(super) fn stop_idle_view(&mut self) {
+        self.streams.idle_view.clear();
+        for queue in &mut self.streams.halves {
+            queue.clear();
+        }
+    }
+
+    // At most one frame per idle poll. Use the normal edit replay,
+    // lighting and bounded frame cache, without creating a fake player.
+    fn prepare_idle_frame(&mut self) -> Result<(), &'static str> {
+        let dim = VanillaDimensionId::Overworld;
+        let Some(&pos) = self.streams.idle_view.front() else {
+            return Ok(());
+        };
+        if self
+            .coordinator
+            .runtime_mut()
+            .prepare_streamed_chunk(dim, pos)
+            .map_err(|_| "idle view terrain unavailable")?
+        {
+            self.coordinator
+                .runtime_mut()
+                .stage_shared_chunk(dim, pos, MAXIMUM_VANILLA_CHUNK_BYTES, COMPRESSION_THRESHOLD)
+                .map_err(|_| "idle chunk compression failed")?;
+            self.streams.idle_view.pop_front();
+        }
+        self.prepare_simulation(dim)
+    }
+
     pub(super) fn simulation_distance(&self, dim: VanillaDimensionId, joining: bool) -> i32 {
         let viewers = self
             .players
@@ -151,35 +351,13 @@ impl MultiplayerWorld {
         if viewer.pending_chunks.is_empty() || !state.split_single_view(*center, radius) {
             return;
         }
-        // Preserve each half's original request order, including halo work.
-        // The wire queue is still consumed strictly from the front.
-        let mut seen = [[false; 27]; 27];
-        for p in viewer.pending_chunks.iter().take(625) {
-            if p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > radius {
-                continue;
-            }
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let pos = ChunkPos {
-                        x: p.x.saturating_add(dx),
-                        z: p.z.saturating_add(dz),
-                    };
-                    let x = (pos.x - center.x + 13) as usize;
-                    let z = (pos.z - center.z + 13) as usize;
-                    if !std::mem::replace(&mut seen[z][x], true) && !state.store().is_loaded(pos) {
-                        self.streams.halves[usize::from(x < 13)].push_back(pos);
-                    }
-                }
-            }
-        }
+        self.streams
+            .plan_halves(state, *center, radius, &viewer.pending_chunks);
     }
 
     // A client may request a smaller view or already hold a previously
     // evicted outer chunk. Neither case generates a new wire request.
     fn prepare_simulation(&mut self, dim: VanillaDimensionId) -> Result<(), &'static str> {
-        let Some(cold) = self.streams.cold.get_mut(&dim) else {
-            return Ok(());
-        };
         let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
         if dim == VanillaDimensionId::Overworld {
             for queue in &mut self.streams.halves {
@@ -194,6 +372,9 @@ impl MultiplayerWorld {
                 }
             }
         }
+        let Some(cold) = self.streams.cold.get_mut(&dim) else {
+            return Ok(());
+        };
         while let Some(&pos) = cold.front() {
             if !state.store().is_loaded(pos) {
                 state
@@ -210,6 +391,9 @@ impl MultiplayerWorld {
     /// their initial 3x3 batch and light halo before the synchronous join.
     #[cfg(feature = "railway-playtest")]
     pub(super) fn prepare_join_terrain(&mut self, uuid: &[u8; 16]) -> Result<bool, &'static str> {
+        if self.warming_view() {
+            self.stop_idle_view();
+        }
         let (dim, pos) = self
             .coordinator
             .saved_location(uuid)
@@ -338,6 +522,12 @@ impl MultiplayerWorld {
                 return Ok(());
             }
         }
+        if !self.streams.idle_view.is_empty() {
+            if self.players.is_empty() {
+                return self.prepare_idle_frame();
+            }
+            self.stop_idle_view();
+        }
         // Advance at most one respawn per poll. A cold destination does
         // not prevent another listener from receiving ready chunks.
         if let Some(id) = self.streams.pending_respawns.pop_front() {
@@ -386,8 +576,13 @@ impl MultiplayerWorld {
             return Ok(0);
         };
         let dim = p.dimension;
-        let waiting = p.waiting_chunk_batch_ack;
-        let limit = p.chunk_batch_limit.min(p.pending_chunks.len());
+        let waiting = p.chunk_flow.waiting();
+        let budget = p
+            .chunk_flow
+            .allowance(self.streaming_radius >= 8, p.outbound.is_empty());
+        let limit = p.chunk_flow.limit().min(p.pending_chunks.len());
+        let mut bytes = 0;
+        let mut blocked = false;
         let mut frames = Vec::new();
         for index in 0..limit {
             let Some(&pos) = self
@@ -397,8 +592,7 @@ impl MultiplayerWorld {
             else {
                 break;
             };
-            // While the previous batch is in transit, only request terrain.
-            // No encoding or packet submission until the client acknowledges.
+            // Keep terrain moving while the network window is full.
             let ready = self
                 .coordinator
                 .runtime_mut()
@@ -407,24 +601,40 @@ impl MultiplayerWorld {
             if !ready || start.elapsed() >= STREAM_SLICE {
                 break;
             }
-            if waiting {
+            if budget == 0 {
                 continue;
             }
-            frames.push(self.stage_chunk_frame_in_dim(dim, pos)?);
+            let frame = self.stage_chunk_frame_in_dim(dim, pos)?;
+            // A legal oversized frame can travel alone. Avoid re-encoding a
+            // frame that does not fit until the next acknowledgement.
+            if bytes + frame.len() > budget && (waiting || !frames.is_empty()) {
+                blocked = true;
+                break;
+            }
+            bytes += frame.len();
+            frames.push(frame);
+            if bytes >= budget {
+                break;
+            }
         }
         let count = frames.len();
+        if count == 0 && !blocked {
+            return Ok(0);
+        }
+        let p = self
+            .players
+            .get_mut(&id)
+            .ok_or("player left during chunk batch")?;
         if count == 0 {
+            p.chunk_flow.blocked = true;
             return Ok(0);
         }
         let begin = encode_play_frame(0x0c, &[])?;
         let finish = encode_multiplayer_frame(&ClientboundMultiplayer::ChunkBatchFinished {
             batch_size: count as i32,
         })?;
-        let p = self
-            .players
-            .get_mut(&id)
-            .ok_or("player left during chunk batch")?;
-        p.waiting_chunk_batch_ack = true;
+        p.chunk_flow.blocked = blocked;
+        p.chunk_flow.outstanding.push_back(bytes);
         p.sent_chunks.extend(p.pending_chunks.drain(..count));
         p.push_frame(begin);
         p.outbound.extend(frames);

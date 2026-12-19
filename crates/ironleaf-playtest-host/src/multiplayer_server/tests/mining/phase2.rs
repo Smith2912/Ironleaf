@@ -88,7 +88,7 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
             }
             p.outbound.clear();
             let keepalive = p.last_keepalive_id;
-            if p.waiting_chunk_batch_ack && Instant::now() >= ack[i] {
+            if p.chunk_flow.waiting() && Instant::now() >= ack[i] {
                 w.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
                 ack[i] = Instant::now() + Duration::from_millis(75);
             }
@@ -135,7 +135,7 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
                 let p = w.players.get_mut(&id).ok_or("session")?;
                 p.outbound.clear();
                 let keepalive = p.last_keepalive_id;
-                if p.waiting_chunk_batch_ack {
+                if p.chunk_flow.waiting() {
                     w.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
                 }
                 if let Some(k) = keepalive {
