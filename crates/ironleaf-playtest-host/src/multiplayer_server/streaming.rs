@@ -577,7 +577,12 @@ impl MultiplayerWorld {
                 break;
             }
             let rt = self.coordinator.runtime_mut();
-            if rt.dimensions.dimension(dim).pending_stream_light().is_some() {
+            if rt
+                .dimensions
+                .dimension(dim)
+                .pending_stream_light()
+                .is_some()
+            {
                 rt.poll_streamed_chunk(dim)
                     .map_err(|_| "stream lighting failed")?;
             }
