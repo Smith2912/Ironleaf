@@ -73,6 +73,26 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" | tee "$RUNNER_TEMP/integration.log"
           grep -Fq 'synthetic_recovery_withdrawal_and_close_keep_peer_custody ... ok' "$RUNNER_TEMP/integration.log"
 
+  terrain:
+    name: Unexplored terrain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Time a fresh 25x25 view
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          flags=(--locked --jobs 2 --release --lib
+            --config profile.release.lto=false
+            --config profile.release.codegen-units=16)
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+
   streaming:
     name: Two-player streaming and tick timings
     runs-on: ubuntu-24.04

@@ -263,6 +263,8 @@ impl VanillaChunkGenerator {
             }
         }
 
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         let center_starts = self
             .proto_cache
             .get_mut(&target)
@@ -294,6 +296,8 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
+        #[cfg(test)]
+        super::mark(&mut clock, 6);
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,
@@ -303,6 +307,8 @@ impl VanillaChunkGenerator {
             &mut self.feature_eval,
         );
 
+        #[cfg(test)]
+        super::mark(&mut clock, 7);
         let mut writes = Decoration {
             source: target,
             fragments: std::array::from_fn(|slot| Fragment {

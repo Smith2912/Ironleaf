@@ -1369,7 +1369,11 @@ impl NoiseChunk {
         if out_blocks.len() != self.volume.size() {
             return Err(DensityError::BufferSizeMismatch);
         }
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         router.sample_final_density_volume(ctx, self.volume, &mut self.density_buffer)?;
+        #[cfg(test)]
+        crate::vanilla_generator::mark(&mut clock, 5);
         let mut fluid_updates = Vec::new();
         for iz in 0..self.volume.size_z {
             let bz = self.volume.block_z(iz);

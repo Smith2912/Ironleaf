@@ -591,6 +591,8 @@ impl VanillaChunkGenerator {
             self.touch_proto_cache(chunk);
             return Ok(());
         }
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         let structure_starts = self.structure_starts(chunk);
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
@@ -598,6 +600,8 @@ impl VanillaChunkGenerator {
 
         let mut sctx = SamplerContext::cached();
 
+        #[cfg(test)]
+        mark(&mut clock, 0);
         // 2. Biomes (4x4x4 quart grid across all `geometry.section_count` sections + 1-quart neighbor padding for BiomeManager Voronoi zoom)
         let sec_count = self.geometry.section_count;
         let q_min_x = quart_from_block(chunk.x << 4);
@@ -673,6 +677,8 @@ impl VanillaChunkGenerator {
             })
         };
 
+        #[cfg(test)]
+        mark(&mut clock, 1);
         // 3. Noise (with Beardifier hook attached to SamplerContext)
         let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
         let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
@@ -680,6 +686,8 @@ impl VanillaChunkGenerator {
         let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
         let mut fluid_updates = noise_chunk.compute(router, &mut noise_ctx, &mut blocks_y_fast)?;
 
+        #[cfg(test)]
+        mark(&mut clock, 2);
         // 4. Surface
         let mut rs = router.random_state().clone();
         let surf_ctx = SurfaceGenerationContext {
@@ -698,6 +706,8 @@ impl VanillaChunkGenerator {
             &mut blocks_y_fast,
         )?;
 
+        #[cfg(test)]
+        mark(&mut clock, 3);
         // 5. Carvers (Overworld + Nether; End has no carvers)
         if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
             let carv_ctx = if dimension == DimensionId::Overworld {
@@ -756,6 +766,8 @@ impl VanillaChunkGenerator {
             }
         }
 
+        #[cfg(test)]
+        mark(&mut clock, 4);
         let _ = self.preliminary_surface_graph;
         self.insert_proto_cache(
             chunk,
@@ -1496,12 +1508,57 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+std::thread_local! {
+    pub(crate) static STAGES: std::cell::Cell<[std::time::Duration; 8]> =
+        const { std::cell::Cell::new([std::time::Duration::ZERO; 8]) };
+}
+
+#[cfg(test)]
+pub(crate) fn mark(clock: &mut std::time::Instant, stage: usize) {
+    STAGES.with(|s| {
+        let mut data = s.get();
+        data[stage] += clock.elapsed();
+        s.set(data);
+    });
+    *clock = std::time::Instant::now();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vanilla_biomes::{BIOME_THE_END, BIOME_THE_VOID, BiomeDimension, biome_meta};
     use crate::vanilla_features::{
         ConfiguredFeatureId, WorldGenRegion, WorldgenRandom, place_named_configured_feature,
     };
+
+    #[test]
+    #[ignore = "release benchmark for an unexplored 25x25 view"]
+    fn profile_unexplored() -> Result<(), GeneratorError> {
+        let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
+        let mut digest = 0_u64;
+        let start = std::time::Instant::now();
+        for z in -312..-287 {
+            for x in 400..425 {
+                let chunk =
+                    generator.generate_chunk_to_status(ChunkPos { x, z }, ChunkStatus::Features)?;
+                for state in &chunk.blocks_y_fast {
+                    digest = digest.rotate_left(9).wrapping_add(state.0 as u64);
+                }
+                for id in chunk
+                    .biome_sections
+                    .iter()
+                    .flatten()
+                    .chain(chunk.fluid_updates.iter().flatten())
+                {
+                    digest = digest.rotate_left(7).wrapping_add(*id as u64);
+                }
+            }
+        }
+        let wall = start.elapsed();
+        let stages = STAGES.with(|s| s.get());
+        eprintln!("unexplored 625 wall={wall:?} digest={digest:x} stages={stages:?}");
+        Ok(())
+    }
 
     #[test]
     fn padded_overworld_climate_matches_every_scalar_channel() -> Result<(), GeneratorError> {
