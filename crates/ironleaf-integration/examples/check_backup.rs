@@ -111,6 +111,29 @@ fn reconcile(original: &RegionCheckpointV3, next: &RegionCheckpointV3) -> Result
         {
             return Err("terrain or storage changed".into());
         }
+        // The active list and queued rewards share one ordered stream.
+        // Legacy ground entries can append new stacks during the first import.
+        let rewards = |e: &&StoredEntityRecord| {
+            matches!(
+                EntityTypeId(e.type_id),
+                EntityTypeId::ITEM | EntityTypeId::EXPERIENCE_ORB
+            )
+        };
+        let mut restored = current.entities.iter().filter(rewards);
+        for original in dim.entities.iter().filter(rewards) {
+            let reward = restored.next().ok_or("missing item or XP")?;
+            if original.uuid != reward.uuid
+                || original.type_id != reward.type_id
+                || original.position != reward.position
+                || (original.kind.is_some() && original.kind != reward.kind)
+                || original.payload != reward.payload
+            {
+                return Err("item or XP identity, order, position or contents changed".into());
+            }
+        }
+        if dim.ground.entries.is_empty() && restored.next().is_some() {
+            return Err("unexpected item or XP".into());
+        }
         let before = animals(dim);
         let after = animals(current);
         if before.len() != after.len()
@@ -128,9 +151,13 @@ fn check(bytes: &[u8], seed: i64, generation: u64, expected_animals: usize) -> R
     let original =
         decode_region_checkpoint_v3(bytes).map_err(|e| format!("decode failed {e:?}"))?;
     let mut seen = std::collections::BTreeSet::new();
-    for animal in original.dimensions.iter().flat_map(animals) {
-        if !seen.insert(animal.uuid) {
-            return Err("duplicate animal identity".into());
+    // Each dimension allocates its own deterministic IDs. Match the
+    // server's restore check and reject duplicates within that dimension.
+    for dim in &original.dimensions {
+        for animal in animals(dim) {
+            if !seen.insert((&dim.dimension_key, animal.uuid)) {
+                return Err("duplicate animal identity in dimension".into());
+            }
         }
     }
     let count = seen.len();
@@ -312,5 +339,67 @@ fn verifies_two_reopens_and_refuses_mismatched_or_corrupt_input() -> Result<()> 
     assert!(check(&data, 18, 21, 1).is_err());
     data.pop();
     assert!(check(&data, 17, 21, 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn crowded_dimensions_keep_local_identities_and_ordered_rewards() -> Result<()> {
+    use ironleaf_integration::world_runtime::RuntimeItemStack;
+    use ironleaf_model::{DimensionId, items};
+    use ironleaf_sim::entities::{EntityKindState, MAX_NON_PLAYER_ENTITIES_PER_SHARD};
+    let mut world = WorldRuntime::new(WorldRuntimeConfig {
+        seed: 27,
+        overworld_radius: 1,
+        secondary_radius: 1,
+        ..Default::default()
+    })?;
+    let pos = [41., 76., -20.];
+    let dim = DimensionId::Overworld;
+    for d in [dim, DimensionId::Nether, DimensionId::End] {
+        world.spawn_mob(d, EntityTypeId::HORSE, pos)?;
+    }
+    for _ in 1..MAX_NON_PLAYER_ENTITIES_PER_SHARD {
+        world.spawn_mob(dim, EntityTypeId::COW, pos)?;
+    }
+    let mut tool = RuntimeItemStack::new(items::item_from_name("wooden_pickaxe").ok_or("tool")?, 1);
+    tool.damage = 7;
+    world.spawn_item_stack_entity(dim, pos, tool)?;
+    let shard = &mut world.overworld.entities;
+    let xp = shard
+        .spawn_loot(EntityTypeId::EXPERIENCE_ORB, dim, pos)
+        .map_err(|e| format!("{e:?}"))?;
+    let EntityKindState::XpOrb(orb) = &mut shard.initializing_entity(xp).ok_or("orb")?.kind else {
+        return Err("orb".into());
+    };
+    orb.value = 43;
+    assert_eq!(shard.pending_loot_count(), 2);
+    let original = world.to_checkpoint_v3(45)?;
+    let bytes = encode_region_checkpoint_v3(&original).map_err(|e| format!("{e:?}"))?;
+    check(&bytes, 27, 45, MAX_NON_PLAYER_ENTITIES_PER_SHARD + 2)?;
+    for change in 0..4 {
+        let mut damaged = original.clone();
+        let records = &mut damaged
+            .dimensions
+            .iter_mut()
+            .find(|d| d.dimension_key == dim.as_str())
+            .ok_or("overworld")?
+            .entities;
+        let item = records
+            .iter()
+            .position(|e| EntityTypeId(e.type_id) == EntityTypeId::ITEM)
+            .ok_or("item")?;
+        match change {
+            0 => {
+                records.remove(item);
+            }
+            1 => records[item].payload.clear(),
+            2 => records[item + 1].kind = Some(StoredEntityKindV3::XpOrb { value: 42 }),
+            _ => records.swap(item, item + 1),
+        }
+        assert!(
+            reconcile(&original, &damaged).is_err(),
+            "reward change {change}"
+        );
+    }
     Ok(())
 }

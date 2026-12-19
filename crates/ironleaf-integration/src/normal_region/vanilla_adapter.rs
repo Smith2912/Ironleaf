@@ -503,17 +503,8 @@ impl VanillaStreamingAdapter {
         deltas: &[(BlockPos, VanillaBlockState)],
         generation: u64,
     ) -> Result<Vec<ChunkPos>, VanillaAdapterError> {
-        let mut merged_map: BTreeMap<(i32, i32, i32), (BlockPos, VanillaBlockState)> =
-            BTreeMap::new();
-        for (pos, bs) in self.editor.streaming_deltas() {
-            merged_map.insert((pos.x, pos.y, pos.z), (pos, VanillaBlockState(bs.0)));
-        }
-        for &(pos, state) in deltas {
-            merged_map.insert((pos.x, pos.y, pos.z), (pos, state));
-        }
-        let merged: Vec<(BlockPos, VanillaBlockState)> = merged_map.into_values().collect();
         self.editor
-            .apply_vanilla_streaming_deltas(&merged, generation.max(1))?;
+            .merge_vanilla_streaming_deltas(deltas, generation.max(1))?;
         let mut affected = Vec::new();
         for &(pos, _) in deltas {
             for chunk in affected_light_chunks_for_edit(pos) {

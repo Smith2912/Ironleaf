@@ -2826,8 +2826,8 @@ impl WorldRuntime {
     }
 
     /// Nonblocking readiness check for the center and its light halo.
-    /// Only one missing chunk can be outstanding per dimension, even when
-    /// several players are waiting for the same terrain.
+    /// Disjoint Overworld windows can prepare in parallel. Multiple viewers
+    /// requesting the same terrain still share a single in-flight job.
     pub fn prepare_streamed_chunk(
         &mut self,
         dim: DimensionId,
@@ -12585,23 +12585,14 @@ impl WorldRuntime {
             || !stored_dim.redstone.pending_ticks.is_empty()
             || !stored_dim.ground.entries.is_empty()
             || has_player;
-        // ensure_dimension_adapter can create a fresh arena whose IDs are already live.
         let saved_arena = dim == DimensionId::End && self.dragon_arena_initialized;
         self.dim_runtime_mut(dim).center = stored_dim.center;
         if dim == DimensionId::Overworld || has_state {
-            // A checkpoint may predate the first End visit. A newly generated
-            // arena must never consume slots needed for saved actors or loot.
-            // Legacy ground records can expand into multiple stacks, so let
-            // the next tick check actual free space after importing them.
-            if dim == DimensionId::End
-                && !saved_arena
-                && (!self.arena_fits(stored_dim.entities.len())
-                    || !stored_dim.ground.entries.is_empty())
-            {
-                self.ensure_terrain_adapter(dim, stored_dim.center)?;
-            } else {
-                self.ensure_dimension_adapter(dim, stored_dim.center)?;
-            }
+            // Loading a save must not generate an unsaved End arena. That
+            // would edit terrain and allocate entity IDs before the original
+            // actors and loot are restored. Normal play initializes it on
+            // the next End access or tick, with the real occupancy known.
+            self.ensure_terrain_adapter(dim, stored_dim.center)?;
         }
 
         if !stored_dim.block_deltas.is_empty() {

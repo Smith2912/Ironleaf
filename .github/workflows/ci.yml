@@ -73,6 +73,32 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" | tee "$RUNNER_TEMP/integration.log"
           grep -Fq 'synthetic_recovery_withdrawal_and_close_keep_peer_custody ... ok' "$RUNNER_TEMP/integration.log"
 
+  streaming:
+    name: Two-player streaming and tick timings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Exercise cold terrain, split views and the crowded sprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          flags=(--locked --jobs 2 --release --lib
+            --config profile.release.lto=false
+            --config profile.release.codegen-units=16)
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- terrain_worker:: --test-threads=1
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
+            --test-threads=1 phase7:: slowest_tick_keeps_its_own_breakdown \
+            wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush | tee "$RUNNER_TEMP/arrival.log"
+          grep -Fq 'wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush ... ok' "$RUNNER_TEMP/arrival.log"
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
+            --ignored --test-threads=1 --nocapture simulation_separate_views \
+            simulation_overlap_views sprint_two_clients | tee "$RUNNER_TEMP/streaming.log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04
@@ -136,6 +162,11 @@ jobs:
           cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase5:: | tee "$STORAGE_OWNED/pose"
           grep -Fq 'current_peer_pose_follows_respawns_and_dimension_reentry ... ok' "$STORAGE_OWNED/pose"
           grep -Fq 'initial_permission_counts_and_chat_match_the_configured_policy ... ok' "$STORAGE_OWNED/pose"
+          cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase7:: | tee "$STORAGE_OWNED/stability"
+          grep -Fq 'cold_dimension_change_streams_one_lit_center_without_blocking_the_peer ... ok' "$STORAGE_OWNED/stability"
+          grep -Fq 'isolated_restarts_preserve_dormant_herd_after_respawn_and_reconnect ... ok' "$STORAGE_OWNED/stability"
+          cargo test "${opts[@]}" -p ironleaf-integration --example check_backup | tee "$STORAGE_OWNED/backup"
+          grep -Fq 'crowded_dimensions_keep_local_identities_and_ordered_rewards ... ok' "$STORAGE_OWNED/backup"
           if [[ "$TOOLCHAIN" = "1.89.0" ]]; then
             cargo test "${opts[@]}" --workspace
             cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase2:: | tee "$STORAGE_OWNED/multiplayer"

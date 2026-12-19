@@ -137,6 +137,11 @@ enum ChunkPriority {
     SpawnOnly,
 }
 
+struct DistantTerrain {
+    worker: TerrainWorker,
+    generator: VanillaChunkGenerator,
+}
+
 pub struct DimensionState {
     dimension: DimensionId,
     geometry: DimensionGeometry,
@@ -145,6 +150,9 @@ pub struct DimensionState {
     store_exposed: bool,
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
+    primary_view: Option<(ChunkPos, u32)>,
+    distant: Option<Box<DistantTerrain>>,
+    distant_first: bool,
     // At most one staged chunk per dimension. No speculative light is
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
@@ -192,6 +200,9 @@ impl DimensionState {
             store_exposed: false,
             generator,
             terrain_worker: None,
+            primary_view: None,
+            distant: None,
+            distant_first: false,
             stream_light: None,
             chunk_lru: VecDeque::new(),
             simulation_chunks: None,
@@ -267,6 +278,16 @@ impl DimensionState {
         simulation_radius: u32,
         spawn: Option<ChunkPos>,
     ) -> Vec<ChunkPos> {
+        // Only split disjoint lighting footprints. Keep nearby viewers on
+        // the same generator so they share decoration and carving work.
+        let halo = view_radius.saturating_add(1);
+        self.primary_view = centers.first().copied().and_then(|first| {
+            let split = self.dimension == DimensionId::Overworld
+                && centers.iter().any(|p| {
+                    p.x.abs_diff(first.x).max(p.z.abs_diff(first.z)) > halo.saturating_mul(2)
+                });
+            split.then_some((first, halo))
+        });
         let chunks = self.simulation_chunks.get_or_insert_with(BTreeMap::new);
         chunks.clear();
         let mut missing = Vec::new();
@@ -477,11 +498,27 @@ impl DimensionState {
         self.chunk_lru.retain(|cp| store.is_loaded(*cp));
     }
 
-    /// Queue one missing chunk without borrowing the live world on the
-    /// terrain thread. Additional requests while busy are not buffered.
+    /// Keep one job per worker, even if a teleport changes the routing
+    /// while a request is in flight. Busy workers never accumulate a backlog.
     pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
-        if self.store.is_loaded(pos) {
+        if self.store.is_loaded(pos)
+            || self.terrain_worker.as_ref().and_then(|w| w.pending) == Some(pos)
+            || self.distant.as_ref().and_then(|d| d.worker.pending) == Some(pos)
+        {
             return Ok(());
+        }
+        if let Some((center, halo)) = self.primary_view
+            && pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
+        {
+            if self.distant.is_none() {
+                self.distant = Some(Box::new(DistantTerrain {
+                    worker: TerrainWorker::new(&self.generator)?,
+                    generator: self.generator.without_cache(),
+                }));
+            }
+            if let Some(d) = &mut self.distant {
+                return d.worker.request(&mut d.generator, pos);
+            }
         }
         if self.terrain_worker.is_none() {
             self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
@@ -520,10 +557,7 @@ impl DimensionState {
             }
             return Ok(None);
         }
-        let Some(worker) = &mut self.terrain_worker else {
-            return Ok(None);
-        };
-        let Some(mut chunk) = worker.receive(&mut self.generator, false)? else {
+        let Some(mut chunk) = self.next_ready_terrain()? else {
             return Ok(None);
         };
         let pos = chunk.generated.position;
@@ -536,13 +570,43 @@ impl DimensionState {
         Ok(Some(pos))
     }
 
-    // Synchronous consumers (bootstrap, teleports or explicit world edits)
-    // must never generate against an unrelated cache while a job is running.
+    // Install at most one result per poll. Alternate the first choice
+    // after each success and never wait on the slower generator.
+    fn next_ready_terrain(&mut self) -> Result<Option<PendingTerrain>, DimensionError> {
+        for far in [self.distant_first, !self.distant_first] {
+            let ready = if far {
+                let Some(d) = &mut self.distant else {
+                    continue;
+                };
+                d.worker.receive(&mut d.generator, false)?
+            } else {
+                let Some(worker) = &mut self.terrain_worker else {
+                    continue;
+                };
+                worker.receive(&mut self.generator, false)?
+            };
+            if ready.is_some() {
+                self.distant_first = !far;
+                return Ok(ready);
+            }
+        }
+        Ok(None)
+    }
+
+    // Reuse an exact in-flight result from either worker. A synchronous
+    // request for another area must not drain the distant viewer's job.
     fn generate_now(
         &mut self,
         pos: ChunkPos,
         target: ChunkStatus,
     ) -> Result<PendingTerrain, DimensionError> {
+        if let Some(d) = &mut self.distant
+            && d.worker.pending == Some(pos)
+            && let Some(ready) = d.worker.receive(&mut d.generator, true)?
+            && target == ChunkStatus::Features
+        {
+            return Ok(ready);
+        }
         if let Some(worker) = &mut self.terrain_worker
             && let Some(ready) = worker.receive(&mut self.generator, true)?
             && ready.generated.position == pos

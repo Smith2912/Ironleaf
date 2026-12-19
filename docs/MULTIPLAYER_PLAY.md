@@ -88,9 +88,17 @@ Random ticks follow a 3×3 area around each living, nonspectating player. Overla
 
 World spawn and its lighting neighbors use at most 25 additional slots. When a respawn needs more terrain, the streaming worker prepares it while the player remains dead. The server waits for the first batch and its lighting neighbors before spending an anchor charge or sending the respawn. Duplicate requests share one pending operation per session. Leaving cancels the request. The log counts completed `respawns` and queued `cold_respawns` separately. The two counts can fall in different samples. `max_respawn_ms` measures the final synchronous work after terrain is ready.
 
-Each dimension can have one terrain job in flight. The worker validates the block snapshot and packs the sections in a private store with room for one chunk. The main thread rechecks the destination before accepting the result. If the chunk has already loaded, the late result is discarded. Saved edits are replayed before lighting begins.
+During a dimension change, the server sends the destination chunk immediately if its lighting neighbors are ready. Otherwise it queues the center first and lets the terrain worker fill in missing neighbors. The first batch in the new dimension does not wait for an acknowledgement from the old dimension. Locating a portal, loading the target block and initializing a dimension for the first time can still take synchronous work.
+
+Each dimension normally has one terrain job in flight. When Overworld viewers have disjoint lighting footprints, one additional worker serves requests outside the first player's view and its lighting border. The second worker has an independent generator cache with the same limits (128 hot chunks, up to 48 MiB of packed runs and 16 MiB of cached decoration data, plus metadata and working memory). It stays available for reuse. Requests for the same position share one job even if the players move. Only one result enters the live world per poll, with alternating priority when both workers finish.
+
+Each worker validates the block snapshot and packs the sections in a private store with room for one chunk. The main thread rechecks the destination before accepting the result. If the chunk has already loaded, the late result is discarded. Saved edits are replayed before lighting begins.
 
 Socket sessions use the same `WorldRuntime` for live terrain, player changes and saved edits. Crossing a 32-chunk region boundary moves the player between shards without generating a second terrain window. The tick thread steps player-only shards in order. Empty socket shards release their player lists. The standalone coordinator can still process independent regions with local editors or mobs in parallel.
+
+Live block changes update the affected entries in the editor's saved delta maps. Each batch checks capacity and validates resident writes before publishing. Unchanged chunks retain their original maps, including player edits outside the current window.
+
+The 15-second performance sample counts successful game ticks lasting at least 50 ms in `ticks_ge_50ms`. The three `slow_tick_*_us` fields describe the **same slowest completed tick**, in microseconds. `prepare` covers inputs and vitals, `simulate` covers the world coordinator, and `sync` covers events, player and entity updates and outgoing packets. These fields exclude time waiting for the scheduler and separate terrain polls. Compare them with `max_gap_ms`, `tick_errors` and `stream_ms`.
 
 ### Animal population and capacity
 
@@ -165,6 +173,8 @@ cargo test -p ironleaf-playtest-host --lib --jobs 2 -- multiplayer_server::mob_s
 cargo test -p ironleaf-playtest-host --lib --jobs 2 -- descending_grass_edges fall_recovery_requires animal_recovery_requires --test-threads=1
 cargo test -p ironleaf-integration --features shared-snapshot-renderer --lib --jobs 2 -- checkpoint_preserves_join_metadata_for_each_entity_type --test-threads=1
 cargo test -p ironleaf-playtest-host --features railway-playtest --lib --jobs 2 -- first_join_after_restart empty_multiplayer_pauses animal_samples_match --test-threads=1
+cargo test -p ironleaf-integration --locked --jobs 2 --example check_backup
+cargo test -p ironleaf-playtest-host --features railway-playtest --locked --jobs 2 --lib -- phase7::
 cargo test -p ironleaf-playtest-host --lib --release --locked --jobs 2 -- streaming::benchmarks --ignored --test-threads=1 --nocapture
 ```
 
