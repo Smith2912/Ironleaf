@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const MAX_SOURCES: usize = 1024;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct DecorationCache {
     sources: BTreeMap<ChunkPos, Arc<Decoration>>,
     order: VecDeque<ChunkPos>,
@@ -266,7 +266,10 @@ impl VanillaChunkGenerator {
         let center_starts = self
             .proto_cache
             .get_mut(&target)
-            .and_then(|p| p.structure_starts.take())
+            .and_then(|p| match Arc::get_mut(p) {
+                Some(owned) => owned.structure_starts.take(),
+                None => p.structure_starts.clone(),
+            })
             .unwrap_or_else(|| self.structure_starts(target));
 
         let mut region = StagedChunkRegion::from_chunks(

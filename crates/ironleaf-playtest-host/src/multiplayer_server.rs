@@ -9804,7 +9804,10 @@ impl MultiplayerWorld {
                             event_id: 3,
                         };
                         if let Ok(frame) = encode_multiplayer_frame(&event) {
-                            for p in self.players.values_mut().filter(|p| p.dimension == dimension)
+                            for p in self
+                                .players
+                                .values_mut()
+                                .filter(|p| p.dimension == dimension)
                             {
                                 p.begin_death(entity_id, tick, &frame);
                             }
@@ -17421,7 +17424,13 @@ mod tests {
                 }
             }
             if tick >= 20 {
-                assert!(world.coordinator.runtime().entity_snapshot(dim, id).is_none());
+                assert!(
+                    world
+                        .coordinator
+                        .runtime()
+                        .entity_snapshot(dim, id)
+                        .is_none()
+                );
             }
         }
         assert_eq!(deaths, [20]);

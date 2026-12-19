@@ -546,6 +546,14 @@ impl DimensionState {
         {
             return Ok(());
         }
+        // Capture warm immutable data before the primary worker swaps
+        // out its generator. Disjoint viewers have no useful overlap.
+        if self.split_at.is_some() && self.distant.is_none() {
+            self.distant = Some(Box::new(DistantTerrain {
+                worker: TerrainWorker::new(&self.generator)?,
+                generator: self.generator.fork_view(),
+            }));
+        }
         if self.split_at.is_some_and(|x| pos.x < x)
             || self.primary_view.is_some_and(|(center, halo)| {
                 pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo

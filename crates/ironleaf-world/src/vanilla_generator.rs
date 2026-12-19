@@ -71,16 +71,31 @@ struct PackedProto {
 }
 
 impl PackedProtos {
-    fn insert(&mut self, pos: ChunkPos, mut data: ProtoChunkData) {
+    fn insert(&mut self, pos: ChunkPos, data: Arc<ProtoChunkData>) {
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
-        data.structure_starts = None;
-        let blocks = std::mem::take(&mut data.blocks_y_fast);
-        let columns: Box<[_]> = blocks
+        let columns: Box<[_]> = data
+            .blocks_y_fast
             .chunk_by(|a, b| a == b)
             .map(|run| (run[0], run.len() as u32))
             .collect();
+        // Neither packer needs to copy a shared 384 KiB block buffer.
+        let metadata = match Arc::try_unwrap(data) {
+            Ok(mut owned) => {
+                owned.structure_starts = None;
+                owned.blocks_y_fast = Vec::new();
+                owned
+            }
+            Err(shared) => ProtoChunkData {
+                blocks_y_fast: Vec::new(),
+                structure_starts: None,
+                biomes_quart: shared.biomes_quart.clone(),
+                biome_sections: shared.biome_sections.clone(),
+                surface_biome: shared.surface_biome,
+                fluid_updates: shared.fluid_updates.clone(),
+            },
+        };
         while self.chunks.len() >= MAX_PACKED_CHUNKS || self.runs + columns.len() > MAX_PACKED_RUNS
         {
             let Some(old) = self.order.pop_front() else {
@@ -92,13 +107,7 @@ impl PackedProtos {
         }
         self.runs += columns.len();
         self.order.push_back(pos);
-        self.chunks.insert(
-            pos,
-            PackedProto {
-                metadata: data,
-                columns,
-            },
-        );
+        self.chunks.insert(pos, PackedProto { metadata, columns });
     }
 
     fn take(&mut self, pos: ChunkPos, height: usize) -> Option<ProtoChunkData> {
@@ -264,7 +273,7 @@ pub struct VanillaChunkGenerator {
     surface_system: SurfaceSystem,
     structure_planner: StructurePlanner,
     feature_eval: FeatureEvalContext,
-    proto_cache: BTreeMap<ChunkPos, ProtoChunkData>,
+    proto_cache: BTreeMap<ChunkPos, Arc<ProtoChunkData>>,
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
     decorations: DecorationCache,
@@ -400,6 +409,17 @@ impl VanillaChunkGenerator {
         }
     }
 
+    /// Fork only immutable work from the original join area. Each worker
+    /// still owns its LRU, packer, planner and write buffers. No saved
+    /// edits, generated snapshots or live lighting are shared.
+    pub(crate) fn fork_view(&self) -> Self {
+        let mut other = self.without_cache();
+        other.proto_cache = self.proto_cache.clone();
+        other.proto_order = self.proto_order.clone();
+        other.decorations = self.decorations.clone();
+        other
+    }
+
     #[inline]
     pub const fn dimension(&self) -> DimensionId {
         self.dimension
@@ -482,6 +502,7 @@ impl VanillaChunkGenerator {
         data: ProtoChunkData,
         pin_center: Option<ChunkPos>,
     ) {
+        let data = Arc::new(data);
         if let std::collections::btree_map::Entry::Occupied(mut e) = self.proto_cache.entry(chunk) {
             e.insert(data);
             self.proto_order.retain(|&c| c != chunk);
@@ -1512,6 +1533,32 @@ mod tests {
     }
 
     #[test]
+    fn forked_view_shares_hot_terrain_but_packs_and_decorates_independently()
+    -> Result<(), GeneratorError> {
+        let mut east = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
+        let center = ChunkPos { x: 3, z: 5 };
+        let border = ChunkPos { x: 2, z: 6 };
+        east.generate_chunk_to_status(center, ChunkStatus::Features)?;
+        let mut west = east.fork_view();
+        let original = &east.proto_cache[&center];
+        assert!(Arc::ptr_eq(original, &west.proto_cache[&center]));
+        while let Some(pos) = west.proto_order.pop_front() {
+            if let Some(data) = west.proto_cache.remove(&pos) {
+                west.packed.insert(pos, data);
+            }
+        }
+        assert!(east.proto_cache.contains_key(&center));
+        assert!(east.packed.chunks.is_empty());
+        let a = east.generate_chunk_to_status(border, ChunkStatus::Features)?;
+        let b = west.generate_chunk_to_status(border, ChunkStatus::Features)?;
+        assert!(a.blocks_y_fast == b.blocks_y_fast);
+        assert_eq!(a.biome_sections, b.biome_sections);
+        assert_eq!(a.fluid_updates, b.fluid_updates);
+        assert_eq!(a.block_entities, b.block_entities);
+        Ok(())
+    }
+
+    #[test]
     fn forest_corner_survives_decoration_cache_turnover() -> Result<(), GeneratorError> {
         let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
         let mut chunks = BTreeMap::new();
@@ -1701,7 +1748,7 @@ mod tests {
         let center = ChunkPos { x: 0, z: 0 };
         generator.generate_chunk_to_status(center, ChunkStatus::Features)?;
         for proto in generator.proto_cache.values_mut() {
-            proto.blocks_y_fast.fill(BLOCK_AIR);
+            Arc::make_mut(proto).blocks_y_fast.fill(BLOCK_AIR);
         }
         let east = generator
             .proto_cache
@@ -1710,7 +1757,7 @@ mod tests {
         let glowstone = blocks::default_state_by_name("glowstone")
             .ok_or(GeneratorError::UnsupportedBiomeConfig)?;
         // An empty center used to limit each neighbor to just nine entries.
-        east.blocks_y_fast[32..48].fill(glowstone);
+        Arc::make_mut(east).blocks_y_fast[32..48].fill(glowstone);
         let chunk = generator.generate_chunk(center)?;
         assert_eq!(
             chunk.light.map(|light| light.block_light(15, 40, 0)),
