@@ -666,7 +666,8 @@ impl VanillaChunkGenerator {
 
     /// Test a single placement without materializing distant ring positions.
     pub fn is_placement_chunk_for_set(&self, set: usize, chunk: ChunkPos) -> bool {
-        self.structure_planner.is_placement_chunk_for_set(set, chunk)
+        self.structure_planner
+            .is_placement_chunk_for_set(set, chunk)
     }
 
     /// Nearest stronghold by horizontal block distance. The anchor is

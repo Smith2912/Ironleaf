@@ -1056,9 +1056,9 @@ impl<T: Copy> ClimateRTree<T> {
         }
         match &self.nodes[i] {
             RTreeNode::Leaf { .. } => false,
-            RTreeNode::SubTree { children, .. } => {
-                children.iter().all(|&child| self.only_match(child, nearest))
-            }
+            RTreeNode::SubTree { children, .. } => children
+                .iter()
+                .all(|&child| self.only_match(child, nearest)),
         }
     }
 

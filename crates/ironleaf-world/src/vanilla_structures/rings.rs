@@ -381,11 +381,9 @@ mod tests {
 
         let leaf = |t| ClimateParameterPoint::point(t, 0., 0., 0., 0., 0., 0.);
         let point = |t| ClimateTargetPoint::from_floats(t, 0., 0., 0., 0., 0.);
-        let list = ClimateParameterList::new(vec![
-            (leaf(-1.), BIOME_PLAINS),
-            (leaf(1.), BIOME_DESERT),
-        ])
-        .map_err(|e| format!("{e:?}"))?;
+        let list =
+            ClimateParameterList::new(vec![(leaf(-1.), BIOME_PLAINS), (leaf(1.), BIOME_DESERT)])
+                .map_err(|e| format!("{e:?}"))?;
         assert_eq!(list.find_value(point(1.)), BIOME_DESERT);
         let initial = list.last_leaf();
         finish_site(&list, |_| point(0.));
