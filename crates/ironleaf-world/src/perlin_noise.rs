@@ -27,6 +27,7 @@ pub enum SmearError {
 #[derive(Debug, Clone, Copy)]
 pub struct PerlinNoise {
     permutation: [u8; 256],
+    gradients: [u32; 257],
     offsets: [f64; 3],
 }
 
@@ -54,8 +55,12 @@ impl PerlinNoise {
                 return Err(NoiseError::NegativeZeroOffset);
             }
         }
+        // The last permutation is always followed by a gradient lookup.
+        // Duplicate entry zero to read both Z corners even at the wrap.
+        let gradients = std::array::from_fn(|i| GRAD_BITS[usize::from(permutation[i & 255] & 15)]);
         Ok(Self {
             permutation,
+            gradients,
             offsets,
         })
     }
@@ -300,7 +305,7 @@ impl PerlinNoise {
         ay: f32,
         volume: bool,
     ) -> f32 {
-        let hashes = self.corner_hashes(xz, cell_y);
+        let hashes = self.corner_gradients(xz, cell_y);
 
         let fx0 = xz.fx;
         let fx1 = fx0 - 1.0_f32;
@@ -332,30 +337,21 @@ impl PerlinNoise {
     }
 
     #[inline]
-    fn corner_hashes(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [u8; 8] {
+    fn corner_gradients(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [u32; 8] {
         let py00 = i32::from(self.permute(xz.px0 + cell_y));
         let py10 = i32::from(self.permute(xz.px1 + cell_y));
         let cy1 = cell_y.wrapping_add(1);
         let py01 = i32::from(self.permute(xz.px0 + cy1));
         let py11 = i32::from(self.permute(xz.px1 + cy1));
 
-        let cz0 = xz.cell_z;
-        let cz1 = cz0.wrapping_add(1);
-        [
-            self.permute(py00 + cz0),
-            self.permute(py10 + cz0),
-            self.permute(py01 + cz0),
-            self.permute(py11 + cz0),
-            self.permute(py00 + cz1),
-            self.permute(py10 + cz1),
-            self.permute(py01 + cz1),
-            self.permute(py11 + cz1),
-        ]
+        let [a, b, c, d] = [py00, py10, py01, py11].map(|py| ((py + xz.cell_z) & 255) as usize);
+        let g = &self.gradients;
+        [g[a], g[b], g[c], g[d], g[a + 1], g[b + 1], g[c + 1], g[d + 1]]
     }
 
     #[inline]
     fn vertical_cell(&self, xz: &PreparedPerlinXz, y: i32) -> VerticalCell {
-        let hashes = self.corner_hashes(xz, y);
+        let hashes = self.corner_gradients(xz, y);
         let mut horizontal = [0.0; 8];
         let mut vertical = [0.0; 8];
         for (j, hash) in hashes.into_iter().enumerate() {
@@ -539,7 +535,7 @@ impl PerlinNoise {
                 let mut start = 0;
                 for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
                     let mut point = run[0].with_z(&z_axis);
-                    let gradients = self.corner_hashes(&point, y.cell).map(gradient);
+                    let gradients = self.corner_gradients(&point, y.cell).map(gradient);
                     let dy: [f32; 8] = std::array::from_fn(|j| {
                         gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32)
                     });
@@ -653,8 +649,7 @@ const GRAD_BITS: [u32; 16] = {
 };
 
 #[inline]
-fn gradient(hash: u8) -> [f32; 3] {
-    let bits = GRAD_BITS[usize::from(hash & 15)];
+fn gradient(bits: u32) -> [f32; 3] {
     [
         f32::from_bits(bits << 23),
         f32::from_bits((bits >> 9) << 23),
@@ -730,13 +725,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packed_gradients_preserve_all_permutation_bytes() {
-        for i in 0..=u8::MAX {
+    fn packed_gradients_preserve_all_permutation_bytes() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(53));
+        let noise = PerlinNoise::from_parts(permutation, [0.0; 3])?;
+        let p = |i: i32| i32::from(permutation[(i & 255) as usize]);
+        for i in -128..128 {
+            let point = noise.prepare_xz(f64::from(i), f64::from(5 * i))?;
+            let actual = noise.corner_gradients(&point, -i).map(gradient);
+            for (j, v) in actual.iter().enumerate() {
+                let x = i + (j & 1) as i32;
+                let y = -i + ((j >> 1) & 1) as i32;
+                let z = 5 * i + (j >> 2) as i32;
+                let hash = p(p(p(x) + y) + z);
+                assert_eq!(
+                    v.map(f32::to_bits),
+                    GRAD_TABLE[(hash & 15) as usize].map(f32::to_bits)
+                );
+            }
+        }
+        for (i, &bits) in noise.gradients.iter().enumerate() {
             assert_eq!(
-                gradient(i).map(f32::to_bits),
-                GRAD_TABLE[usize::from(i & 15)].map(f32::to_bits)
+                gradient(bits).map(f32::to_bits),
+                GRAD_TABLE[(p(i as i32) & 15) as usize].map(f32::to_bits)
             );
         }
+        Ok(())
     }
 
     #[test]

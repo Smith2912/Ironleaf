@@ -54,7 +54,7 @@ use decoration::{Composed, DecorationCache};
 /// store only deltas, which must be replayed after composing terrain.
 pub const DECORATION_VERSION: &[u8; 4] = b"ILG1";
 
-pub(crate) const MAX_STREAM_BATCH: usize = 12;
+pub(crate) const MAX_STREAM_BATCH: usize = 24;
 const MAX_PROTO_CACHE_CHUNKS: usize = 128;
 // A radius-12 view plus lighting and decoration needs up to 31x31
 // chunks. Keep a small uncompressed working set of carved terrain.
@@ -733,20 +733,29 @@ impl VanillaChunkGenerator {
                 {
                     return column.find_value(ClimateTargetPoint::from_array(slice.at(y)));
                 }
+                #[cfg(test)]
+                let time_str_bio = std::time::Instant::now();
                 let base = router.sample_climate_at_quart(&mut sctx, x, 32, z);
                 let column = params.column(ClimateTargetPoint::from_array(base));
                 let slice = ClimateSlice(base);
                 let biome = column.find_value(ClimateTargetPoint::from_array(slice.at(y)));
                 previous = Some((x, z, slice, column));
+                #[cfg(test)]
+                crate::vanilla_generator::record(77, time_str_bio);
                 biome
             };
             let mut height_fn = |bx: i32, bz: i32, _hm: HeightmapType| match dimension {
                 DimensionId::Overworld => {
                     let qx = quart_to_block(quart_from_block(bx));
                     let qz = quart_to_block(quart_from_block(bz));
-                    router
+                    #[cfg(test)]
+                    let time_str_height = std::time::Instant::now();
+                    let level = router
                         .sample_value(&mut hctx, router.chunk_surface_level, qx, 0, qz)
-                        .floor() as i32
+                        .floor() as i32;
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(78, time_str_height);
+                    level
                 }
                 DimensionId::Nether => 64,
                 DimensionId::End => {
@@ -1948,7 +1957,7 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-const TIMERS: usize = 77 + crate::vanilla_features::PLACED_FEATURE_COUNT;
+const TIMERS: usize = 82 + crate::vanilla_features::PLACED_FEATURE_COUNT;
 #[cfg(test)]
 static PROFILE: [(AtomicU64, AtomicU64); TIMERS] =
     [const { (AtomicU64::new(0), AtomicU64::new(0)) }; TIMERS];
@@ -2041,6 +2050,11 @@ pub(crate) fn print_profile() {
         "scan_any",
         "scan_special",
         "band",
+        "str_bio",
+        "str_height",
+        "str_compute",
+        "str_built",
+        "str_jig",
     ];
     let labels = labels
         .into_iter()
@@ -2048,7 +2062,7 @@ pub(crate) fn print_profile() {
     for (idx, ((ns, calls), label)) in PROFILE.iter().zip(labels).enumerate() {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
         let count = calls.swap(0, Ordering::Relaxed);
-        if idx < 77 || ms > 0 {
+        if idx < 82 || ms > 0 {
             eprintln!("cpu_profile {label} {ms}ms count={count}");
         }
     }

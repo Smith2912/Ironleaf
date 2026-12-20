@@ -2515,7 +2515,7 @@ pub fn apply_biome_decoration_with_structures(
                 #[cfg(test)]
                 crate::vanilla_generator::record(29 + step, time_steps);
                 #[cfg(test)]
-                crate::vanilla_generator::record(77 + pf_id as usize, time_steps);
+                crate::vanilla_generator::record(82 + pf_id as usize, time_steps);
             }
         }
     }

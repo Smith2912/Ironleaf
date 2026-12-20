@@ -4278,12 +4278,16 @@ impl StructurePlanner {
         FCol: FnMut(i32, i32, i32) -> bool,
     {
         if !self.starts_cache.contains_key(&source_chunk) {
+            #[cfg(test)]
+            let time_str_compute = std::time::Instant::now();
             let built = self.compute_starts_at_source_chunk(
                 source_chunk,
                 biome_fn,
                 height_fn,
                 column_is_solid,
             );
+            #[cfg(test)]
+            crate::vanilla_generator::record(79, time_str_compute);
             while self.starts_order.len() >= MAX_STRUCTURE_STARTS_CACHE {
                 if let Some(old) = self.starts_order.pop_front() {
                     self.starts_cache.remove(&old);
@@ -4388,6 +4392,8 @@ impl StructurePlanner {
                 continue;
             }
 
+            #[cfg(test)]
+            let time_str_built = std::time::Instant::now();
             if entries.len() == 1 {
                 if let Some(start) = self.try_generate_structure(
                     StructureId(entries[0].structure_id),
@@ -4435,6 +4441,8 @@ impl StructurePlanner {
                     total = total.saturating_sub(selected.weight);
                 }
             }
+            #[cfg(test)]
+            crate::vanilla_generator::record(80, time_str_built);
         }
         out
     }
@@ -4513,7 +4521,19 @@ impl StructurePlanner {
                 if !is_valid_stub_biome(st, center.stub_pos, biome_fn) {
                     return None;
                 }
-                expand_jigsaw_children(&cfg, center, &mut rng, min_y, gen_height, &mut *height_fn)
+                #[cfg(test)]
+                let time_str_jig = std::time::Instant::now();
+                let result = expand_jigsaw_children(
+                    &cfg,
+                    center,
+                    &mut rng,
+                    min_y,
+                    gen_height,
+                    &mut *height_fn,
+                );
+                #[cfg(test)]
+                crate::vanilla_generator::record(81, time_str_jig);
+                result
             }
             StaticStructureKind::BuriedTreasure => {
                 if !check_col(st, center_x, center_z, biome_fn) {

@@ -3759,25 +3759,34 @@ fn visit_ore_cells(
         }
         // The 64-step limit gives a maximum diameter of nine blocks.
         // Evaluate each normalized displacement only once per sphere.
-        let mut y_squared = [0.0; 10];
-        for (d, by) in y_squared.iter_mut().zip(min_by..=max_by) {
-            let dy = (f64::from(by) + 0.5 - sy) / r;
-            *d = dy * dy;
-        }
-        let mut z_squared = [0.0; 12];
-        for (d, bz) in z_squared.iter_mut().zip(min_bz..=max_bz) {
-            let dz = (f64::from(bz) + 0.5 - sz) / r;
-            *d = dz * dz;
-        }
+        // The bounded vein has a radius of at most 4.5. Evaluate distances
+        // in fixed groups so pairs of divisions can share a vector instruction.
+        // Unused lanes are clipped by the ranges and the Z span below.
+        let squared = |lo: i32, hi: i32, center: f64| {
+            let mut out = [0.0; 12];
+            let first = f64::from(lo) + 0.5;
+            let mut group = |base: usize| {
+                for i in 0..4 {
+                    let d = (first + (base + i) as f64 - center) / r;
+                    out[base + i] = d * d;
+                }
+            };
+            group(0);
+            if hi - lo >= 4 {
+                group(4);
+            }
+            if hi - lo >= 8 {
+                group(8);
+            }
+            out
+        };
+        let x_squared = squared(min_bx, max_bx, sx);
+        let y_squared = squared(min_by, max_by, sy);
+        let z_squared = squared(min_bz, max_bz, sz);
         let shift = min_bz - z_start;
         let width_z = max_bz - min_bz + 1;
         let span = ((1_u32 << width_z) - 1) << shift;
-        for bx in min_bx..=max_bx {
-            let dx = (f64::from(bx) + 0.5 - sx) / r;
-            let x2 = dx * dx;
-            if x2 >= 1.0 {
-                continue;
-            }
+        for (&x2, bx) in x_squared.iter().zip(min_bx..=max_bx) {
             for (&y2, by) in y_squared.iter().zip(min_by..=max_by) {
                 let row = ((bx - x_start) + (by - y_start) * width) as usize;
                 let mut remaining = span & !tested[row];
@@ -3785,9 +3794,6 @@ fn visit_ore_cells(
                     continue;
                 }
                 let xy = x2 + y2;
-                if xy >= 1.0 {
-                    continue;
-                }
                 // Form masks in fours, then visit only new cells in the
                 // original order. The span clips all padding in the last lane.
                 let group = |i: usize| {

@@ -5013,7 +5013,14 @@ mod tests {
             sliced.propagate_light_sources(&store, chunk, &vanilla_light_shape_props);
             sliced.seed_stream_sky(&store, chunk);
             if k == 0 {
-                assert_eq!(sliced.sky_light(BlockPos { x: -8, y: 63, z: -8 }), 14);
+                assert_eq!(
+                    sliced.sky_light(BlockPos {
+                        x: -8,
+                        y: 63,
+                        z: -8
+                    }),
+                    14
+                );
             }
             assert!((0..8192).any(|_| sliced.advance_stream_light(&store, 73).is_some()));
             for &visible in &chunks[..=k] {
@@ -5023,7 +5030,11 @@ mod tests {
                 );
             }
         }
-        let pos = BlockPos { x: -1, y: 63, z: -1 };
+        let pos = BlockPos {
+            x: -1,
+            y: 63,
+            z: -1,
+        };
         for state in [STONE, AIR, water] {
             store.set_block(pos, state)?;
             for engine in [&mut full, &mut sliced] {
@@ -5031,7 +5042,10 @@ mod tests {
                 engine.run_light_updates(&store, vanilla_light_shape_props);
             }
             for chunk in chunks {
-                assert_eq!(full.export_chunk_light(chunk), sliced.export_chunk_light(chunk));
+                assert_eq!(
+                    full.export_chunk_light(chunk),
+                    sliced.export_chunk_light(chunk)
+                );
             }
         }
         Ok(())
