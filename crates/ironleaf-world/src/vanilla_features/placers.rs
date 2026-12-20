@@ -3732,6 +3732,7 @@ fn visit_ore_cells(
     start: [i32; 3],
     shape: [i32; 2],
     world_y: std::ops::Range<i32>,
+    grouped: bool,
     mut visit: impl FnMut(i32, i32, i32),
 ) {
     let [x_start, y_start, z_start] = start;
@@ -3741,6 +3742,7 @@ fn visit_ore_cells(
         return;
     }
     let mut tested = [0_u32; 26 * 14];
+    let mut columns = [[0_u16; 26]; 26];
     for &(sx, sy, sz, r) in spheres {
         if r < 0.0 {
             continue;
@@ -3793,6 +3795,34 @@ fn visit_ore_cells(
         let x_squared = squared(min_bx, max_bx, sx);
         let y_squared = squared(min_by, max_by, sy);
         let z_squared = squared(min_bz, max_bz, sz);
+        if grouped {
+            // Unconditional replacement inspects only the current cell.
+            // Union the spheres into Y masks so each touched column is
+            // visited once. Keep (x² + y²) + z² in the exact original order.
+            let count = max_by - min_by + 1;
+            let span = (1_u16 << count) - 1;
+            for (&x2, bx) in x_squared.iter().zip(min_bx..=max_bx) {
+                let row = &mut columns[(bx - x_start) as usize];
+                let xy = y_squared.map(|y2| x2 + y2);
+                for (&z2, bz) in z_squared.iter().zip(min_bz..=max_bz) {
+                    let group = |i: usize| {
+                        u16::from(xy[i] + z2 < 1.0)
+                            | (u16::from(xy[i + 1] + z2 < 1.0) << 1)
+                            | (u16::from(xy[i + 2] + z2 < 1.0) << 2)
+                            | (u16::from(xy[i + 3] + z2 < 1.0) << 3)
+                    };
+                    let mut mask = group(0);
+                    if count > 4 {
+                        mask |= group(4) << 4;
+                    }
+                    if count > 8 {
+                        mask |= group(8) << 8;
+                    }
+                    row[(bz - z_start) as usize] |= (mask & span) << (min_by - y_start);
+                }
+            }
+            continue;
+        }
         let shift = min_bz - z_start;
         let width_z = max_bz - min_bz + 1;
         let span = ((1_u32 << width_z) - 1) << shift;
@@ -3825,6 +3855,18 @@ fn visit_ore_cells(
                     let bit = remaining.trailing_zeros() as i32;
                     remaining &= remaining - 1;
                     visit(bx, by, z_start + bit);
+                }
+            }
+        }
+    }
+    if grouped {
+        for (row, x) in columns.iter().zip(0..width) {
+            for (&mask, z) in row.iter().zip(0..width) {
+                let mut bits = mask;
+                while bits != 0 {
+                    let y = bits.trailing_zeros() as i32;
+                    bits &= bits - 1;
+                    visit(x_start + x, y_start + y, z_start + z);
                 }
             }
         }
@@ -3993,11 +4035,15 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
     let max_world_y = min_world_y + (region.height() as i32);
     let mut placed = false;
     let table = ore_masks();
+    let grouped = size >= 32 && discard_air == 0.0 && region.staged_window().is_some();
+    #[cfg(test)]
+    let grouped = grouped && super::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed);
     visit_ore_cells(
         &spheres,
         [x_start, y_start, z_start],
         [size_xz, size_y],
         min_world_y..max_world_y,
+        grouped,
         |bx, by, bz| {
             let Some(cur) = region.block_in_bounds(bx, by, bz) else {
                 return;
@@ -9320,13 +9366,20 @@ mod tests {
                 let shape = [2 * w, 2 * (2 + h)];
                 let mut a = Vec::new();
                 let mut b = Vec::new();
-                visit_ore_cells(&spheres, start, shape, -64..320, |x, y, z| {
+                visit_ore_cells(&spheres, start, shape, -64..320, false, |x, y, z| {
                     a.push([x, y, z])
                 });
                 visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
                     b.push([x, y, z]);
                 });
                 assert_eq!(a, b, "size {size}, origin {x},{y},{z}");
+                a.clear();
+                visit_ore_cells(&spheres, start, shape, -64..320, true, |x, y, z| {
+                    a.push([x, y, z])
+                });
+                a.sort_unstable();
+                b.sort_unstable();
+                assert_eq!(a, b, "grouped size {size}, origin {x},{y},{z}");
             }
         }
     }
@@ -9343,12 +9396,19 @@ mod tests {
                         let shape = [26, 14];
                         let mut a = Vec::new();
                         let mut b = Vec::new();
-                        visit_ore_cells(&spheres, start, shape, -64..320, |x, y, z| {
+                        visit_ore_cells(&spheres, start, shape, -64..320, false, |x, y, z| {
                             a.push([x, y, z])
                         });
                         visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
                             b.push([x, y, z])
                         });
+                        assert_eq!(a, b);
+                        a.clear();
+                        visit_ore_cells(&spheres, start, shape, -64..320, true, |x, y, z| {
+                            a.push([x, y, z])
+                        });
+                        a.sort_unstable();
+                        b.sort_unstable();
                         assert_eq!(a, b);
                     }
                 }

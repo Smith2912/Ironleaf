@@ -316,6 +316,64 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, field, grid, dest);
             });
         }
+        #[cfg(test)]
+        if !crate::vanilla_features::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed) {
+            Self::cave_reference(&corners, levels, out);
+            return;
+        }
+        Self::cave_columns(&corners, levels, out);
+    }
+
+    fn cave_columns(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
+        // Four adjacent columns share both Z interpolations. Advance all
+        // four in lockstep, preserving the additive rounding of every Y.
+        let columns = out.as_chunks_mut::<384>().0;
+        for (i, group) in columns.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let offset = (i % 4 + i / 16 * 5) * levels;
+            let az = (i / 4 % 4) as f32 * 0.25;
+            let plane = |y: usize| -> [[f32; 4]; 4] {
+                corners.each_ref().map(|field| {
+                    let a = offset + y;
+                    let near = mth_lerp(az, field[a], field[a + 5 * levels]);
+                    let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
+                    std::array::from_fn(|x| mth_lerp(x as f32 * 0.25, near, far))
+                })
+            };
+            let mut low = plane(0);
+            for y in 0..levels - 1 {
+                let high = plane(y + 1);
+                let mut step = [[0.0; 4]; 4];
+                let mut v = low;
+                for f in 0..4 {
+                    for x in 0..4 {
+                        step[f][x] = (high[f][x] - low[f][x]) * 0.125;
+                        v[f][x] += step[f][x] * 0.0;
+                    }
+                }
+                let cells = group.each_mut().map(|col| &mut col.as_chunks_mut::<8>().0[y]);
+                for dy in 0..8 {
+                    for x in 0..4 {
+                        let base = Self::eval_unary(UnaryOp::Squeeze, cells[x][dy]);
+                        let cave = if (-1_000_000.0..0.0).contains(&v[0][x]) {
+                            64.0
+                        } else {
+                            v[1][x] + v[2][x].abs().max(v[3][x].abs()) * 1.5
+                        };
+                        cells[x][dy] = if cave < base { cave } else { base };
+                    }
+                    for f in 0..4 {
+                        for x in 0..4 {
+                            v[f][x] += step[f][x];
+                        }
+                    }
+                }
+                low = high;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn cave_reference(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
         for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
             let (x, z) = (index % 16, index / 16);
             let offset = (x / 4 + z / 4 * 5) * levels;
@@ -328,7 +386,7 @@ impl CompiledDensityArena {
                 mth_lerp(ax, near, far)
             };
             let mut low = corners.each_ref().map(|field| plane(field, 0));
-            for (y, cell) in col[..volume.size_y]
+            for (y, cell) in col[..(levels - 1) * 8]
                 .as_chunks_mut::<8>()
                 .0
                 .iter_mut()
@@ -592,6 +650,30 @@ impl CompiledDensityArena {
 mod tests {
     use super::*;
     use crate::vanilla_router::{NoiseSettingsPreset, VanillaNoiseRouter};
+
+    #[test]
+    fn cave_columns_keep_all_interpolated_bits() {
+        for levels in [2, 17, 20, 29, 49] {
+            let corners = std::array::from_fn(|f| {
+                std::array::from_fn(|i| {
+                    let value = ((171 * i + 41 * f) % 467) as f32;
+                    (value - 239.0) * 0.0031
+                })
+            });
+            let mut expected: Vec<_> = (0..384 * 256)
+                .map(|i| (i % 37) as f32 * 0.132 - 2.25)
+                .collect();
+            let mut actual = expected.clone();
+            CompiledDensityArena::cave_reference(&corners, levels, &mut expected);
+            CompiledDensityArena::cave_columns(&corners, levels, &mut actual);
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+    }
 
     #[test]
     fn coarse_sky_bound_keeps_every_possible_solid() -> Result<(), DensityError> {

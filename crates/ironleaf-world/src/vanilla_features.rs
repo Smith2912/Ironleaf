@@ -442,6 +442,10 @@ pub struct PlacedEntityMeta {
     pub persistent: bool,
 }
 
+#[cfg(test)]
+pub(crate) static PROFILE_COLUMNS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
 /// Bounded read/write view restricted to a `3x3` staged chunk window around `center_chunk()`.
 /// Prevents cascading chunk generation during decoration.
 pub trait WorldGenRegion {

@@ -3743,8 +3743,8 @@ impl CompiledDensityArena {
                 let time_noise3d = std::time::Instant::now();
                 out.fill(0.0);
                 let noise = &self.noises[noise_idx];
-                let reuse = (2..=49).contains(&volume.size_y)
-                    && (volume.size_x > 1 || volume.size_z > 1);
+                let reuse =
+                    (2..=49).contains(&volume.size_y) && (volume.size_x > 1 || volume.size_z > 1);
                 let rows = if reuse && volume.min_y == -64 && volume.step_y == 8 {
                     noise.terrain_rows(y_scale)
                 } else {

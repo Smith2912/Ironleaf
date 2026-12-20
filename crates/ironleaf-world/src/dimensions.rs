@@ -567,14 +567,6 @@ impl DimensionState {
         &mut self,
         queue: &VecDeque<ChunkPos>,
     ) -> Result<(), DimensionError> {
-        self.request_view_inner(queue, true)
-    }
-
-    fn request_view_inner(
-        &mut self,
-        queue: &VecDeque<ChunkPos>,
-        rolling: bool,
-    ) -> Result<(), DimensionError> {
         let Some(&pos) = queue.front() else {
             return Ok(());
         };
@@ -589,7 +581,7 @@ impl DimensionState {
         };
         let busy = worker.filter(|w| w.pending.is_some());
         let skip = if let Some(worker) = busy {
-            if !rolling || !self.in_split_view(pos) {
+            if !self.in_split_view(pos) {
                 return Ok(());
             }
             let Some(count) = worker.refill_after(queue) else {
@@ -1512,15 +1504,18 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
+        use std::sync::atomic::Ordering;
         let mut reference = None;
-        for rolling in [false, true, true, false] {
-            let digest = profile_batch(rolling)?;
+        for columns in [false, true, true, false] {
+            crate::vanilla_features::PROFILE_COLUMNS.store(columns, Ordering::Relaxed);
+            let digest = profile_batch(columns)?;
             assert_eq!(*reference.get_or_insert(digest), digest);
         }
+        crate::vanilla_features::PROFILE_COLUMNS.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    fn profile_batch(rolling: bool) -> Result<u64, DimensionError> {
+    fn profile_batch(columns: bool) -> Result<u64, DimensionError> {
         use std::hash::{DefaultHasher, Hasher};
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
@@ -1571,7 +1566,7 @@ mod tests {
             for queue in &mut halves {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
-                        state.request_view_inner(queue, rolling)?;
+                        state.request_view_chunks(queue)?;
                         break;
                     }
                     queue.pop_front();
@@ -1588,7 +1583,7 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker breakdown wall={:?} owner={owner:?} rolling={rolling}",
+            "worker breakdown wall={:?} owner={owner:?} columns={columns}",
             start.elapsed()
         );
         crate::vanilla_generator::print_profile();
