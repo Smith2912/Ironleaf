@@ -3680,6 +3680,43 @@ fn ore_target(
 // feature has 64 spheres, radius <= 4.5 and a 26×14×26 search volume.
 // One word per X/Y row lets overlapping spheres skip whole spans of
 // already tested Z coordinates without changing the random stream.
+// Vein centers follow a single line segment, monotonically along each
+// axis. Radii are in [0.5, 0.5 + size / 16]. Once the squared distance
+// reaches the greatest possible squared radius difference, no later
+// sphere can contain this one or be contained by it.
+fn prune_ore_spheres(spheres: &mut [(f64, f64, f64, f64)]) {
+    let largest = 0.5 + spheres.len() as f64 / 16.0;
+    for i in 0..spheres.len().saturating_sub(1) {
+        let (a, rest) = spheres.split_at_mut(i + 1);
+        let (x, y, z, r) = a[i];
+        if r <= 0.0 {
+            continue;
+        }
+        let bound = (largest - r).max(r - 0.5);
+        for other in rest {
+            if other.3 <= 0.0 {
+                continue;
+            }
+            let dx = x - other.0;
+            let dy = y - other.1;
+            let dz = z - other.2;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 >= bound * bound {
+                break;
+            }
+            let dr = r - other.3;
+            if dr * dr > d2 {
+                if dr > 0.0 {
+                    other.3 = -1.0;
+                } else {
+                    a[i].3 = -1.0;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn visit_ore_cells(
     spheres: &[(f64, f64, f64, f64)],
     start: [i32; 3],
@@ -3701,8 +3738,16 @@ fn visit_ore_cells(
         // Only centers at k + 0.5 can be inside. Keep both endpoints
         // inclusive even when rounding lands on a half-integer. The
         // normalized distance test below still decides membership.
-        let lower = |s: f64| (s - r - 0.5).ceil() as i32;
-        let upper = |s: f64| (s + r - 0.5).floor() as i32;
+        let lower = |s: f64| {
+            let v = s - r - 0.5;
+            let k = v as i32;
+            k.saturating_add(i32::from(f64::from(k) < v))
+        };
+        let upper = |s: f64| {
+            let v = s + r - 0.5;
+            let k = v as i32;
+            k.saturating_sub(i32::from(f64::from(k) > v))
+        };
         let min_bx = lower(sx).max(x_start);
         let min_by = lower(sy).max(y_start).max(world_y.start);
         let min_bz = lower(sz).max(z_start);
@@ -3913,27 +3958,7 @@ fn place_ore(
     crate::vanilla_generator::record(53, time_spheres);
     #[cfg(test)]
     let time_inside = std::time::Instant::now();
-    for i1 in 0..(size as usize).saturating_sub(1) {
-        if spheres[i1].3 > 0.0 {
-            for i2 in (i1 + 1)..(size as usize) {
-                if spheres[i2].3 > 0.0 {
-                    let dx = spheres[i1].0 - spheres[i2].0;
-                    let dy = spheres[i1].1 - spheres[i2].1;
-                    let dz = spheres[i1].2 - spheres[i2].2;
-                    let zz = spheres[i1].3 - spheres[i2].3;
-                    if zz * zz > dx * dx + dy * dy + dz * dz {
-                        if zz > 0.0 {
-                            spheres[i2].3 = -1.0;
-                        } else {
-                            spheres[i1].3 = -1.0;
-                            // A discarded sphere can never contain a live one.
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    prune_ore_spheres(&mut spheres);
 
     #[cfg(test)]
     crate::vanilla_generator::record(54, time_inside);
@@ -9205,6 +9230,39 @@ mod tests {
     };
     use crate::vanilla_features::{ChunkPos, FeatureError, StagedChunkRegion};
     use ironleaf_model::BiomeId;
+
+    #[test]
+    fn bounded_ore_pruning_matches_pairwise_containment() {
+        let mut rng = WorldgenRandom::new_xoroshiro(887);
+        for size in 1..=64 {
+            for [dx, dz] in [[0.0, 1.0], [-0.8, 0.6], [1.0, 0.0], [0.01, -0.99995]] {
+                let mut spheres: Vec<_> = (0..size)
+                    .map(|i| {
+                        let t = f64::from(i as f32 / size as f32);
+                        let extent = t * size as f64 * 0.25;
+                        let radius = 0.5 + rng.next_double() * size as f64 / 16.0;
+                        (29_999_970.0 + dx * extent, 2.0 - t, -dz * extent, radius)
+                    })
+                    .collect();
+                let mut expected = spheres.clone();
+                for i in 0..size {
+                    for j in i + 1..size {
+                        let (x, y, z, r) = expected[i];
+                        let (ox, oy, oz, or) = expected[j];
+                        if r <= 0.0 || or <= 0.0 {
+                            continue;
+                        }
+                        let d2 = (x - ox) * (x - ox) + (y - oy) * (y - oy) + (z - oz) * (z - oz);
+                        if (r - or) * (r - or) > d2 {
+                            expected[if r > or { j } else { i }].3 = -1.0;
+                        }
+                    }
+                }
+                prune_ore_spheres(&mut spheres);
+                assert_eq!(spheres, expected);
+            }
+        }
+    }
 
     #[test]
     fn ore_span_visits_match_scalar_order_at_every_size() {

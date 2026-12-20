@@ -311,7 +311,10 @@ mod tests {
     fn view_batch_is_bounded_claimable_and_drops_stale_lookahead() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
         let queue: VecDeque<_> = (0..MAX_BATCH as i32 + 2)
-            .map(|x| ChunkPos { x, z: -3 })
+            .map(|i| ChunkPos {
+                x: i % 12,
+                z: i / 12 - 3,
+            })
             .collect();
         assert!(state.split_single_view(queue[0], 12));
         state.request_view_chunks(&queue)?;
