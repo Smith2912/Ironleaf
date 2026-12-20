@@ -412,6 +412,56 @@ impl PerlinNoise {
         }
     }
 
+    #[cfg(test)]
+    fn add_quads(
+        &self,
+        xz: &PreparedPerlinXz,
+        runs: &VerticalRuns,
+        amplitude: f32,
+        dst: &mut [f32],
+        skip: Option<(&[f32], f32)>,
+    ) {
+        let mut start = 0;
+        for i in 0..runs.count {
+            let end = usize::from(runs.ends[i]);
+            let range = start..end;
+            start = end;
+            let mask = skip.map(|(m, v)| (&m[range.clone()], v));
+            if mask.is_some_and(|(m, v)| m.iter().all(|&s| s == v)) {
+                continue;
+            }
+            let cell = self.vertical_cell(xz, runs.cells[i]);
+            let dst = &mut dst[range.clone()];
+            let fraction = &runs.fraction[range.clone()];
+            let fade = &runs.fade[range];
+            let (groups, tail) = dst.as_chunks_mut::<4>();
+            let (ys, fractions) = fraction.as_chunks::<4>();
+            let (alphas, fades) = fade.as_chunks::<4>();
+            for (k, group) in groups.iter_mut().enumerate() {
+                let f = ys[k];
+                let t = alphas[k];
+                let values: [f32; 4] = std::array::from_fn(|j| {
+                    group[j] + amplitude * cell.value(xz, f[j], t[j])
+                });
+                if let Some((m, v)) = mask {
+                    for j in 0..4 {
+                        if m[4 * k + j] != v {
+                            group[j] = values[j];
+                        }
+                    }
+                } else {
+                    *group = values;
+                }
+            }
+            let base = groups.len() * 4;
+            for j in 0..tail.len() {
+                if !mask.is_some_and(|(m, v)| m[base + j] == v) {
+                    tail[j] += amplitude * cell.value(xz, fractions[j], fades[j]);
+                }
+            }
+        }
+    }
+
     // Low-frequency octaves can stay inside one cell for dozens of
     // samples. Horizontal dot products precede the Y term in the volume
     // kernel. Reuse exactly those products, with no reassociation.
@@ -850,6 +900,55 @@ mod tests {
                     }
                     assert_eq!(value.to_bits(), expected.to_bits());
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measure vertical groups on identical noise samples"]
+    fn profile_unexplored_vertical_groups() -> Result<(), NoiseError> {
+        use std::hint::black_box;
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(41));
+        let noise = PerlinNoise::from_parts(permutation, [86.5, 244.8125, 0.75])?;
+        let axes = (0..32)
+            .map(|i| noise.prepare_xz(7.213 * f64::from(i), -2.284 * f64::from(i)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut runs = Vec::new();
+        for n in [17, 21, 25] {
+            for dy in [0.0, 0.0078, 0.03125, 0.11, 0.125, 0.16] {
+                let levels: [_; 49] =
+                    std::array::from_fn(|i| noise.prepare_y((i as f64 - 8.0) * dy).ok());
+                if let Some(row) = VerticalRuns::new(&levels[..n]) {
+                    runs.push((n, row));
+                }
+            }
+        }
+        let mask: [f32; 49] = std::array::from_fn(|i| (i / 7 % 3) as f32);
+        for skip in [None, Some((&mask[..], 0.0))] {
+            let mut reference = None;
+            for quads in [false, true, true, false] {
+                let start = std::time::Instant::now();
+                let mut out = [0.0; 49];
+                for _ in 0..1200 {
+                    for (n, row) in &runs {
+                        let dest = &mut out[..*n];
+                        for axis in &axes {
+                            if quads {
+                                noise.add_quads(black_box(axis), row, 0.125, dest, skip);
+                            } else {
+                                noise.add_runs(black_box(axis), row, 0.125, dest, skip);
+                            }
+                        }
+                    }
+                }
+                eprintln!(
+                    "vertical groups mask={} quads={quads} wall={:?}",
+                    skip.is_some(),
+                    start.elapsed()
+                );
+                let bits = out.map(f32::to_bits);
+                assert_eq!(*reference.get_or_insert(bits), bits);
             }
         }
         Ok(())

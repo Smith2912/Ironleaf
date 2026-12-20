@@ -3742,37 +3742,48 @@ impl CompiledDensityArena {
                 #[cfg(test)]
                 let time_noise3d = std::time::Instant::now();
                 out.fill(0.0);
-                // Scale coordinates via step_x/y/z in NormalNoiseSampler::add_to_volume
                 let noise = &self.noises[noise_idx];
-                for layer in noise.layers() {
+                let reuse = (2..=49).contains(&volume.size_y)
+                    && (volume.size_x > 1 || volume.size_z > 1);
+                let rows = if reuse && volume.min_y == -64 && volume.step_y == 8 {
+                    noise.terrain_rows(y_scale)
+                } else {
+                    None
+                };
+                for (index, layer) in noise.layers().iter().enumerate() {
                     let xz_s = xz_scale * layer.frequency;
                     let y_s = y_scale * layer.frequency;
                     let amp = layer.amplitude;
-                    let mut levels = [None; 49];
-                    let reuse = (2..=levels.len()).contains(&volume.size_y)
-                        && (volume.size_x > 1 || volume.size_z > 1);
-                    if reuse {
-                        for (i, slot) in levels[..volume.size_y].iter_mut().enumerate() {
-                            let by = f64::from(volume.block_y(i)) * y_s;
-                            *slot = layer.noise.prepare_y(by).ok();
+                    let mut local;
+                    let levels = if let Some(row) = rows.and_then(|v| v.get(index)) {
+                        row
+                    } else {
+                        local = [None; 49];
+                        if reuse {
+                            for (i, slot) in local[..volume.size_y].iter_mut().enumerate() {
+                                let by = f64::from(volume.block_y(i)) * y_s;
+                                *slot = layer.noise.prepare_y(by).ok();
+                            }
                         }
-                        if (1..=5).contains(&volume.size_x) && (1..=5).contains(&volume.size_z) {
-                            layer.noise.add_terrain_grid(
-                                [volume.size_x, volume.size_z],
-                                |ix, iz| {
-                                    [
-                                        f64::from(volume.block_x(ix)) * xz_s,
-                                        f64::from(volume.block_z(iz)) * xz_s,
-                                    ]
-                                },
-                                &levels[..volume.size_y],
-                                amp,
-                                (f64::from(volume.step_y) * y_s).abs() < 0.5,
-                                out,
-                                None,
-                            );
-                            continue;
-                        }
+                        &local
+                    };
+                    if reuse && (1..=5).contains(&volume.size_x) && (1..=5).contains(&volume.size_z)
+                    {
+                        layer.noise.add_terrain_grid(
+                            [volume.size_x, volume.size_z],
+                            |ix, iz| {
+                                [
+                                    f64::from(volume.block_x(ix)) * xz_s,
+                                    f64::from(volume.block_z(iz)) * xz_s,
+                                ]
+                            },
+                            &levels[..volume.size_y],
+                            amp,
+                            (f64::from(volume.step_y) * y_s).abs() < 0.5,
+                            out,
+                            None,
+                        );
+                        continue;
                     }
                     let mut idx = 0_usize;
                     for iz in 0..volume.size_z {

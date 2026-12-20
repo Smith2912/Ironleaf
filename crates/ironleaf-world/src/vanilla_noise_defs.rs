@@ -1386,6 +1386,7 @@ impl NormalNoiseDef {
             });
         }
         Ok(NormalNoiseSampler {
+            terrain_rows: Arc::default(),
             layers,
             range_min: -range_bound,
             range_max: range_bound,
@@ -1421,6 +1422,7 @@ impl NormalNoiseDef {
             });
         }
         Ok(NormalNoiseSampler {
+            terrain_rows: Arc::default(),
             layers,
             range_min: -range_bound,
             range_max: range_bound,
@@ -1488,12 +1490,36 @@ pub struct NoiseLayer {
 
 #[derive(Debug, Clone)]
 pub struct NormalNoiseSampler {
+    terrain_rows: Arc<OnceLock<(u64, Vec<TerrainRow>)>>,
     layers: Vec<NoiseLayer>,
     range_min: f32,
     range_max: f32,
 }
 
 impl NormalNoiseSampler {
+    // Only the first vertical scale for a sampler is retained. Different
+    // scales and grids continue to prepare levels at their actual coordinates.
+    pub(crate) fn terrain_rows(&self, scale: f64) -> Option<&[TerrainRow]> {
+        if self.layers.len() > 32 {
+            return None;
+        }
+        let (key, rows) = self.terrain_rows.get_or_init(|| {
+            let rows = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let factor = scale * layer.frequency;
+                    std::array::from_fn(|i| {
+                        let y = f64::from(-64 + 8 * i as i32) * factor;
+                        layer.noise.prepare_y(y).ok()
+                    })
+                })
+                .collect();
+            (scale.to_bits(), rows)
+        });
+        (*key == scale.to_bits()).then_some(rows)
+    }
+
     #[inline]
     pub fn range(&self) -> (f32, f32) {
         (self.range_min, self.range_max)
@@ -1575,7 +1601,7 @@ pub struct SmearedNoiseLayer {
     pub amplitude: f32,
 }
 
-type BlendRow = [Option<PreparedPerlinY>; 49];
+type TerrainRow = [Option<PreparedPerlinY>; 49];
 
 impl SmearedNoiseLayer {
     fn prepare_row(&self, row: &mut [Option<PreparedPerlinY>], y: i32, dy: i32, scale: f64) {
@@ -1589,7 +1615,7 @@ impl SmearedNoiseLayer {
 
 #[derive(Debug, Clone)]
 pub struct BlendedNoiseSampler {
-    terrain_rows: Arc<OnceLock<Vec<BlendRow>>>,
+    terrain_rows: Arc<OnceLock<Vec<TerrainRow>>>,
     min_limit: Vec<SmearedNoiseLayer>,
     max_limit: Vec<SmearedNoiseLayer>,
     main: Vec<SmearedNoiseLayer>,
@@ -2108,6 +2134,32 @@ mod tests {
         assert!(long_str.len() > 55);
         let digest = md5_digest(long_str.as_bytes());
         assert_ne!(digest, [0_u8; 16]);
+    }
+
+    #[test]
+    fn normal_rows_use_the_exact_vertical_scale() -> Result<(), NoiseBuildError> {
+        let mut random = VanillaRandomState::new(-371, false);
+        let noise = random.create_noise_sampler(NoiseKey::CaveCheese)?;
+        let scale = 0.666666687;
+        let rows = noise.terrain_rows(scale);
+        assert!(rows.is_some());
+        let rows = rows.unwrap_or_default();
+        assert_eq!(rows.len(), noise.layers().len());
+        assert!(noise.terrain_rows(scale + f64::EPSILON).is_none());
+        for (row, layer) in rows.iter().zip(noise.layers()) {
+            let xz = layer
+                .noise
+                .prepare_xz(-0.812, 975.0)
+                .map_err(|_| NoiseBuildError::PerlinConstruction)?;
+            for (i, &level) in row.iter().enumerate() {
+                let factor = scale * layer.frequency;
+                let y = f64::from(-64 + 8 * i as i32) * factor;
+                let point = layer.noise.volume_point_with_xz(&xz, y).ok();
+                let cached = level.map(|y| layer.noise.volume_prepared(&xz, y));
+                assert_eq!(point.map(f32::to_bits), cached.map(f32::to_bits));
+            }
+        }
+        Ok(())
     }
 
     #[test]

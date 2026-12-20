@@ -1598,7 +1598,10 @@ mod tests {
             for &biome in grid.sections.iter().flatten() {
                 hash.write_i32(biome);
             }
-            let snapshot = state.store().snapshot_chunk(pos).ok_or(DimensionError::TerrainWorker)?;
+            let snapshot = state
+                .store()
+                .snapshot_chunk(pos)
+                .ok_or(DimensionError::TerrainWorker)?;
             for (cell, block) in snapshot.entries {
                 hash.write_u8(cell.x);
                 hash.write_i32(cell.y);
