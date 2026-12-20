@@ -3306,8 +3306,10 @@ fn expand_jigsaw_children(
                 }
                 for tgt_rot in Rotation::shuffled(rng) {
                     let tgt_jigsaws = element_jigsaws(cand_el, [0, 0, 0], tgt_rot, rng);
-                    let mut compatible =
-                        tgt_jigsaws.iter().filter(|j| src_j.can_attach(j)).peekable();
+                    let mut compatible = tgt_jigsaws
+                        .iter()
+                        .filter(|j| src_j.can_attach(j))
+                        .peekable();
                     if compatible.peek().is_none() {
                         continue;
                     }

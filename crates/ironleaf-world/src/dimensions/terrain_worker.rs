@@ -1,9 +1,9 @@
 //! One bounded request per worker. A second Overworld worker can serve
 //! disjoint viewers using the same seed and an independent bounded cache.
 use super::*;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 type Generator = Box<VanillaChunkGenerator>;
@@ -14,7 +14,44 @@ type Completed = (Option<Generator>, Result<PendingTerrain, DimensionError>);
 // every result of the one in-flight request fits without an owner receiving.
 pub(super) const MAX_BATCH: usize = crate::vanilla_generator::MAX_STREAM_BATCH;
 
+// Only the owner can offer a refill. Only the worker can close a batch.
+// Closing and draining share a lock so no positions can be accepted after
+// the worker commits to returning the generator with its final result.
+#[derive(Default)]
+struct Refill(Mutex<Option<VecDeque<ChunkPos>>>);
+
+impl Refill {
+    fn start(&self, enabled: bool) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = enabled.then(VecDeque::new);
+    }
+
+    fn offer(&self, positions: &VecDeque<ChunkPos>) -> bool {
+        if let Ok(mut slot) = self.0.try_lock()
+            && let Some(extra) = slot.as_mut()
+            && extra.len() + positions.len() < MAX_BATCH
+        {
+            extra.extend(positions.iter().copied());
+            return true;
+        }
+        false
+    }
+
+    fn next(&self, tail: &mut VecDeque<ChunkPos>) -> Option<ChunkPos> {
+        if tail.len() <= MAX_BATCH / 3 {
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(extra) = slot.as_mut() {
+                tail.append(extra);
+            }
+            if tail.is_empty() {
+                *slot = None;
+            }
+        }
+        tail.pop_front()
+    }
+}
+
 pub(super) struct TerrainWorker {
+    refill: Arc<Refill>,
     jobs: Option<SyncSender<Job>>,
     results: Receiver<Completed>,
     thread: Option<thread::JoinHandle<()>>,
@@ -39,6 +76,8 @@ impl TerrainWorker {
         let (output, results) = mpsc::sync_channel(MAX_BATCH);
         let published = Arc::new(AtomicUsize::new(0));
         let finished = Arc::clone(&published);
+        let refill = Arc::new(Refill::default());
+        let more = Arc::clone(&refill);
         let thread = thread::Builder::new()
             .name("ironleaf-terrain".into())
             .spawn(move || {
@@ -82,7 +121,7 @@ impl TerrainWorker {
                             });
                         #[cfg(test)]
                         crate::vanilla_generator::record(40, time_worker);
-                        let Some(next) = tail.pop_front() else {
+                        let Some(next) = more.next(&mut tail) else {
                             break result;
                         };
                         if !publish((None, result)) {
@@ -97,6 +136,7 @@ impl TerrainWorker {
             })
             .map_err(|_| DimensionError::TerrainWorker)?;
         Ok(Self {
+            refill,
             jobs: Some(jobs),
             results,
             thread: Some(thread),
@@ -123,6 +163,7 @@ impl TerrainWorker {
             return Ok(());
         };
         tail.truncate(MAX_BATCH - 1);
+        self.refill.start(!tail.is_empty());
         std::mem::swap(generator, &mut job);
         if let Err(
             mpsc::TrySendError::Full((mut returned, _, _))
@@ -146,6 +187,28 @@ impl TerrainWorker {
     // Only a request for a specific queued column can block here. Earlier
     // disposable columns are still absent from the store and will be
     // rescheduled from the active view if needed.
+    // Refill only a continuing prefix of a split view. The count includes
+    // queued results, the in-progress position and all reserved lookahead.
+    pub(super) fn refill_after(&self, queue: &VecDeque<ChunkPos>) -> Option<usize> {
+        let count = self.tail.len() + 1;
+        (self.lookahead
+            && count <= MAX_BATCH / 2
+            && queue.len() > count
+            && self.pending == queue.front().copied()
+            && self.tail.iter().eq(queue.iter().skip(1).take(count - 1)))
+        .then_some(count)
+    }
+
+    pub(super) fn extend_view(&mut self, positions: VecDeque<ChunkPos>) {
+        if self.lookahead
+            && !positions.is_empty()
+            && self.tail.len() + positions.len() < MAX_BATCH
+            && self.refill.offer(&positions)
+        {
+            self.tail.extend(positions);
+        }
+    }
+
     pub fn claim(
         &mut self,
         generator: &mut VanillaChunkGenerator,
@@ -223,6 +286,39 @@ impl Drop for TerrainWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_refill_closes_before_the_last_publication() -> Result<(), DimensionError> {
+        let state = DimensionState::new(DimensionId::End, 7, 1)?;
+        let mut worker = TerrainWorker::new(&state.generator)?;
+        let mut queue: VecDeque<_> = (0..(MAX_BATCH + 1) as i32)
+            .map(|x| ChunkPos { x, z: 0 })
+            .collect();
+        worker.pending = queue.front().copied();
+        worker.tail = queue.iter().copied().skip(1).take(2).collect();
+        worker.refill.start(true);
+        assert_eq!(worker.refill_after(&queue), None);
+        worker.lookahead = true;
+        assert_eq!(worker.refill_after(&queue), Some(3));
+        queue.swap(1, 2);
+        assert_eq!(worker.refill_after(&queue), None);
+        queue.swap(1, 2);
+        let mut local = worker.tail.clone();
+        worker.extend_view(queue.iter().copied().skip(3).collect());
+        assert_eq!(worker.tail, local); // over capacity
+        queue.pop_back();
+        worker.extend_view(queue.iter().copied().skip(3).collect());
+        assert_eq!(worker.tail.len() + 1, MAX_BATCH);
+        assert_eq!(worker.refill_after(&queue), None);
+        for &expected in queue.iter().skip(1) {
+            assert_eq!(worker.refill.next(&mut local), Some(expected));
+        }
+        assert_eq!(worker.refill.next(&mut local), None);
+        worker.tail.clear();
+        worker.extend_view(queue.iter().copied().skip(3).collect());
+        assert!(worker.tail.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn polling_waits_for_this_publication_even_after_a_synchronous_claim()

@@ -562,10 +562,18 @@ impl DimensionState {
     }
 
     /// Prefetch only from the front of an already planned half of a single
-    /// view. Never queue behind a busy worker or cross its routing boundary.
+    /// view. A refill must match every outstanding position in order.
     pub fn request_view_chunks(
         &mut self,
         queue: &VecDeque<ChunkPos>,
+    ) -> Result<(), DimensionError> {
+        self.request_view_inner(queue, true)
+    }
+
+    fn request_view_inner(
+        &mut self,
+        queue: &VecDeque<ChunkPos>,
+        rolling: bool,
     ) -> Result<(), DimensionError> {
         let Some(&pos) = queue.front() else {
             return Ok(());
@@ -574,20 +582,31 @@ impl DimensionState {
             return self.request_chunk(pos);
         };
         let west = pos.x < center.x;
-        let busy = if west {
-            self.distant
-                .as_ref()
-                .is_some_and(|d| d.worker.pending.is_some())
+        let worker = if west {
+            self.distant.as_ref().map(|d| &d.worker)
         } else {
-            self.terrain_worker
-                .as_ref()
-                .is_some_and(|w| w.pending.is_some())
+            self.terrain_worker.as_ref()
         };
-        if busy || self.store.is_loaded(pos) || self.terrain_pending(pos) {
+        let busy = worker.filter(|w| w.pending.is_some());
+        let skip = if let Some(worker) = busy {
+            if !rolling || !self.in_split_view(pos) {
+                return Ok(());
+            }
+            let Some(count) = worker.refill_after(queue) else {
+                return Ok(());
+            };
+            count
+        } else {
+            if self.terrain_pending(pos) {
+                return Ok(());
+            }
+            1
+        };
+        if self.store.is_loaded(pos) {
             return Ok(());
         }
         let mut tail = VecDeque::new();
-        for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(1) {
+        for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(skip) {
             if (next.x < center.x) != west || !self.in_split_view(next) {
                 break;
             }
@@ -599,7 +618,18 @@ impl DimensionState {
                 tail.push_back(next);
             }
         }
-        self.request_terrain(pos, tail)
+        if busy.is_none() {
+            return self.request_terrain(pos, tail);
+        }
+        let worker = if west {
+            self.distant.as_mut().map(|d| &mut d.worker)
+        } else {
+            self.terrain_worker.as_mut()
+        };
+        if let Some(worker) = worker {
+            worker.extend_view(tail);
+        }
+        Ok(())
     }
 
     /// An individual request never adds speculative work.
@@ -1482,13 +1512,16 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
-        for batch in [12, 18, 18, 12] {
-            profile_batch(batch)?;
+        let mut reference = None;
+        for rolling in [false, true, true, false] {
+            let digest = profile_batch(rolling)?;
+            assert_eq!(*reference.get_or_insert(digest), digest);
         }
         Ok(())
     }
 
-    fn profile_batch(batch: usize) -> Result<(), DimensionError> {
+    fn profile_batch(rolling: bool) -> Result<u64, DimensionError> {
+        use std::hash::{DefaultHasher, Hasher};
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
         assert!(state.split_single_view(center, 12));
@@ -1538,10 +1571,7 @@ mod tests {
             for queue in &mut halves {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
-                        if !state.terrain_pending(pos) {
-                            let take = queue.iter().take(batch).copied().collect();
-                            state.request_view_chunks(&take)?;
-                        }
+                        state.request_view_inner(queue, rolling)?;
                         break;
                     }
                     queue.pop_front();
@@ -1558,11 +1588,26 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker breakdown wall={:?} owner={owner:?} batch={batch}",
+            "worker breakdown wall={:?} owner={owner:?} rolling={rolling}",
             start.elapsed()
         );
         crate::vanilla_generator::print_profile();
-        Ok(())
+        let mut hash = DefaultHasher::new();
+        assert_eq!(state.biome_grids.len(), 729);
+        for (&pos, grid) in &state.biome_grids {
+            for &biome in grid.sections.iter().flatten() {
+                hash.write_i32(biome);
+            }
+            let snapshot = state.store().snapshot_chunk(pos).ok_or(DimensionError::TerrainWorker)?;
+            for (cell, block) in snapshot.entries {
+                hash.write_u8(cell.x);
+                hash.write_i32(cell.y);
+                hash.write_u8(cell.z);
+                hash.write_u64(block.0 as u64);
+            }
+        }
+        eprintln!("installed digest={:x}", hash.finish());
+        Ok(hash.finish())
     }
 
     #[test]

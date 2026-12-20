@@ -673,16 +673,19 @@ pub(crate) fn place_static_feature(
             discard_chance_on_air_exposure,
             targets_start,
             targets_len,
-        } => place_ore(
-            region,
-            rng,
-            origin,
-            size,
-            discard_chance_on_air_exposure,
-            targets_start,
-            targets_len,
-            false,
-        ),
+        } => {
+            let settings = OreSettings {
+                size,
+                discard_air: discard_chance_on_air_exposure,
+                targets_start,
+                targets_len,
+            };
+            if let Some(window) = region.staged_window() {
+                place_ore(window, rng, origin, settings, false)
+            } else {
+                place_ore(region, rng, origin, settings, false)
+            }
+        }
         StaticFeature::ScatteredOre {
             size,
             discard_chance_on_air_exposure,
@@ -692,10 +695,12 @@ pub(crate) fn place_static_feature(
             region,
             rng,
             origin,
-            size,
-            discard_chance_on_air_exposure,
-            targets_start,
-            targets_len,
+            OreSettings {
+                size,
+                discard_air: discard_chance_on_air_exposure,
+                targets_start,
+                targets_len,
+            },
             true,
         ),
         StaticFeature::Overlay { start, len } => {
@@ -3609,9 +3614,9 @@ fn place_replace_blobs(
 // use individual block states. Slot order is the original target order.
 const ORE_BANDS: [(i32, i32); 3] = [(-64, -1), (0, 8), (9, 319)];
 
-fn ore_masks() -> &'static [OnceLock<[u64; 3]>] {
+fn ore_masks() -> &'static [[u64; 3]] {
     use super::tags_and_bsps::{RULE_TESTS, StaticRuleTest};
-    static MASKS: OnceLock<Vec<OnceLock<[u64; 3]>>> = OnceLock::new();
+    static MASKS: OnceLock<Vec<[u64; 3]>> = OnceLock::new();
     MASKS.get_or_init(|| {
         let compatible = RULE_TESTS.iter().all(|test| match *test {
             StaticRuleTest::BlockStateMatch(_) => false,
@@ -3633,16 +3638,31 @@ fn ore_masks() -> &'static [OnceLock<[u64; 3]>] {
             | StaticRuleTest::AnyOf { .. }
             | StaticRuleTest::Not(_) => true,
         });
-        if compatible && ORE_TARGETS.len() <= 64 {
-            vec![OnceLock::new(); blocks::BLOCKS.len()]
-        } else {
-            Vec::new()
+        if !compatible || ORE_TARGETS.len() > 64 {
+            return Vec::new();
         }
+        // Block state and horizontal location cannot affect these rules.
+        // Resolve the three masks per block once, outside every vein walk.
+        blocks::BLOCKS
+            .iter()
+            .map(|block| {
+                ORE_BANDS.map(|(height, _)| {
+                    let mut mask = 0;
+                    for (i, target) in ORE_TARGETS.iter().enumerate() {
+                        if eval_rule_test(target.target, block.default_state, [0, height, 0]) {
+                            mask |= 1_u64 << i;
+                        }
+                    }
+                    mask
+                })
+            })
+            .collect()
     })
 }
 
 #[inline]
 fn ore_target(
+    table: &[[u64; 3]],
     start: usize,
     len: usize,
     current: VanillaBlockState,
@@ -3654,19 +3674,8 @@ fn ore_target(
     let y = pos[1];
     if (-64..=319).contains(&y)
         && let Some(id) = blocks::state_to_block(current)
-        && let Some(slot) = ore_masks().get(usize::from(id.0))
+        && let Some(masks) = table.get(usize::from(id.0))
     {
-        let masks = slot.get_or_init(|| {
-            ORE_BANDS.map(|(height, _)| {
-                let mut mask = 0;
-                for (i, target) in ORE_TARGETS.iter().enumerate() {
-                    if eval_rule_test(target.target, current, [0, height, 0]) {
-                        mask |= 1_u64 << i;
-                    }
-                }
-                mask
-            })
-        });
         let band = usize::from(y >= 0) + usize::from(y > 8);
         let offset = (masks[band] >> start).trailing_zeros() as usize;
         return (offset < len).then(|| ORE_TARGETS[start + offset].state);
@@ -3873,17 +3882,26 @@ fn visit_ore_cells_general(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place_ore(
-    region: &mut dyn WorldGenRegion,
-    rng: &mut WorldgenRandom,
-    origin: [i32; 3],
+struct OreSettings {
     size: i32,
     discard_air: f32,
     targets_start: usize,
     targets_len: usize,
+}
+
+fn place_ore<R: WorldGenRegion + ?Sized>(
+    region: &mut R,
+    rng: &mut WorldgenRandom,
+    origin: [i32; 3],
+    settings: OreSettings,
     scattered: bool,
 ) -> bool {
+    let OreSettings {
+        size,
+        discard_air,
+        targets_start,
+        targets_len,
+    } = settings;
     let targets = &ORE_TARGETS[targets_start..targets_start + targets_len];
     if targets.is_empty() || size <= 0 {
         return false;
@@ -3974,6 +3992,7 @@ fn place_ore(
     let min_world_y = region.min_y();
     let max_world_y = min_world_y + (region.height() as i32);
     let mut placed = false;
+    let table = ore_masks();
     visit_ore_cells(
         &spheres,
         [x_start, y_start, z_start],
@@ -3983,7 +4002,7 @@ fn place_ore(
             let Some(cur) = region.block_in_bounds(bx, by, bz) else {
                 return;
             };
-            if let Some(state) = ore_target(targets_start, targets_len, cur, [bx, by, bz]) {
+            if let Some(state) = ore_target(table, targets_start, targets_len, cur, [bx, by, bz]) {
                 let skip = discard_air > 0.0
                     && (discard_air >= 1.0 || rng.next_float() < discard_air)
                     && is_air_adjacent(region, bx, by, bz);
@@ -4007,7 +4026,7 @@ fn tri_offset(rng: &mut WorldgenRandom, spread: i32) -> i32 {
 }
 
 #[inline]
-fn is_air_adjacent(region: &dyn WorldGenRegion, x: i32, y: i32, z: i32) -> bool {
+fn is_air_adjacent<R: WorldGenRegion + ?Sized>(region: &R, x: i32, y: i32, z: i32) -> bool {
     Direction::ALL.iter().any(|d| {
         let s = d.step();
         blocks::is_air(region.get_block(x + s[0], y + s[1], z + s[2]))
@@ -9347,12 +9366,12 @@ mod tests {
                 for (start, target) in ORE_TARGETS.iter().enumerate() {
                     let expected =
                         eval_rule_test(target.target, state, pos).then_some(target.state);
-                    assert_eq!(ore_target(start, 1, state, pos), expected);
+                    assert_eq!(ore_target(ore_masks(), start, 1, state, pos), expected);
                     if let Some(next) = ORE_TARGETS.get(start + 1) {
                         let pair = expected.or_else(|| {
                             eval_rule_test(next.target, state, pos).then_some(next.state)
                         });
-                        assert_eq!(ore_target(start, 2, state, pos), pair);
+                        assert_eq!(ore_target(ore_masks(), start, 2, state, pos), pair);
                     }
                 }
             }
