@@ -168,10 +168,16 @@ impl CompiledDensityArena {
         else {
             return None;
         };
+        #[cfg(test)]
+        let time_coarse = std::time::Instant::now();
         let mut corners = [0.0; 25 * LEVELS];
         edges.corners(volume, &mut corners, |grid, buf| {
             self.eval_volume(ctx, input, grid, buf);
         });
+        #[cfg(test)]
+        crate::vanilla_generator::record(21, time_coarse);
+        #[cfg(test)]
+        let time_interpolate = std::time::Instant::now();
         interpolate(&corners, volume.size_y, out);
         let mut height = (air_from.clamp(-63, 320) + 64) as usize;
         for col in out.chunks_exact(volume.size_y) {
@@ -184,6 +190,10 @@ impl CompiledDensityArena {
             size_y: height,
             ..volume
         };
+        #[cfg(test)]
+        crate::vanilla_generator::record(22, time_interpolate);
+        #[cfg(test)]
+        let time_caves = std::time::Instant::now();
         let mut caves = ctx.acquire_buffer(lower.size());
         self.eval_volume(ctx, right, lower, &mut caves);
         for (base, cave) in out
@@ -197,6 +207,8 @@ impl CompiledDensityArena {
                 *v = if r < l { r } else { l };
             }
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(23, time_caves);
         ctx.release_buffer(caves);
         Some(height)
     }

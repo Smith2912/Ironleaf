@@ -307,10 +307,14 @@ impl VanillaChunkGenerator {
         let local = positions
             .map(|pos| Ok((pos, self.plan_proto(pos)?.finish()?)))
             .collect::<Result<Prepared, GeneratorError>>();
+        #[cfg(test)]
+        let time_wait = std::time::Instant::now();
         let mut done = helper
             .results
             .recv()
             .map_err(|_| GeneratorError::TerrainHelperStopped)??;
+        #[cfg(test)]
+        crate::vanilla_generator::record(17, time_wait);
         done.extend(local?);
         Ok(done)
     }
@@ -344,9 +348,13 @@ impl VanillaChunkGenerator {
             let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
             out.apply(&writes.fragments[slot], &mut owners, group);
         }
+        #[cfg(test)]
+        let time_flora = std::time::Instant::now();
         if self.dimension == DimensionId::Overworld {
             crate::vanilla_features::check_surface_flora(&mut out.blocks_y_fast, self.gen_height);
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(16, time_flora);
         out.deduplicate();
         Ok(out)
     }
@@ -390,6 +398,8 @@ impl VanillaChunkGenerator {
                 self.ensure_proto_carved_with_pin(npos, Some(target), prepared)?;
                 let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
                 if let Some(proto) = self.proto_cache.get(&npos) {
+                    #[cfg(test)]
+                    let time_window = std::time::Instant::now();
                     window_chunks[slot] = proto.blocks_y_fast.clone();
                     for source in earlier {
                         if let Some(i) = source.slot(npos) {
@@ -400,6 +410,8 @@ impl VanillaChunkGenerator {
                     }
                     window_biomes[slot] = proto.surface_biome;
                     window_biomes_quart[slot] = proto.biomes_quart.clone();
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(12, time_window);
                 }
             }
         }
@@ -413,6 +425,8 @@ impl VanillaChunkGenerator {
             })
             .unwrap_or_else(|| self.structure_starts(target));
 
+        #[cfg(test)]
+        let time_region = std::time::Instant::now();
         let mut region = StagedChunkRegion::from_chunks(
             self.seed,
             target,
@@ -426,6 +440,8 @@ impl VanillaChunkGenerator {
             region.set_chunk_biomes_quart(slot, bq);
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(13, time_region);
         region.record_writes();
 
         // Clip structure writes to the source. Features may reach any
@@ -435,6 +451,8 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
+        #[cfg(test)]
+        let time_features = std::time::Instant::now();
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,
@@ -444,6 +462,10 @@ impl VanillaChunkGenerator {
             &mut self.feature_eval,
         );
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(14, time_features);
+        #[cfg(test)]
+        let time_writes = std::time::Instant::now();
         let mut writes = Decoration {
             source: target,
             fragments: std::array::from_fn(|slot| Fragment {
@@ -565,6 +587,8 @@ impl VanillaChunkGenerator {
             }
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(15, time_writes);
         Ok(self.decorations.remember(writes))
     }
 }

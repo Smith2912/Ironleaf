@@ -3710,6 +3710,8 @@ impl CompiledDensityArena {
                 xz_scale,
                 y_scale,
             } => {
+                #[cfg(test)]
+                let time_noise3d = std::time::Instant::now();
                 out.fill(0.0);
                 // Scale coordinates via step_x/y/z in NormalNoiseSampler::add_to_volume
                 let noise = &self.noises[noise_idx];
@@ -3753,6 +3755,8 @@ impl CompiledDensityArena {
                         }
                     }
                 }
+                #[cfg(test)]
+                crate::vanilla_generator::record(19, time_noise3d);
             }
             CompiledOp::NoiseShiftedXz {
                 noise_idx,
@@ -3867,6 +3871,8 @@ impl CompiledDensityArena {
                 ctx.release_buffer(trans);
             }
             CompiledOp::OldBlendedNoise { blended_idx } => {
+                #[cfg(test)]
+                let time_blended = std::time::Instant::now();
                 self.blended_noises[blended_idx].sample_volume_into(
                     out,
                     volume.size_x,
@@ -3879,6 +3885,8 @@ impl CompiledDensityArena {
                     volume.step_y,
                     volume.step_z,
                 );
+                #[cfg(test)]
+                crate::vanilla_generator::record(18, time_blended);
             }
             CompiledOp::EndOuterIslands => {
                 for iz in 0..volume.size_z {

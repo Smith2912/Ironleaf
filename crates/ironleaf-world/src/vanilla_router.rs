@@ -1389,6 +1389,8 @@ impl NoiseChunk {
         ) else {
             return self.compute(router, ctx, out_blocks);
         };
+        #[cfg(test)]
+        let time_aquifer = std::time::Instant::now();
         let mut updates = Vec::new();
         for (column, (dest, densities)) in out_blocks
             .as_chunks_mut::<384>()
@@ -1417,6 +1419,8 @@ impl NoiseChunk {
                 }
             }
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(20, time_aquifer);
         Ok(updates)
     }
 

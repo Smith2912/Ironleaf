@@ -812,6 +812,8 @@ impl SurfaceSystem {
         let chunk_min_x = chunk_pos.x << 4;
         let chunk_min_z = chunk_pos.z << 4;
 
+        #[cfg(test)]
+        let time_heights = std::time::Instant::now();
         // Precompute initial column surface heights (WORLD_SURFACE_WG = highest non-air y + 1).
         let mut heights = [min_y; 256];
         let mut max_filled_y = min_y;
@@ -825,6 +827,8 @@ impl SurfaceSystem {
             }
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(24, time_heights);
         let volume = DensityVolume::block_grid(
             16,
             (max_filled_y - min_y + 1).max(1) as usize,
@@ -833,6 +837,8 @@ impl SurfaceSystem {
             min_y,
             chunk_min_z,
         );
+        #[cfg(test)]
+        let time_compile = std::time::Instant::now();
         let compiled_rule = CompiledMaterialRule::compile_named(
             rule_id,
             self,
@@ -842,6 +848,10 @@ impl SurfaceSystem {
             gen_ctx,
             volume,
         )?;
+        #[cfg(test)]
+        crate::vanilla_generator::record(25, time_compile);
+        #[cfg(test)]
+        let time_prelim = std::time::Instant::now();
         let mut ctx = MaterialRuleContext::new(
             self,
             random_state,
@@ -851,8 +861,12 @@ impl SurfaceSystem {
             volume,
             self.preliminary_surface_graph,
         )?;
+        #[cfg(test)]
+        crate::vanilla_generator::record(26, time_prelim);
         let underground = compiled_rule.underground();
 
+        #[cfg(test)]
+        let time_apply = std::time::Instant::now();
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -964,6 +978,8 @@ impl SurfaceSystem {
             }
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(27, time_apply);
         Ok(())
     }
 
@@ -1799,12 +1815,16 @@ impl RuleCompiler<'_, '_> {
                 let richness_ref = self.arena.compile_named(richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(filler_gap, self.random_state)?;
                 let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
+                #[cfg(test)]
+                let time_ore = std::time::Instant::now();
                 self.arena.sample_volume_into(
                     self.sampler_ctx,
                     density_ref,
                     self.expected_volume,
                     &mut density_buf,
                 )?;
+                #[cfg(test)]
+                crate::vanilla_generator::record(28, time_ore);
                 let richness_buf = self.ore_richness(richness_ref, &density_buf)?;
                 CompiledRule::OreVein {
                     ore_block: ore_st,

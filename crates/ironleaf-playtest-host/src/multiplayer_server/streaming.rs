@@ -153,6 +153,8 @@ pub(super) struct StreamState {
     idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
     serial_control: bool,
+    #[cfg(test)]
+    phases: [Duration; 4],
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -508,12 +510,18 @@ impl MultiplayerWorld {
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
+            #[cfg(test)]
+            let started = Instant::now();
             if self
                 .coordinator
                 .runtime_mut()
                 .poll_streamed_chunk(dim)
                 .map_err(|_| "terrain generation or installation failed")?
             {
+                #[cfg(test)]
+                {
+                    self.streams.phases[0] += started.elapsed();
+                }
                 self.streams.generated += 1;
                 // Refill the freed worker before encoding packets. The
                 // runtime has already replayed edits on this installation.
@@ -522,6 +530,11 @@ impl MultiplayerWorld {
                     && start.elapsed() < STREAM_SLICE
                 {
                     self.prepare_simulation(dim)?;
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    self.streams.phases[1] += started.elapsed();
                 }
             }
             // A slice of lighting can use this poll even if no generation
@@ -592,8 +605,14 @@ impl MultiplayerWorld {
                     .pending_stream_light()
                     .is_some()
                 {
+                    #[cfg(test)]
+                    let lighting = Instant::now();
                     rt.poll_streamed_chunk(dim)
                         .map_err(|_| "stream lighting failed")?;
+                    #[cfg(test)]
+                    {
+                        self.streams.phases[2] += lighting.elapsed();
+                    }
                 }
             }
         }
@@ -634,7 +653,13 @@ impl MultiplayerWorld {
             if budget == 0 {
                 continue;
             }
+            #[cfg(test)]
+            let encoding = Instant::now();
             let frame = self.stage_chunk_frame_in_dim(dim, pos)?;
+            #[cfg(test)]
+            {
+                self.streams.phases[3] += encoding.elapsed();
+            }
             // A legal oversized frame can travel alone. Avoid re-encoding a
             // frame that does not fit until the next acknowledgement.
             if bytes + frame.len() > budget && (waiting || !frames.is_empty()) {

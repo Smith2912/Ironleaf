@@ -73,6 +73,8 @@ struct PackedProto {
 
 impl PackedProtos {
     fn insert(&mut self, pos: ChunkPos, data: Arc<ProtoChunkData>) {
+        #[cfg(test)]
+        let time_pack = std::time::Instant::now();
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
@@ -109,6 +111,8 @@ impl PackedProtos {
         self.runs += columns.len();
         self.order.push_back(pos);
         self.chunks.insert(pos, PackedProto { metadata, columns });
+        #[cfg(test)]
+        crate::vanilla_generator::record(10, time_pack);
     }
 
     fn take(&mut self, pos: ChunkPos, height: usize) -> Option<ProtoChunkData> {
@@ -116,6 +120,8 @@ impl PackedProtos {
             mut metadata,
             columns,
         } = self.chunks.remove(&pos)?;
+        #[cfg(test)]
+        let time_unpack = std::time::Instant::now();
         self.order.retain(|&p| p != pos);
         self.runs -= columns.len();
         let mut blocks = Vec::with_capacity(256 * height);
@@ -124,6 +130,8 @@ impl PackedProtos {
         }
         debug_assert_eq!(blocks.len(), 256 * height);
         metadata.blocks_y_fast = blocks;
+        #[cfg(test)]
+        crate::vanilla_generator::record(11, time_unpack);
         Some(metadata)
     }
 }
@@ -607,7 +615,11 @@ impl VanillaChunkGenerator {
     // Keep structure and climate decisions on the owning generator. In
     // particular, equal-distance biome matches depend on the previous leaf.
     fn plan_proto(&mut self, chunk: ChunkPos) -> Result<ProtoPlan, GeneratorError> {
+        #[cfg(test)]
+        let time_structure = std::time::Instant::now();
         let structure_starts = self.structure_starts(chunk);
+        #[cfg(test)]
+        crate::vanilla_generator::record(0, time_structure);
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
         let dimension = self.dimension;
@@ -620,9 +632,15 @@ impl VanillaChunkGenerator {
         let q_min_z = quart_from_block(chunk.z << 4);
         let q_min_y = quart_from_block(self.geometry.min_y);
         let q_height = sec_count * 4;
+        #[cfg(test)]
+        let time_climate = std::time::Instant::now();
         let grid = match biome_source {
             VanillaBiomeSource::Overworld(params) => {
+                #[cfg(test)]
+                let time_climategrid = std::time::Instant::now();
                 let points = overworld_climate_grid(router, chunk)?;
+                #[cfg(test)]
+                crate::vanilla_generator::record(2, time_climategrid);
                 let columns: Vec<_> = points
                     .chunks_exact(q_height)
                     .map(|col| params.column(ClimateTargetPoint::from_array(col[0])))
@@ -685,6 +703,10 @@ impl VanillaChunkGenerator {
         let surface_biome =
             biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(1, time_climate);
+        #[cfg(test)]
+        let time_mask = std::time::Instant::now();
         let mask = if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
             let carv_ctx = if dimension == DimensionId::Overworld {
                 CarvingContext::OVERWORLD
@@ -731,6 +753,8 @@ impl VanillaChunkGenerator {
         } else {
             None
         };
+        #[cfg(test)]
+        crate::vanilla_generator::record(3, time_mask);
         Ok(ProtoPlan {
             chunk,
             structure_starts,
@@ -809,14 +833,24 @@ impl ProtoPlan {
             })
         };
 
+        #[cfg(test)]
+        let time_aquiferinit = std::time::Instant::now();
         // 3. Noise (with Beardifier hook attached to SamplerContext)
         let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
         let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
         let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
+        #[cfg(test)]
+        crate::vanilla_generator::record(4, time_aquiferinit);
+        #[cfg(test)]
+        let time_noise = std::time::Instant::now();
         let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
         let mut fluid_updates =
             noise_chunk.compute_terrain(router, &mut noise_ctx, &mut blocks_y_fast)?;
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(5, time_noise);
+        #[cfg(test)]
+        let time_surface = std::time::Instant::now();
         // 4. Surface
         let mut rs = router.random_state().clone();
         let surf_ctx = SurfaceGenerationContext {
@@ -835,6 +869,10 @@ impl ProtoPlan {
             &mut blocks_y_fast,
         )?;
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(6, time_surface);
+        #[cfg(test)]
+        let time_carve = std::time::Instant::now();
         // 5. Carvers (Overworld + Nether; End has no carvers)
         if let Some(mask) = self.mask.filter(|m| !m.is_empty()) {
             let mut carv_surf_ctx = SamplerContext::cached();
@@ -871,6 +909,8 @@ impl ProtoPlan {
             fluid_updates.append(&mut carv_updates);
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(7, time_carve);
         Ok(ProtoChunkData {
             blocks_y_fast,
             biomes_quart: self.biomes_quart,
@@ -957,12 +997,18 @@ impl VanillaChunkGenerator {
 
         let center_proto = window.get(&chunk).ok_or(FeatureError::EmptyChunkStorage)?;
         let extra = &center_proto.extra;
+        #[cfg(test)]
+        let time_snapshot = std::time::Instant::now();
         let mut full_blocks = self.pad_to_dimension_height(&center_proto.blocks_y_fast);
         if target_status == ChunkStatus::Full && self.dimension == DimensionId::Overworld {
             finish_bubble_columns(&mut full_blocks, usize::from(self.geometry.height));
             self.finish_connections(&window, chunk, &mut full_blocks);
         }
         let mut snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
+        #[cfg(test)]
+        crate::vanilla_generator::record(8, time_snapshot);
+        #[cfg(test)]
+        let time_entities = std::time::Instant::now();
         let mut block_entities = build_block_entities_for_chunk(
             chunk,
             self.gen_min_y,
@@ -981,6 +1027,8 @@ impl VanillaChunkGenerator {
             }
         }
 
+        #[cfg(test)]
+        crate::vanilla_generator::record(9, time_entities);
         let light = if target_status >= ChunkStatus::Light {
             let mut store = crate::ChunkStore::new_with_geometry(
                 self.geometry,
@@ -1624,6 +1672,70 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(test)]
+static PROFILE: [(AtomicU64, AtomicU64); 40] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 40];
+
+#[cfg(test)]
+pub(crate) fn record(i: usize, start: std::time::Instant) {
+    PROFILE[i].0.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    PROFILE[i].1.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+fn print_profile() {
+    let labels = [
+        "structure",
+        "climate",
+        "climategrid",
+        "mask",
+        "aquiferinit",
+        "noise",
+        "surface",
+        "carve",
+        "snapshot",
+        "entities",
+        "pack",
+        "unpack",
+        "window",
+        "region",
+        "features",
+        "writes",
+        "flora",
+        "wait",
+        "blended",
+        "noise3d",
+        "aquifer",
+        "coarse",
+        "interpolate",
+        "caves",
+        "heights",
+        "compile",
+        "prelim",
+        "apply",
+        "ore",
+        "step0",
+        "step1",
+        "step2",
+        "step3",
+        "step4",
+        "step5",
+        "step6",
+        "step7",
+        "step8",
+        "step9",
+        "step10",
+    ];
+    for ((ns, calls), label) in PROFILE.iter().zip(labels) {
+        let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
+        let count = calls.swap(0, Ordering::Relaxed);
+        eprintln!("cpu_profile {label} {ms}ms count={count}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vanilla_biomes::{BIOME_THE_END, BIOME_THE_VOID, BiomeDimension, biome_meta};
@@ -1671,6 +1783,7 @@ mod tests {
                 "unexplored parallel={parallel} wall={wall:?} digest={digest:x} first={first:?} p50={:?} p95={:?} max={:?}",
                 samples[312], samples[593], samples[624]
             );
+            print_profile();
         }
         Ok(())
     }

@@ -2438,6 +2438,8 @@ pub fn apply_biome_decoration_with_structures(
             for &global_idx in &possible_indices {
                 let pf_id = step_data.features[global_idx];
                 rng.set_feature_seed(deco_seed, global_idx, step);
+                #[cfg(test)]
+                let time_steps = std::time::Instant::now();
                 let _ = place_placed_ref_with_biome(
                     PlacedRef::Named(pf_id),
                     Some((pf_id, step)),
@@ -2446,6 +2448,8 @@ pub fn apply_biome_decoration_with_structures(
                     eval,
                     origin,
                 );
+                #[cfg(test)]
+                crate::vanilla_generator::record(29 + step, time_steps);
             }
         }
     }
