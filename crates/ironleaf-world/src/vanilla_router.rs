@@ -1555,6 +1555,32 @@ mod tests {
     }
 
     #[test]
+    fn partial_ore_cells_match_general_interpolation() -> Result<(), DensityError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, -42)?;
+        let mut arena = router.arena().clone();
+        let mut random = router.random_state().clone();
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, &mut random)?;
+        for height in 1..=24 {
+            let grid = DensityVolume::block_grid(16, height, 16, -16, -64, 32);
+            let wider = DensityVolume { size_x: 17, ..grid };
+            let mut fast = vec![0.0; grid.size()];
+            let mut reference = vec![0.0; wider.size()];
+            arena.sample_volume_into(&mut SamplerContext::cached(), toggle, grid, &mut fast)?;
+            arena.sample_volume_into(
+                &mut SamplerContext::uncached(),
+                toggle,
+                wider,
+                &mut reference,
+            )?;
+            for (i, v) in fast.iter().enumerate() {
+                let idx = i + i / (16 * height) * height;
+                assert_eq!(v.to_bits(), reference[idx].to_bits());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn terrain_edges_and_sky_match_full_volume() -> Result<(), DensityError> {
         for seed in [0, -789] {
             let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, seed)?;

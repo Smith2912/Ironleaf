@@ -199,7 +199,10 @@ fn stream_unexplored_view() -> Result<(), String> {
     }
     let elapsed = start.elapsed();
     let generated = world.streams.generated - before;
-    eprintln!("cpu_profile install/light/extra/pack {:?}", world.streams.phases);
+    eprintln!(
+        "cpu_profile install/light/extra/pack {:?}",
+        world.streams.phases
+    );
     // Terrain workers also run during these waits. Sleeping time is not
     // an estimate of the gain from removing the scheduler delay.
     eprintln!(

@@ -97,7 +97,7 @@ impl TerrainEdges {
 // Visit contiguous Y columns. Compute each horizontal plane once and
 // preserve the original Z, X, then repeated Y additions bit for bit.
 pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
-    let levels = height / 8 + 1;
+    let levels = (height - 1).div_ceil(8) + 1;
     for (index, col) in out.chunks_exact_mut(height).enumerate() {
         let x = index % 16;
         let z = index / 16;
@@ -108,7 +108,8 @@ pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
         let (a, b, c, d) = (corner(0), corner(1), corner(5), corner(6));
         let plane = |i: usize| mth_lerp(ax, mth_lerp(az, a[i], c[i]), mth_lerp(az, b[i], d[i]));
         let mut lower = plane(0);
-        for (y, cell) in col.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let (cells, tail) = col.as_chunks_mut::<8>();
+        for (y, cell) in cells.iter_mut().enumerate() {
             let upper = plane(y + 1);
             let step = (upper - lower) * 0.125;
             let mut val = lower + step * 0.0;
@@ -117,6 +118,21 @@ pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
                 val += step;
             }
             lower = upper;
+        }
+        // Material volumes can end mid-cell. A single sample on a
+        // plane needs no upper neighbor in the original evaluator.
+        if !tail.is_empty() {
+            let upper = if tail.len() == 1 {
+                lower
+            } else {
+                plane(levels - 1)
+            };
+            let step = (upper - lower) * 0.125;
+            let mut val = lower + step * 0.0;
+            for slot in tail {
+                *slot = val;
+                val += step;
+            }
         }
     }
 }

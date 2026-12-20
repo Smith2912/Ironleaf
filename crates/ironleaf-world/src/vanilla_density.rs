@@ -3568,6 +3568,16 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, when_in, volume, out);
                 let mut in_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, input, volume, &mut in_buf);
+                // A constant outside branch can be selected in place.
+                if let CompiledOp::Constant(value) = self.ops[when_out] {
+                    for (slot, &v) in out.iter_mut().zip(&in_buf) {
+                        if v < min_inc || v >= max_exc {
+                            *slot = value;
+                        }
+                    }
+                    ctx.release_buffer(in_buf);
+                    return;
+                }
                 // In the aligned Overworld grid, the underground branch often
                 // has no consumers above sea level. Preserve the grid origin
                 // and step so each remaining sample has identical coordinates.
@@ -3579,7 +3589,6 @@ impl CompiledDensityArena {
                     && volume.step_z == 4
                     && !ctx.hook.has_blender()
                     && !ctx.hook.has_beardifier()
-                    && !matches!(self.ops[when_out], CompiledOp::Constant(_))
                 {
                     let outside = |&v: &f32| v < min_inc || v >= max_exc;
                     let height = in_buf
@@ -4434,7 +4443,6 @@ impl CompiledDensityArena {
             && volume.size_x == 16
             && volume.size_z == 16
             && volume.size_y != 0
-            && volume.size_y.is_multiple_of(8)
             && volume.min_x == cell_vol.min_x
             && volume.min_y == cell_vol.min_y
             && volume.min_z == cell_vol.min_z

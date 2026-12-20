@@ -803,8 +803,34 @@ impl SurfaceSystem {
         arena: &CompiledDensityArena,
         sampler_ctx: &mut SamplerContext<'_>,
         rule_id: NamedMaterialRuleId,
+        biome_at: impl FnMut(i32, i32, i32) -> BiomeId,
+        blocks_y_fast: &mut [VanillaBlockState],
+    ) -> Result<(), SurfaceRuleError> {
+        self.build_chunk_surface(
+            chunk_pos,
+            gen_ctx,
+            random_state,
+            arena,
+            sampler_ctx,
+            rule_id,
+            biome_at,
+            blocks_y_fast,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_chunk_surface(
+        &self,
+        chunk_pos: ChunkPos,
+        gen_ctx: SurfaceGenerationContext,
+        random_state: &mut VanillaRandomState,
+        arena: &CompiledDensityArena,
+        sampler_ctx: &mut SamplerContext<'_>,
+        rule_id: NamedMaterialRuleId,
         mut biome_at: impl FnMut(i32, i32, i32) -> BiomeId,
         blocks_y_fast: &mut [VanillaBlockState],
+        possible_biomes: Option<&[BiomeId]>,
     ) -> Result<(), SurfaceRuleError> {
         let min_y = gen_ctx.min_gen_y;
         let height = gen_ctx.gen_depth.max(1) as usize;
@@ -864,6 +890,14 @@ impl SurfaceSystem {
         #[cfg(test)]
         crate::vanilla_generator::record(26, time_prelim);
         let underground = compiled_rule.underground();
+        // The generator supplies all quart biomes, including the zoom
+        // border. Without that proof, keep evaluating the caller's biome
+        // callback for every solid block, in the original order.
+        let simple = underground.as_ref().filter(|deep| {
+            possible_biomes.is_some_and(|set| {
+                !set.is_empty() && !set.iter().any(|b| deep.exceptions.contains(b))
+            })
+        });
 
         #[cfg(test)]
         let time_apply = std::time::Instant::now();
@@ -908,7 +942,12 @@ impl SurfaceSystem {
                 let mut next_ceiling_stone_y = i32::MAX;
 
                 let mut y = col_height.min(max_y);
-                while y >= min_y {
+                let bottom = if simple.is_some() {
+                    min_y.max(surface_min.min(min_y + volume.size_y as i32))
+                } else {
+                    min_y
+                };
+                while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
                     if blocks::is_air(old) {
@@ -959,6 +998,43 @@ impl SurfaceSystem {
                         }
                     }
                     y -= 1;
+                }
+
+                if let Some(deep) = simple
+                    && y >= min_y
+                {
+                    let count = (y - min_y + 1) as usize;
+                    // Below the surface guard no rule reads stone depths or
+                    // water height. Only ore, the two vertical gradients and
+                    // biome exceptions can affect the material here.
+                    let column = &mut blocks_y_fast[col_base..col_base + count];
+                    let copper = &deep.copper[ore_start..ore_start + count];
+                    let iron = &deep.iron[ore_start..ore_start + count];
+                    for (i, block) in column.iter_mut().enumerate().rev() {
+                        let by = min_y + i as i32;
+                        if by >= deep.floor_end
+                            && (by <= deep.solid_end || by >= deep.blend_end)
+                            && copper[i] <= 0.0
+                            && iron[i] <= 0.0
+                        {
+                            if by <= deep.solid_end
+                                && !blocks::is_air(*block)
+                                && blocks::fluid_at(*block).is_none()
+                            {
+                                *block = deep.solid;
+                            }
+                            continue;
+                        }
+                        if blocks::is_air(*block) || blocks::fluid_at(*block).is_some() {
+                            continue;
+                        }
+                        ctx.update_y(0, 0, i32::MIN, by);
+                        if let Some(state) =
+                            compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, surface_biome)
+                        {
+                            *block = state;
+                        }
+                    }
                 }
 
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
@@ -1336,11 +1412,14 @@ impl CompiledMaterialRule {
             CompiledCond::VerticalGradient {
                 false_at_and_above, ..
             },
-            _,
+            floor_block,
         ) = condition(floor)?
         else {
             return None;
         };
+        if !matches!(self.rules[floor_block], CompiledRule::Block(_)) {
+            return None;
+        }
         if !matches!(condition(surface)?.0, CompiledCond::AbovePreliminarySurface) {
             return None;
         }
@@ -3677,6 +3756,58 @@ mod tests {
         let terracotta = blocks::default_state_by_name("terracotta");
         assert!(sys.clay_bands().iter().any(|&b| Some(b) == terracotta));
         assert!(sys.clay_bands().iter().any(|&b| Some(b) != terracotta));
+        Ok(())
+    }
+
+    #[test]
+    fn generated_surface_matches_callback_in_caves() -> Result<(), SurfaceRuleError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 597)?;
+        let mut state = router.random_state().clone();
+        let system = SurfaceSystem::new(
+            &mut state,
+            BLOCK_STONE,
+            63,
+            DensityGraphId::OverworldChunkSurfaceLevel,
+        )?;
+        for x in [-36, 0, 7, 26] {
+            let pos = ChunkPos { x, z: -3 };
+            let mut raw = vec![BLOCK_AIR; 16 * 16 * 384];
+            for (i, col) in raw.as_chunks_mut::<384>().0.iter_mut().enumerate() {
+                col[..95 + (i % 77)].fill(BLOCK_STONE);
+                col[20..32].fill(crate::vanilla_router::BLOCK_WATER);
+                col[62..70].fill(BLOCK_AIR);
+                if i % 7 == 0 {
+                    col[75..120].fill(BLOCK_AIR);
+                }
+            }
+            for alternate in [BIOME_BADLANDS, BIOME_SULFUR_CAVES] {
+                let biome = |_, y, _| if y < 25 { alternate } else { BIOME_PLAINS };
+                let mut expected = raw.clone();
+                let mut actual = raw.clone();
+                system.build_surface(
+                    pos,
+                    SurfaceGenerationContext::OVERWORLD,
+                    &mut state,
+                    router.arena(),
+                    &mut SamplerContext::cached(),
+                    NamedMaterialRuleId::Overworld,
+                    biome,
+                    &mut expected,
+                )?;
+                system.build_chunk_surface(
+                    pos,
+                    SurfaceGenerationContext::OVERWORLD,
+                    &mut state,
+                    router.arena(),
+                    &mut SamplerContext::cached(),
+                    NamedMaterialRuleId::Overworld,
+                    biome,
+                    &mut actual,
+                    Some(&[alternate, BIOME_PLAINS]),
+                )?;
+                assert!(actual == expected, "chunk {pos:?}, biome {alternate:?}");
+            }
+        }
         Ok(())
     }
 

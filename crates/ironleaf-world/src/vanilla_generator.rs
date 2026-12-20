@@ -858,7 +858,7 @@ impl ProtoPlan {
             gen_depth: self.gen_height as i32,
             sea_level: self.sea_level,
         };
-        self.surface_system.build_surface(
+        self.surface_system.build_chunk_surface(
             chunk,
             surf_ctx,
             &mut rs,
@@ -867,6 +867,7 @@ impl ProtoPlan {
             self.surface_rule,
             biome_at_block,
             &mut blocks_y_fast,
+            Some(&padded_biomes),
         )?;
 
         #[cfg(test)]
@@ -1680,7 +1681,9 @@ static PROFILE: [(AtomicU64, AtomicU64); 40] =
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
-    PROFILE[i].0.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    PROFILE[i]
+        .0
+        .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     PROFILE[i].1.fetch_add(1, Ordering::Relaxed);
 }
 
