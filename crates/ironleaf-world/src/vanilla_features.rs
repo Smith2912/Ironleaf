@@ -654,6 +654,32 @@ impl StagedChunkRegion {
     }
 
     #[inline]
+    fn quart_biome(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
+        let cx = qx >> 2;
+        let cz = qz >> 2;
+        let dx = cx - self.center_chunk.x;
+        let dz = cz - self.center_chunk.z;
+        if dx.abs() > 1 || dz.abs() > 1 {
+            return self.biomes[4];
+        }
+        let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+        if let Some(quart) = &self.biomes_quart[slot] {
+            let q_height = quart.len() / 16;
+            if q_height > 0 {
+                let lx = (qx & 3) as usize;
+                let lz = (qz & 3) as usize;
+                let q_min_y = self.min_y >> 2;
+                let clamped_qy = (qy - q_min_y).clamp(0, (q_height - 1) as i32) as usize;
+                let q_idx = (lx + lz * 4) * q_height + clamped_qy;
+                if let Some(&b) = quart.get(q_idx) {
+                    return b;
+                }
+            }
+        }
+        self.biomes[slot]
+    }
+
+    #[inline]
     pub fn chunk_blocks(&self, dx: i32, dz: i32) -> Option<&[VanillaBlockState]> {
         if dx.abs() > 1 || dz.abs() > 1 {
             return None;
@@ -792,30 +818,23 @@ impl WorldGenRegion for StagedChunkRegion {
     }
 
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId {
-        self.biome_manager.get_biome(x, y, z, |qx, qy, qz| {
-            let cx = qx >> 2;
-            let cz = qz >> 2;
-            let dx = cx - self.center_chunk.x;
-            let dz = cz - self.center_chunk.z;
-            if dx.abs() > 1 || dz.abs() > 1 {
-                return self.biomes[4];
-            }
-            let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
-            if let Some(quart) = &self.biomes_quart[slot] {
-                let q_height = quart.len() / 16;
-                if q_height > 0 {
-                    let lx = (qx & 3) as usize;
-                    let lz = (qz & 3) as usize;
-                    let q_min_y = self.min_y >> 2;
-                    let clamped_qy = (qy - q_min_y).clamp(0, (q_height - 1) as i32) as usize;
-                    let q_idx = (lx + lz * 4) * q_height + clamped_qy;
-                    if let Some(&b) = quart.get(q_idx) {
-                        return b;
-                    }
+        // Voronoi zoom selects exactly one of these eight quart points.
+        // Most feature attempts lie wholly within the same biome.
+        let qx = (x - 2) >> 2;
+        let qy = (y - 2) >> 2;
+        let qz = (z - 2) >> 2;
+        let first = self.quart_biome(qx, qy, qz);
+        for dx in 0..=1 {
+            for dz in 0..=1 {
+                if self.quart_biome(qx + dx, qy + 1, qz + dz) != first
+                    || ((dx | dz) != 0 && self.quart_biome(qx + dx, qy, qz + dz) != first)
+                {
+                    let (x, y, z) = self.biome_manager.zoom_quart(x, y, z);
+                    return self.quart_biome(x, y, z);
                 }
             }
-            self.biomes[slot]
-        })
+        }
+        first
     }
 
     fn ocean_floor_ceiling(&self) -> i32 {
@@ -2819,6 +2838,35 @@ mod tests {
         let bedrock =
             blocks::default_state_by_name("bedrock").ok_or(FeatureError::EmptyChunkStorage)?;
         assert_eq!(end.get_block(0, 62, 0), bedrock);
+        Ok(())
+    }
+
+    #[test]
+    fn uniform_quarts_match_zoom_at_cave_and_region_borders() -> Result<(), FeatureError> {
+        let mut region = StagedChunkRegion::new_filled(
+            137,
+            ChunkPos { x: -1, z: 1 },
+            -64,
+            128,
+            63,
+            VanillaBlockState::AIR,
+            BIOME_PLAINS,
+        )?;
+        for slot in [0, 1, 3, 4, 5, 7, 8] {
+            let mut quart = vec![BIOME_PLAINS; 16 * 32];
+            for column in quart.chunks_exact_mut(32) {
+                column[..slot + 1].fill(crate::vanilla_biomes::BIOME_DRIPSTONE_CAVES);
+            }
+            region.set_chunk_biomes_quart(slot, quart);
+        }
+        for x in -36..20 {
+            for z in -4..52 {
+                for y in [-80, -62, -57, -51, -45, -42, -37, -28, 0, 80] {
+                    let (a, b, c) = region.biome_manager.zoom_quart(x, y, z);
+                    assert_eq!(region.get_biome(x, y, z), region.quart_biome(a, b, c));
+                }
+            }
+        }
         Ok(())
     }
 

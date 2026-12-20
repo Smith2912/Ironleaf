@@ -89,7 +89,8 @@ jobs:
           LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
-            --config profile.release.codegen-units=16)
+            --config profile.release.codegen-units=16
+            --config 'profile.release.strip="none"')
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --test-threads=1 terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
             fresh_section_matches_normal_writes random_state_instantiates_overworld \
@@ -135,18 +136,20 @@ jobs:
             incremental_chunk_light_engine_cross_chunk_decrease_and_increase \
             packed_nibbles_read_each_lane \
             bounded_ore_pruning_matches_pairwise \
+            uniform_quarts_match_zoom \
+            prepared_structure_replays_follow \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 52 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 54 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
-          grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
           # Count scalar and packed operations in frequently sampled Rust functions.
           exe=$(find target/release/deps -maxdepth 1 -name 'ironleaf_world-*' -type f -executable -print -quit)
           if [[ -n "$exe" ]] && command -v objdump >/dev/null; then
             objdump -Cd --no-show-raw-insn "$exe" | awk '
               /^[[:xdigit:]]+ <.*>:/ { name=$0 }
-              name ~ /::(apply_caves|terrain_density|add_runs|add_column|add_terrain_grid|sample_cell_prepared|vertical_cell|add_block_planes|eval_volume|place_ore|visit_ore_cells|compute_terrain|build_chunk_surface|propagate_increases|interpolate_prefix|fill_solid)/ {
+              name ~ /::(apply_caves|merge_caves|scalar_caves|terrain_density|add_runs|add_column|add_terrain_grid|sample_cell_prepared|vertical_cell|add_block_planes|eval_volume|place_ore|visit_ore_cells|compute_terrain|build_chunk_surface|propagate_increases|interpolate_prefix|fill_solid)/ {
                 if ($2 ~ /^(mulss|addss|subss|divss)$/) scalar[name]++
                 if ($2 ~ /^(mulps|addps|subps|divps)$/) packed[name]++
                 if ($2 ~ /^(call|callq)$/) calls[name]++
@@ -194,6 +197,22 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+      - name: Compare the repository release profile on the same processor
+        shell: bash
+        run: |
+          set -euo pipefail
+          host=(cargo +1.99.0 test --locked --jobs 2 --release --lib -p ironleaf-playtest-host)
+          "${host[@]}" --no-run
+          for profile in production ci ci production; do
+            codegen=()
+            if [[ "$profile" == ci ]]; then
+              codegen=(--config profile.release.lto=false --config profile.release.codegen-units=16)
+            fi
+            echo "release profile=$profile"
+            "${host[@]}" "${codegen[@]}" -- --ignored --test-threads=1 --nocapture stream_unexplored_view \
+              | tee "$RUNNER_TEMP/production.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/production.log"
+          done
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

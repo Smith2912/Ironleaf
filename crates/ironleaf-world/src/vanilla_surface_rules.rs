@@ -2304,17 +2304,43 @@ impl VeinFields {
         let height = volume.size_y.min(114);
         // All samples are interpolations of the eight corners. Leave
         // 0.01 clearance for f32 rounding over the seven additions.
-        let mut active = [0_u16; 16];
-        for (index, bits) in active.iter_mut().enumerate() {
-            let base = (index % 4 + index / 4 * 5) * 16;
-            for y in 0..height.div_ceil(8) {
-                if [0, 16, 80, 96].into_iter().any(|off| {
-                    let i = base + off + y;
-                    toggle.0[i].abs() >= 0.39 || toggle.0[i + 1].abs() >= 0.39
-                }) {
-                    *bits |= 1 << y;
+        // Bound each 4x8x4 cell once. Iron needs a negative toggle,
+        // copper needs a positive one. Use the least restrictive edge fade
+        // anywhere in the cell. The 0.01 margin covers rounding of the two
+        // horizontal lerps and eight vertical adds for magnitudes <= 256.
+        let mut corners = [0_u16; 25];
+        let levels = height.div_ceil(8);
+        if volume.min_y == -64 && volume.step_y == 1 {
+            for (mask, column) in corners.iter_mut().zip(toggle.0.as_chunks::<16>().0) {
+                for y in 0..levels {
+                    let lo = y as i32 * 8 - 64;
+                    let hi = lo + 7;
+                    let (sign, edge) = if hi < -8 {
+                        (-1.0, (hi + 60).min(-8 - lo))
+                    } else if lo >= 0 {
+                        (1.0, hi.min(50 - lo))
+                    } else {
+                        continue;
+                    };
+                    let threshold = 0.59 - edge.min(20) as f32 * 0.01;
+                    let a = column[y];
+                    let b = column[y + 1];
+                    if a * sign >= threshold
+                        || b * sign >= threshold
+                        || a.abs() > 256.0
+                        || b.abs() > 256.0
+                    {
+                        *mask |= 1 << y;
+                    }
                 }
             }
+        } else {
+            corners.fill((1 << levels) - 1);
+        }
+        let mut active = [0_u16; 16];
+        for (index, bits) in active.iter_mut().enumerate() {
+            let i = index % 4 + index / 4 * 5;
+            *bits = corners[i] | corners[i + 1] | corners[i + 5] | corners[i + 6];
         }
         for column in 0..256 {
             let mut pending = active[column % 16 / 4 + column / 64 * 4];

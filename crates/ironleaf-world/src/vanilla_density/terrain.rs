@@ -316,6 +316,10 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, field, grid, dest);
             });
         }
+        Self::merge_caves(&corners, levels, out);
+    }
+
+    fn merge_caves(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
         for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
             let (x, z) = (index % 16, index / 16);
             let offset = (x / 4 + z / 4 * 5) * levels;
@@ -328,7 +332,53 @@ impl CompiledDensityArena {
                 mth_lerp(ax, near, far)
             };
             let mut low = corners.each_ref().map(|field| plane(field, 0));
-            for (y, cell) in col[..volume.size_y]
+            for (y, cell) in col[..(levels - 1) * 8]
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let high = corners.each_ref().map(|field| plane(field, y + 1));
+                let step: [f32; 4] = std::array::from_fn(|i| (high[i] - low[i]) * 0.125);
+                let mut v: [f32; 4] = std::array::from_fn(|i| low[i] + step[i] * 0.0);
+                for slot in cell.iter_mut() {
+                    *slot = Self::eval_unary(UnaryOp::Squeeze, *slot);
+                }
+                // The vertical recurrence is deliberately additive. Multiplying
+                // the step by the row number rounds differently at cave faces.
+                let mut rows = [[0.0; 4]; 8];
+                for row in &mut rows {
+                    *row = v;
+                    for i in 0..4 {
+                        v[i] += step[i];
+                    }
+                }
+                for (slot, [toggle, thickness, a, b]) in cell.iter_mut().zip(rows) {
+                    let cave = thickness + a.abs().max(b.abs()) * 1.5;
+                    if !(-1_000_000.0..0.0).contains(&toggle) && cave < *slot {
+                        *slot = cave;
+                    }
+                }
+                low = high;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn scalar_caves(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
+        for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
+            let (x, z) = (index % 16, index / 16);
+            let offset = (x / 4 + z / 4 * 5) * levels;
+            let ax = (x % 4) as f32 * 0.25;
+            let az = (z % 4) as f32 * 0.25;
+            let plane = |field: &[f32; 25 * LEVELS], y: usize| {
+                let a = offset + y;
+                let near = mth_lerp(az, field[a], field[a + 5 * levels]);
+                let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
+                mth_lerp(ax, near, far)
+            };
+            let mut low = corners.each_ref().map(|field| plane(field, 0));
+            for (y, cell) in col[..(levels - 1) * 8]
                 .as_chunks_mut::<8>()
                 .0
                 .iter_mut()
@@ -592,6 +642,45 @@ impl CompiledDensityArena {
 mod tests {
     use super::*;
     use crate::vanilla_router::{NoiseSettingsPreset, VanillaNoiseRouter};
+
+    #[test]
+    #[ignore = "compare vertical interpolation"]
+    fn profile_unexplored_cave_interpolation() {
+        use std::hint::black_box;
+        let mut seed = 111_u32;
+        let mut value = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32 as f32) / 2_147_483_648.0
+        };
+        let corners = std::array::from_fn(|_| std::array::from_fn(|_| value()));
+        let raw: Vec<_> = (0..256 * 384).map(|_| value()).collect();
+        for levels in [18, 49] {
+            let mut actual = raw.clone();
+            let mut expected = raw.clone();
+            CompiledDensityArena::scalar_caves(&corners, levels, &mut expected);
+            CompiledDensityArena::merge_caves(&corners, levels, &mut actual);
+            assert!(
+                expected
+                    .iter()
+                    .zip(&actual)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+            for scalar in [true, false, false, true] {
+                let start = std::time::Instant::now();
+                for _ in 0..256 {
+                    actual.copy_from_slice(&raw);
+                    let grid = black_box(&corners);
+                    if scalar {
+                        CompiledDensityArena::scalar_caves(grid, levels, &mut actual);
+                    } else {
+                        CompiledDensityArena::merge_caves(grid, levels, &mut actual);
+                    }
+                    black_box(&actual);
+                }
+                eprintln!("cave trial {scalar} {levels} {:?}", start.elapsed());
+            }
+        }
+    }
 
     #[test]
     fn coarse_sky_bound_keeps_every_possible_solid() -> Result<(), DensityError> {

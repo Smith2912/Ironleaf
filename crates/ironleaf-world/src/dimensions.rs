@@ -1481,13 +1481,6 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
-        for batch in [24, 12, 6, 18, 12, 24] {
-            profile_batch(batch)?;
-        }
-        Ok(())
-    }
-
-    fn profile_batch(batch: usize) -> Result<(), DimensionError> {
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
         assert!(state.split_single_view(center, 12));
@@ -1537,10 +1530,7 @@ mod tests {
             for queue in &mut halves {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
-                        if !state.terrain_pending(pos) {
-                            let take = queue.iter().take(batch).copied().collect();
-                            state.request_view_chunks(&take)?;
-                        }
+                        state.request_view_chunks(queue)?;
                         break;
                     }
                     queue.pop_front();
@@ -1557,7 +1547,7 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker breakdown wall={:?} owner={owner:?} batch={batch}",
+            "worker breakdown wall={:?} owner={owner:?}",
             start.elapsed()
         );
         crate::vanilla_generator::print_profile();

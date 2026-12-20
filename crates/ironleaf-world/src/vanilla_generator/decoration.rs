@@ -268,8 +268,15 @@ fn run_one(work: &Work) -> bool {
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanStep {
+    Terrain(ChunkPos),
+    Restore(ChunkPos),
+}
+
 #[derive(Default)]
 pub(crate) struct Prepared {
+    starts: BTreeMap<ChunkPos, Vec<StructureStart>>,
     // A worker consumes one immutable queue front-to-back. Once the
     // whole queue is covered there is no need to re-walk its halos.
     through: Option<ChunkPos>,
@@ -277,6 +284,14 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    // Structure planning has a history-dependent biome tie break. Replay
+    // in exactly the same order as composition, including the nine inputs
+    // before every evicted source. Share the 36-plan bound. Only one
+    // nonempty replay is allowed to hold pieces at any time.
+    fn room(&self) -> usize {
+        MAX_PLANS - self.jobs.len() - self.starts.len()
+    }
+
     fn submit(&mut self, plan: ProtoPlan, helper: &CarveWorker) {
         let chunk = plan.chunk;
         let (reply, result) = mpsc::sync_channel(1);
@@ -357,8 +372,7 @@ impl Drop for CarveWorker {
 
 impl VanillaChunkGenerator {
     // Visit the same centers and source halos as composition. Structure
-    // and climate queries stay serial and ordered. Never plan past a
-    // structure replay, a failed validation or the bounded window.
+    // and climate queries stay serial and ordered, including replays.
     pub(super) fn prepare_sources(
         &mut self,
         chunk: ChunkPos,
@@ -367,7 +381,7 @@ impl VanillaChunkGenerator {
         prepared: &mut Prepared,
     ) -> Result<(), GeneratorError> {
         let last = tail.back().copied().unwrap_or(chunk);
-        if prepared.through == Some(last) || prepared.jobs.len() == MAX_PLANS {
+        if prepared.through == Some(last) || prepared.room() == 0 {
             return Ok(());
         }
         let mut seen = BTreeSet::new();
@@ -379,40 +393,38 @@ impl VanillaChunkGenerator {
             #[cfg(test)]
             let time_probe_halo = std::time::Instant::now();
             let mut missing = Vec::new();
-            let mut visit = |pos| {
+            let visit = |steps: &mut Vec<PlanStep>, pos| {
                 if !self.proto_cache.contains_key(&pos)
                     && !self.packed.chunks.contains_key(&pos)
                     && !prepared.jobs.contains_key(&pos)
-                    && !missing.contains(&pos)
+                    && !steps.contains(&PlanStep::Terrain(pos))
                 {
-                    missing.push(pos);
+                    steps.push(PlanStep::Terrain(pos));
                 }
             };
-            visit(center);
-            let mut replay = false;
-            'sources: for (_, target) in sources(center) {
+            visit(&mut missing, center);
+            for (_, target) in sources(center) {
                 if self.decorations.sources.contains_key(&target) {
                     continue;
                 }
                 for source in source_group(target) {
                     if seen.insert(source) && !self.decorations.sources.contains_key(&source) {
-                        replay = self.packed.chunks.contains_key(&source)
+                        for dz in -1..=1 {
+                            for dx in -1..=1 {
+                                let pos = ChunkPos {
+                                    x: source.x + dx,
+                                    z: source.z + dz,
+                                };
+                                visit(&mut missing, pos);
+                            }
+                        }
+                        let restore = self.packed.chunks.contains_key(&source)
                             || self
                                 .proto_cache
                                 .get(&source)
                                 .is_some_and(|p| p.structure_starts.is_none());
-                        for dz in -1..=1 {
-                            for dx in -1..=1 {
-                                visit(ChunkPos {
-                                    x: source.x + dx,
-                                    z: source.z + dz,
-                                });
-                            }
-                        }
-                        // Replaying a source's starts happens *after* all
-                        // nine inputs have been visited. Plan that prefix.
-                        if replay {
-                            break 'sources;
+                        if restore && !prepared.starts.contains_key(&source) {
+                            missing.push(PlanStep::Restore(source));
                         }
                     }
                     if source == target {
@@ -422,24 +434,32 @@ impl VanillaChunkGenerator {
             }
             #[cfg(test)]
             crate::vanilla_generator::record(59, time_probe_halo);
-            let remaining = MAX_PLANS - prepared.jobs.len();
-            let complete = !replay && missing.len() <= remaining;
-            for pos in missing.into_iter().take(remaining) {
-                #[cfg(test)]
-                let time_aux_plan = std::time::Instant::now();
-                match self.plan_proto(pos) {
-                    Ok(plan) => prepared.submit(plan, helper),
-                    Err(e) if center == chunk => return Err(e),
-                    Err(_) => return Ok(()),
+            for step in missing {
+                if prepared.room() == 0 {
+                    return Ok(());
                 }
-                #[cfg(test)]
-                crate::vanilla_generator::record(65, time_aux_plan);
+                match step {
+                    PlanStep::Restore(pos) => {
+                        if prepared.starts.values().any(|starts| !starts.is_empty()) {
+                            return Ok(());
+                        }
+                        prepared.starts.insert(pos, self.structure_starts(pos));
+                    }
+                    PlanStep::Terrain(pos) => {
+                        #[cfg(test)]
+                        let time_aux_plan = std::time::Instant::now();
+                        match self.plan_proto(pos) {
+                            Ok(plan) => prepared.submit(plan, helper),
+                            Err(e) if center == chunk => return Err(e),
+                            Err(_) => return Ok(()),
+                        }
+                        #[cfg(test)]
+                        crate::vanilla_generator::record(65, time_aux_plan);
+                    }
+                }
             }
-            if complete && center == last {
+            if center == last {
                 prepared.through = Some(last);
-            }
-            if replay || prepared.jobs.len() == MAX_PLANS {
-                break;
             }
         }
         Ok(())
@@ -560,6 +580,7 @@ impl VanillaChunkGenerator {
                 Some(owned) => owned.structure_starts.take(),
                 None => p.structure_starts.clone(),
             })
+            .or_else(|| prepared.starts.remove(&target))
             .unwrap_or_else(|| {
                 #[cfg(test)]
                 let time_replay = std::time::Instant::now();
@@ -775,6 +796,38 @@ mod tests {
             window.chunks[0][height - 1] = BLOCK_STONE;
             window.occupied = height;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_structure_replays_follow_the_serial_source_order() -> Result<(), GeneratorError> {
+        let helper = CarveWorker::new().ok_or(GeneratorError::TerrainHelperStopped)?;
+        let mut serial = VanillaChunkGenerator::new(DimensionId::Overworld, 11)?;
+        let mut parallel = VanillaChunkGenerator::new(DimensionId::Overworld, 11)?;
+        let pos = ChunkPos { x: -7, z: 9 };
+        for generator in [&mut serial, &mut parallel] {
+            for (_, source) in sources(pos) {
+                let proto = generator.plan_proto(source)?.finish()?;
+                generator.packed.insert(source, Arc::new(proto));
+            }
+        }
+        let mut jobs = Prepared::default();
+        let mut queue = VecDeque::from([pos, ChunkPos { x: -8, z: 9 }]);
+        while let Some(center) = queue.pop_front() {
+            parallel.prepare_sources(center, &queue, &helper, &mut jobs)?;
+            assert!(jobs.starts.len() + jobs.jobs.len() <= MAX_PLANS);
+            assert!(jobs.starts.values().filter(|v| !v.is_empty()).count() <= 1);
+            if center == pos {
+                assert!(!jobs.starts.is_empty());
+            }
+            let a = parallel.stream_with_lookahead(center, Some(&helper), &queue, &mut jobs)?;
+            let b = serial.generate_streamed_chunk(center, None)?;
+            assert!(a.blocks_y_fast == b.blocks_y_fast);
+            assert_eq!(a.biome_sections, b.biome_sections);
+            assert_eq!(a.fluid_updates, b.fluid_updates);
+            assert_eq!(a.block_entities, b.block_entities);
+        }
+        assert!(jobs.starts.is_empty());
         Ok(())
     }
 
