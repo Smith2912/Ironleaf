@@ -133,12 +133,23 @@ jobs:
             fresh_light_columns_match_sequential_section_updates \
             opaque_blocks_and_neighbor_light_survive_preload_and_eviction \
             incremental_chunk_light_engine_cross_chunk_decrease_and_increase \
+            packed_nibbles_read_each_lane \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 50 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 51 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+          # Optional userspace sampling on runners with perf already available.
+          if command -v perf >/dev/null && perf stat -e task-clock:u -- true 2>/dev/null; then
+            exe=$(find target/release/deps -maxdepth 1 -name 'ironleaf_world-*' -type f -executable -print -quit)
+            if [[ -n "$exe" ]] && perf record -o "$RUNNER_TEMP/samples" -e task-clock:u -F 1600 -- \
+              "$exe" --ignored --test-threads=1 profile_unexplored_workers; then
+              perf report -i "$RUNNER_TEMP/samples" --stdio --no-children --sort symbol --percent-limit 0.45
+            fi
+          else
+            echo "Sampling unavailable"
+          fi
 
   streaming:
     name: Two-player streaming and tick timings

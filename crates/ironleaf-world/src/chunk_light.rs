@@ -2376,7 +2376,8 @@ impl LayerStorage {
             let i = affected.trailing_zeros();
             affected &= affected - 1;
             let y = first - 1 + i as i32;
-            let count = ((data >> i) & 7).count_ones() as u8;
+            // Row i gets contributions from input bits i, i-1 and i-2.
+            let count = (((data << 2) >> i) & 7).count_ones() as u8;
             let present = (data << 1) & (1 << i) != 0;
             for dx in -1..=1 {
                 for dz in -1..=1 {
@@ -2819,10 +2820,12 @@ impl LightChannelState {
             };
             let mut from_props_cache: Option<BlockLightShapeProps> = None;
 
-            for dir in LightDirection::ALL {
-                if (entry.dir_mask & dir.bit()) == 0 {
-                    continue;
-                }
+            // Border and skylight source entries often have only one face.
+            // Visit set bits in the same order as LightDirection::ALL.
+            let mut faces = entry.dir_mask & ALL_DIRECTIONS_MASK;
+            while faces != 0 {
+                let dir = LightDirection::ALL[faces.trailing_zeros() as usize];
+                faces &= faces - 1;
                 let (dx, dy, dz) = dir.delta();
                 let to_pos = BlockPos {
                     x: entry.pos.x + dx,

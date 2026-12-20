@@ -1161,10 +1161,11 @@ impl SurfaceSystem {
                 while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
-                    if blocks::is_air(old) {
+                    let stone = old == crate::vanilla_router::BLOCK_STONE;
+                    if !stone && blocks::is_air(old) {
                         stone_above_depth = 0;
                         water_height = i32::MIN;
-                    } else if blocks::fluid_at(old).is_some() {
+                    } else if !stone && blocks::fluid_at(old).is_some() {
                         if water_height == i32::MIN {
                             water_height = y + 1;
                         }
@@ -1260,7 +1261,19 @@ impl SurfaceSystem {
                         count.min((deep.blend_end.max(deep.floor_end) - min_y).max(0) as usize)
                     };
                     let column = &mut blocks_y_fast[col_base..col_base + count];
-                    for (i, block) in column.iter_mut().enumerate().rev() {
+                    // In a column with no veins, between the two gradients
+                    // the material of every solid block is constant.
+                    let (lo, hi) = if veined {
+                        (0, 0)
+                    } else {
+                        let at = |y: i32| (y.saturating_sub(min_y).max(0) as usize).min(count);
+                        let lo = at(deep.floor_end);
+                        let hi = at(deep.solid_end.saturating_add(1)).max(lo);
+                        deep.fill_solid(&mut column[lo..hi]);
+                        (lo, hi)
+                    };
+                    for i in (0..lo).chain(hi..count).rev() {
+                        let block = &mut column[i];
                         let by = min_y + i as i32;
                         let has_ore = veined && deep.has_ore(ore_start + i);
                         if !has_ore && by >= deep.blend_end.max(deep.floor_end) {
@@ -1775,6 +1788,23 @@ fn vertical_gradient(
 }
 
 impl Underground<'_> {
+    fn fill_solid(&self, column: &mut [VanillaBlockState]) {
+        use crate::vanilla_router::BLOCK_STONE;
+        for row in column.chunks_mut(16) {
+            if row == [BLOCK_STONE; 16] {
+                row.fill(self.solid);
+            } else {
+                for block in row {
+                    if *block == BLOCK_STONE
+                        || (!blocks::is_air(*block) && blocks::fluid_at(*block).is_none())
+                    {
+                        *block = self.solid;
+                    }
+                }
+            }
+        }
+    }
+
     #[inline]
     fn has_ore(&self, index: usize) -> bool {
         self.copper.get(index).is_some_and(|v| *v > 0.0)
@@ -4468,6 +4498,9 @@ mod tests {
             for (i, col) in raw.as_chunks_mut::<384>().0.iter_mut().enumerate() {
                 col[..95 + (i % 77)].fill(BLOCK_STONE);
                 col[20..32].fill(crate::vanilla_router::BLOCK_WATER);
+                col[34..37].fill(crate::vanilla_router::BLOCK_LAVA);
+                col[42] = BLOCK_END_STONE;
+                col[48..50].fill(BLOCK_AIR);
                 col[62..70].fill(BLOCK_AIR);
                 if i % 7 == 0 {
                     col[75..120].fill(BLOCK_AIR);

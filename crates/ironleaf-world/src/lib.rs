@@ -237,6 +237,12 @@ fn words_for_bits(bits: u8) -> usize {
 
 #[inline]
 fn read_packed(data: &[u64], bits: u8, idx: usize) -> usize {
+    if bits == 4 {
+        // A full word of nibbles, by far the most common terrain palette.
+        return data
+            .get(idx >> 4)
+            .map_or(0, |&w| ((w >> ((idx & 15) * 4)) & 15) as usize);
+    }
     let bits_usize = usize::from(bits);
     let lanes = 64 / bits_usize;
     let word_idx = idx / lanes;
@@ -1265,6 +1271,18 @@ impl BlockWorld for ChunkStore {
 #[cfg(test)]
 mod restore_chunk_tests {
     use super::*;
+
+    #[test]
+    fn packed_nibbles_read_each_lane_and_preserve_short_input_fallback() {
+        let mut data = [0; 256];
+        for i in 0..SECTION_CELLS {
+            write_packed(&mut data, 4, i, (i * 5 + i / 16) & 15);
+        }
+        for i in 0..SECTION_CELLS {
+            assert_eq!(read_packed(&data, 4, i), (i * 5 + i / 16) & 15);
+        }
+        assert_eq!(read_packed(&data[..255], 4, SECTION_CELLS - 1), 0);
+    }
 
     #[test]
     fn fresh_terrain_palette_preserves_nibbles_and_collisions() {
