@@ -540,6 +540,7 @@ impl DimensionState {
         {
             return false;
         }
+        self.generator.share_view_border(center.x);
         self.split_at = Some((center, radius + 1));
         true
     }

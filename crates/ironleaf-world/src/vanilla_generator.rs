@@ -24,7 +24,9 @@ use crate::vanilla_biomes::{
 use crate::vanilla_carvers::{
     CarvingCache, CarvingContext, CarvingMask, apply_carving_mask_with_gradient, biome_carvers,
 };
-use crate::vanilla_density::{DensityError, DensityGraphId, DensityVolume, SamplerContext};
+use crate::vanilla_density::{
+    DensityError, DensityFieldHook, DensityGraphId, DensityVolume, SamplerContext,
+};
 use crate::vanilla_features::{
     FeatureError, FeatureEvalContext, HeightmapType, PlacedEntityMeta, StagedChunkRegion,
     apply_biome_decoration_with_structures,
@@ -44,6 +46,7 @@ use crate::vanilla_surface_rules::{
 use crate::{ChunkSnapshot, LocalBlockPos};
 
 mod decoration;
+mod overlap;
 pub(crate) use decoration::CarveWorker;
 use decoration::{Composed, DecorationCache};
 
@@ -340,6 +343,7 @@ pub struct VanillaChunkGenerator {
     // ties against the previous leaf in the original source order.
     carver_climate: Vec<Option<(ChunkPos, ClimateMatch)>>,
     carvers: CarvingCache,
+    overlap: Arc<overlap::Overlap>,
     proto_cache: BTreeMap<ChunkPos, Arc<ProtoChunkData>>,
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
@@ -442,6 +446,7 @@ impl VanillaChunkGenerator {
             biome_source,
             surface_system: Arc::new(surface_system),
             structure_planner,
+            overlap: Arc::default(),
             feature_eval: FeatureEvalContext::new(),
             carver_climate: Vec::new(),
             carvers: CarvingCache::default(),
@@ -468,6 +473,7 @@ impl VanillaChunkGenerator {
             biome_source: self.biome_source.clone(),
             surface_system: self.surface_system.clone(),
             structure_planner: self.structure_planner.without_cache(),
+            overlap: Arc::clone(&self.overlap),
             feature_eval: FeatureEvalContext::new(),
             carver_climate: Vec::new(),
             carvers: CarvingCache::default(),
@@ -476,6 +482,10 @@ impl VanillaChunkGenerator {
             packed: PackedProtos::default(),
             decorations: DecorationCache::default(),
         }
+    }
+
+    pub(crate) fn share_view_border(&self, x: i32) {
+        self.overlap.set_split(x);
     }
 
     /// Fork only immutable work from the original join area. Each worker
@@ -805,6 +815,7 @@ impl VanillaChunkGenerator {
         #[cfg(test)]
         crate::vanilla_generator::record(3, time_mask);
         Ok(ProtoPlan {
+            overlap: Arc::clone(&self.overlap),
             chunk,
             structure_starts,
             mask,
@@ -824,9 +835,12 @@ impl VanillaChunkGenerator {
     }
 }
 
-// One independent noise and surface job. No live store, mutable planner,
-// feature writes or generator cache can cross this boundary.
+type TerrainCells = (Vec<VanillaBlockState>, Vec<[i32; 3]>);
+
+// One independent noise and surface job. No live store, mutable planner
+// or feature writes cross this boundary.
 struct ProtoPlan {
+    overlap: Arc<overlap::Overlap>,
     chunk: ChunkPos,
     structure_starts: Vec<StructureStart>,
     mask: Option<CarvingMask>,
@@ -846,10 +860,42 @@ struct ProtoPlan {
 
 impl ProtoPlan {
     fn finish(self) -> Result<ProtoChunkData, GeneratorError> {
+        let beardifier = Beardifier::for_chunk(self.chunk, &self.structure_starts);
+        let slot = self
+            .overlap
+            .slot(self.chunk)
+            .filter(|_| !beardifier.has_beardifier());
+        let (blocks_y_fast, fluid_updates) = match slot.and_then(|i| self.overlap.load(i, &self)) {
+            Some(cells) => cells,
+            None => {
+                let (blocks, updates) = self.compute_cells(&beardifier)?;
+                if let Some(slot) = slot {
+                    self.overlap.store(
+                        slot,
+                        self.chunk,
+                        self.padded_biomes,
+                        self.mask,
+                        &blocks,
+                        &updates,
+                    );
+                }
+                (blocks, updates)
+            }
+        };
+        Ok(ProtoChunkData {
+            blocks_y_fast,
+            biomes_quart: self.biomes_quart,
+            biome_sections: self.biome_sections,
+            surface_biome: self.surface_biome,
+            structure_starts: Some(self.structure_starts),
+            fluid_updates,
+        })
+    }
+
+    fn compute_cells(&self, beardifier: &Beardifier) -> Result<TerrainCells, GeneratorError> {
         let chunk = self.chunk;
-        let structure_starts = self.structure_starts;
         let router = self.router.as_ref();
-        let padded_biomes = self.padded_biomes;
+        let padded_biomes = &self.padded_biomes;
         let q_height = padded_biomes.len() / 36;
         let q_min_x = quart_from_block(chunk.x << 4);
         let q_min_z = quart_from_block(chunk.z << 4);
@@ -885,8 +931,7 @@ impl ProtoPlan {
         #[cfg(test)]
         let time_aquiferinit = std::time::Instant::now();
         // 3. Noise (with Beardifier hook attached to SamplerContext)
-        let beardifier = Beardifier::for_chunk(chunk, &structure_starts);
-        let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
+        let mut noise_ctx = SamplerContext::with_hook(true, beardifier);
         let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
         #[cfg(test)]
         crate::vanilla_generator::record(4, time_aquiferinit);
@@ -916,7 +961,7 @@ impl ProtoPlan {
             self.surface_rule,
             biome_at_block,
             &mut blocks_y_fast,
-            Some(&padded_biomes),
+            Some(padded_biomes),
         )?;
 
         #[cfg(test)]
@@ -924,13 +969,13 @@ impl ProtoPlan {
         #[cfg(test)]
         let time_carve = std::time::Instant::now();
         // 5. Carvers (Overworld + Nether; End has no carvers)
-        if let Some(mask) = self.mask.filter(|m| !m.is_empty()) {
+        if let Some(mask) = self.mask.as_ref().filter(|m| !m.is_empty()) {
             let mut carv_surf_ctx = SamplerContext::cached();
             let mut carv_updates = apply_carving_mask_with_gradient(
                 chunk,
                 self.gen_min_y,
                 self.gen_height,
-                &mask,
+                mask,
                 noise_chunk.aquifer_mut(),
                 router.arena(),
                 &mut noise_ctx,
@@ -961,14 +1006,7 @@ impl ProtoPlan {
 
         #[cfg(test)]
         crate::vanilla_generator::record(7, time_carve);
-        Ok(ProtoChunkData {
-            blocks_y_fast,
-            biomes_quart: self.biomes_quart,
-            biome_sections: self.biome_sections,
-            surface_biome: self.surface_biome,
-            structure_starts: Some(structure_starts),
-            fluid_updates,
-        })
+        Ok((blocks_y_fast, fluid_updates))
     }
 }
 
@@ -1952,6 +1990,37 @@ mod tests {
             }
             assert!(iter.next().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_border_requires_matching_positions_biomes_and_caves() -> Result<(), GeneratorError> {
+        let mut east = VanillaChunkGenerator::new(DimensionId::Overworld, 17)?;
+        let center = ChunkPos { x: -4, z: 3 };
+        east.share_view_border(center.x);
+        let mut west = east.without_cache();
+        let cache = Arc::clone(&west.overlap);
+        assert!(Arc::ptr_eq(&cache, &east.overlap));
+        assert!(cache.slot(ChunkPos { x: -8, z: 3 }).is_none());
+        assert!(cache.slot(ChunkPos { x: -1, z: 3 }).is_none());
+        let slot = cache.slot(center).ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut a = east.plan_proto(center)?;
+        a.structure_starts.clear();
+        let original = a.finish()?;
+        let mut b = west.plan_proto(center)?;
+        b.structure_starts.clear();
+        let (blocks, ticks) = cache.load(slot, &b).ok_or(FeatureError::EmptyChunkStorage)?;
+        assert!(blocks == original.blocks_y_fast);
+        assert_eq!(ticks, original.fluid_updates);
+        b.chunk.z += 32;
+        assert!(cache.load(slot, &b).is_none());
+        b.chunk = center;
+        let biome = b.padded_biomes[0];
+        b.padded_biomes[0] = BIOME_THE_END;
+        assert!(cache.load(slot, &b).is_none());
+        b.padded_biomes[0] = biome;
+        b.mask = None;
+        assert!(cache.load(slot, &b).is_none());
         Ok(())
     }
 

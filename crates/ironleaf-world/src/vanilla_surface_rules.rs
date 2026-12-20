@@ -865,7 +865,7 @@ impl SurfaceSystem {
         );
         #[cfg(test)]
         let time_compile = std::time::Instant::now();
-        let compiled_rule = CompiledMaterialRule::compile_volume(
+        let mut compiled_rule = CompiledMaterialRule::compile_volume(
             rule_id,
             random_state,
             arena,
@@ -889,6 +889,9 @@ impl SurfaceSystem {
         )?;
         #[cfg(test)]
         crate::vanilla_generator::record(26, time_prelim);
+        if let Some(biomes) = possible_biomes {
+            compiled_rule.restrict_surface(biomes);
+        }
         let underground = compiled_rule.underground();
         // The generator supplies all quart biomes, including the zoom
         // border. Without that proof, keep evaluating the caller's biome
@@ -898,6 +901,18 @@ impl SurfaceSystem {
                 !set.is_empty() && !set.iter().any(|b| deep.exceptions.contains(b))
             })
         });
+
+        let floor_only = simple.is_some_and(|s| compiled_rule.requires_floor(s.surface));
+        let limited_ceiling = simple.is_some()
+            && compiled_rule.conds.iter().all(|c| match c {
+                CompiledCond::StoneDepth {
+                    surface_type: SurfaceType::Ceiling,
+                    offset,
+                    secondary_depth_range,
+                    ..
+                } => *offset == 0 && *secondary_depth_range == 0,
+                _ => true,
+            });
 
         #[cfg(test)]
         let time_apply = std::time::Instant::now();
@@ -949,6 +964,14 @@ impl SurfaceSystem {
                 } else {
                     min_y
                 };
+                // A deeper ceiling cannot change any comparison above
+                // bottom once its distance exceeds every ceiling guard.
+                let depth_limit = 1 + ctx.surface_depth.max(0);
+                let look_min = if limited_ceiling {
+                    min_y.max(bottom - depth_limit)
+                } else {
+                    min_y
+                };
                 while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
@@ -963,7 +986,7 @@ impl SurfaceSystem {
                         if next_ceiling_stone_y >= y {
                             next_ceiling_stone_y = min_y - 1;
                             let mut look = y - 1;
-                            while look >= min_y {
+                            while look >= look_min {
                                 let lo = (look - min_y) as usize;
                                 let s = blocks_y_fast[col_base + lo];
                                 if blocks::is_air(s) || blocks::fluid_at(s).is_some() {
@@ -972,30 +995,50 @@ impl SurfaceSystem {
                                 }
                                 look -= 1;
                             }
-                            if look < min_y {
-                                next_ceiling_stone_y = min_y;
+                            if look < look_min {
+                                next_ceiling_stone_y = look_min;
                             }
                         }
 
                         stone_above_depth += 1;
                         let stone_depth_below = y - next_ceiling_stone_y + 1;
                         ctx.update_y(stone_above_depth, stone_depth_below, water_height, y);
-                        let biome = biome_at(block_x, y, block_z);
-                        if y < surface_min
+                        let state = if let Some(deep) = simple
+                            && y >= surface_min
+                            && y >= deep.floor_end.max(deep.blend_end)
                             && y_off < volume.size_y
-                            && let Some(deep) = &underground
-                            && y >= deep.floor_end
-                            && (y <= deep.solid_end || y >= deep.blend_end)
                             && deep.copper[ore_start + y_off] <= 0.0
                             && deep.iron[ore_start + y_off] <= 0.0
-                            && !deep.exceptions.contains(&biome)
                         {
-                            if y <= deep.solid_end {
-                                blocks_y_fast[col_base + y_off] = deep.solid;
+                            if floor_only && stone_above_depth > depth_limit {
+                                None
+                            } else {
+                                let biome = biome_at(block_x, y, block_z);
+                                compiled_rule.eval_rule(
+                                    deep.surface,
+                                    &mut ctx,
+                                    arena,
+                                    sampler_ctx,
+                                    biome,
+                                )
                             }
-                        } else if let Some(new_state) =
-                            compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
-                        {
+                        } else {
+                            let biome = biome_at(block_x, y, block_z);
+                            if y < surface_min
+                                && y_off < volume.size_y
+                                && let Some(deep) = &underground
+                                && y >= deep.floor_end
+                                && (y <= deep.solid_end || y >= deep.blend_end)
+                                && deep.copper[ore_start + y_off] <= 0.0
+                                && deep.iron[ore_start + y_off] <= 0.0
+                                && !deep.exceptions.contains(&biome)
+                            {
+                                (y <= deep.solid_end).then_some(deep.solid)
+                            } else {
+                                compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
+                            }
+                        };
+                        if let Some(new_state) = state {
                             blocks_y_fast[col_base + y_off] = new_state;
                         }
                     }
@@ -1018,26 +1061,41 @@ impl SurfaceSystem {
                     let iron = &deep.iron[ore_start..ore_start + count];
                     for (i, block) in column.iter_mut().enumerate().rev() {
                         let by = min_y + i as i32;
-                        if by >= deep.floor_end
-                            && (by <= deep.solid_end || by >= deep.blend_end)
-                            && copper[i] <= 0.0
-                            && iron[i] <= 0.0
-                        {
-                            if by <= deep.solid_end
-                                && !blocks::is_air(*block)
-                                && blocks::fluid_at(*block).is_none()
-                            {
-                                *block = deep.solid;
-                            }
+                        let has_ore = copper[i] > 0.0 || iron[i] > 0.0;
+                        if !has_ore && by >= deep.blend_end.max(deep.floor_end) {
                             continue;
                         }
-                        if blocks::is_air(*block) || blocks::fluid_at(*block).is_some() {
+                        if *block != crate::vanilla_router::BLOCK_STONE
+                            && (blocks::is_air(*block) || blocks::fluid_at(*block).is_some())
+                        {
+                            continue;
+                        }
+                        if by >= deep.floor_end && by <= deep.solid_end && !has_ore {
+                            *block = deep.solid;
                             continue;
                         }
                         ctx.update_y(0, 0, i32::MIN, by);
-                        if let Some(state) =
+                        // Below the surface the only remaining decisions
+                        // are the bedrock, ore and deepslate guards.
+                        let state = if has_ore {
                             compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, surface_biome)
-                        {
+                        } else {
+                            let mut apply = |idx| {
+                                compiled_rule.eval_rule(
+                                    idx,
+                                    &mut ctx,
+                                    arena,
+                                    sampler_ctx,
+                                    surface_biome,
+                                )
+                            };
+                            if by < deep.floor_end {
+                                apply(deep.floor).or_else(|| apply(deep.stone))
+                            } else {
+                                apply(deep.stone)
+                            }
+                        };
+                        if let Some(state) = state {
                             *block = state;
                         }
                     }
@@ -1388,6 +1446,9 @@ pub struct CompiledMaterialRule {
 // descending the rule tree. Recognize the guards from the compiled rules,
 // so a changed rule shape automatically falls back to full evaluation.
 struct Underground<'a> {
+    floor: usize,
+    stone: usize,
+    surface: usize,
     floor_end: i32,
     copper: &'a [f32],
     iron: &'a [f32],
@@ -1398,6 +1459,72 @@ struct Underground<'a> {
 }
 
 impl CompiledMaterialRule {
+    // Static rules form a tree. Remove branches that cannot match any
+    // quart in this chunk's padded biome grid. Retain the original order
+    // and all mixed-biome decisions on the surviving paths.
+    fn restrict_surface(&mut self, biomes: &[BiomeId]) {
+        let Some(surface) = self.underground().map(|u| u.surface) else {
+            return;
+        };
+        let mut mask = 0_u128;
+        for id in biomes {
+            if id.0 >= 128 {
+                return;
+            }
+            mask |= 1_u128 << id.0;
+        }
+        if mask != 0 {
+            self.retain_possible(surface, mask);
+        }
+    }
+
+    fn retain_possible(&mut self, i: usize, mask: u128) -> bool {
+        match &mut self.rules[i] {
+            CompiledRule::Sequence(children) => {
+                let mut list = std::mem::take(children);
+                list.retain(|&child| self.retain_possible(child, mask));
+                let possible = !list.is_empty();
+                self.rules[i] = CompiledRule::Sequence(list);
+                possible
+            }
+            CompiledRule::Condition { if_true, then_run } => {
+                let next = *then_run;
+                let remaining = match &self.conds[*if_true] {
+                    CompiledCond::Biome(ids) => ids.iter().fold(0, |bits, id| {
+                        if id.0 < 128 {
+                            bits | (mask & (1_u128 << id.0))
+                        } else {
+                            bits
+                        }
+                    }),
+                    _ => mask,
+                };
+                remaining != 0 && self.retain_possible(next, remaining)
+            }
+            _ => true,
+        }
+    }
+
+    // Beyond 1 + max(0, surface_depth), both the plain floor check
+    // and its surface-depth variant are false.
+    fn requires_floor(&self, i: usize) -> bool {
+        match &self.rules[i] {
+            CompiledRule::Sequence(children) => children.iter().all(|&c| self.requires_floor(c)),
+            CompiledRule::Condition { if_true, then_run } => {
+                matches!(
+                    self.conds[*if_true],
+                    CompiledCond::StoneDepth {
+                        offset: 0,
+                        secondary_depth_range: 0,
+                        surface_type: SurfaceType::Floor,
+                        ..
+                    }
+                ) || self.requires_floor(*then_run)
+            }
+            _ => false,
+        }
+    }
+
     fn underground(&self) -> Option<Underground<'_>> {
         let sequence = |i: usize| match &self.rules[i] {
             CompiledRule::Sequence(children) => Some(children.as_slice()),
@@ -1452,6 +1579,9 @@ impl CompiledMaterialRule {
             return None;
         };
         Some(Underground {
+            floor,
+            stone,
+            surface: condition(surface)?.1,
             floor_end: *false_at_and_above,
             copper: ore(copper)?,
             iron: ore(iron)?,
@@ -3967,8 +4097,22 @@ mod tests {
                     col[75..120].fill(BLOCK_AIR);
                 }
             }
-            for alternate in [BIOME_BADLANDS, BIOME_SULFUR_CAVES] {
-                let biome = |_, y, _| if y < 25 { alternate } else { BIOME_PLAINS };
+            for alternate in [
+                BIOME_PLAINS,
+                BIOME_BADLANDS,
+                BIOME_SULFUR_CAVES,
+                BIOME_BEACH,
+                BIOME_FROZEN_OCEAN,
+                BIOME_DESERT,
+                BIOME_JAGGED_PEAKS,
+            ] {
+                let biome = |bx, y, _| {
+                    if y < 25 || bx % 2 == 0 {
+                        alternate
+                    } else {
+                        BIOME_PLAINS
+                    }
+                };
                 let mut expected = raw.clone();
                 let mut actual = raw.clone();
                 system.build_surface(
