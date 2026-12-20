@@ -117,12 +117,21 @@ jobs:
             jigsaw_placement_beardifier_and_dedicated_structures \
             structure_columns_preserve_scalar_support \
             reach_prefix_rechecks_sibling \
+            packed_lanes_preserve_runs_at_boundaries \
+            carved_cells_match_general_substance \
+            carved_spans_match_individual_bits \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 33 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 36 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+          echo "worker trial runner-tuned"
+          RUSTFLAGS="-C target-cpu=native" cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/try-native.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/try-native.log"
+          diff <(grep '^unexplored parallel' "$RUNNER_TEMP/cold.log" | cut -d' ' -f4) \
+            <(grep '^unexplored parallel' "$RUNNER_TEMP/try-native.log" | cut -d' ' -f4)
 
   streaming:
     name: Two-player streaming and tick timings

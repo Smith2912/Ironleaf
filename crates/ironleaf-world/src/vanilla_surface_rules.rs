@@ -1072,8 +1072,6 @@ impl SurfaceSystem {
                 let block_x = chunk_min_x + (x as i32);
                 let block_z = chunk_min_z + (z as i32);
                 let col_base = (x + (z << 4)) * height;
-                #[cfg(test)]
-                let time_upper = std::time::Instant::now();
                 let starting_height = heights[x + (z << 4)];
                 let surface_biome = biome_at(block_x, starting_height, block_z);
 
@@ -1198,10 +1196,6 @@ impl SurfaceSystem {
                     y -= 1;
                 }
 
-                #[cfg(test)]
-                crate::vanilla_generator::record(50, time_upper);
-                #[cfg(test)]
-                let time_lower = std::time::Instant::now();
                 if let Some(deep) = simple
                     && y >= min_y
                 {
@@ -1230,26 +1224,30 @@ impl SurfaceSystem {
                             *block = deep.solid;
                             continue;
                         }
-                        ctx.update_y(0, 0, i32::MIN, by);
-                        // Below the surface the only remaining decisions
-                        // are the bedrock, ore and deepslate guards.
+                        // The two recognized gradient rules carry constant
+                        // blocks. Evaluate them without re-walking the graph.
                         let state = if has_ore {
+                            ctx.update_y(0, 0, i32::MIN, by);
                             compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, surface_biome)
+                        } else if vertical_gradient(
+                            deep.floor_random,
+                            deep.floor_full,
+                            deep.floor_end,
+                            block_x,
+                            by,
+                            block_z,
+                        ) {
+                            Some(deep.bedrock)
                         } else {
-                            let mut apply = |idx| {
-                                compiled_rule.eval_rule(
-                                    idx,
-                                    &mut ctx,
-                                    arena,
-                                    sampler_ctx,
-                                    surface_biome,
-                                )
-                            };
-                            if by < deep.floor_end {
-                                apply(deep.floor).or_else(|| apply(deep.stone))
-                            } else {
-                                apply(deep.stone)
-                            }
+                            vertical_gradient(
+                                deep.stone_random,
+                                deep.solid_end,
+                                deep.blend_end,
+                                block_x,
+                                by,
+                                block_z,
+                            )
+                            .then_some(deep.solid)
                         };
                         if let Some(state) = state {
                             *block = state;
@@ -1257,8 +1255,6 @@ impl SurfaceSystem {
                     }
                 }
 
-                #[cfg(test)]
-                crate::vanilla_generator::record(51, time_lower);
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(
@@ -1645,8 +1641,10 @@ pub struct CompiledMaterialRule {
 // descending the rule tree. Recognize the guards from the compiled rules,
 // so a changed rule shape automatically falls back to full evaluation.
 struct Underground<'a> {
-    floor: usize,
-    stone: usize,
+    floor_random: &'a VanillaPositionalFactory,
+    stone_random: &'a VanillaPositionalFactory,
+    floor_full: i32,
+    bedrock: VanillaBlockState,
     surface: usize,
     floor_end: i32,
     copper: &'a [f32],
@@ -1655,6 +1653,25 @@ struct Underground<'a> {
     solid_end: i32,
     solid: VanillaBlockState,
     blend_end: i32,
+}
+
+#[inline]
+fn vertical_gradient(
+    factory: &VanillaPositionalFactory,
+    lo: i32,
+    hi: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    if y <= lo {
+        return true;
+    }
+    if y >= hi {
+        return false;
+    }
+    let prob = 1.0 - f64::from(y - lo) / f64::from(hi - lo);
+    f64::from(factory.at(x, y, z).next_float()) < prob
 }
 
 impl Underground<'_> {
@@ -1752,16 +1769,18 @@ impl CompiledMaterialRule {
         };
         let (
             CompiledCond::VerticalGradient {
-                false_at_and_above, ..
+                random_factory: floor_random,
+                true_at_and_below: floor_full,
+                false_at_and_above,
             },
             floor_block,
         ) = condition(floor)?
         else {
             return None;
         };
-        if !matches!(self.rules[floor_block], CompiledRule::Block(_)) {
+        let CompiledRule::Block(bedrock) = self.rules[floor_block] else {
             return None;
-        }
+        };
         if !matches!(condition(surface)?.0, CompiledCond::AbovePreliminarySurface) {
             return None;
         }
@@ -1775,7 +1794,7 @@ impl CompiledMaterialRule {
             CompiledCond::VerticalGradient {
                 true_at_and_below,
                 false_at_and_above: blend_end,
-                ..
+                random_factory: stone_random,
             },
             block,
         ) = condition(stone)?
@@ -1786,8 +1805,10 @@ impl CompiledMaterialRule {
             return None;
         };
         Some(Underground {
-            floor,
-            stone,
+            floor_random,
+            stone_random,
+            floor_full: *floor_full,
+            bedrock,
             surface: condition(surface)?.1,
             floor_end: *false_at_and_above,
             copper: ore(copper)?,
@@ -2034,22 +2055,14 @@ impl CompiledMaterialRule {
                 random_factory,
                 true_at_and_below,
                 false_at_and_above,
-            } => {
-                if ctx.block_y <= *true_at_and_below {
-                    true
-                } else if ctx.block_y >= *false_at_and_above {
-                    false
-                } else {
-                    let span = f64::from(*false_at_and_above - *true_at_and_below);
-                    let prob = if span == 0.0 {
-                        0.0
-                    } else {
-                        1.0 - f64::from(ctx.block_y - *true_at_and_below) / span
-                    };
-                    let mut rng = random_factory.at(ctx.block_x, ctx.block_y, ctx.block_z);
-                    f64::from(rng.next_float()) < prob
-                }
-            }
+            } => vertical_gradient(
+                random_factory,
+                *true_at_and_below,
+                *false_at_and_above,
+                ctx.block_x,
+                ctx.block_y,
+                ctx.block_z,
+            ),
             CompiledCond::Water {
                 offset,
                 surface_depth_multiplier,

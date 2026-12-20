@@ -298,6 +298,28 @@ impl CarvingMask {
         }
     }
 
+    // The caller clipped this vertical run to the mask. Split unaligned
+    // runs across the two backing words without revisiting each set bit.
+    #[inline]
+    fn merge_column(&mut self, x: usize, y: i32, z: usize, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        let Some(i) = self.bit_index(x, y, z) else {
+            return;
+        };
+        let word = i >> 6;
+        let shift = i & 63;
+        self.words[word] |= bits << shift;
+        if shift != 0 {
+            let upper = bits >> (64 - shift);
+            if upper != 0 {
+                self.words[word + 1] |= upper;
+            }
+        }
+        self.any_set = true;
+    }
+
     #[inline]
     pub fn get(&self, x: usize, y: i32, z: usize) -> bool {
         let Some(idx) = self.bit_index(x, y, z) else {
@@ -714,6 +736,36 @@ pub fn carve_ellipsoid(
     let min_z_idx = ((z - horizontal_radius).floor() as i32 - chunk_min_z - 1).max(0);
     let max_z_idx = ((z + horizontal_radius).floor() as i32 - chunk_min_z).min(15);
 
+    // Cache each Y and Z normalization once per ellipsoid. Retain the
+    // exact callback order and scalar fallback for unusually tall shapes.
+    if min_x_idx > max_x_idx || min_z_idx > max_z_idx || max_y <= min_y {
+        return;
+    }
+    let span = (max_y - min_y) as usize;
+    if span <= 64 {
+        let mut ys = [0.0; 64];
+        let mut zs = [0.0; 16];
+        for (i, value) in ys[..span].iter_mut().enumerate() {
+            *value = (f64::from(max_y - i as i32) - 0.5 - y) / vertical_radius;
+        }
+        for (value, zi) in zs.iter_mut().zip(min_z_idx..=max_z_idx) {
+            *value = (f64::from(chunk_min_z + zi) + 0.5 - z) / horizontal_radius;
+        }
+        for xi in min_x_idx..=max_x_idx {
+            let xd = (f64::from(chunk_min_x + xi) + 0.5 - x) / horizontal_radius;
+            for (&zd, zi) in zs.iter().zip(min_z_idx..=max_z_idx) {
+                if xd * xd + zd * zd < 1.0 {
+                    let mut bits = 0;
+                    for (i, &yd) in ys[..span].iter().enumerate() {
+                        let keep = !should_skip(xd, yd, zd, max_y - i as i32);
+                        bits = (bits << 1) | u64::from(keep);
+                    }
+                    mask.merge_column(xi as usize, min_y + 1, zi as usize, bits);
+                }
+            }
+        }
+        return;
+    }
     for x_idx in min_x_idx..=max_x_idx {
         let world_x = chunk_min_x + x_idx;
         let xd = (f64::from(world_x) + 0.5 - x) / horizontal_radius;
@@ -1593,6 +1645,33 @@ mod tests {
                 (15, 15, 312, 312)
             ]
         );
+    }
+
+    #[test]
+    fn carved_spans_match_individual_bits_across_words() {
+        let chunk = ChunkPos { x: -1, z: 3 };
+        for h in [0.25, 1.75, 7.0, 31.0, 34.0, 80.0] {
+            for y in [-64.5, -1.3, 58.5, 234.0, 318.0] {
+                let mut actual = CarvingMask::new(-64, 318);
+                let mut expected = actual.clone();
+                let inside = |x: f64, y: f64, z: f64| x * x + y * y + z * z < 1.0;
+                carve_ellipsoid(chunk, -3.2, y, 51.5, 4.2, h, &mut actual, |dx, dy, dz, _| {
+                    !inside(dx, dy, dz)
+                });
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let dx = (x as f64 - 16.0 + 0.5 + 3.2) / 4.2;
+                        let dz = (z as f64 + 48.0 + 0.5 - 51.5) / 4.2;
+                        for by in -63..=318 {
+                            if inside(dx, (f64::from(by) - 0.5 - y) / h, dz) {
+                                expected.carve(x, by, z);
+                            }
+                        }
+                    }
+                }
+                assert!(actual == expected, "y={y} radius={h}");
+            }
+        }
     }
 
     #[test]

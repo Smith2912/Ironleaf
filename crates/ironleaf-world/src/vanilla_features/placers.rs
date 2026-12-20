@@ -3672,37 +3672,61 @@ fn visit_ore_cells(
         let max_bz = ((sz + r).floor() as i32).min(z_start + width - 1);
         // Test only block centers. The positive edge at start + width
         // lies outside every possible sphere by at least half a block.
-        let mut z_squared = [0.0; 10];
+        if max_by < min_by || max_bz < min_bz {
+            continue;
+        }
+        // The 64-step limit gives a maximum diameter of nine blocks.
+        // Evaluate each normalized displacement only once per sphere.
+        let mut y_squared = [0.0; 10];
+        for (d, by) in y_squared.iter_mut().zip(min_by..=max_by) {
+            let dy = (f64::from(by) + 0.5 - sy) / r;
+            *d = dy * dy;
+        }
+        let mut z_squared = [0.0; 12];
         for (d, bz) in z_squared.iter_mut().zip(min_bz..=max_bz) {
             let dz = (f64::from(bz) + 0.5 - sz) / r;
             *d = dz * dz;
         }
         let shift = min_bz - z_start;
-        let span = ((1_u32 << (max_bz - min_bz + 1)) - 1) << shift;
+        let width_z = max_bz - min_bz + 1;
+        let span = ((1_u32 << width_z) - 1) << shift;
         for bx in min_bx..=max_bx {
             let dx = (f64::from(bx) + 0.5 - sx) / r;
             let x2 = dx * dx;
             if x2 >= 1.0 {
                 continue;
             }
-            for by in min_by..=max_by {
+            for (&y2, by) in y_squared.iter().zip(min_by..=max_by) {
                 let row = ((bx - x_start) + (by - y_start) * width) as usize;
                 let mut remaining = span & !tested[row];
                 if remaining == 0 {
                     continue;
                 }
-                let dy = (f64::from(by) + 0.5 - sy) / r;
-                let xy = x2 + dy * dy;
+                let xy = x2 + y2;
                 if xy >= 1.0 {
                     continue;
                 }
+                // Form masks in fours, then visit only new cells in the
+                // original order. The span clips all padding in the last lane.
+                let group = |i: usize| {
+                    u32::from(xy + z_squared[i] < 1.0)
+                        | (u32::from(xy + z_squared[i + 1] < 1.0) << 1)
+                        | (u32::from(xy + z_squared[i + 2] < 1.0) << 2)
+                        | (u32::from(xy + z_squared[i + 3] < 1.0) << 3)
+                };
+                let mut mask = group(0);
+                if width_z > 4 {
+                    mask |= group(4) << 4;
+                }
+                if width_z > 8 {
+                    mask |= group(8) << 8;
+                }
+                remaining &= mask << shift;
+                tested[row] |= remaining;
                 while remaining != 0 {
                     let bit = remaining.trailing_zeros() as i32;
                     remaining &= remaining - 1;
-                    if xy + z_squared[(bit - shift) as usize] < 1.0 {
-                        tested[row] |= 1 << bit;
-                        visit(bx, by, z_start + bit);
-                    }
+                    visit(bx, by, z_start + bit);
                 }
             }
         }
@@ -3865,6 +3889,8 @@ fn place_ore(
                             spheres[i2].3 = -1.0;
                         } else {
                             spheres[i1].3 = -1.0;
+                            // A discarded sphere can never contain a live one.
+                            break;
                         }
                     }
                 }

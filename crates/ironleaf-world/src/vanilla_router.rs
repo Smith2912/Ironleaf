@@ -615,7 +615,27 @@ impl Aquifer {
     ) -> Option<VanillaBlockState> {
         match self {
             Self::Disabled(a) => a.compute_substance(x, y, z, 0.0),
-            Self::NoiseBased(a) => a.substance(arena, ctx, [x, y, z], 0.0, Some(band)),
+            Self::NoiseBased(a) => {
+                // Carvers revisit the same aquifer sites as terrain. A
+                // uniform cell has zero pressure and no internal fluid
+                // transitions. The lava boundary still needs the full rule.
+                if !a.terrain_cells.is_empty()
+                    && y > a.global_fluid_picker.lava_threshold_y
+                    && y <= a.skip_sampling_above_y
+                {
+                    let cx = NoiseBasedAquifer::grid_x(x + NoiseBasedAquifer::SAMPLE_OFFSET_X);
+                    let cy = NoiseBasedAquifer::grid_y(y + NoiseBasedAquifer::SAMPLE_OFFSET_Y);
+                    let cz = NoiseBasedAquifer::grid_z(z + NoiseBasedAquifer::SAMPLE_OFFSET_Z);
+                    let slot = a.grid_index(cx, cy, cz);
+                    if let Some(Some(cell)) = a.terrain_cells.get(slot)
+                        && let Some(fluid) = cell.uniform
+                    {
+                        a.should_schedule_fluid_update = false;
+                        return Some(fluid.at(y));
+                    }
+                }
+                a.substance(arena, ctx, [x, y, z], 0.0, Some(band))
+            }
         }
     }
 
@@ -874,7 +894,7 @@ impl AquiferBand {
 // agree, every pressure comparison and flow test in this cell is zero.
 // Otherwise even the highest possible fluid surface can be too far
 // below a sample for the pressure barrier to add stone.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct AquiferCell {
     uniform: Option<FluidStatus>,
     air_from: i32,
@@ -920,6 +940,7 @@ pub struct NoiseBasedAquifer {
     positional_random: VanillaPositionalFactory,
     global_fluid_picker: VanillaFluidPicker,
     aquifer_cache: Vec<Option<FluidStatus>>,
+    terrain_cells: Vec<Option<AquiferCell>>,
     aquifer_location_cache: Vec<Option<[i32; 3]>>,
     should_schedule_fluid_update: bool,
     skip_sampling_above_y: i32,
@@ -1005,6 +1026,7 @@ impl NoiseBasedAquifer {
             positional_random,
             global_fluid_picker,
             aquifer_cache: vec![None; total_grid_size],
+            terrain_cells: Vec::new(),
             aquifer_location_cache: vec![None; total_grid_size],
             should_schedule_fluid_update: false,
             skip_sampling_above_y: i32::MAX,
@@ -1768,7 +1790,8 @@ impl NoiseChunk {
         aq.shared_surfaces = Some(Arc::clone(&router.surfaces));
         #[cfg(test)]
         let time_aquifer = std::time::Instant::now();
-        let mut cells = vec![None; aq.aquifer_cache.len()];
+        let mut cells = std::mem::take(&mut aq.terrain_cells);
+        cells.resize(aq.aquifer_cache.len(), None);
         let mut updates = Vec::new();
         for (column, (dest, densities)) in out_blocks
             .as_chunks_mut::<384>()
@@ -1828,6 +1851,7 @@ impl NoiseChunk {
                 }
             }
         }
+        aq.terrain_cells = cells;
         #[cfg(test)]
         crate::vanilla_generator::record(20, time_aquifer);
         Ok(updates)
@@ -1986,6 +2010,46 @@ mod tests {
                 assert_eq!(v.to_bits(), reference[idx].to_bits());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn carved_cells_match_general_substance_and_update_flags() -> Result<(), DensityError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, -4875)?;
+        let mut ctx = SamplerContext::cached();
+        let mut other = SamplerContext::cached();
+        let mut hits = 0;
+        for (cx, cz) in [(0, -1), (-1, 0), (15, -16), (-14, 3)] {
+            let mut chunk = router.create_terrain_chunk(&mut ctx, cx, cz)?;
+            let mut raw = vec![BLOCK_AIR; chunk.volume.size()];
+            chunk.compute_terrain(&router, &mut ctx, &mut raw)?;
+            let aq = chunk.aquifer_mut();
+            if let Aquifer::NoiseBased(a) = &*aq {
+                hits += a
+                    .terrain_cells
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.uniform.is_some())
+                    .count();
+            }
+            let mut reference = aq.clone();
+            for x in cx * 16..cx * 16 + 16 {
+                for z in cz * 16..cz * 16 + 16 {
+                    let mut band = AquiferBand::new();
+                    for y in (-64..=160).rev() {
+                        let actual = aq.carve(&router.arena, &mut ctx, [x, y, z], &mut band);
+                        let expected =
+                            reference.compute_substance(&router.arena, &mut other, x, y, z, 0.0);
+                        assert_eq!(actual, expected, "at {x},{y},{z}");
+                        assert_eq!(
+                            aq.should_schedule_fluid_update(),
+                            reference.should_schedule_fluid_update()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(hits > 0);
         Ok(())
     }
 

@@ -2597,9 +2597,7 @@ impl DensityFieldHook for Beardifier {
         // Intersect each piece's vertical support with this column once.
         // Keep the original piece/junction order for every accumulation.
         let last = min_y.saturating_add(i32::try_from(out.len()).unwrap_or(i32::MAX) - 1);
-        let range = |lo: i32, hi: i32| {
-            lo.max(min_y).max(bb.min_y)..=hi.min(last).min(bb.max_y)
-        };
+        let range = |lo: i32, hi: i32| lo.max(min_y).max(bb.min_y)..=hi.min(last).min(bb.max_y);
         for rigid in &self.pieces {
             let b = rigid.box_bb;
             let dx = (b.min_x - x).max(x - b.max_x).max(0);

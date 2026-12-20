@@ -75,17 +75,50 @@ struct PackedProto {
 }
 
 impl PackedProtos {
+    // Uniform lanes let LLVM compare an entire span at once. Split
+    // mixed lanes in scalar order so even runs crossing a column or a
+    // lane boundary use exactly one entry in the existing byte budget.
+    fn encode(blocks: &[VanillaBlockState]) -> Box<[(VanillaBlockState, u32)]> {
+        let Some(&first) = blocks.first() else {
+            return Box::default();
+        };
+        let mut runs = Vec::with_capacity(1024);
+        let mut state = first;
+        let mut count = 0_u32;
+        let (lanes, tail) = blocks.as_chunks::<16>();
+        for lane in lanes {
+            if *lane == [state; 16] {
+                count += 16;
+                continue;
+            }
+            for &next in lane {
+                if next != state {
+                    runs.push((state, count));
+                    state = next;
+                    count = 0;
+                }
+                count += 1;
+            }
+        }
+        for &next in tail {
+            if next != state {
+                runs.push((state, count));
+                state = next;
+                count = 0;
+            }
+            count += 1;
+        }
+        runs.push((state, count));
+        runs.into_boxed_slice()
+    }
+
     fn insert(&mut self, pos: ChunkPos, data: Arc<ProtoChunkData>) {
         #[cfg(test)]
         let time_pack = std::time::Instant::now();
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
-        let columns: Box<[_]> = data
-            .blocks_y_fast
-            .chunk_by(|a, b| a == b)
-            .map(|run| (run[0], run.len() as u32))
-            .collect();
+        let columns = Self::encode(&data.blocks_y_fast);
         // Neither packer needs to copy a shared 384 KiB block buffer.
         let metadata = match Arc::try_unwrap(data) {
             Ok(mut owned) => {
@@ -1918,6 +1951,22 @@ mod tests {
     use crate::vanilla_features::{
         ConfiguredFeatureId, WorldGenRegion, WorldgenRandom, place_named_configured_feature,
     };
+
+    #[test]
+    fn packed_lanes_preserve_runs_at_boundaries() {
+        for count in [0_usize, 1, 15, 16, 23, 1024, 384 * 256] {
+            for length in [1, 7, 16, 17, 127, 384, 4096] {
+                let blocks: Vec<_> = (0..count)
+                    .map(|i| VanillaBlockState((i / length % 3) as u32))
+                    .collect();
+                let expected: Vec<_> = blocks
+                    .chunk_by(|a, b| a == b)
+                    .map(|run| (run[0], run.len() as u32))
+                    .collect();
+                assert_eq!(&*PackedProtos::encode(&blocks), &expected[..]);
+            }
+        }
+    }
 
     #[test]
     fn staged_dense_sections_match_sparse_restore() -> Result<(), crate::SnapshotError> {
