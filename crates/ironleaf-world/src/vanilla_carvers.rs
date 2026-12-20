@@ -1655,9 +1655,16 @@ mod tests {
                 let mut actual = CarvingMask::new(-64, 318);
                 let mut expected = actual.clone();
                 let inside = |x: f64, y: f64, z: f64| x * x + y * y + z * z < 1.0;
-                carve_ellipsoid(chunk, -3.2, y, 51.5, 4.2, h, &mut actual, |dx, dy, dz, _| {
-                    !inside(dx, dy, dz)
-                });
+                carve_ellipsoid(
+                    chunk,
+                    -3.2,
+                    y,
+                    51.5,
+                    4.2,
+                    h,
+                    &mut actual,
+                    |dx, dy, dz, _| !inside(dx, dy, dz),
+                );
                 for x in 0..16 {
                     for z in 0..16 {
                         let dx = (x as f64 - 16.0 + 0.5 + 3.2) / 4.2;

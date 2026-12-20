@@ -2176,7 +2176,7 @@ fn section_key_for_block(pos: BlockPos) -> SectionKey {
     (pos.x >> 4, pos.y >> 4, pos.z >> 4)
 }
 
-/// Keep the most recently inserted 16×16 columns directly addressable. Every
+/// Keep the most recently inserted 32×32 columns directly addressable. Every
 /// slot checks all three signed coordinates. Distant views and taller worlds
 /// spill to the usual map, sharing the same one allocation per active layer.
 #[derive(Debug, Clone, Default)]
@@ -2188,7 +2188,7 @@ struct LightLayers {
 impl LightLayers {
     #[inline]
     fn slot((x, y, z): SectionKey) -> usize {
-        ((x as usize & 15) << 9) | ((z as usize & 15) << 5) | (y as usize & 31)
+        ((x as usize & 31) << 10) | ((z as usize & 31) << 5) | (y as usize & 31)
     }
 
     #[inline]
@@ -2217,7 +2217,7 @@ impl LightLayers {
 
     fn insert(&mut self, key: SectionKey, layer: Box<DataLayer>) {
         if self.slots.is_empty() {
-            self.slots.resize_with(16 * 16 * 32, || None);
+            self.slots.resize_with(32 * 32 * 32, || None);
         }
         if let Some((old, displaced)) = self.slots[Self::slot(key)].replace((key, layer))
             && old != key
@@ -2510,6 +2510,36 @@ impl LayerStorage {
         ))
     }
 
+    // The six interior neighbors occupy distinct cells and a propagation
+    // step can only enqueue later changes to them. A single layer lookup
+    // suffices. Section edges still need the live cross-layer path.
+    #[inline]
+    fn neighborhood(&self, pos: BlockPos) -> (u8, Option<[u8; 6]>) {
+        let sec = section_key_for_block(pos);
+        if sec.1 < self.min_light_section_y || sec.1 >= self.max_light_section_y_excl {
+            return (0, None);
+        }
+        let Some(layer) = self.layers.get(&sec) else {
+            return (0, None);
+        };
+        let x = (pos.x & 15) as usize;
+        let y = (pos.y & 15) as usize;
+        let z = (pos.z & 15) as usize;
+        let source = layer.get(x, y, z);
+        if [x, y, z].into_iter().any(|n| n == 0 || n == 15) {
+            return (source, None);
+        }
+        let levels = [
+            layer.get(x, y - 1, z),
+            layer.get(x, y + 1, z),
+            layer.get(x, y, z - 1),
+            layer.get(x, y, z + 1),
+            layer.get(x - 1, y, z),
+            layer.get(x + 1, y, z),
+        ];
+        (source, Some(levels))
+    }
+
     #[inline]
     fn set_stored_level(&mut self, pos: BlockPos, level: u8) {
         let sec = section_key_for_block(pos);
@@ -2713,6 +2743,86 @@ impl LightChannelState {
             old_level,
             dir_mask,
         });
+    }
+
+    fn propagate_increases<const SKY: bool>(
+        &mut self,
+        blocks: &mut PropagationBlocks<'_>,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        budget: &mut PropagationBudget,
+    ) {
+        while let Some(entry) = budget.pop(&mut self.increase_queue) {
+            let (mut from_level, nearby) = self.storage.neighborhood(entry.pos);
+            if !SKY && entry.from_emission && from_level < entry.target_level {
+                self.storage.set_stored_level(entry.pos, entry.target_level);
+                from_level = entry.target_level;
+            }
+            if from_level != entry.target_level || from_level <= 1 {
+                continue;
+            }
+            let empty_below = if SKY && nearby.is_none() {
+                count_empty_sections_below_if_at_border(&self.storage, entry.pos)
+            } else {
+                0
+            };
+            let mut from_props_cache: Option<BlockLightShapeProps> = None;
+
+            for dir in LightDirection::ALL {
+                if (entry.dir_mask & dir.bit()) == 0 {
+                    continue;
+                }
+                let (dx, dy, dz) = dir.delta();
+                let to_pos = BlockPos {
+                    x: entry.pos.x + dx,
+                    y: entry.pos.y + dy,
+                    z: entry.pos.z + dz,
+                };
+                let to_level = match &nearby {
+                    Some(levels) => levels[dir as usize],
+                    None => match self.storage.stored_level(to_pos) {
+                        Some(level) => level,
+                        None => continue,
+                    },
+                };
+                if from_level - 1 <= to_level {
+                    continue;
+                }
+                let to_props = blocks.props(to_pos, props_fn);
+                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
+                if new_to_level <= to_level {
+                    continue;
+                }
+                let from_props = *from_props_cache.get_or_insert_with(|| {
+                    if entry.from_empty_shape {
+                        BlockLightShapeProps::TRANSPARENT
+                    } else {
+                        blocks.props(entry.pos, props_fn)
+                    }
+                });
+                if !from_props.shape_occludes(to_props, dir) {
+                    self.storage.set_stored_level(to_pos, new_to_level);
+                    if new_to_level > 1 {
+                        self.enqueue_increase(
+                            to_pos,
+                            new_to_level,
+                            dir.opposite().skip_mask(),
+                            !to_props.use_shape_occlusion,
+                            false,
+                        );
+                    }
+                    if empty_below > 0 {
+                        propagate_from_empty_sections(
+                            self,
+                            to_pos,
+                            dir,
+                            new_to_level,
+                            true,
+                            empty_below,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[inline]
@@ -3548,61 +3658,8 @@ impl ChunkLightEngine {
         }
 
         // Propagate increases.
-        while let Some(entry) = budget.pop(&mut self.block.increase_queue) {
-            let mut from_level = self.block.storage.get_stored_level(entry.pos);
-            if entry.from_emission && from_level < entry.target_level {
-                self.block
-                    .storage
-                    .set_stored_level(entry.pos, entry.target_level);
-                from_level = entry.target_level;
-            }
-            if from_level != entry.target_level || from_level <= 1 {
-                continue;
-            }
-            let mut from_props_cache: Option<BlockLightShapeProps> = None;
-            for dir in LightDirection::ALL {
-                if (entry.dir_mask & dir.bit()) == 0 {
-                    continue;
-                }
-                let (dx, dy, dz) = dir.delta();
-                let to_pos = BlockPos {
-                    x: entry.pos.x + dx,
-                    y: entry.pos.y + dy,
-                    z: entry.pos.z + dz,
-                };
-                let Some(to_level) = self.block.storage.stored_level(to_pos) else {
-                    continue;
-                };
-                if from_level - 1 <= to_level {
-                    continue;
-                }
-                let to_props = blocks.props(to_pos, props_fn);
-                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
-                if new_to_level <= to_level {
-                    continue;
-                }
-                let from_props = *from_props_cache.get_or_insert_with(|| {
-                    if entry.from_empty_shape {
-                        BlockLightShapeProps::TRANSPARENT
-                    } else {
-                        blocks.props(entry.pos, props_fn)
-                    }
-                });
-                if !from_props.shape_occludes(to_props, dir) {
-                    self.block.storage.set_stored_level(to_pos, new_to_level);
-                    if new_to_level > 1 {
-                        self.block.enqueue_increase(
-                            to_pos,
-                            new_to_level,
-                            dir.opposite().skip_mask(),
-                            !to_props.use_shape_occlusion,
-                            false,
-                        );
-                    }
-                }
-            }
-        }
-
+        self.block
+            .propagate_increases::<false>(&mut blocks, props_fn, budget);
         self.block.storage.flush_removed_sections();
     }
 
@@ -3696,65 +3753,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate sky increases.
-        while let Some(entry) = budget.pop(&mut sky.increase_queue) {
-            let from_level = sky.storage.get_stored_level(entry.pos);
-            if from_level != entry.target_level || from_level <= 1 {
-                continue;
-            }
-            let empty_below = count_empty_sections_below_if_at_border(&sky.storage, entry.pos);
-            let mut from_props_cache: Option<BlockLightShapeProps> = None;
-
-            for dir in LightDirection::ALL {
-                if (entry.dir_mask & dir.bit()) == 0 {
-                    continue;
-                }
-                let (dx, dy, dz) = dir.delta();
-                let to_pos = BlockPos {
-                    x: entry.pos.x + dx,
-                    y: entry.pos.y + dy,
-                    z: entry.pos.z + dz,
-                };
-                let Some(to_level) = sky.storage.stored_level(to_pos) else {
-                    continue;
-                };
-                if from_level - 1 <= to_level {
-                    continue;
-                }
-                let to_props = blocks.props(to_pos, props_fn);
-                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
-                if new_to_level <= to_level {
-                    continue;
-                }
-                let from_props = *from_props_cache.get_or_insert_with(|| {
-                    if entry.from_empty_shape {
-                        BlockLightShapeProps::TRANSPARENT
-                    } else {
-                        blocks.props(entry.pos, props_fn)
-                    }
-                });
-                if !from_props.shape_occludes(to_props, dir) {
-                    sky.storage.set_stored_level(to_pos, new_to_level);
-                    if new_to_level > 1 {
-                        sky.enqueue_increase(
-                            to_pos,
-                            new_to_level,
-                            dir.opposite().skip_mask(),
-                            !to_props.use_shape_occlusion,
-                            false,
-                        );
-                    }
-                    propagate_from_empty_sections(
-                        &mut sky,
-                        to_pos,
-                        dir,
-                        new_to_level,
-                        true,
-                        empty_below,
-                    );
-                }
-            }
-        }
-
+        sky.propagate_increases::<true>(&mut blocks, props_fn, budget);
         sky.storage.flush_removed_sections();
         self.sky = Some(sky);
     }
@@ -4038,9 +4037,41 @@ mod tests {
     const GLOWSTONE: BlockState = BlockState(5);
 
     #[test]
+    fn interior_light_neighbors_match_all_scalar_directions() {
+        let mut storage = LayerStorage::new(true, -5, 21);
+        let mut layer = DataLayer::empty();
+        for i in 0..4096 {
+            layer.set(i, i >> 8, i >> 4, ((i * 7 + i / 11) & 15) as u8);
+        }
+        storage.layers.insert((-1, -3, 2), Box::new(layer));
+        for x in -16..0 {
+            for y in -48..-32 {
+                for z in 32..48 {
+                    let pos = BlockPos { x, y, z };
+                    let (level, nearby) = storage.neighborhood(pos);
+                    assert_eq!(level, storage.get_stored_level(pos));
+                    let interior = [x, y, z].iter().all(|n| (1..15).contains(&(n & 15)));
+                    assert_eq!(nearby.is_some(), interior);
+                    if let Some(levels) = nearby {
+                        for dir in LightDirection::ALL {
+                            let (dx, dy, dz) = dir.delta();
+                            let to = BlockPos {
+                                x: x + dx,
+                                y: y + dy,
+                                z: z + dz,
+                            };
+                            assert_eq!(Some(levels[dir as usize]), storage.stored_level(to));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn light_layers_keep_colliding_sections_independent() {
         let mut layers = LightLayers::default();
-        let keys = [(-1, -4, -1), (15, -4, -1), (-1, 28, -1), (-1, -4, 15)];
+        let keys = [(-1, -4, -1), (31, -4, -1), (-1, 28, -1), (-1, -4, 31)];
         for (i, &key) in keys.iter().enumerate() {
             layers.insert(key, Box::new(DataLayer::filled(i as u8)));
         }

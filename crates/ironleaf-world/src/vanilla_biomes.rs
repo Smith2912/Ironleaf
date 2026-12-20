@@ -1332,6 +1332,15 @@ impl<T: Copy> ClimateColumn<'_, T> {
         {
             return self.list.find_value(point);
         }
+        self.find_depth(point.depth)
+    }
+
+    #[inline]
+    pub(crate) fn find_depth(&self, depth: i64) -> T {
+        let point = ClimateTargetPoint { depth, ..self.base };
+        if self.list.depth_masks.is_empty() {
+            return self.list.find_value(point);
+        }
         let nodes = &self.list.index.nodes;
         let mut last = self.list.last_leaf.borrow_mut();
         // Equal distances keep the previous leaf even if it was not the
