@@ -60,8 +60,8 @@ impl Request {
 // The owner checks these identities on the actual cache hit. A completed
 // job may have waited in the result channel or cache across several ticks.
 pub(super) struct Source {
-    column: ironleaf_world::ChunkVersion,
-    biomes: Weak<VanillaBiomeGrid>,
+    pub(super) column: ironleaf_world::ChunkVersion,
+    pub(super) biomes: Weak<VanillaBiomeGrid>,
 }
 
 impl Source {
@@ -86,6 +86,13 @@ fn no_records(
     records: &BTreeMap<BlockPos, BlockEntityRecord>,
     pos: ChunkPos,
 ) -> bool {
+    state.chunk_block_entities(pos).is_empty() && records_in_chunk(records, pos).next().is_none()
+}
+
+pub(super) fn records_in_chunk(
+    records: &BTreeMap<BlockPos, BlockEntityRecord>,
+    pos: ChunkPos,
+) -> impl Iterator<Item = (&BlockPos, &BlockEntityRecord)> {
     let first = BlockPos {
         x: pos.x.saturating_mul(16),
         y: i32::MIN,
@@ -96,8 +103,9 @@ fn no_records(
         y: i32::MAX,
         z: i32::MAX,
     };
-    state.chunk_block_entities(pos).is_empty()
-        && !records.range(first..=last).any(|(p, _)| p.z >> 4 == pos.z)
+    records
+        .range(first..=last)
+        .filter(move |(p, _)| p.x >> 4 == pos.x && p.z >> 4 == pos.z)
 }
 
 struct Pending {
@@ -292,7 +300,7 @@ impl VanillaStreamingAdapter {
         threshold: usize,
     ) {
         let key = (pos, threshold, MAXIMUM_VANILLA_CHUNK_BYTES);
-        if !self.outer_frame_cache.contains_key(&key)
+        if self.outer_frame_cache.get(&key).is_none()
             && no_records(state, records, pos)
             && let Some(job) = Request::capture(state, pos, threshold)
         {
@@ -302,21 +310,24 @@ impl VanillaStreamingAdapter {
 
     pub(super) fn collect_prepared(&mut self) {
         while let Some((job, frame)) = self.preparation.take() {
+            let key = (job.pos, job.threshold, MAXIMUM_VANILLA_CHUNK_BYTES);
             if let Some(bytes) = frame
-                && self.outer_frame_cache.len() < MAX_CACHED_FRAMES
+                && self.outer_frame_cache.get(&key).is_none()
                 && let Some(column) = job.store.chunk_version(job.pos)
             {
-                self.outer_frame_cache
-                    .entry((job.pos, job.threshold, MAXIMUM_VANILLA_CHUNK_BYTES))
-                    .or_insert_with(|| CachedFrame {
+                self.outer_frame_cache.insert(
+                    key,
+                    CachedFrame {
                         bytes,
                         light: Arc::downgrade(&job.light),
                         limits: default_vanilla_frame_limits(),
-                        prepared: Some(Source {
+                        source: Source {
                             column,
                             biomes: Arc::downgrade(&job.biomes),
-                        }),
-                    });
+                        },
+                        prepared: true,
+                    },
+                );
             }
         }
     }
@@ -334,6 +345,67 @@ mod tests {
             adapter.collect_prepared();
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn prepared_wire_cache_counts_live_bytes_and_expires_old_versions() -> Result<(), WorldError> {
+        let pos = ChunkPos { x: -4, z: 3 };
+        let mut store = ChunkStore::new(ironleaf_model::BlockState(0), 1, 1);
+        store.load_chunk(pos)?;
+        let key = |x| (ChunkPos { x, ..pos }, 256, MAXIMUM_VANILLA_CHUNK_BYTES);
+        let frame = |bytes| {
+            let column = store.chunk_version(pos).ok_or(WorldError::Unavailable)?;
+            Ok::<_, WorldError>(CachedFrame {
+                bytes,
+                light: Weak::new(),
+                source: Source {
+                    column,
+                    biomes: Weak::new(),
+                },
+                prepared: false,
+                limits: default_vanilla_frame_limits(),
+            })
+        };
+
+        let small: Arc<[u8]> = vec![0; 6000].into();
+        let large: Arc<[u8]> = vec![1; MAX_CACHED_FRAME_BYTES].into();
+        let mut cache = FrameCache::new();
+        cache.limit = 4096;
+        cache.serial = u64::MAX - 2;
+        for x in 0..8 * 289 {
+            cache.insert(key(x), frame(Arc::clone(&small))?);
+        }
+        assert_eq!(cache.entries.len(), 2312);
+        assert_eq!(cache.bytes, 2312 * small.len());
+        assert!(cache.get(&key(0)).is_some());
+
+        cache.invalidate(key(0).0);
+        cache.insert(key(0), frame(Arc::clone(&large))?);
+        for x in 2312..4096 {
+            cache.insert(key(x), frame(Arc::clone(&small))?);
+        }
+        // Expiring the invalidated first ticket must spare its replacement.
+        assert!(cache.get(&key(0)).is_some_and(|f| f.bytes == large));
+        assert_eq!(cache.entries.len(), 4096);
+        assert_eq!(cache.order.len(), 4096);
+        assert_eq!(cache.bytes, 4095 * small.len() + large.len());
+        cache.insert(key(4096), frame(Arc::clone(&small))?);
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(2)).is_some());
+
+        cache.retain(|_| false);
+        assert_eq!(cache.bytes, 0);
+        for x in 0..1025 {
+            cache.insert(key(x), frame(Arc::clone(&large))?);
+        }
+        assert_eq!(cache.entries.len(), 1024);
+        assert_eq!(cache.bytes, MAX_CACHED_BYTES);
+        assert!(cache.get(&key(0)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        cache.insert(key(1), frame(vec![0; MAX_CACHED_FRAME_BYTES + 1].into())?);
+        assert!(cache.get(&key(1)).is_none());
+        assert_eq!(cache.bytes, MAX_CACHED_BYTES - large.len());
+        Ok(())
     }
 
     #[test]
@@ -380,11 +452,13 @@ mod tests {
         adapter.invalidate_outer_chunk_cache(pos);
         adapter.prepare_visible_frames(state, &records, center, 256);
         collect(&mut adapter);
-        let cached = &adapter.outer_frame_cache[&key];
-        assert!(cached.prepared.is_some());
+        let cached = adapter
+            .outer_frame_cache
+            .get(&key)
+            .ok_or(WorldError::Unavailable)?;
+        assert!(cached.prepared);
         assert!(cached.bytes == expected);
         let original = Arc::clone(&cached.bytes);
-        assert!(Arc::ptr_eq(&original, &direct(&mut adapter, state)?));
 
         let p = BlockPos {
             x: pos.x * 16 + 5,
@@ -399,12 +473,20 @@ mod tests {
                 nbt_payload: vec![10, 0],
             },
         );
-        let source = adapter.outer_frame_cache[&key]
-            .prepared
-            .as_ref()
-            .ok_or(WorldError::Unavailable)?;
-        assert!(!source.matches(state, &records, pos));
+        assert!(!cached.source.matches(state, &records, pos));
+        assert!(Arc::ptr_eq(&original, &direct(&mut adapter, state)?));
+        let with_record = adapter.stage_dimension_chunk_compressed(
+            state,
+            &records,
+            pos,
+            key.2,
+            key.1,
+            default_vanilla_frame_limits(),
+        )?;
+        assert!(with_record != original);
+        assert!(adapter.outer_frame_cache.get(&key).is_none());
         records.clear();
+        assert!(direct(&mut adapter, state)? == original);
 
         // Change a block after submission, before collecting the result.
         // The current light snapshot alone cannot detect this mutation.
@@ -415,7 +497,24 @@ mod tests {
         collect(&mut adapter);
         let changed = direct(&mut adapter, state)?;
         assert!(changed != expected);
-        assert!(adapter.outer_frame_cache[&key].prepared.is_none());
+        let fallback = adapter
+            .outer_frame_cache
+            .get(&key)
+            .ok_or(WorldError::Unavailable)?;
+        assert!(!fallback.prepared);
+
+        // A direct fallback must have the same checks on its next hit.
+        // Change one opaque block to another with the old light snapshot.
+        let light = state.light_snapshot(pos).ok_or(WorldError::Unavailable)?;
+        let dirt = blocks::default_state_by_name("dirt").ok_or(WorldError::Unavailable)?;
+        state.set_block_raw(p, dirt)?;
+        let current = state.light_snapshot(pos).ok_or(WorldError::Unavailable)?;
+        assert!(Arc::ptr_eq(&current, &light));
+        let edited = direct(&mut adapter, state)?;
+        assert!(edited != changed);
+        assert!(Arc::ptr_eq(&edited, &direct(&mut adapter, state)?));
+        adapter.invalidate_outer_chunk_cache(pos);
+        assert!(edited == direct(&mut adapter, state)?);
         state.recompute_light_with_neighbors(pos);
         adapter.invalidate_outer_chunk_cache(pos);
         let latest = direct(&mut adapter, state)?;

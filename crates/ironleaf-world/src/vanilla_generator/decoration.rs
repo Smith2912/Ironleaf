@@ -538,45 +538,25 @@ impl VanillaChunkGenerator {
         let mut window = std::mem::take(&mut self.window);
         window.align(target, earlier);
         let mut versions = [const { Weak::new() }; 9];
-        let mut window_biomes = [BIOME_PLAINS; 9];
-        let mut occupied = 0;
-        let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
-        for dz in -1_i32..=1 {
-            for dx in -1_i32..=1 {
-                let npos = ChunkPos {
-                    x: target.x + dx,
-                    z: target.z + dz,
-                };
-                self.ensure_proto_carved_with_pin(npos, Some(target), prepared)?;
-                let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
-                if let Some(proto) = self.proto_cache.get(&npos) {
-                    versions[slot] = proto.shared.clone();
-                    let base = Arc::downgrade(proto);
-                    if window.inputs[slot].ptr_eq(&base) {
-                        occupied = occupied.max(window.occupied);
-                    } else {
-                        window.load(slot, proto, self.gen_height);
-                        occupied = occupied.max(proto.occupied);
-                        for source in earlier {
-                            if let Some(i) = source.slot(npos) {
-                                for &(index, state) in &source.fragments[i].blocks {
-                                    window.chunks[slot][index as usize] = state;
-                                    let top = index as usize % self.gen_height + 1;
-                                    occupied = occupied.max(top);
-                                }
-                            }
-                        }
-                    }
-                    window.inputs[slot] = base;
-                    window_biomes[slot] = proto.surface_biome;
-                    window_biomes_quart[slot] = proto.biomes_quart.clone();
-                } else {
-                    return Err(FeatureError::EmptyChunkStorage.into());
-                }
+        let mut positions = [target; 9];
+        let mut same_center = false;
+        // Pin the entire 3×3 neighborhood in the original visitation
+        // order. Delay copying its blocks and biome grids until we know
+        // another worker has not already evaluated this exact source.
+        for (slot, pos) in positions.iter_mut().enumerate() {
+            pos.x += (slot % 3) as i32 - 1;
+            pos.z += (slot / 3) as i32 - 1;
+            self.ensure_proto_carved_with_pin(*pos, Some(target), prepared)?;
+            let proto = self
+                .proto_cache
+                .get(pos)
+                .ok_or(FeatureError::EmptyChunkStorage)?;
+            versions[slot] = proto.shared.clone();
+            if slot == 4 {
+                same_center = window.inputs[4].ptr_eq(&Arc::downgrade(proto));
+                window.inputs[4] = Weak::new();
             }
         }
-
-        window.inputs[4] = Weak::new();
         let center_starts = self
             .proto_cache
             .get_mut(&target)
@@ -586,9 +566,6 @@ impl VanillaChunkGenerator {
             })
             .or_else(|| prepared.starts.remove(&target))
             .unwrap_or_else(|| self.structure_starts(target));
-        if let Some(center) = self.proto_cache.get(&target) {
-            window.inputs[4] = Arc::downgrade(center);
-        }
 
         // Always replay planning and restore starts before checking the
         // cache. Both operations may change the previous climate leaf.
@@ -599,11 +576,39 @@ impl VanillaChunkGenerator {
             && let Some(entry) = column.decoration.get()
             && let Some(hit) = entry.matching(&versions, earlier)
         {
-            // No feature writes were made here. The scratch window has
-            // no applied history, forcing a fresh load on the next use.
-            window.occupied = occupied;
+            // align cleared the write history. Keep the old occupied
+            // bound so a later miss can erase every stale upper block.
             self.window = window;
             return Ok(self.decorations.insert(hit));
+        }
+
+        let mut window_biomes = [BIOME_PLAINS; 9];
+        let mut occupied = 0;
+        let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
+        for (slot, pos) in positions.into_iter().enumerate() {
+            let proto = self
+                .proto_cache
+                .get(&pos)
+                .ok_or(FeatureError::EmptyChunkStorage)?;
+            let base = Arc::downgrade(proto);
+            if (slot == 4 && same_center) || window.inputs[slot].ptr_eq(&base) {
+                occupied = occupied.max(window.occupied);
+            } else {
+                window.load(slot, proto, self.gen_height);
+                occupied = occupied.max(proto.occupied);
+                for source in earlier {
+                    if let Some(i) = source.slot(pos) {
+                        for &(index, state) in &source.fragments[i].blocks {
+                            window.chunks[slot][index as usize] = state;
+                            let top = index as usize % self.gen_height + 1;
+                            occupied = occupied.max(top);
+                        }
+                    }
+                }
+            }
+            window.inputs[slot] = base;
+            window_biomes[slot] = proto.surface_biome;
+            window_biomes_quart[slot] = proto.biomes_quart.clone();
         }
 
         let mut region = StagedChunkRegion::from_chunks(
@@ -993,6 +998,7 @@ mod tests {
             let left = a.evaluate_source(p, &history, &mut Prepared::default())?;
             let right = b.evaluate_source(p, &seen, &mut Prepared::default())?;
             assert!(Arc::ptr_eq(&left, &right));
+            assert!(b.window.chunks.iter().all(Vec::is_empty));
             history.push(left);
             seen.push(right);
         }

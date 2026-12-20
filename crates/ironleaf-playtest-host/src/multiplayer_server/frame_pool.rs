@@ -4,8 +4,10 @@
 use super::{MAX_OUTBOUND_QUEUE_FRAMES, VecDeque};
 
 pub(super) const SEGMENT: usize = 4096;
-const SMALL: usize = 64;
-const SPARES: usize = MAX_OUTBOUND_QUEUE_FRAMES / 2;
+// Relative motion, head rotation and swing frames fit in 32 bytes.
+const SMALL: usize = 32;
+// Keep at most 32 KiB of spare payloads. The queue limit is unchanged.
+const SPARES: usize = MAX_OUTBOUND_QUEUE_FRAMES;
 
 #[derive(Default, Clone, Debug)]
 pub(super) struct FramePool {
@@ -29,6 +31,12 @@ impl FramePool {
     /// straight to the socket pump, which retains partial writes.
     pub(super) fn take_batch(&mut self, queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
         let mut batch = queue.pop_front()?;
+        // A busy movement batch would otherwise grow from 32 to 4096
+        // bytes over seven reallocations. Keep the single-frame path free.
+        if batch.capacity() == SMALL && queue.len() >= 8 {
+            let extra = queue.len().min(SEGMENT / SMALL - 1) * SMALL;
+            batch.reserve_exact(extra);
+        }
         while let Some(next) = queue.front() {
             if batch.len() + next.len() > SEGMENT {
                 break;

@@ -97,14 +97,91 @@ pub const fn default_vanilla_frame_limits() -> FrameLimits {
 
 // Bound retained wire data per dimension to 64 MiB. Oversized frames can
 // still be sent, but should not displace the whole view or exhaust memory.
-const MAX_CACHED_FRAMES: usize = 1024;
+const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CACHED_FRAME_BYTES: usize = 64 * 1024;
 
 struct CachedFrame {
     bytes: Arc<[u8]>,
     light: Weak<ChunkLightData>,
-    prepared: Option<preparation::Source>,
+    source: preparation::Source,
+    prepared: bool,
     limits: FrameLimits,
+}
+
+type FrameKey = (ChunkPos, usize, usize);
+
+// Keep at most one frame per key and at most one resident view budget of
+// insertions. Invalidation removes the bytes immediately. Each FIFO ticket
+// identifies its insertion, so an old ticket cannot evict a newer edit.
+// Even on wrap, at most 4096 consecutive serials can coexist.
+struct FrameCache {
+    entries: BTreeMap<FrameKey, (u64, CachedFrame)>,
+    order: std::collections::VecDeque<(FrameKey, u64)>,
+    serial: u64,
+    bytes: usize,
+    limit: usize,
+}
+
+impl FrameCache {
+    fn new() -> Self {
+        let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
+        Self {
+            entries: BTreeMap::new(),
+            order: std::collections::VecDeque::new(),
+            serial: 0,
+            bytes: 0,
+            limit: capacity.chunks_per_dimension.clamp(1024, 4096),
+        }
+    }
+
+    fn get(&self, key: &FrameKey) -> Option<&CachedFrame> {
+        self.entries.get(key).map(|(_, frame)| frame)
+    }
+
+    fn remove(&mut self, key: &FrameKey) {
+        if let Some((_, frame)) = self.entries.remove(key) {
+            self.bytes -= frame.bytes.len();
+        }
+    }
+
+    fn insert(&mut self, key: FrameKey, frame: CachedFrame) {
+        self.remove(&key);
+        let size = frame.bytes.len();
+        if size > MAX_CACHED_FRAME_BYTES {
+            return;
+        }
+        while self.order.len() >= self.limit || self.bytes + size > MAX_CACHED_BYTES {
+            let Some((old, serial)) = self.order.pop_front() else {
+                return;
+            };
+            if self.entries.get(&old).is_some_and(|e| e.0 == serial) {
+                self.remove(&old);
+            }
+        }
+        self.bytes += size;
+        self.serial = self.serial.wrapping_add(1);
+        self.order.push_back((key, self.serial));
+        self.entries.insert(key, (self.serial, frame));
+    }
+
+    fn retain(&mut self, keep: impl Fn(ChunkPos) -> bool) {
+        self.entries.retain(|(cp, _, _), (_, frame)| {
+            if keep(*cp) {
+                return true;
+            }
+            self.bytes -= frame.bytes.len();
+            false
+        });
+    }
+
+    fn invalidate(&mut self, chunk: ChunkPos) {
+        // A newly installed chunk usually has no cached packet. Search
+        // just its contiguous key range instead of walking the entire view.
+        let range = (chunk, 0, 0)..=(chunk, usize::MAX, usize::MAX);
+        while let Some((&key, _)) = self.entries.range(range.clone()).next() {
+            self.remove(&key);
+        }
+    }
 }
 
 pub struct VanillaStreamingAdapter {
@@ -114,7 +191,7 @@ pub struct VanillaStreamingAdapter {
     biome_sections: BTreeMap<ChunkPos, Vec<[i32; 64]>>,
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
     spawners: BTreeMap<BlockPos, PlacedSpawnerMeta>,
-    outer_frame_cache: BTreeMap<(ChunkPos, usize, usize), CachedFrame>,
+    outer_frame_cache: FrameCache,
     preparation: preparation::Frames,
     center: ChunkPos,
     radius: i32,
@@ -183,7 +260,7 @@ impl VanillaStreamingAdapter {
             biome_sections,
             loot_chests,
             spawners,
-            outer_frame_cache: BTreeMap::new(),
+            outer_frame_cache: FrameCache::new(),
             preparation: preparation::Frames::default(),
             center,
             radius,
@@ -248,7 +325,7 @@ impl VanillaStreamingAdapter {
             biome_sections,
             loot_chests,
             spawners,
-            outer_frame_cache: BTreeMap::new(),
+            outer_frame_cache: FrameCache::new(),
             preparation: preparation::Frames::default(),
             center,
             radius,
@@ -373,28 +450,25 @@ impl VanillaStreamingAdapter {
         if let Some(cached) = self.outer_frame_cache.get(&cache_key)
             && cached.light.ptr_eq(&version)
             && cached
-                .prepared
-                .as_ref()
-                .is_none_or(|s| s.matches(dim_state, runtime_block_entities, position))
+                .source
+                .matches(dim_state, runtime_block_entities, position)
             && cached.limits.maximum_body_bytes == frame_limits.maximum_body_bytes
             && cached.limits.maximum_length_prefix_bytes == frame_limits.maximum_length_prefix_bytes
         {
-            if cached.prepared.is_some() {
+            if cached.prepared {
                 self.preparation.hits = self.preparation.hits.saturating_add(1);
             }
             return Ok(Arc::clone(&cached.bytes));
         }
         let biomes = dim_state
-            .biome_grid(position)
+            .biome_snapshot(position)
             .ok_or(VanillaAdapterError::MissingChunkBiomes(position))?;
         let mut merged_be_map: BTreeMap<BlockPos, BlockEntityRecord> = BTreeMap::new();
         for rec in dim_state.chunk_block_entities(position) {
             merged_be_map.insert(rec.pos, rec.clone());
         }
-        for (&bpos, rec) in runtime_block_entities {
-            if bpos.x.div_euclid(16) == position.x && bpos.z.div_euclid(16) == position.z {
-                merged_be_map.insert(bpos, rec.clone());
-            }
+        for (&bpos, rec) in preparation::records_in_chunk(runtime_block_entities, position) {
+            merged_be_map.insert(bpos, rec.clone());
         }
         let merged_bes: Vec<BlockEntityRecord> = merged_be_map.into_values().collect();
 
@@ -410,30 +484,34 @@ impl VanillaStreamingAdapter {
             frame_limits,
         )?;
         let arc: Arc<[u8]> = Arc::from(framed);
-        if arc.len() <= MAX_CACHED_FRAME_BYTES {
-            if self.outer_frame_cache.len() >= MAX_CACHED_FRAMES {
-                self.outer_frame_cache.clear();
-            }
+        // A block edit need not change the light. Pin the same identities
+        // on synchronous and worker-generated frames. Independently mutable
+        // block-entity payloads have no equivalent version and bypass reuse.
+        if arc.len() <= MAX_CACHED_FRAME_BYTES
+            && merged_bes.is_empty()
+            && let Some(column) = dim_state.store().chunk_version(position)
+        {
             self.outer_frame_cache.insert(
                 cache_key,
                 CachedFrame {
                     bytes: Arc::clone(&arc),
                     light: version,
-                    prepared: None,
+                    source: preparation::Source {
+                        column,
+                        biomes: Arc::downgrade(&biomes),
+                    },
+                    prepared: false,
                     limits: frame_limits,
                 },
             );
+        } else {
+            self.outer_frame_cache.remove(&cache_key);
         }
         Ok(arc)
     }
 
     pub fn invalidate_outer_chunk_cache(&mut self, chunk: ChunkPos) {
-        // A newly installed chunk usually has no cached packet. Search
-        // just its contiguous key range instead of walking the entire view.
-        let range = (chunk, 0, 0)..=(chunk, usize::MAX, usize::MAX);
-        while let Some((&key, _)) = self.outer_frame_cache.range(range.clone()).next() {
-            self.outer_frame_cache.remove(&key);
-        }
+        self.outer_frame_cache.invalidate(chunk);
     }
 
     /// Atomically shifts the `(2 * radius + 1) x (2 * radius + 1)` streaming window to `new_center`,
@@ -507,7 +585,7 @@ impl VanillaStreamingAdapter {
             self.editor.set_block_entity(rec)?;
         }
         self.outer_frame_cache
-            .retain(|(cp, _, _), _| !self.editor.contains_chunk(*cp));
+            .retain(|cp| !self.editor.contains_chunk(cp));
         self.center = new_center;
         Ok(counts)
     }
