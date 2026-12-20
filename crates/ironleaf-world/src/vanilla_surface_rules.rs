@@ -443,6 +443,8 @@ pub enum MaterialRule {
 // SurfaceSystem (`MaterialSystem.java`)
 // ---------------------------------------------------------------------------
 
+type IcePatches = [std::cell::OnceCell<Option<[f32; 256]>>; 3];
+
 #[derive(Debug, Clone)]
 pub struct SurfaceSystem {
     overworld: Option<Arc<OverworldSurface>>,
@@ -457,6 +459,9 @@ pub struct SurfaceSystem {
     iceberg_pillar_noise: NormalNoiseSampler,
     iceberg_pillar_roof_noise: NormalNoiseSampler,
     iceberg_surface_noise: NormalNoiseSampler,
+    snow_block: VanillaBlockState,
+    packed_ice: VanillaBlockState,
+    water_id: Option<ironleaf_model::BlockId>,
     surface_noise: NormalNoiseSampler,
     surface_secondary_noise: NormalNoiseSampler,
     noise_random: VanillaPositionalFactory,
@@ -641,6 +646,9 @@ impl SurfaceSystem {
             iceberg_pillar_noise,
             iceberg_pillar_roof_noise,
             iceberg_surface_noise,
+            snow_block: blocks::default_state_by_name("snow_block").unwrap_or(default_block),
+            packed_ice: blocks::default_state_by_name("packed_ice").unwrap_or(default_block),
+            water_id: blocks::block_from_name("water"),
             surface_noise,
             surface_secondary_noise,
             noise_random,
@@ -747,12 +755,17 @@ impl SurfaceSystem {
         self.depth_from_noise(block_x, block_z, noise_val)
     }
 
-    fn surface_patch(noise: &NormalNoiseSampler, x: i32, z: i32) -> Option<[f32; 256]> {
+    fn surface_patch(
+        noise: &NormalNoiseSampler,
+        x: i32,
+        z: i32,
+        scale: f64,
+    ) -> Option<[f32; 256]> {
         let mut patch = [0.0; 256];
         for layer in noise.layers() {
             layer
                 .noise
-                .add_surface_patch(x, z, layer.frequency, layer.amplitude, &mut patch)
+                .add_surface_patch(x, z, scale, layer.frequency, layer.amplitude, &mut patch)
                 .ok()?;
         }
         Some(patch)
@@ -862,34 +875,30 @@ impl SurfaceSystem {
         block_x: i32,
         block_z: i32,
         surface_height: i32,
-        surface_sample: Option<f32>,
+        patches: Option<&IcePatches>,
     ) {
-        let surface = surface_sample.unwrap_or_else(|| {
-            self.iceberg_surface_noise
-                .sample(f64::from(block_x), 0.0, f64::from(block_z))
-        });
+        let sample = |slot: usize, noise: &NormalNoiseSampler, scale: f64| {
+            if let Some(patches) = patches
+                && let Some(patch) = patches[slot].get_or_init(|| {
+                    Self::surface_patch(noise, block_x & !15, block_z & !15, scale)
+                })
+            {
+                let index = (block_x & 15) + 16 * (block_z & 15);
+                return patch[index as usize];
+            }
+            noise.sample(f64::from(block_x) * scale, 0.0, f64::from(block_z) * scale)
+        };
+        let surface = sample(0, &self.iceberg_surface_noise, 1.0);
         let s_val = f64::from(surface).abs() * 8.25;
         if s_val <= 1.8 {
             return;
         }
-        let p_val = f64::from(
-            self.iceberg_pillar_noise.sample(
-                f64::from(block_x) * 1.28,
-                0.0,
-                f64::from(block_z) * 1.28,
-            ) * 15.0,
-        );
+        let p_val = f64::from(sample(1, &self.iceberg_pillar_noise, 1.28) * 15.0);
         let iceberg = s_val.min(p_val);
         if iceberg <= 1.8 {
             return;
         }
-        let iceberg_roof = f64::from(self.iceberg_pillar_roof_noise.sample(
-            f64::from(block_x) * 1.17,
-            0.0,
-            f64::from(block_z) * 1.17,
-        ))
-        .abs()
-            * 1.5;
+        let iceberg_roof = f64::from(sample(2, &self.iceberg_pillar_roof_noise, 1.17)).abs() * 1.5;
         let mut top = (iceberg * iceberg * 1.2).min((iceberg_roof * 40.0).ceil() + 14.0);
         if should_melt_frozen_ocean_iceberg_slightly(
             surface_biome,
@@ -911,10 +920,7 @@ impl SurfaceSystem {
         let min_snow_height = self.sea_level + 18 + random_next_int(&mut rng, 10);
         let mut snow_depth = 0;
 
-        let snow_block = blocks::default_state_by_name("snow_block").unwrap_or(self.default_block);
-        let packed_ice = blocks::default_state_by_name("packed_ice").unwrap_or(self.default_block);
-        let water_id = blocks::block_from_name("water");
-
+        let (snow_block, packed_ice, water_id) = (self.snow_block, self.packed_ice, self.water_id);
         let mut y = surface_height.max((top as i32) + 1);
         while y >= min_surface_level {
             if let Some(y_off) = y.checked_sub(min_y).and_then(|d| usize::try_from(d).ok())
@@ -1088,8 +1094,8 @@ impl SurfaceSystem {
         #[cfg(test)]
         let time_patch = std::time::Instant::now();
         let patch = prepared
-            .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z));
-        let mut ice_patch = None;
+            .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z, 1.0));
+        let ice_patches = IcePatches::default();
         #[cfg(test)]
         crate::vanilla_generator::record(60, time_patch);
         for x in 0..16_usize {
@@ -1324,18 +1330,6 @@ impl SurfaceSystem {
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
                     #[cfg(test)]
                     let time_ice = std::time::Instant::now();
-                    let sample = prepared.and_then(|_| {
-                        ice_patch
-                            .get_or_insert_with(|| {
-                                Self::surface_patch(
-                                    &self.iceberg_surface_noise,
-                                    chunk_min_x,
-                                    chunk_min_z,
-                                )
-                            })
-                            .as_ref()
-                            .map(|p| p[column])
-                    });
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(
                         min_surf,
@@ -1347,7 +1341,7 @@ impl SurfaceSystem {
                         block_x,
                         block_z,
                         starting_height,
-                        sample,
+                        prepared.map(|_| &ice_patches),
                     );
                     #[cfg(test)]
                     crate::vanilla_generator::record(50, time_ice);

@@ -509,6 +509,7 @@ impl PerlinNoise {
         &self,
         x: i32,
         z: i32,
+        scale: f64,
         frequency: f64,
         amplitude: f32,
         output: &mut [f32; 256],
@@ -516,6 +517,7 @@ impl PerlinNoise {
         let rows = output.as_chunks_mut::<16>().0;
         self.add_block_planes(
             [x, 0, z],
+            scale,
             frequency,
             amplitude,
             rows.as_chunks_mut::<16>().0,
@@ -526,17 +528,18 @@ impl PerlinNoise {
     pub(crate) fn add_block_planes<const SIDE: usize>(
         &self,
         [x, min_y, z]: [i32; 3],
+        scale: f64,
         frequency: f64,
         amplitude: f32,
         planes: &mut [[[f32; SIDE]; SIDE]],
     ) -> Result<(), NoiseError> {
-        let first = self.prepare_xz(f64::from(x) * frequency, f64::from(z) * frequency)?;
+        // Apply the coordinate transform before the octave frequency.
+        // Multiplying the constants first can change a lattice boundary.
+        let sample = |p: i32, i: usize| (f64::from(p) + i as f64) * scale * frequency;
+        let first = self.prepare_xz(sample(x, 0), sample(z, 0))?;
         let mut axes = [first; SIDE];
         for (i, slot) in axes.iter_mut().enumerate().skip(1) {
-            *slot = self.prepare_xz(
-                (f64::from(x) + i as f64) * frequency,
-                (f64::from(z) + i as f64) * frequency,
-            )?;
+            *slot = self.prepare_xz(sample(x, i), sample(z, i))?;
         }
         for (iy, plane) in planes.iter_mut().enumerate() {
             let y = self.prepare_y((f64::from(min_y) + iy as f64) * frequency)?;
@@ -809,14 +812,16 @@ mod tests {
         let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(37));
         let noise = PerlinNoise::from_parts(permutation, [83.25, 120.875, 173.0])?;
         for (x, z) in [(-29_999_920, 13), (-17, 0), (0, 0), (9216, 29_999_936)] {
-            for f in [0.015625, 0.0625, 0.128, 0.93, 1.0, 256.0] {
-                let mut actual = [0.125; 256];
-                noise.add_surface_patch(x, z, f, -0.75, &mut actual)?;
-                for (i, &value) in actual.iter().enumerate() {
-                    let bx = f64::from(x + (i % 16) as i32);
-                    let bz = f64::from(z + (i / 16) as i32);
-                    let expected = 0.125 - 0.75 * noise.sample([bx * f, 0.0, bz * f])?;
-                    assert_eq!(value.to_bits(), expected.to_bits(), "at {bx},{bz} f={f}");
+            for scale in [1.0, 1.17, 1.28] {
+                for f in [0.015625, 0.0625, 0.128, 0.93, 1.0, 256.0] {
+                    let mut actual = [0.125; 256];
+                    noise.add_surface_patch(x, z, scale, f, -0.75, &mut actual)?;
+                    for (i, &value) in actual.iter().enumerate() {
+                        let bx = f64::from(x + (i % 16) as i32) * scale;
+                        let bz = f64::from(z + (i / 16) as i32) * scale;
+                        let expected = 0.125 - 0.75 * noise.sample([bx * f, 0.0, bz * f])?;
+                        assert_eq!(value.to_bits(), expected.to_bits(), "at {bx},{bz} f={f}");
+                    }
                 }
             }
         }
@@ -831,7 +836,7 @@ mod tests {
         let mut planes = vec![[[0.0; 33]; 33]; 33];
         let layers = [(0.0625, -0.75), (0.0636, 1.125)];
         for (f, a) in layers {
-            noise.add_block_planes(start, f, a, &mut planes)?;
+            noise.add_block_planes(start, 1.0, f, a, &mut planes)?;
         }
         for (y, plane) in planes.iter().enumerate() {
             for (z, row) in plane.iter().enumerate() {

@@ -1482,7 +1482,7 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
-        for batch in [12, 24, 18, 18, 24, 12] {
+        for batch in [12, 18, 18, 12] {
             profile_batch(batch)?;
         }
         Ok(())

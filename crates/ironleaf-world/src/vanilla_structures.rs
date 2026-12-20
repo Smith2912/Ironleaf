@@ -1036,7 +1036,9 @@ const SHAPE_EPSILON: f64 = 1.0e-7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShapeBooleanOp {
+    #[cfg(test)]
     OnlyFirst,
+    #[cfg(test)]
     OnlySecond,
     Or,
     NotSame,
@@ -1046,7 +1048,9 @@ impl ShapeBooleanOp {
     #[inline]
     const fn apply(self, first: bool, second: bool) -> bool {
         match self {
+            #[cfg(test)]
             Self::OnlyFirst => first && !second,
+            #[cfg(test)]
             Self::OnlySecond => second && !first,
             Self::Or => first || second,
             Self::NotSame => first != second,
@@ -1195,6 +1199,7 @@ impl VoxelShape {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_bounding_box(bb: BoundingBox) -> Self {
         Self::from_aabb(
@@ -1207,6 +1212,7 @@ impl VoxelShape {
         )
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_deflated_bounding_box(bb: BoundingBox, deflate: f64) -> Self {
         Self::from_aabb(
@@ -3017,6 +3023,38 @@ impl Ord for PendingJigsawNode {
     }
 }
 
+// Jigsaw allocation starts with one box and only subtracts whole boxes.
+// Every face is on an integer plane. Deflating a proposed piece by 0.25
+// on each side still leaves a nonempty interior in *each* of its blocks.
+// The deflated piece fits exactly when all its blocks are inside the
+// original bounds and none intersects a previous reservation. Keep one
+// record per reservation, without rebuilding the Cartesian product of
+// all face coordinates. Inside attachments have their own space.
+struct JigsawSpace {
+    bounds: BoundingBox,
+    occupied: Vec<BoundingBox>,
+}
+
+impl JigsawSpace {
+    fn new(bounds: BoundingBox) -> Self {
+        Self {
+            bounds,
+            occupied: Vec::new(),
+        }
+    }
+
+    fn reserve(&mut self, piece: BoundingBox) -> bool {
+        if !self.bounds.contains(piece.min_x, piece.min_y, piece.min_z)
+            || !self.bounds.contains(piece.max_x, piece.max_y, piece.max_z)
+            || self.occupied.iter().any(|b| b.intersects(piece))
+        {
+            return false;
+        }
+        self.occupied.push(piece);
+        true
+    }
+}
+
 struct JigsawCenterState {
     aliases: PoolAliasLookup,
     empty_pool_id: TemplatePoolId,
@@ -3144,23 +3182,18 @@ fn expand_jigsaw_children(
         vec![(center.center_el, center.final_center_pos, center.center_rot)];
 
     let max_world_y_p1 = min_y + gen_height;
-    let outer_aabb = VoxelShape::from_aabb(
-        f64::from(center.center_x - cfg.max_dist_h),
-        f64::from((center.center_y - cfg.max_dist_v).max(min_y + cfg.dimension_padding)),
-        f64::from(center.center_z - cfg.max_dist_h),
-        f64::from(center.center_x + cfg.max_dist_h + 1),
-        f64::from(
-            (center.center_y + cfg.max_dist_v + 1).min(max_world_y_p1 - cfg.dimension_padding),
-        ),
-        f64::from(center.center_z + cfg.max_dist_h + 1),
+    let bounds = BoundingBox::new(
+        center.center_x - cfg.max_dist_h,
+        (center.center_y - cfg.max_dist_v).max(min_y + cfg.dimension_padding),
+        center.center_z - cfg.max_dist_h,
+        center.center_x + cfg.max_dist_h,
+        (center.center_y + cfg.max_dist_v).min(max_world_y_p1 - cfg.dimension_padding - 1),
+        center.center_z + cfg.max_dist_h,
     );
-    let initial_free = VoxelShape::join_unoptimized(
-        &outer_aabb,
-        &VoxelShape::from_bounding_box(center.center_bb),
-        ShapeBooleanOp::OnlyFirst,
-    );
-
-    let mut free_shapes: Vec<VoxelShape> = vec![initial_free];
+    let mut outer = JigsawSpace::new(bounds);
+    // The center can extend past the allowed expansion volume.
+    outer.occupied.push(center.center_bb);
+    let mut free_shapes = vec![outer];
     let mut queue: BinaryHeap<PendingJigsawNode> = BinaryHeap::new();
     let mut seq = 0_usize;
     queue.push(PendingJigsawNode {
@@ -3207,7 +3240,7 @@ fn expand_jigsaw_children(
             let children_free_idx = if attach_inside {
                 *source_free_idx.get_or_insert_with(|| {
                     let idx = free_shapes.len();
-                    free_shapes.push(VoxelShape::from_bounding_box(src_bb));
+                    free_shapes.push(JigsawSpace::new(src_bb));
                     idx
                 })
             } else {
@@ -3292,21 +3325,9 @@ fn expand_jigsaw_children(
                             tgt_bb.max_y = tgt_bb.max_y.max(tgt_bb.min_y + span);
                         }
 
-                        // Exact VoxelShape ONLY_SECOND collision check with 0.25 deflation (`JigsawPlacement.java:358-359`)
-                        let deflated_shape = VoxelShape::from_deflated_bounding_box(tgt_bb, 0.25);
-                        if VoxelShape::join_is_not_empty(
-                            &free_shapes[children_free_idx],
-                            &deflated_shape,
-                            ShapeBooleanOp::OnlySecond,
-                        ) {
+                        if !free_shapes[children_free_idx].reserve(tgt_bb) {
                             continue;
                         }
-
-                        free_shapes[children_free_idx] = VoxelShape::join_unoptimized(
-                            &free_shapes[children_free_idx],
-                            &VoxelShape::from_bounding_box(tgt_bb),
-                            ShapeBooleanOp::OnlyFirst,
-                        );
 
                         let tgt_gld = if tgt_rigid { src_gld - delta_y } else { 1 };
                         let junction_y = if src_rigid {
@@ -5280,6 +5301,56 @@ mod tests {
             cleared: bool,
         ) {
             self.be_data.push((pos, data.to_vec(), cleared));
+        }
+    }
+
+    #[test]
+    fn jigsaw_reservations_match_deflated_voxel_subtractions() {
+        let bounds = BoundingBox::new(-12, -7, -9, 11, 10, 13);
+        let center = BoundingBox::new(-14, -2, -3, 3, 5, 4);
+        let mut rng = WorldgenRandom::new_legacy(12037);
+        for inside in [false, true] {
+            let mut space = JigsawSpace::new(if inside { center } else { bounds });
+            let mut free = VoxelShape::from_bounding_box(space.bounds);
+            if !inside {
+                space.occupied.push(center);
+                free = VoxelShape::join_unoptimized(
+                    &free,
+                    &VoxelShape::from_bounding_box(center),
+                    ShapeBooleanOp::OnlyFirst,
+                );
+            }
+            let mut check = |piece| {
+                let blocked = VoxelShape::join_is_not_empty(
+                    &free,
+                    &VoxelShape::from_deflated_bounding_box(piece, 0.25),
+                    ShapeBooleanOp::OnlySecond,
+                );
+                assert_eq!(space.reserve(piece), !blocked, "{piece:?} inside={inside}");
+                if !blocked {
+                    free = VoxelShape::join_unoptimized(
+                        &free,
+                        &VoxelShape::from_bounding_box(piece),
+                        ShapeBooleanOp::OnlyFirst,
+                    );
+                }
+            };
+            for x in [-14, -12, 3, 4, 4, 5, 11, 12] {
+                check(BoundingBox::new(x, 0, 0, x, 0, 0));
+            }
+            for _ in 0..512 {
+                let x = rng.next_int_bound(30) - 16;
+                let y = rng.next_int_bound(19) - 9;
+                let z = rng.next_int_bound(26) - 11;
+                check(BoundingBox::new(
+                    x,
+                    y,
+                    z,
+                    x + rng.next_int_bound(6),
+                    y + rng.next_int_bound(5),
+                    z + rng.next_int_bound(6),
+                ));
+            }
         }
     }
 

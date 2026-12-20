@@ -2444,6 +2444,7 @@ fn place_geode(
                 .noise
                 .add_block_planes(
                     [min_x, min_y, min_z],
+                    1.0,
                     layer.frequency,
                     layer.amplitude,
                     &mut values,
