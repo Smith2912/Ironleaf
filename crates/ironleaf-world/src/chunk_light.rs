@@ -20,6 +20,9 @@ use ironleaf_model::{
 
 use crate::{CHUNK_MIN_Y, CHUNK_SECTION_COUNT, ChunkSectionView, ChunkStore, SECTION_CELLS};
 
+mod prepared;
+pub(crate) use prepared::PreparedLight;
+
 pub const LIGHT_LAYER_COUNT: usize = CHUNK_SECTION_COUNT + 2;
 pub const LIGHT_LAYER_BYTES: usize = 2048;
 pub const LIGHT_CELLS_PER_LAYER: usize = 4096;
@@ -2925,7 +2928,7 @@ impl PropagationBudget {
     fn pop<T>(&mut self, queue: &mut VecDeque<T>) -> Option<T> {
         if let Self::Slice { left, started } = self {
             if *left == 0
-                || (*left % 256 == 0 && started.elapsed() >= std::time::Duration::from_millis(2))
+                || (*left % 256 == 0 && started.elapsed() >= std::time::Duration::from_millis(1))
             {
                 *left = 0;
                 return None;

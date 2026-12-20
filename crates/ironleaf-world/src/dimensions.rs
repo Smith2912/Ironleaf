@@ -13,7 +13,9 @@ use ironleaf_model::{
 };
 
 use crate::block_updates::{UpdateSummary, propagate_neighbor_updates_in_store};
-use crate::chunk_light::{ChunkLightData, ChunkLightEngine, vanilla_light_shape_props};
+use crate::chunk_light::{
+    ChunkLightData, ChunkLightEngine, PreparedLight, vanilla_light_shape_props,
+};
 use crate::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 use crate::vanilla_biomes::BIOME_PLAINS;
 use crate::vanilla_generator::{
@@ -123,6 +125,7 @@ fn terrain_store(geometry: DimensionGeometry, capacity: usize) -> ChunkStore {
 struct PendingTerrain {
     generated: StreamedChunk,
     source: TerrainSource,
+    light: Option<PreparedLight>,
 }
 
 enum TerrainSource {
@@ -136,6 +139,7 @@ impl PendingTerrain {
         Ok(Self {
             generated,
             source: TerrainSource::Staged(staged),
+            light: None,
         })
     }
 }
@@ -146,6 +150,7 @@ impl From<GeneratedChunk> for PendingTerrain {
         Self {
             generated,
             source: TerrainSource::Snapshot(snapshot),
+            light: None,
         }
     }
 }
@@ -177,6 +182,9 @@ pub struct DimensionState {
     // At most one staged chunk per dimension. No speculative light is
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
+    prepared_light: Option<PreparedLight>,
+    #[cfg(test)]
+    prepared_count: usize,
     #[cfg(test)]
     light_timings: [std::time::Duration; 5],
     chunk_lru: VecDeque<ChunkPos>,
@@ -233,6 +241,9 @@ impl DimensionState {
             additional: std::array::from_fn(|_| None),
             next_worker: 0,
             stream_light: None,
+            prepared_light: None,
+            #[cfg(test)]
+            prepared_count: 0,
             #[cfg(test)]
             light_timings: Default::default(),
             chunk_lru: VecDeque::new(),
@@ -756,7 +767,7 @@ impl DimensionState {
         let single = self.split_halo.is_some() && self.view_origins.len() == 1;
         if self.max_workers == 2 && single && self.additional[0].is_none() {
             self.additional[0] = Some(Box::new(DistantTerrain {
-                worker: TerrainWorker::new(&self.generator)?,
+                worker: TerrainWorker::new(&self.generator, self.max_workers)?,
                 generator: self.generator.fork_view(),
             }));
         }
@@ -769,7 +780,7 @@ impl DimensionState {
                     self.generator.without_cache()
                 };
                 *slot = Some(Box::new(DistantTerrain {
-                    worker: TerrainWorker::new(&generator)?,
+                    worker: TerrainWorker::new(&generator, self.max_workers)?,
                     generator,
                 }));
             }
@@ -777,7 +788,7 @@ impl DimensionState {
             return d.worker.request(&mut d.generator, pos, tail);
         }
         if self.terrain_worker.is_none() {
-            self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
+            self.terrain_worker = Some(TerrainWorker::new(&self.generator, self.max_workers)?);
         }
         if let Some(worker) = &mut self.terrain_worker {
             worker.request(&mut self.generator, pos, tail)?;
@@ -794,13 +805,22 @@ impl DimensionState {
     /// before any reader can observe the new terrain.
     pub fn poll_chunk(&mut self) -> Result<Option<ChunkPos>, DimensionError> {
         if let Some(pos) = self.stream_light {
+            let prepared = self.prepared_light.take();
             if !self.store.is_loaded(pos) {
                 self.stream_light = None;
                 return Ok(None);
             }
             #[cfg(test)]
             let mut stage = std::time::Instant::now();
-            if !self.light_engine.has_chunk(pos) {
+            if prepared.is_some_and(|light| light.install(&mut self.light_engine, &self.store, pos))
+            {
+                #[cfg(test)]
+                {
+                    self.prepared_count += 1;
+                    self.light_timings[0] += stage.elapsed();
+                    stage = std::time::Instant::now();
+                }
+            } else if !self.light_engine.has_chunk(pos) {
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
                 #[cfg(test)]
@@ -849,7 +869,9 @@ impl DimensionState {
             return Ok(None);
         }
         chunk.generated.status = ChunkStatus::Full;
+        let prepared = chunk.light.take();
         self.install_generated_chunk_inner(chunk, false)?;
+        self.prepared_light = prepared;
         self.stream_light = Some(pos);
         Ok(Some(pos))
     }
@@ -968,7 +990,11 @@ impl DimensionState {
 
     fn install_generated_chunk_inner(
         &mut self,
-        PendingTerrain { generated, source }: PendingTerrain,
+        PendingTerrain {
+            generated,
+            source,
+            ..
+        }: PendingTerrain,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {
         self.finish_stream_light();
@@ -1065,6 +1091,7 @@ impl DimensionState {
     // changes, including cross-border light. No worker holds a stale copy.
     fn finish_stream_light(&mut self) {
         if let Some(pos) = self.stream_light.take() {
+            self.prepared_light = None;
             self.relight_now(pos);
         }
     }
@@ -1693,6 +1720,7 @@ mod tests {
         let start = std::time::Instant::now();
         let mut owner = std::time::Duration::ZERO;
         let mut done = 0;
+        let mut order = Vec::with_capacity(729);
         while done < 729 || state.pending_stream_light().is_some() {
             assert!(start.elapsed().as_secs() < 120);
             let poll = std::time::Instant::now();
@@ -1706,7 +1734,8 @@ mod tests {
                 }
             }
             let lighting = state.pending_stream_light().is_some();
-            if state.poll_chunk()?.is_some() {
+            if let Some(pos) = state.poll_chunk()? {
+                order.push(pos);
                 done += 1;
             } else if !lighting {
                 owner += poll.elapsed();
@@ -1720,6 +1749,10 @@ mod tests {
             start.elapsed(),
             state.light_timings
         );
+        if workers > 2 {
+            assert!(state.prepared_count > 600);
+            check_streamed_lighting(&state, &order);
+        }
         let mut hash = DefaultHasher::new();
         assert_eq!(state.biome_grids.len(), 729);
         for (&pos, grid) in &state.biome_grids {
@@ -1739,6 +1772,37 @@ mod tests {
         }
         eprintln!("installed digest={:x}", hash.finish());
         Ok(hash.finish())
+    }
+
+    // Replay the actual worker arrival order with the previous live solver
+    // after the clock stops. No future neighbor is visible to the reference.
+    fn check_streamed_lighting(state: &DimensionState, order: &[ChunkPos]) {
+        let mut store = terrain_store(state.geometry, order.len());
+        let mut reference = ChunkLightEngine::new(state.geometry, true);
+        for &pos in order {
+            assert!(store.share_loaded_chunk(state.store(), pos));
+            reference.initialize_chunk(&store, pos, &vanilla_light_shape_props);
+            reference.propagate_light_sources(&store, pos, &vanilla_light_shape_props);
+            reference.seed_stream_sky(&store, pos);
+            reference.run_light_updates(&store, vanilla_light_shape_props);
+        }
+        for &pos in order {
+            let expected = reference.export_chunk_light(pos);
+            assert!(expected.is_some());
+            assert!(
+                expected.as_ref() == state.light_data(pos),
+                "wire light {pos:?}"
+            );
+            assert!(
+                expected == state.light_engine.export_chunk_light(pos),
+                "light {pos:?}"
+            );
+        }
+        eprintln!(
+            "checked light on {} columns, {} prepared",
+            order.len(),
+            state.prepared_count
+        );
     }
 
     #[test]

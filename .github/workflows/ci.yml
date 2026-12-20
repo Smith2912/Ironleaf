@@ -153,9 +153,9 @@ jobs:
             universal_ore_filters_keep_the_same_writes \
             normal_rows_use_the_exact_vertical_scale \
             cave_columns_keep_all_interpolated_bits \
-            sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
+            prepared_light_ sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 78 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 80 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"

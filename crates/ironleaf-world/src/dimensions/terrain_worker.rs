@@ -66,7 +66,7 @@ pub(super) struct TerrainWorker {
 }
 
 impl TerrainWorker {
-    pub fn new(generator: &VanillaChunkGenerator) -> Result<Self, DimensionError> {
+    pub fn new(generator: &VanillaChunkGenerator, workers: usize) -> Result<Self, DimensionError> {
         let spare = Box::new(generator.without_cache());
         let overworld = generator.dimension() == DimensionId::Overworld;
         // This template always stays empty. Its clones share only empty
@@ -106,7 +106,14 @@ impl TerrainWorker {
                             .stream_with_lookahead(pos, helper.as_ref(), &tail, &mut prepared)
                             .map_err(DimensionError::from)
                             .and_then(|generated| {
-                                PendingTerrain::stage(generated, template.clone())
+                                let mut terrain =
+                                    PendingTerrain::stage(generated, template.clone())?;
+                                if overworld && workers > 2
+                                    && let TerrainSource::Staged(store) = &terrain.source
+                                {
+                                    terrain.light = PreparedLight::compute(store, pos);
+                                }
+                                Ok(terrain)
                             });
                         let Some(next) = more.next(&mut tail) else {
                             break result;
@@ -277,7 +284,7 @@ mod tests {
     #[test]
     fn split_refill_closes_before_the_last_publication() -> Result<(), DimensionError> {
         let state = DimensionState::new(DimensionId::End, 7, 1)?;
-        let mut worker = TerrainWorker::new(&state.generator)?;
+        let mut worker = TerrainWorker::new(&state.generator, state.max_workers)?;
         let mut queue: VecDeque<_> = (0..(MAX_BATCH + 1) as i32)
             .map(|x| ChunkPos { x, z: 0 })
             .collect();
@@ -311,7 +318,7 @@ mod tests {
     fn polling_waits_for_this_publication_even_after_a_synchronous_claim()
     -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
-        let mut worker = TerrainWorker::new(&state.generator)?;
+        let mut worker = TerrainWorker::new(&state.generator, state.max_workers)?;
         // Control the gap between queuing a result and publishing its number.
         let (send, results) = mpsc::sync_channel(1);
         worker.results = results;
@@ -346,7 +353,7 @@ mod tests {
     fn a_stopped_worker_cannot_leave_an_unpublished_request_waiting() -> Result<(), DimensionError>
     {
         let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
-        let mut worker = TerrainWorker::new(&state.generator)?;
+        let mut worker = TerrainWorker::new(&state.generator, state.max_workers)?;
         let _held = worker.spare.take();
         worker.jobs.take();
         let handle = worker
@@ -565,7 +572,7 @@ mod tests {
     #[test]
     fn batch_poll_accepts_multiple_publications_across_wrap() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
-        let mut worker = TerrainWorker::new(&state.generator)?;
+        let mut worker = TerrainWorker::new(&state.generator, state.max_workers)?;
         let (send, results) = mpsc::sync_channel(MAX_BATCH);
         worker.results = results;
         worker.received = usize::MAX - 1;

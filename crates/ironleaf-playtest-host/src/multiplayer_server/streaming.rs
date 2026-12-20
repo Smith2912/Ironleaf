@@ -4,6 +4,8 @@
 use super::*;
 
 const STREAM_SLICE: Duration = Duration::from_millis(5);
+// Leave room for one fresh light initialization and a propagation slice.
+const LIGHT_RESERVE: Duration = Duration::from_millis(2);
 
 // The first batch after join or respawn is a barrier. A large view may
 // subsequently overlap at most four batches, if the client asks for full
@@ -585,7 +587,7 @@ impl MultiplayerWorld {
     /// terrain does not block other players with resident chunks.
     pub(super) fn poll_chunk_streams(&mut self) -> Result<(), &'static str> {
         let start = Instant::now();
-        let mut extra_polls = 8;
+        let mut extra_polls = 24;
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
@@ -607,7 +609,7 @@ impl MultiplayerWorld {
                     // Spend one of the existing extra polls before sending so
                     // a fresh install need not stall every ready frame.
                     let rt = self.coordinator.runtime_mut();
-                    if start.elapsed() + Duration::from_millis(3) < STREAM_SLICE
+                    if start.elapsed() + LIGHT_RESERVE < STREAM_SLICE
                         && rt
                             .dimensions
                             .dimension(dim)
@@ -680,7 +682,7 @@ impl MultiplayerWorld {
         for _ in 0..extra_polls {
             let mut progressed = false;
             for dim in DIMENSIONS {
-                if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
+                if start.elapsed() + LIGHT_RESERVE >= STREAM_SLICE {
                     break;
                 }
                 let split = dim == VanillaDimensionId::Overworld
