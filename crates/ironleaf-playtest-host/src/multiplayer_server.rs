@@ -17,6 +17,7 @@ mod progress;
 mod scoreboard;
 mod streaming;
 mod visibility;
+use frame_pool::PlayQueue;
 use mining::ActiveMiningState;
 
 use crate::{
@@ -506,7 +507,7 @@ pub(crate) struct PlayerSessionState {
     pub center_chunk: ChunkPos,
     simulation_distance: i32,
     reported_missing_map: bool,
-    pub sent_chunks: BTreeSet<ChunkPos>,
+    pub sent_chunks: visibility::SentChunks,
     pub pending_chunks: VecDeque<ChunkPos>,
     chunk_flow: streaming::ChunkFlow,
     pub dirty_motion: bool,
@@ -543,7 +544,7 @@ pub(crate) struct PlayerSessionState {
     movement: movement::Tracker,
     view: visibility::View,
     sound_limits: mob_sounds::Limits,
-    pub outbound: VecDeque<Vec<u8>>,
+    pub outbound: PlayQueue,
     frames: frame_pool::FramePool,
 }
 
@@ -1026,6 +1027,16 @@ impl MultiplayerWorld {
         name: String,
         properties: Vec<ProfileProperty>,
     ) -> Result<i32, &'static str> {
+        self.admit_with_queue(uuid, name, properties, PlayQueue::default())
+    }
+
+    fn admit_with_queue(
+        &mut self,
+        uuid: [u8; 16],
+        name: String,
+        properties: Vec<ProfileProperty>,
+        outbound: PlayQueue,
+    ) -> Result<i32, &'static str> {
         let (
             entity_id,
             mut start_pos,
@@ -1240,7 +1251,7 @@ impl MultiplayerWorld {
             center_chunk,
             simulation_distance: self.simulation_distance(active_dim, true),
             reported_missing_map: false,
-            sent_chunks: BTreeSet::new(),
+            sent_chunks: Default::default(),
             pending_chunks: VecDeque::new(),
             chunk_flow: streaming::ChunkFlow::initial(),
             dirty_motion: false,
@@ -1280,7 +1291,7 @@ impl MultiplayerWorld {
             movement: movement::Tracker::default(),
             view: visibility::View::default(),
             sound_limits: Default::default(),
-            outbound: VecDeque::new(),
+            outbound,
             frames: frame_pool::FramePool::default(),
         };
 
@@ -1761,7 +1772,7 @@ impl MultiplayerWorld {
         if self
             .players
             .get(&entity_id)
-            .is_none_or(|p| p.pending_disconnect)
+            .is_none_or(|p| p.pending_disconnect || p.outbound.overflow().is_some())
         {
             return;
         }
@@ -9146,8 +9157,8 @@ impl MultiplayerWorld {
             self.streams.timing.sync_parts[3] += stage.elapsed();
             stage = Instant::now();
         }
-        // Broadcast dirty player movements/rotations to same-dimension connected players.
-        let mut updates = Vec::with_capacity(self.players.len());
+        // Keep wire order and build one set of segments per dimension.
+        let mut updates = BTreeMap::<_, frame_pool::PlayerMoves>::new();
         for player in self.players.values_mut() {
             if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid) {
                 player.sync_absorption(rp.absorption, false);
@@ -9192,22 +9203,19 @@ impl MultiplayerWorld {
             })
             .ok();
             player.last_broadcast_pos = player.position;
-            updates.push((player.entity_id, player.dimension, [body, head]));
+            updates
+                .entry(player.dimension)
+                .or_default()
+                .append(player.entity_id, [body, head]);
         }
         #[cfg(test)]
         {
             self.streams.timing.sync_parts[4] += stage.elapsed();
             stage = Instant::now();
         }
-        // Finish one recipient's queue before touching the next. Each sees
-        // the same ascending source IDs, with body before head as before.
-        for (&other_id, other) in &mut self.players {
-            for (source_id, source_dim, frames) in &updates {
-                if other_id != *source_id && other.dimension == *source_dim {
-                    for frame in frames.iter().flatten() {
-                        other.push_broadcast(frame);
-                    }
-                }
+        for (&id, player) in &mut self.players {
+            if let Some(moves) = updates.get(&player.dimension) {
+                moves.enqueue(id, &mut player.outbound);
             }
         }
 
@@ -10584,7 +10592,7 @@ mod runtime_server {
 
     #[test]
     fn movement_batches_preserve_frame_order_and_large_packets() -> Result<(), String> {
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         for entity_id in 1..=512 {
             queue.push_back(encode_multiplayer_frame(
                 &ClientboundMultiplayer::MoveEntityPos {
@@ -11123,6 +11131,20 @@ mod runtime_server {
                 return Ok(());
             }
             let mut progressed = false;
+            if world
+                .borrow()
+                .players
+                .get(&entity_id)
+                .is_some_and(|p| p.outbound.overflow().is_some())
+            {
+                let reason = "Connection too slow to receive world updates";
+                if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Disconnect {
+                    reason: NbtTextComponent::Plain(reason.to_owned()),
+                }) {
+                    flush_disconnect(&mut pump, &mut session, &frame).await;
+                }
+                return Err("play outbound frame limit reached");
+            }
 
             if pump
                 .poll_flush(&mut session, || {
@@ -11927,24 +11949,31 @@ mod tests {
     }
 
     pub(super) fn decode_all_outbound(
-        queue: &mut VecDeque<Vec<u8>>,
+        queue: &mut PlayQueue,
     ) -> Result<Vec<(i32, Vec<u8>)>, String> {
+        let expected = queue.len();
+        assert_eq!(queue.overflow(), None);
         let mut out = Vec::new();
-        while let Some(frame_bytes) = queue.pop_front() {
-            let parsed =
-                decode_compressed(&frame_bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
+        while let Some((group, count)) = queue.pop_group() {
+            let mut bytes = group.as_slice();
+            for _ in 0..count {
+                let parsed = decode_compressed(bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
                     .map_err(|e| format!("{e:?}"))?
                     .ok_or("expected complete compressed outbound frame")?;
-            assert_eq!(parsed.consumed, frame_bytes.len());
-            out.push((parsed.id, parsed.payload.into_owned()));
+                bytes = &bytes[parsed.consumed..];
+                out.push((parsed.id, parsed.payload.into_owned()));
+            }
+            assert!(bytes.is_empty());
         }
+        assert_eq!(out.len(), expected);
+        assert_eq!(queue.bytes(), 0);
         Ok(out)
     }
 
     #[test]
     fn multiplayer_progress_statistics_frame_limits() -> Result<(), String> {
         let mut player = progress::Progress::default();
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         player.send_stats(&mut queue);
         let limit = multiplayer_packets::MAXIMUM_ENTRIES * 8;
         for id in 0..=limit {
@@ -16759,7 +16788,7 @@ mod tests {
         while let Some(frame) = world
             .players
             .get_mut(&e1)
-            .and_then(|p| p.outbound.pop_front())
+            .and_then(PlayerSessionState::take_play_batch)
         {
             server_stream.write_all(&frame).map_err(|e| e.to_string())?;
         }
@@ -16789,7 +16818,7 @@ mod tests {
         while let Some(frame) = world
             .players
             .get_mut(&e1)
-            .and_then(|p| p.outbound.pop_front())
+            .and_then(PlayerSessionState::take_play_batch)
         {
             server_stream.write_all(&frame).map_err(|e| e.to_string())?;
         }
@@ -18183,7 +18212,8 @@ mod tests {
         let cbf_frame = encode_multiplayer_frame(&ClientboundMultiplayer::ChunkBatchFinished {
             batch_size: 200,
         })?;
-        let mut q = VecDeque::from([cbf_frame]);
+        let mut q = PlayQueue::default();
+        q.push_back(cbf_frame);
         let decoded_frames = decode_all_outbound(&mut q)?;
         let (pkt_id, payload) = decoded_frames
             .first()

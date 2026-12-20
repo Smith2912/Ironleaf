@@ -133,12 +133,7 @@ impl Budget {
         if player.outbound.len() >= OPTIONAL_FRAME_LIMIT {
             return Self { bytes_left: 0 };
         }
-        let bytes_left = player
-            .outbound
-            .iter()
-            .fold(OPTIONAL_BYTE_LIMIT, |left, frame| {
-                left.saturating_sub(frame.len())
-            });
+        let bytes_left = OPTIONAL_BYTE_LIMIT.saturating_sub(player.outbound.bytes());
         Self { bytes_left }
     }
 
@@ -158,6 +153,42 @@ pub(super) fn chunk([x, _, z]: [f64; 3]) -> ChunkPos {
     ChunkPos {
         x: (x.floor() as i32).div_euclid(16),
         z: (z.floor() as i32).div_euclid(16),
+    }
+}
+
+// The sent set is stable for most ticks. Cache proof of a complete
+// square only until the center changes or the set can be mutated.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SentChunks {
+    positions: BTreeSet<ChunkPos>,
+    checked: Option<(ChunkPos, Option<u32>)>,
+}
+
+impl SentChunks {
+    fn full_radius(&mut self, center: ChunkPos) -> Option<u32> {
+        if let Some((previous, radius)) = self.checked
+            && previous == center
+        {
+            return radius;
+        }
+        let radius = full_square(&self.positions, center);
+        self.checked = Some((center, radius));
+        radius
+    }
+}
+
+impl std::ops::Deref for SentChunks {
+    type Target = BTreeSet<ChunkPos>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.positions
+    }
+}
+
+impl std::ops::DerefMut for SentChunks {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.checked = None;
+        &mut self.positions
     }
 }
 
@@ -307,7 +338,7 @@ impl PlayerSessionState {
         let entities = &live.entities;
         let center = self.center_chunk;
         let radius = if live.presence.len() >= 32 && self.pending_chunks.is_empty() {
-            full_square(&self.sent_chunks, center)
+            self.sent_chunks.full_radius(center)
         } else {
             None
         };
@@ -460,6 +491,30 @@ mod tests {
         assert_eq!(full_square(&sent, center), None);
         sent.insert(ChunkPos { x: 1, z: -38 });
         assert_eq!(full_square(&sent, center), None);
+    }
+
+    #[test]
+    fn sent_square_cache_rechecks_shifts_and_same_size_replacements() {
+        let center = ChunkPos { x: -4, z: 1 };
+        let shifted = ChunkPos { x: -3, z: 1 };
+        let mut sent = SentChunks::default();
+        sent.extend((-5..=-3).flat_map(|x| (0..=2).map(move |z| ChunkPos { x, z })));
+        assert_eq!(sent.full_radius(center), Some(1));
+        assert_eq!(sent.full_radius(center), Some(1));
+        assert_eq!(sent.full_radius(shifted), None);
+        assert_eq!(sent.full_radius(center), Some(1));
+        let mut copy = sent.clone();
+        let far = ChunkPos { x: -6, z: 2 };
+        sent.remove(&shifted);
+        sent.insert(far);
+        assert_eq!(sent.len(), 9);
+        assert_eq!(sent.full_radius(center), None);
+        sent.retain(|&p| p != far);
+        sent.extend([shifted]);
+        assert_eq!(sent.full_radius(center), Some(1));
+        sent.clear();
+        assert_eq!(sent.full_radius(center), None);
+        assert_eq!(copy.full_radius(center), Some(1));
     }
 
     #[test]

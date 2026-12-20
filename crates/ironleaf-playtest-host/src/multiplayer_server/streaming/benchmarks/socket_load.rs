@@ -194,22 +194,31 @@ impl Peer {
             assert_eq!(rt.rule_i32("max_entity_cramming"), 24);
             rt.set_gamerule("max_entity_cramming", "256")?;
         }
-        if world.players.len() < world.max_players {
-            world.can_admit_player(&[index; 16])?;
-        }
-        let id = world.admit_player([index; 16], format!("Load{index:03}"), Vec::new())?;
+        let uuid = [index; 16];
+        let name = format!("Load{index:03}");
+        let id = if world.players.len() < world.max_players {
+            world.can_admit_player(&uuid)?;
+            world.admit_player(uuid, name, Vec::new())?
+        } else {
+            world.admit_with_queue(uuid, name, Vec::new(), PlayQueue::for_stress_join())?
+        };
         if distant {
             let (x, z) = region(index);
             world.teleport_player_to(id, DIM, x as f64 + 0.5, 120.0, z as f64 + 0.5, 0., 0.);
         }
-        let join_frames = world.players[&id].outbound.len();
+        let stress = world.players.len() > world.max_players;
+        let queue = &mut world.players.get_mut(&id).ok_or("missing player")?.outbound;
+        let join_frames = queue.len();
         // Stress-only admissions can have more than a thousand mandatory
         // roster packets. Account for this prefix separately, drain it in
         // FIFO order and enforce the normal live limit on every later frame.
-        let join_remaining = if world.players.len() > world.max_players {
-            if join_frames > MAX_OUTBOUND_QUEUE_FRAMES + 8 * usize::from(MAX_BOTS) {
+        let join_remaining = if stress {
+            if queue.overflow().is_some()
+                || join_frames > MAX_OUTBOUND_QUEUE_FRAMES + 8 * usize::from(MAX_BOTS)
+            {
                 return Err("oversized initial roster".into());
             }
+            queue.finish_stress_join();
             join_frames
         } else {
             0
@@ -268,7 +277,11 @@ impl Peer {
             )
             .into());
         }
-        let backlog = p.outbound.len().saturating_sub(self.join_remaining);
+        let backlog = p
+            .outbound
+            .overflow()
+            .unwrap_or(p.outbound.len())
+            .saturating_sub(self.join_remaining);
         self.peak_backlog = self.peak_backlog.max(backlog);
         if backlog > MAX_OUTBOUND_QUEUE_FRAMES {
             return Err(format!(

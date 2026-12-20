@@ -1,9 +1,170 @@
-//! Reuse per-recipient packet storage after bytes enter an owned write batch.
-//! The queue still holds one complete frame per slot, including under pressure.
-
+//! Preserve whole wire frames when grouping a tick's player updates.
+//! The queue counts packets and bytes independently of its write segments.
 use super::{MAX_OUTBOUND_QUEUE_FRAMES, VecDeque};
 
 pub(super) const SEGMENT: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Group {
+    bytes: Vec<u8>,
+    frames: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlayQueue {
+    groups: VecDeque<Group>,
+    frames: usize,
+    bytes: usize,
+    overflow: Option<usize>,
+    #[cfg(test)]
+    roster: usize,
+}
+
+impl PlayQueue {
+    pub(super) fn len(&self) -> usize {
+        self.frames
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.frames == 0
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(super) fn overflow(&self) -> Option<usize> {
+        self.overflow
+    }
+
+    fn push(&mut self, bytes: Vec<u8>, frames: usize) {
+        let limit = MAX_OUTBOUND_QUEUE_FRAMES;
+        #[cfg(test)]
+        let limit = limit + self.roster;
+        // Never deliver later deltas after a missing update. The socket
+        // owner closes this session if a mandatory group does not fit.
+        if self.overflow.is_some() || frames == 0 {
+            return;
+        }
+        if self.frames + frames > limit {
+            self.overflow = Some(self.frames + frames);
+            return;
+        }
+        self.bytes += bytes.len();
+        self.frames += frames;
+        self.groups.push_back(Group { bytes, frames });
+    }
+
+    pub(super) fn push_back(&mut self, bytes: Vec<u8>) {
+        self.push(bytes, 1);
+    }
+
+    pub(super) fn extend(&mut self, frames: impl IntoIterator<Item = Vec<u8>>) {
+        for frame in frames {
+            self.push_back(frame);
+        }
+    }
+
+    pub(super) fn pop_group(&mut self) -> Option<(Vec<u8>, usize)> {
+        let group = self.groups.pop_front()?;
+        self.frames -= group.frames;
+        self.bytes -= group.bytes.len();
+        #[cfg(test)]
+        {
+            self.roster = self.roster.saturating_sub(group.frames);
+        }
+        Some((group.bytes, group.frames))
+    }
+
+    pub(super) fn front(&self) -> Option<&Vec<u8>> {
+        self.groups.front().map(|group| &group.bytes)
+    }
+}
+
+#[cfg(test)]
+impl PlayQueue {
+    // Extra room solely for the one-time roster in the synthetic load
+    // test above 64 players. Retire each prefix frame as it leaves.
+    pub(super) fn for_stress_join() -> Self {
+        Self {
+            roster: 8 * 250,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn finish_stress_join(&mut self) {
+        self.roster = self.frames;
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Vec<u8>> {
+        self.groups.iter().map(|group| &group.bytes)
+    }
+
+    pub(super) fn clear(&mut self) {
+        assert_eq!(self.overflow, None);
+        self.groups.clear();
+        self.frames = 0;
+        self.bytes = 0;
+        self.roster = 0;
+    }
+
+    pub(super) fn resize(&mut self, size: usize, frame: Vec<u8>) {
+        assert!(self.frames <= size && size <= MAX_OUTBOUND_QUEUE_FRAMES);
+        self.extend(std::iter::repeat_n(frame, size - self.frames));
+    }
+}
+
+#[derive(Default)]
+struct MotionGroup {
+    bytes: Vec<u8>,
+    frames: usize,
+    // Ascending entity ID, start offset and number of frames for that ID.
+    sources: Vec<(i32, usize, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct PlayerMoves(Vec<MotionGroup>);
+
+impl PlayerMoves {
+    // Called once per dirty player in the BTreeMap's entity order. An
+    // update has at most a position and a head packet. Keep them together.
+    pub(super) fn append(&mut self, id: i32, frames: [Option<Vec<u8>>; 2]) {
+        let size = frames.iter().flatten().map(Vec::len).sum::<usize>();
+        if size == 0 {
+            return;
+        }
+        if self.0.last().is_none_or(|g| g.bytes.len() + size > SEGMENT) {
+            self.0.push(MotionGroup::default());
+        }
+        let Some(group) = self.0.last_mut() else {
+            return;
+        };
+        let count = frames.iter().flatten().count();
+        group.sources.push((id, group.bytes.len(), count));
+        group.frames += count;
+        for frame in frames.into_iter().flatten() {
+            group.bytes.extend_from_slice(&frame);
+        }
+    }
+
+    pub(super) fn enqueue(&self, viewer: i32, queue: &mut PlayQueue) {
+        for group in &self.0 {
+            let Ok(i) = group.sources.binary_search_by_key(&viewer, |s| s.0) else {
+                queue.push(group.bytes.clone(), group.frames);
+                continue;
+            };
+            let (_, start, skip) = group.sources[i];
+            if group.frames > skip {
+                let end = group.sources.get(i + 1).map_or(group.bytes.len(), |s| s.1);
+                let mut bytes = Vec::with_capacity(group.bytes.len() - (end - start));
+                bytes.extend_from_slice(&group.bytes[..start]);
+                bytes.extend_from_slice(&group.bytes[end..]);
+                queue.push(bytes, group.frames - skip);
+            }
+        }
+    }
+}
+
 // Relative motion, head rotation and swing frames fit in 32 bytes.
 const SMALL: usize = 32;
 // Keep at most 32 KiB of spare payloads. The queue limit is unchanged.
@@ -29,8 +190,8 @@ impl FramePool {
 
     /// Combine whole frames without waiting for more. Pass a larger frame
     /// straight to the socket pump, which retains partial writes.
-    pub(super) fn take_batch(&mut self, queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
-        let mut batch = queue.pop_front()?;
+    pub(super) fn take_batch(&mut self, queue: &mut PlayQueue) -> Option<Vec<u8>> {
+        let (mut batch, _) = queue.pop_group()?;
         // A busy movement batch would otherwise grow from 32 to 4096
         // bytes over seven reallocations. Keep the single-frame path free.
         if batch.capacity() == SMALL && queue.len() >= 8 {
@@ -41,7 +202,7 @@ impl FramePool {
             if batch.len() + next.len() > SEGMENT {
                 break;
             }
-            let mut frame = queue.pop_front()?;
+            let (mut frame, _) = queue.pop_group()?;
             batch.extend_from_slice(&frame);
             if frame.capacity() == SMALL && self.spare.len() < SPARES {
                 frame.clear();
@@ -59,22 +220,151 @@ mod tests {
     #[test]
     fn reuses_only_completed_small_frames_and_bounds_retention() {
         let mut pool = FramePool::default();
-        let mut queue = VecDeque::from([vec![7], pool.copy(&[9; 31])]);
-        let allocation = queue[1].as_ptr();
+        let mut queue = PlayQueue::default();
+        let reusable = pool.copy(&[9; 31]);
+        let allocation = reusable.as_ptr();
+        queue.extend([vec![7], reusable]);
         let batch = pool.take_batch(&mut queue);
         assert_eq!(pool.spare.len(), 1);
         let shorter = pool.copy(&[5; 6]);
         assert_eq!(allocation, shorter.as_ptr());
         assert_eq!(shorter, [5; 6]);
         assert_eq!(batch, Some([&[7][..], &[9; 31]].concat()));
-        queue.extend((0..SPARES + 10).map(|_| pool.copy(&[1])));
-        queue.push_back(pool.copy(&[2; SMALL + 1]));
-        let sent = pool.take_batch(&mut queue).map(|v| v.len());
-        assert_eq!(sent, Some(SPARES + 11 + SMALL));
+        for _ in 0..2 {
+            queue.push_back(vec![2; SMALL + 1]);
+            queue.extend((1..SPARES).map(|_| {
+                let mut bytes = Vec::with_capacity(SMALL);
+                bytes.push(1);
+                bytes
+            }));
+            let sent = pool.take_batch(&mut queue).map(|v| v.len());
+            assert_eq!(sent, Some(SPARES + SMALL));
+        }
         assert_eq!(pool.spare.len(), SPARES);
         for spare in &pool.spare {
             assert!(spare.is_empty() && spare.capacity() == SMALL);
         }
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn ordered_player_groups_keep_exact_bytes_and_logical_pressure() -> Result<(), &'static str> {
+        let mut movements = PlayerMoves::default();
+        let mut reference = Vec::new();
+        for id in 1..=250 {
+            let frames = [
+                Some(vec![id as u8; 30]),
+                (id % 3 != 0).then_some(vec![id as u8; 5]),
+            ];
+            movements.append(id, frames.clone());
+            reference.push((id, frames));
+        }
+        // Include the first and last source, a stationary observer,
+        // and every group boundary. No recipient sees its own packets.
+        for viewer in 1..=251 {
+            let mut queue = PlayQueue::default();
+            queue.push_back(vec![12]);
+            movements.enqueue(viewer, &mut queue);
+            queue.push_back(vec![34; SEGMENT + 1]);
+            let mut bytes = vec![12];
+            let mut count = 2;
+            for (source, frames) in &reference {
+                if *source != viewer {
+                    for frame in frames.iter().flatten() {
+                        bytes.extend_from_slice(frame);
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(queue.len(), count);
+            assert_eq!(queue.bytes(), bytes.len() + SEGMENT + 1);
+            assert_eq!(queue.overflow(), None);
+            let mut pool = FramePool::default();
+            let mut received = Vec::new();
+            while queue.len() > 1 {
+                let data = pool.take_batch(&mut queue).ok_or("missing group")?;
+                assert!(data.len() <= SEGMENT);
+                received.extend(data);
+            }
+            assert_eq!(received, bytes);
+            assert_eq!(pool.take_batch(&mut queue), Some(vec![34; SEGMENT + 1]));
+            assert!(queue.is_empty());
+            assert_eq!(queue.bytes(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn batched_deltas_round_trip_through_the_wire_decoder() -> Result<(), String> {
+        use super::super::{
+            ClientboundMultiplayer as Packet, encode_multiplayer_frame, tests::decode_all_outbound,
+        };
+        let mut moves = PlayerMoves::default();
+        let mut singles = PlayQueue::default();
+        for id in 1..=250 {
+            let body = encode_multiplayer_frame(&Packet::MoveEntityPosRot {
+                entity_id: id,
+                delta: [id as i16, 0, -1],
+                yaw: 80.,
+                pitch: 10.,
+                on_ground: true,
+            })?;
+            let head = encode_multiplayer_frame(&Packet::RotateHead {
+                entity_id: id,
+                head_yaw: 80.,
+            })?;
+            if id != 128 {
+                singles.extend([body.clone(), head.clone()]);
+            }
+            moves.append(id, [Some(body), Some(head)]);
+        }
+        let mut grouped = PlayQueue::default();
+        moves.enqueue(128, &mut grouped);
+        assert!(grouped.groups.len() < 4);
+        assert_eq!(grouped.len(), 498);
+        assert_eq!(grouped.bytes(), singles.bytes());
+        assert_eq!(
+            decode_all_outbound(&mut grouped)?,
+            decode_all_outbound(&mut singles)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_queue_never_accepts_part_of_a_group_or_later_deltas() {
+        let mut moves = PlayerMoves::default();
+        moves.append(1, [Some(vec![1]), Some(vec![2])]);
+        moves.append(2, [None, Some(vec![3])]);
+        let mut queue = PlayQueue::default();
+        queue.resize(MAX_OUTBOUND_QUEUE_FRAMES - 2, vec![0]);
+        let mut exact = queue.clone();
+        moves.enqueue(2, &mut exact);
+        assert_eq!(exact.len(), MAX_OUTBOUND_QUEUE_FRAMES);
+        assert_eq!(exact.overflow(), None);
+        moves.enqueue(3, &mut queue);
+        assert_eq!(queue.len(), MAX_OUTBOUND_QUEUE_FRAMES - 2);
+        assert_eq!(queue.overflow(), Some(MAX_OUTBOUND_QUEUE_FRAMES + 1));
+        let mut pool = FramePool::default();
+        let drained = pool.take_batch(&mut queue);
+        assert_eq!(drained, Some(vec![0; MAX_OUTBOUND_QUEUE_FRAMES - 2]));
+        queue.push_back(vec![4]);
+        assert!(queue.is_empty());
+        assert_eq!(queue.bytes(), 0);
+    }
+
+    #[test]
+    fn initial_stress_roster_never_lends_space_to_later_frames() {
+        let mut queue = PlayQueue::for_stress_join();
+        let roster = MAX_OUTBOUND_QUEUE_FRAMES + 30;
+        queue.extend((0..roster).map(|_| vec![0]));
+        queue.finish_stress_join();
+        queue.extend((0..MAX_OUTBOUND_QUEUE_FRAMES).map(|_| vec![1]));
+        for _ in 0..roster {
+            assert_eq!(queue.pop_group(), Some((vec![0], 1)));
+        }
+        assert_eq!(queue.len(), MAX_OUTBOUND_QUEUE_FRAMES);
+        assert_eq!(queue.overflow(), None);
+        queue.push_back(vec![5]);
+        assert_eq!(queue.overflow(), Some(MAX_OUTBOUND_QUEUE_FRAMES + 1));
     }
 }

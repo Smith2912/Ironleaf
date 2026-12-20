@@ -176,6 +176,21 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --memory 13g --pids-limit 512 \
             ironleaf-benchmark --full --verify-regions
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: c5ee88609d0b24cf039e80cd0560c5c2d92d022e
+          path: control
+      - name: Compare the previous movement queue on this same runner
+        shell: bash
+        working-directory: control
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c5ee88609d0b24cf039e80cd0560c5c2d92d022e
+          docker build -f tools/performance/Dockerfile -t ironleaf-before .
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 13g --pids-limit 512 \
+            ironleaf-before --full --verify-regions | sed 's/^PERF_JSON /CONTROL_JSON /'
 
   streaming:
     name: Two-player streaming and tick timings

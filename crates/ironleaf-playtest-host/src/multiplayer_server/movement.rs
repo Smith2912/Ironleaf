@@ -2,8 +2,8 @@
 //! miss an update that another client has already queued.
 use super::frame_pool::FramePool;
 use super::{
-    BTreeMap, ClientboundMultiplayer as Packet, MAX_OUTBOUND_QUEUE_FRAMES, RuntimeEntitySnapshot,
-    VecDeque, encode_multiplayer_frame, multiplayer_packets::pack_degrees,
+    BTreeMap, ClientboundMultiplayer as Packet, MAX_OUTBOUND_QUEUE_FRAMES, PlayQueue,
+    RuntimeEntitySnapshot, encode_multiplayer_frame, multiplayer_packets::pack_degrees,
 };
 
 const MOVEMENT_LIMIT: usize = MAX_OUTBOUND_QUEUE_FRAMES / 2;
@@ -139,7 +139,7 @@ impl Update {
     fn enqueue(
         &mut self,
         previous: Option<Pose>,
-        queue: &mut VecDeque<Vec<u8>>,
+        queue: &mut PlayQueue,
         pool: &mut FramePool,
     ) -> Delivery {
         if previous == Some(self.pose) {
@@ -209,7 +209,7 @@ impl Tracker {
     pub(super) fn sync_tick(
         &mut self,
         motion: &mut TickMotion,
-        queue: &mut VecDeque<Vec<u8>>,
+        queue: &mut PlayQueue,
         pool: &mut FramePool,
         visible: impl Fn([f64; 3]) -> bool,
     ) {
@@ -254,7 +254,7 @@ impl Tracker {
     fn sync(
         &mut self,
         live: &BTreeMap<i32, Pose>,
-        queue: &mut VecDeque<Vec<u8>>,
+        queue: &mut PlayQueue,
         visible: impl Fn([f64; 3]) -> bool,
     ) {
         // Standalone motion tests have no visibility owner.
@@ -268,7 +268,7 @@ impl Tracker {
     }
 
     #[cfg(test)]
-    pub(super) fn send(&mut self, id: i32, pose: Pose, queue: &mut VecDeque<Vec<u8>>) -> bool {
+    pub(super) fn send(&mut self, id: i32, pose: Pose, queue: &mut PlayQueue) -> bool {
         let previous = self.sent.get(&id).filter(|p| !p.deferred).map(|p| p.pose);
         match Update::new(id, pose).enqueue(previous, queue, &mut FramePool::default()) {
             Delivery::Full => return false,
@@ -294,7 +294,7 @@ mod tests {
         on_ground: true,
     };
 
-    fn packets(queue: &mut VecDeque<Vec<u8>>) -> Result<Vec<Packet>, String> {
+    fn packets(queue: &mut PlayQueue) -> Result<Vec<Packet>, String> {
         decode_all_outbound(queue)?
             .into_iter()
             .map(|(id, payload)| decode_clientbound(id, &payload).map_err(|e| format!("{e:?}")))
@@ -311,8 +311,8 @@ mod tests {
         let mut pose = START;
         pose.position[2] += 0.25;
         let mut tick = TickMotion::new(&BTreeMap::from([(1, pose)]));
-        let mut a = VecDeque::new();
-        let mut b = VecDeque::new();
+        let mut a = PlayQueue::default();
+        let mut b = PlayQueue::default();
         first.sync_tick(&mut tick, &mut a, &mut pool, |_| true);
         second.sync_tick(&mut tick, &mut b, &mut pool, |_| true);
         assert_eq!(a, b);
@@ -348,7 +348,7 @@ mod tests {
         let mut pose = START;
         pose.position[0] += 0.5;
         let live = BTreeMap::from([2, 4, 6, 8, 11, 13, 19].map(|id| (id, pose)));
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         tracker.sync_tick(
             &mut TickMotion::new(&live),
             &mut queue,
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn long_walk_does_not_drift_or_resend_unchanged_angles() -> Result<(), String> {
         let mut tracker = Tracker::default();
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         tracker.sent.insert(7, START.into());
         let mut client_x = START.position[0];
         let mut pose = START;
@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn teleport_resets_the_baseline_and_removal_forgets_it() -> Result<(), String> {
         let mut tracker = Tracker::default();
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         tracker.sent.insert(7, START.into());
         let mut pose = START;
         pose.position[0] += 8.0;
@@ -457,11 +457,11 @@ mod tests {
             live.insert(id, pose);
         }
         let mut all = nearby.clone();
-        let mut full = VecDeque::new();
-        let mut queue = VecDeque::new();
+        let mut full = PlayQueue::default();
+        let mut queue = PlayQueue::default();
         all.sync(&live, &mut full, |_| true);
         nearby.sync(&live, &mut queue, |p| p[0] < 64.0);
-        let bytes = |frames: &VecDeque<Vec<u8>>| frames.iter().map(Vec::len).sum::<usize>();
+        let bytes = |frames: &PlayQueue| frames.iter().map(Vec::len).sum::<usize>();
         eprintln!(
             "512 moving mobs, all visible vs 16 visible: {} vs {} bytes",
             bytes(&full),
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn crowded_queue_resumes_at_first_skipped_mob() -> Result<(), String> {
         let mut tracker = Tracker::default();
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         let mut live = BTreeMap::new();
         for id in 1..=512 {
             tracker.sent.insert(id, START.into());

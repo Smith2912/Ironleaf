@@ -159,7 +159,7 @@ fn simulation_view_run(destination_x: f64) -> Result<(), String> {
         let mut inner = 0;
         let mut adjacent = 0;
         let mut sample = None;
-        for pos in &p.sent_chunks {
+        for pos in p.sent_chunks.iter() {
             let r = pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z));
             if !store.is_loaded(*pos) {
                 missing += 1;
