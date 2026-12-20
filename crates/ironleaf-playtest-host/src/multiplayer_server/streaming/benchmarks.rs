@@ -149,7 +149,6 @@ fn stream_unexplored_view() -> Result<(), String> {
     assert_eq!(world.players[&id].center_chunk, center);
     let mut next = start;
     let mut ticks = Vec::new();
-    let encoded = world.streams.encoded_bytes;
     let mut milestones = [None; 4];
     let mut first_install = None;
     let mut last_install = Duration::ZERO;
@@ -202,11 +201,6 @@ fn stream_unexplored_view() -> Result<(), String> {
     }
     let elapsed = start.elapsed();
     let generated = world.streams.generated - before;
-    eprintln!(
-        "cpu_profile install/light/extra/pack {:?} encoded={}",
-        world.streams.phases,
-        world.streams.encoded_bytes - encoded
-    );
     // Terrain workers also run during these waits. Sleeping time is not
     // an estimate of the gain from removing the scheduler delay.
     eprintln!(

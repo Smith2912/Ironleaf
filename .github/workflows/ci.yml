@@ -154,17 +154,23 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
-      - name: Check complete cold view with the release CPU target
+
+  loopback:
+    name: Isolated TCP and cold terrain (release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Exercise the disposable image without network or storage
         shell: bash
         run: |
           set -euo pipefail
-          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
-          for sample in 1 2 3; do
-            cargo +1.99.0 test --locked --jobs 2 --release --lib --target x86_64-unknown-linux-gnu \
-              -p ironleaf-playtest-host -- --ignored --test-threads=1 --nocapture stream_unexplored_view \
-              | tee "$RUNNER_TEMP/full.log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/full.log"
-          done
+          docker build -f tools/performance/Dockerfile -t ironleaf-benchmark .
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 13g --pids-limit 512 \
+            ironleaf-benchmark --verify-regions
 
   streaming:
     name: Two-player streaming and tick timings
@@ -203,13 +209,6 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
-      - name: Verify real loopback joins and a complete moving view
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t binaries < <(find target/release/deps -maxdepth 1 -type f -executable -name 'ironleaf_playtest_host-*')
-          test "${#binaries[@]}" -eq 1
-          python3 -B tools/performance/socket_load.py "${binaries[0]}"
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

@@ -323,13 +323,9 @@ impl Prepared {
                 break;
             }
         }
-        #[cfg(test)]
-        let time_wait = std::time::Instant::now();
         let done = result
             .recv()
             .unwrap_or(Err(GeneratorError::TerrainHelperStopped));
-        #[cfg(test)]
-        crate::vanilla_generator::record(17, time_wait);
         Some(done)
     }
 }
@@ -347,13 +343,7 @@ impl CarveWorker {
             .spawn(move || {
                 while let Ok(job) = input.recv() {
                     if let Some(work) = job.upgrade() {
-                        #[cfg(test)]
-                        let time_helper = std::time::Instant::now();
-                        let _finished = run_one(&work);
-                        #[cfg(test)]
-                        if _finished {
-                            crate::vanilla_generator::record(41, time_helper);
-                        }
+                        run_one(&work);
                     }
                 }
             })
@@ -394,8 +384,6 @@ impl VanillaChunkGenerator {
             if Self::validate_chunk(center).is_err() {
                 break;
             }
-            #[cfg(test)]
-            let time_probe_halo = std::time::Instant::now();
             let mut missing = Vec::new();
             let visit = |steps: &mut Vec<PlanStep>, pos| {
                 if !self.proto_cache.contains_key(&pos)
@@ -436,8 +424,6 @@ impl VanillaChunkGenerator {
                     }
                 }
             }
-            #[cfg(test)]
-            crate::vanilla_generator::record(59, time_probe_halo);
             for step in missing {
                 if prepared.room() == 0 {
                     return Ok(());
@@ -450,15 +436,11 @@ impl VanillaChunkGenerator {
                         prepared.starts.insert(pos, self.structure_starts(pos));
                     }
                     PlanStep::Terrain(pos) => {
-                        #[cfg(test)]
-                        let time_aux_plan = std::time::Instant::now();
                         match self.plan_proto(pos) {
                             Ok(plan) => prepared.submit(plan, helper),
                             Err(e) if center == chunk => return Err(e),
                             Err(_) => return Ok(()),
                         }
-                        #[cfg(test)]
-                        crate::vanilla_generator::record(65, time_aux_plan);
                     }
                 }
             }
@@ -493,13 +475,9 @@ impl VanillaChunkGenerator {
             let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
             out.apply(&writes.fragments[slot], &mut owners, group);
         }
-        #[cfg(test)]
-        let time_flora = std::time::Instant::now();
         if self.dimension == DimensionId::Overworld {
             crate::vanilla_features::check_surface_flora(&mut out.blocks_y_fast, self.gen_height);
         }
-        #[cfg(test)]
-        crate::vanilla_generator::record(16, time_flora);
         out.deduplicate();
         Ok(out)
     }
@@ -545,12 +523,8 @@ impl VanillaChunkGenerator {
                 self.ensure_proto_carved_with_pin(npos, Some(target), prepared)?;
                 let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
                 if let Some(proto) = self.proto_cache.get(&npos) {
-                    #[cfg(test)]
-                    let time_window = std::time::Instant::now();
                     let base = Arc::downgrade(proto);
                     if window.inputs[slot].ptr_eq(&base) {
-                        #[cfg(test)]
-                        crate::vanilla_generator::record(64, time_window);
                         occupied = occupied.max(window.occupied);
                     } else {
                         window.load(slot, proto, self.gen_height);
@@ -568,8 +542,6 @@ impl VanillaChunkGenerator {
                     window.inputs[slot] = base;
                     window_biomes[slot] = proto.surface_biome;
                     window_biomes_quart[slot] = proto.biomes_quart.clone();
-                    #[cfg(test)]
-                    crate::vanilla_generator::record(12, time_window);
                 } else {
                     return Err(FeatureError::EmptyChunkStorage.into());
                 }
@@ -585,20 +557,11 @@ impl VanillaChunkGenerator {
                 None => p.structure_starts.clone(),
             })
             .or_else(|| prepared.starts.remove(&target))
-            .unwrap_or_else(|| {
-                #[cfg(test)]
-                let time_replay = std::time::Instant::now();
-                let starts = self.structure_starts(target);
-                #[cfg(test)]
-                crate::vanilla_generator::record(58, time_replay);
-                starts
-            });
+            .unwrap_or_else(|| self.structure_starts(target));
         if let Some(center) = self.proto_cache.get(&target) {
             window.inputs[4] = Arc::downgrade(center);
         }
 
-        #[cfg(test)]
-        let time_region = std::time::Instant::now();
         let mut region = StagedChunkRegion::from_chunks(
             self.seed,
             target,
@@ -613,8 +576,6 @@ impl VanillaChunkGenerator {
             region.set_chunk_biomes_quart(slot, bq);
         }
 
-        #[cfg(test)]
-        crate::vanilla_generator::record(13, time_region);
         region.record_writes();
 
         // Clip structure writes to the source. Features may reach any
@@ -624,8 +585,6 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
-        #[cfg(test)]
-        let time_features = std::time::Instant::now();
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,
@@ -635,10 +594,6 @@ impl VanillaChunkGenerator {
             &mut self.feature_eval,
         );
 
-        #[cfg(test)]
-        crate::vanilla_generator::record(14, time_features);
-        #[cfg(test)]
-        let time_writes = std::time::Instant::now();
         let mut writes = Decoration {
             source: target,
             fragments: std::array::from_fn(|slot| Fragment {
@@ -760,8 +715,6 @@ impl VanillaChunkGenerator {
             }
         }
 
-        #[cfg(test)]
-        crate::vanilla_generator::record(15, time_writes);
         (window.chunks, window.occupied) = region.into_blocks();
         let output = self.decorations.remember(writes);
         window.applied.extend(earlier.iter().map(Arc::downgrade));

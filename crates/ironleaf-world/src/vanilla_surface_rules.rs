@@ -515,12 +515,8 @@ impl OverworldSurface {
         ctx: &mut SamplerContext<'_>,
         volume: DensityVolume,
     ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
-        #[cfg(test)]
-        let time_veins = std::time::Instant::now();
         let arena = &self.template.arena;
         let mut fields = VeinFields::sample(arena, self.toggle, self.ridges, ctx, volume)?;
-        #[cfg(test)]
-        crate::vanilla_generator::record(28, time_veins);
         let mut material = self.template.clone();
         material.ore_columns = Some(fields.columns);
         for rule in &mut material.rules {
@@ -987,8 +983,6 @@ impl SurfaceSystem {
         let chunk_min_x = chunk_pos.x << 4;
         let chunk_min_z = chunk_pos.z << 4;
 
-        #[cfg(test)]
-        let time_heights = std::time::Instant::now();
         // Precompute initial column surface heights (WORLD_SURFACE_WG = highest non-air y + 1).
         let mut heights = [min_y; 256];
         let mut max_filled_y = min_y;
@@ -1002,8 +996,6 @@ impl SurfaceSystem {
             }
         }
 
-        #[cfg(test)]
-        crate::vanilla_generator::record(24, time_heights);
         let volume = DensityVolume::block_grid(
             16,
             (max_filled_y - min_y + 1).max(1) as usize,
@@ -1012,8 +1004,6 @@ impl SurfaceSystem {
             min_y,
             chunk_min_z,
         );
-        #[cfg(test)]
-        let time_compile = std::time::Instant::now();
         let prepared = self.overworld.as_deref().filter(|_| {
             rule_id == NamedMaterialRuleId::Overworld
                 && gen_ctx == SurfaceGenerationContext::OVERWORLD
@@ -1032,10 +1022,6 @@ impl SurfaceSystem {
                 volume,
             )?
         };
-        #[cfg(test)]
-        crate::vanilla_generator::record(25, time_compile);
-        #[cfg(test)]
-        let time_prelim = std::time::Instant::now();
         let mut ctx = if let Some(plan) = prepared {
             MaterialRuleContext::from_graph(
                 self,
@@ -1056,8 +1042,6 @@ impl SurfaceSystem {
                 self.preliminary_surface_graph,
             )?
         };
-        #[cfg(test)]
-        crate::vanilla_generator::record(26, time_prelim);
         if let Some(biomes) = possible_biomes {
             compiled_rule.restrict_surface(biomes);
         }
@@ -1083,15 +1067,9 @@ impl SurfaceSystem {
                 _ => true,
             });
 
-        #[cfg(test)]
-        let time_apply = std::time::Instant::now();
-        #[cfg(test)]
-        let time_patch = std::time::Instant::now();
         let patch = prepared
             .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z, 1.0));
         let ice_patches = IcePatches::default();
-        #[cfg(test)]
-        crate::vanilla_generator::record(60, time_patch);
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -1156,8 +1134,6 @@ impl SurfaceSystem {
                 } else {
                     min_y
                 };
-                #[cfg(test)]
-                let time_top = std::time::Instant::now();
                 while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
@@ -1244,10 +1220,6 @@ impl SurfaceSystem {
                     y -= 1;
                 }
 
-                #[cfg(test)]
-                crate::vanilla_generator::record(67, time_top);
-                #[cfg(test)]
-                let time_deep = std::time::Instant::now();
                 if let Some(deep) = simple
                     && y >= min_y
                 {
@@ -1319,11 +1291,7 @@ impl SurfaceSystem {
                     }
                 }
 
-                #[cfg(test)]
-                crate::vanilla_generator::record(66, time_deep);
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
-                    #[cfg(test)]
-                    let time_ice = std::time::Instant::now();
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(
                         min_surf,
@@ -1337,18 +1305,10 @@ impl SurfaceSystem {
                         starting_height,
                         prepared.map(|_| &ice_patches),
                     );
-                    #[cfg(test)]
-                    crate::vanilla_generator::record(50, time_ice);
                 }
             }
         }
 
-        #[cfg(test)]
-        crate::vanilla_generator::record(27, time_apply);
-        #[cfg(test)]
-        crate::vanilla_generator::record(if simple.is_some() { 68 } else { 74 }, time_apply);
-        #[cfg(test)]
-        crate::vanilla_generator::record(if floor_only { 69 } else { 75 }, time_apply);
         Ok(())
     }
 
@@ -2570,16 +2530,12 @@ impl RuleCompiler<'_, '_> {
                     fields
                 } else {
                     let mut buf = vec![0.0_f32; self.expected_volume.size()];
-                    #[cfg(test)]
-                    let time_ore = std::time::Instant::now();
                     self.arena.sample_volume_into(
                         self.sampler_ctx,
                         density_ref,
                         self.expected_volume,
                         &mut buf,
                     )?;
-                    #[cfg(test)]
-                    crate::vanilla_generator::record(28, time_ore);
                     let richness = self.ore_richness(richness_ref, &buf)?;
                     (buf, richness)
                 };

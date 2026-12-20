@@ -744,29 +744,17 @@ impl DimensionState {
                 return Ok(None);
             }
             if !self.light_engine.has_chunk(pos) {
-                #[cfg(test)]
-                let time_initialize = std::time::Instant::now();
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
-                #[cfg(test)]
-                crate::vanilla_generator::record(43, time_initialize);
-                #[cfg(test)]
-                let time_seed = std::time::Instant::now();
                 self.light_engine.propagate_light_sources(
                     &self.store,
                     pos,
                     &vanilla_light_shape_props,
                 );
                 self.light_engine.seed_stream_sky(&self.store, pos);
-                #[cfg(test)]
-                crate::vanilla_generator::record(44, time_seed);
             }
             if let Some(affected) = self.light_engine.advance_stream_light(&self.store, 8192) {
-                #[cfg(test)]
-                let time_publish = std::time::Instant::now();
                 self.publish_light(pos, affected);
-                #[cfg(test)]
-                crate::vanilla_generator::record(47, time_publish);
                 self.stream_light = None;
             }
             return Ok(None);
@@ -1565,17 +1553,18 @@ mod tests {
     use crate::vanilla_biomes::{BIOME_END_HIGHLANDS, BIOME_NETHER_WASTES};
 
     #[test]
-    #[ignore = "instrumented worker breakdown"]
+    #[ignore = "compare all 729 installed chunks with two and ten terrain workers"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
-        let expected = profile_batch()?;
-        assert_eq!(profile_batch()?, expected);
+        let expected = profile_batch(2)?;
+        assert_eq!(profile_batch(10)?, expected);
         Ok(())
     }
 
-    fn profile_batch() -> Result<u64, DimensionError> {
+    fn profile_batch(workers: usize) -> Result<u64, DimensionError> {
         use std::hash::{DefaultHasher, Hasher};
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
+        state.max_workers = workers;
         assert!(state.split_single_view(center, 12));
         let mut chunks = Vec::new();
         for z in center.z - 12..=center.z + 12 {
@@ -1601,7 +1590,7 @@ mod tests {
             };
             ((r - 1) / 3, side, along, r)
         });
-        let mut halves = vec![VecDeque::new(); state.terrain_worker_limit()];
+        let mut queues = vec![VecDeque::new(); state.terrain_worker_limit()];
         let mut seen = [[false; 27]; 27];
         for p in chunks {
             for z in p.z - 1..=p.z + 1 {
@@ -1610,7 +1599,7 @@ mod tests {
                     let row = (z - center.z + 13) as usize;
                     if !std::mem::replace(&mut seen[row][col], true) {
                         let pos = ChunkPos { x, z };
-                        halves[state.terrain_worker_index(pos)].push_back(pos);
+                        queues[state.terrain_worker_index(pos)].push_back(pos);
                     }
                 }
             }
@@ -1621,7 +1610,7 @@ mod tests {
         while done < 729 || state.pending_stream_light().is_some() {
             assert!(start.elapsed().as_secs() < 120);
             let poll = std::time::Instant::now();
-            for queue in &mut halves {
+            for queue in &mut queues {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
                         state.request_view_chunks(queue)?;
@@ -1641,10 +1630,9 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker breakdown wall={:?} owner={owner:?}",
+            "worker count={workers} wall={:?} owner={owner:?}",
             start.elapsed()
         );
-        crate::vanilla_generator::print_profile();
         let mut hash = DefaultHasher::new();
         assert_eq!(state.biome_grids.len(), 729);
         for (&pos, grid) in &state.biome_grids {

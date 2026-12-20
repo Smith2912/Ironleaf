@@ -560,8 +560,6 @@ impl CompiledDensityArena {
         else {
             return None;
         };
-        #[cfg(test)]
-        let time_coarse = std::time::Instant::now();
         let mut height = (air_from.clamp(-63, 320) + 64) as usize;
         // The Overworld graph adds the structure field *after* both
         // density branches. Only the input of the interpolator is shared.
@@ -587,10 +585,6 @@ impl CompiledDensityArena {
                 }
                 self.eval_volume(ctx, input, grid, buf);
             });
-        #[cfg(test)]
-        crate::vanilla_generator::record(21, time_coarse);
-        #[cfg(test)]
-        let time_interpolate = std::time::Instant::now();
         interpolate_prefix(&corners, limit, volume.size_y, out);
         for col in out.chunks_exact(volume.size_y) {
             if let Some(y) = col[height..limit].iter().rposition(|&v| v > 0.0) {
@@ -602,10 +596,6 @@ impl CompiledDensityArena {
             size_y: height,
             ..volume
         };
-        #[cfg(test)]
-        crate::vanilla_generator::record(22, time_interpolate);
-        #[cfg(test)]
-        let time_caves = std::time::Instant::now();
         if let Some(fields) = self.cave_fields(right) {
             self.apply_caves(ctx, fields, edges, lower, out);
         } else {
@@ -624,8 +614,6 @@ impl CompiledDensityArena {
             }
             ctx.release_buffer(caves);
         }
-        #[cfg(test)]
-        crate::vanilla_generator::record(23, time_caves);
         if !influence.is_empty() {
             let mut field = [0.0; 384];
             let start = volume.block_y(influence.start);

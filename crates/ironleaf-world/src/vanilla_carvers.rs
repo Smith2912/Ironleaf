@@ -1349,8 +1349,6 @@ impl CarvingSource {
         source: ChunkPos,
         carvers: &'static [CarverId],
     ) -> Self {
-        #[cfg(test)]
-        let time_source_walk = std::time::Instant::now();
         let mut cuts = Vec::new();
         let mut targets = std::collections::BTreeMap::new();
         let mut target = CarveTarget::Nearby {
@@ -1369,10 +1367,6 @@ impl CarvingSource {
                 }
             }
         }
-        #[cfg(test)]
-        crate::vanilla_generator::record(71, time_source_walk);
-        #[cfg(test)]
-        let time_compress_mask = std::time::Instant::now();
         let mut bytes = std::mem::size_of_val(cuts.as_slice());
         // Canyon cuts share one immutable width profile per path.
         let mut last = None;
@@ -1392,8 +1386,6 @@ impl CarvingSource {
                 cuts: indices.into_boxed_slice(),
             });
         }
-        #[cfg(test)]
-        crate::vanilla_generator::record(72, time_compress_mask);
         Self {
             source,
             carvers,
@@ -1405,13 +1397,9 @@ impl CarvingSource {
 
     fn apply(&self, chunk: ChunkPos, mask: &mut CarvingMask) {
         if let Some(patch) = self.patches.iter().find(|p| p.target == chunk) {
-            #[cfg(test)]
-            let time_cut = std::time::Instant::now();
             for &index in &patch.cuts {
                 self.cuts[index].apply(chunk, mask);
             }
-            #[cfg(test)]
-            crate::vanilla_generator::record(51, time_cut);
         }
     }
 }
@@ -1460,11 +1448,7 @@ impl CarvingCache {
                     entry.apply(chunk, &mut mask);
                     continue;
                 }
-                #[cfg(test)]
-                let time_source_build = std::time::Instant::now();
                 let entry = CarvingSource::build(seed, ctx, source, ids);
-                #[cfg(test)]
-                crate::vanilla_generator::record(70, time_source_build);
                 entry.apply(chunk, &mut mask);
                 if entry.bytes > Self::CAPACITY {
                     continue;

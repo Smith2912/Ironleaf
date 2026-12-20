@@ -2571,8 +2571,6 @@ pub fn apply_biome_decoration_with_structures(
                 }
                 let universal = complete && all[word] & bit != 0;
                 rng.set_feature_seed(deco_seed, global_idx, step);
-                #[cfg(test)]
-                let time_steps = std::time::Instant::now();
                 let _ = place_placed_ref_with_biome(
                     PlacedRef::Named(pf_id),
                     (!universal).then_some((pf_id, step)),
@@ -2581,10 +2579,6 @@ pub fn apply_biome_decoration_with_structures(
                     eval,
                     origin,
                 );
-                #[cfg(test)]
-                crate::vanilla_generator::record(29 + step, time_steps);
-                #[cfg(test)]
-                crate::vanilla_generator::record(82 + pf_id as usize, time_steps);
             }
         }
     }

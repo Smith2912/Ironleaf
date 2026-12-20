@@ -3988,8 +3988,6 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
     let size_xz = 2 * (spread_xy.ceil() as i32 + max_rad);
     let size_y = 2 * (2 + max_rad);
 
-    #[cfg(test)]
-    let time_probe = std::time::Instant::now();
     if y_start > region.ocean_floor_ceiling() {
         return false;
     }
@@ -4002,14 +4000,10 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
             }
         }
     }
-    #[cfg(test)]
-    crate::vanilla_generator::record(52, time_probe);
     if !ok {
         return false;
     }
 
-    #[cfg(test)]
-    let time_spheres = std::time::Instant::now();
     let mut spheres = Vec::with_capacity(size as usize);
     for i in 0..size {
         let step = (i as f32) / (size as f32);
@@ -4021,16 +4015,8 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
         spheres.push((sx, sy, sz, r));
     }
 
-    #[cfg(test)]
-    crate::vanilla_generator::record(53, time_spheres);
-    #[cfg(test)]
-    let time_inside = std::time::Instant::now();
     prune_ore_spheres(&mut spheres);
 
-    #[cfg(test)]
-    crate::vanilla_generator::record(54, time_inside);
-    #[cfg(test)]
-    let time_place_vein = std::time::Instant::now();
     let min_world_y = region.min_y();
     let max_world_y = min_world_y + (region.height() as i32);
     let mut placed = false;
@@ -4056,8 +4042,6 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
             }
         },
     );
-    #[cfg(test)]
-    crate::vanilla_generator::record(55, time_place_vein);
     placed
 }
 

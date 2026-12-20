@@ -451,8 +451,6 @@ impl PerlinNoise {
         dst: &mut [f32],
         skip: Option<(&[f32], f32)>,
     ) {
-        #[cfg(test)]
-        let time_axis = std::time::Instant::now();
         let [width, depth] = shape;
         debug_assert!((1..=5).contains(&width) && (1..=5).contains(&depth));
         let axes: [_; 5] = std::array::from_fn(|i| {
@@ -498,8 +496,6 @@ impl PerlinNoise {
                 }
             }
         }
-        #[cfg(test)]
-        crate::vanilla_generator::record(if low_frequency { 56 } else { 57 }, time_axis);
     }
 
     // For an X/Z patch the two axis transforms are independent. All

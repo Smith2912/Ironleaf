@@ -971,8 +971,6 @@ impl AquiferBand {
         let cy = NoiseBasedAquifer::grid_y(y + NoiseBasedAquifer::SAMPLE_OFFSET_Y);
         let cz = NoiseBasedAquifer::grid_z(z + NoiseBasedAquifer::SAMPLE_OFFSET_Z);
         self.bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
-        #[cfg(test)]
-        let time_band = std::time::Instant::now();
         if aq.band_sites.is_empty() {
             aq.band_sites = vec![None; 128].into_boxed_slice();
         }
@@ -988,8 +986,6 @@ impl AquiferBand {
         };
         self.sites = plan.sites;
         let best = plan.closest(x, z);
-        #[cfg(test)]
-        crate::vanilla_generator::record(76, time_band);
         self.keys = best;
     }
 
@@ -1303,14 +1299,7 @@ impl NoiseBasedAquifer {
             return cached;
         }
         let field = self.config.surface_level;
-        let mut sample = || {
-            #[cfg(test)]
-            let time_scalar_surface = std::time::Instant::now();
-            let val = arena.sample_value(ctx, field, qx, 0, qz).floor() as i32;
-            #[cfg(test)]
-            crate::vanilla_generator::record(49, time_scalar_surface);
-            val
-        };
+        let mut sample = || arena.sample_value(ctx, field, qx, 0, qz).floor() as i32;
         let val = match &self.shared_surfaces {
             Some(shared) => shared.level(qx, qz, field, sample),
             None => sample(),
@@ -1614,11 +1603,7 @@ impl NoiseBasedAquifer {
             return status;
         }
         let loc = self.aquifer_location_cache[index].unwrap_or([0, 0, 0]);
-        #[cfg(test)]
-        let time_fluid = std::time::Instant::now();
         let status = self.compute_fluid(arena, ctx, loc[0], loc[1], loc[2]);
-        #[cfg(test)]
-        crate::vanilla_generator::record(48, time_fluid);
         self.aquifer_cache[index] = Some(status);
         status
     }
@@ -1920,8 +1905,6 @@ impl NoiseChunk {
         // final density. The aquifer surface field is independent of it.
         // Blending still takes the uncached general path above.
         aq.shared_surfaces = Some(Arc::clone(&router.surfaces));
-        #[cfg(test)]
-        let time_aquifer = std::time::Instant::now();
         let mut cells = std::mem::take(&mut aq.terrain_cells);
         if cells.len() != aq.aquifer_cache.len() {
             cells = vec![None; aq.aquifer_cache.len()].into_boxed_slice();
@@ -1986,8 +1969,6 @@ impl NoiseChunk {
             }
         }
         aq.terrain_cells = cells;
-        #[cfg(test)]
-        crate::vanilla_generator::record(20, time_aquifer);
         Ok(updates)
     }
 

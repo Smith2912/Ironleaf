@@ -102,25 +102,17 @@ impl TerrainWorker {
                     let mut prepared = crate::vanilla_generator::Prepared::default();
                     let last = loop {
                         // Lighting uses the live neighbors after installation.
-                        #[cfg(test)]
-                        let time_worker = std::time::Instant::now();
                         let result = generator
                             .stream_with_lookahead(pos, helper.as_ref(), &tail, &mut prepared)
                             .map_err(DimensionError::from)
                             .and_then(|generated| {
-                                #[cfg(test)]
-                                let time_stage = std::time::Instant::now();
                                 let mut staged = template.clone();
                                 staged.stage_terrain(pos, &generated.blocks_y_fast)?;
-                                #[cfg(test)]
-                                crate::vanilla_generator::record(42, time_stage);
                                 Ok(PendingTerrain {
                                     generated,
                                     source: TerrainSource::Staged(staged),
                                 })
                             });
-                        #[cfg(test)]
-                        crate::vanilla_generator::record(40, time_worker);
                         let Some(next) = more.next(&mut tail) else {
                             break result;
                         };

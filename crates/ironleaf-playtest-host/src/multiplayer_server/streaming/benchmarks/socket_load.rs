@@ -28,6 +28,24 @@ const LOGIN: LoginLimits = LoginLimits {
 const DIM: VanillaDimensionId = VanillaDimensionId::Overworld;
 const VIEW: i32 = 8;
 const MAX_BOTS: u8 = 250;
+const COLD: ChunkPos = ChunkPos { x: 412, z: -300 };
+
+fn destination() -> [f64; 3] {
+    [
+        f64::from(COLD.x * 16) + 8.5,
+        135.,
+        f64::from(COLD.z * 16) + 8.5,
+    ]
+}
+
+fn check_square(world: &MultiplayerWorld, loaded: bool) {
+    let state = world.coordinator.runtime().dimensions.dimension(DIM);
+    for z in COLD.z - 13..=COLD.z + 13 {
+        for x in COLD.x - 13..=COLD.x + 13 {
+            assert_eq!(state.store().is_loaded(ChunkPos { x, z }), loaded);
+        }
+    }
+}
 
 fn diagnostic(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -160,6 +178,9 @@ impl Peer {
     fn admit(mut tcp: TcpStream, world: &mut MultiplayerWorld, distant: bool) -> Check<Self> {
         let index = login_peer(&mut tcp)?;
         tcp.set_nonblocking(true)?;
+        if world.players.len() < world.max_players {
+            world.can_admit_player(&[index; 16])?;
+        }
         let id = world.admit_player([index; 16], format!("Load{index:03}"), Vec::new())?;
         if distant {
             let (x, z) = region(index);
@@ -296,10 +317,12 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
 fn socket_benchmark_server() -> Check<()> {
     let mode = std::env::var("IRONLEAF_BENCHMARK")?;
     let distant = match mode.as_str() {
-        "shared" | "boot" => false,
+        "shared" | "boot" | "cold" => false,
         "regions" => true,
         _ => return Err("unknown benchmark mode".into()),
     };
+    let cold = mode == "cold";
+    let view = if cold { 12 } else { VIEW };
     let roster = (1..=MAX_BOTS)
         .map(|i| {
             let id = format!("{i:02x}").repeat(16);
@@ -317,14 +340,17 @@ fn socket_benchmark_server() -> Check<()> {
     let cfg = RailwayConfig::from_uuid_sources(None, Some(&roster))
         .map_err(diagnostic)?
         .with_world_mode(crate::railway_config::RailwayWorldMode::OverworldMultiplayer)
-        .with_world_seed(42);
+        .with_world_seed(if cold { 0 } else { 42 });
     assert!(cfg.region_save_dir().is_none());
-    let cap = usize::from(MAX_BOTS);
+    let cap = if cold { 1 } else { usize::from(MAX_BOTS) };
     let coordinator =
-        MultiplayerWorldCoordinator::open_for_streaming(&cfg, YardPolicy::Material64, VIEW, 2, cap)
+        MultiplayerWorldCoordinator::open_for_streaming(&cfg, YardPolicy::Material64, view, 0, cap)
             .map_err(diagnostic)?;
+    // The wire contract advertises at most 64 slots. Beyond that, only this
+    // in-memory coordinator accepts extra synthetic sessions for stress data.
+    let advertised = cap.min(DEFAULT_MAX_PLAYERS);
     let mut world =
-        MultiplayerWorld::open_with_coordinator(&cfg, cap, VIEW, Box::new(coordinator))?;
+        MultiplayerWorld::open_with_coordinator(&cfg, advertised, view, Box::new(coordinator))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::sync_channel(4);
@@ -342,6 +368,7 @@ fn socket_benchmark_server() -> Check<()> {
     });
     let port = listener.local_addr()?.port();
     println!("PERF ready port={port}");
+    let mut arrival = None;
     let mut probed = false;
     let mut peers = Vec::<Peer>::new();
     let mut ticks = VecDeque::with_capacity(100);
@@ -372,7 +399,16 @@ fn socket_benchmark_server() -> Check<()> {
         match listener.accept() {
             Ok((_, _)) if !probed => probed = true,
             Ok((tcp, _)) if peers.len() < cap && mode != "boot" => {
-                peers.push(Peer::admit(tcp, &mut world, distant)?);
+                let peer = Peer::admit(tcp, &mut world, distant)?;
+                if cold {
+                    let [x, y, z] = destination();
+                    check_square(&world, false);
+                    let before = world.streams.generated;
+                    let t0 = Instant::now();
+                    world.teleport_player_to(peer.id, DIM, x, y, z, 0., 0.);
+                    arrival = Some((t0, before));
+                }
+                peers.push(peer);
             }
             Ok(_) => return Err("unexpected connection".into()),
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
@@ -380,6 +416,24 @@ fn socket_benchmark_server() -> Check<()> {
         }
         for peer in &mut peers {
             peer.pump(&mut world)?;
+        }
+        if let Some((t0, before)) = arrival {
+            let p = &world.players[&peers[0].id];
+            if p.sent_chunks.len() == 625 && p.pending_chunks.is_empty() && !p.chunk_flow.waiting()
+            {
+                let ms = t0.elapsed().as_secs_f64() * 1000.;
+                let generated = world.streams.generated - before;
+                assert!(generated >= 729);
+                assert!(peers[0].loaded && p.pending_teleport_id.is_none());
+                check_square(&world, true);
+                let state = world.coordinator.runtime().dimensions.dimension(DIM);
+                assert!(state.pending_stream_light().is_none());
+                println!(
+                    "PERF delivered ms={ms:.3} generated={generated} corrections={}",
+                    world.streams.corrections
+                );
+                arrival = None;
+            }
         }
         let now = Instant::now();
         if now >= next && !peers.is_empty() {
@@ -402,7 +456,7 @@ fn socket_benchmark_server() -> Check<()> {
     Err("benchmark time budget exhausted".into())
 }
 
-fn configure(tcp: &mut TcpStream, port: u16, index: u8) -> Check<()> {
+fn configure(tcp: &mut TcpStream, port: u16, index: u8, view: i32) -> Check<()> {
     settings(tcp)?;
     write_login(tcp, 0, &handshake(port))?;
     let name = format!("Load{index:03}");
@@ -427,10 +481,9 @@ fn configure(tcp: &mut TcpStream, port: u16, index: u8) -> Check<()> {
         return Err("login failed".into());
     }
     tcp.write_all(&encode_play_frame(3, &[])?)?;
-    tcp.write_all(&encode_play_frame(
-        0,
-        b"\x05en_us\x08\x00\x01\x7f\x01\x00\x01\x00",
-    )?)?;
+    let mut info = *b"\x05en_us\x08\x00\x01\x7f\x01\x00\x01\x00";
+    info[6] = u8::try_from(view)?;
+    tcp.write_all(&encode_play_frame(0, &info)?)?;
     for _ in 0..1024 {
         let raw = read_one(tcp, wire_frame_limits())?;
         let packet = decode_compressed(&raw, COMPRESSION_THRESHOLD, wire_frame_limits())
@@ -453,9 +506,11 @@ fn play(packet: &ServerboundMultiplayer) -> Check<Vec<u8>> {
     Ok(encode_play_frame(packet.id(), &bytes)?)
 }
 
-fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
+fn drive_client(port: u16, index: u8, distant: bool, cold: bool) -> Check<()> {
     let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-    configure(&mut tcp, port, index)?;
+    let view = if cold { 12 } else { VIEW };
+    let expected = (view * 2 + 1).pow(2) as usize;
+    configure(&mut tcp, port, index, view)?;
     tcp.set_read_timeout(Some(Duration::from_millis(5)))?;
     let mut chunks = BTreeSet::new();
     let mut ready = false;
@@ -525,10 +580,12 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
                         x_rot: change.x_rot,
                     })?)?;
                     let (rx, rz) = region(index);
-                    if origin.is_none()
-                        && (!distant
-                            || [x, y, z] == [f64::from(rx) + 0.5, 120., f64::from(rz) + 0.5])
-                    {
+                    let at_target = if cold {
+                        change.position == destination()
+                    } else {
+                        !distant || [x, y, z] == [f64::from(rx) + 0.5, 120., f64::from(rz) + 0.5]
+                    };
+                    if origin.is_none() && at_target {
                         tcp.write_all(&play(&ServerboundMultiplayer::PlayerLoaded)?)?;
                         origin = Some(change.position);
                         next = Instant::now();
@@ -547,7 +604,7 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
                     let pos = p.payload.get(..8).ok_or("empty chunk")?;
                     let x = i32::from_be_bytes(pos[..4].try_into()?);
                     let z = i32::from_be_bytes(pos[4..].try_into()?);
-                    if chunks.len() > 600 {
+                    if chunks.len() > 2 * expected {
                         return Err("view grew beyond fixture bound".into());
                     }
                     chunks.insert((x, z));
@@ -559,15 +616,15 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
         input.drain(..used);
         if !ready
             && joined
-            && chunks.len() >= 289
+            && chunks.len() >= expected
             && let Some([x, _, z]) = origin
         {
             let cx = (x.floor() as i32).div_euclid(16);
             let cz = (z.floor() as i32).div_euclid(16);
-            if (-VIEW..=VIEW)
-                .all(|dx| (-VIEW..=VIEW).all(|dz| chunks.contains(&(cx + dx, cz + dz))))
+            if (-view..=view)
+                .all(|dx| (-view..=view).all(|dz| chunks.contains(&(cx + dx, cz + dz))))
             {
-                println!("PERF bot id={index} chunks=289");
+                println!("PERF bot id={index} chunks={expected}");
                 ready = true;
             }
         }
@@ -581,14 +638,16 @@ fn socket_benchmark_clients() -> Check<()> {
     let port = std::env::var("IRONLEAF_LOAD_PORT")?.parse::<u16>()?;
     let first = std::env::var("IRONLEAF_LOAD_FIRST")?.parse::<u8>()?;
     let count = std::env::var("IRONLEAF_LOAD_COUNT")?.parse::<u8>()?;
-    let distant = std::env::var("IRONLEAF_BENCHMARK")? == "regions";
+    let mode = std::env::var("IRONLEAF_BENCHMARK")?;
+    let cold = mode == "cold";
+    let distant = mode == "regions";
     if first == 0 || !(1..=50).contains(&count) || first.saturating_add(count) > MAX_BOTS + 1 {
         return Err("invalid client range".into());
     }
     let mut handles = Vec::new();
     for index in first..first + count {
         handles.push(thread::Builder::new().spawn(move || {
-            let result = drive_client(port, index, distant);
+            let result = drive_client(port, index, distant, cold);
             if let Err(ref e) = result {
                 eprintln!("PERF client_error id={index} cause={e}");
             }

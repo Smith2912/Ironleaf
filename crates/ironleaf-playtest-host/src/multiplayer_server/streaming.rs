@@ -148,15 +148,11 @@ pub(super) struct StreamState {
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
     // Only for a single large Overworld view. At most 27² unique positions,
-    // including the light border. Jobs themselves stay in the two workers.
+    // including the light border. Each worker owns its outstanding jobs.
     queues: Vec<VecDeque<ChunkPos>>,
     idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
     serial_control: bool,
-    #[cfg(test)]
-    phases: [Duration; 4],
-    #[cfg(test)]
-    encoded_bytes: usize,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -521,18 +517,12 @@ impl MultiplayerWorld {
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
-            #[cfg(test)]
-            let started = Instant::now();
             if self
                 .coordinator
                 .runtime_mut()
                 .poll_streamed_chunk(dim)
                 .map_err(|_| "terrain generation or installation failed")?
             {
-                #[cfg(test)]
-                {
-                    self.streams.phases[0] += started.elapsed();
-                }
                 self.streams.generated += 1;
                 // Refill the freed worker before encoding packets. The
                 // runtime has already replayed edits on this installation.
@@ -552,23 +542,12 @@ impl MultiplayerWorld {
                             .pending_stream_light()
                             .is_some()
                     {
-                        #[cfg(test)]
-                        let lighting = Instant::now();
                         let installed = rt
                             .poll_streamed_chunk(dim)
                             .map_err(|_| "stream lighting failed")?;
                         debug_assert!(!installed);
                         extra_polls -= 1;
-                        #[cfg(test)]
-                        {
-                            self.streams.phases[2] += lighting.elapsed();
-                        }
                     }
-                }
-            } else {
-                #[cfg(test)]
-                {
-                    self.streams.phases[1] += started.elapsed();
                 }
             }
             // A slice of lighting can use this poll even if no generation
@@ -643,15 +622,9 @@ impl MultiplayerWorld {
                 if !lighting && !split {
                     continue;
                 }
-                #[cfg(test)]
-                let started = Instant::now();
                 let installed = rt
                     .poll_streamed_chunk(dim)
                     .map_err(|_| "stream generation or lighting failed")?;
-                #[cfg(test)]
-                {
-                    self.streams.phases[2] += started.elapsed();
-                }
                 progressed |= lighting || installed;
                 if installed {
                     self.streams.generated += 1;
@@ -701,13 +674,7 @@ impl MultiplayerWorld {
             if budget == 0 {
                 continue;
             }
-            #[cfg(test)]
-            let encoding = Instant::now();
             let frame = self.stage_chunk_frame_in_dim(dim, pos)?;
-            #[cfg(test)]
-            {
-                self.streams.phases[3] += encoding.elapsed();
-            }
             // A legal oversized frame can travel alone. Avoid re-encoding a
             // frame that does not fit until the next acknowledgement.
             if bytes + frame.len() > budget && (waiting || !frames.is_empty()) {
@@ -715,10 +682,6 @@ impl MultiplayerWorld {
                 break;
             }
             bytes += frame.len();
-            #[cfg(test)]
-            {
-                self.streams.encoded_bytes += frame.len();
-            }
             frames.push(frame);
             if bytes >= budget {
                 break;
