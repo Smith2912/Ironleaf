@@ -744,6 +744,22 @@ impl SurfaceSystem {
             0.0,
             f64::from(block_z),
         ));
+        self.depth_from_noise(block_x, block_z, noise_val)
+    }
+
+    fn surface_patch(&self, x: i32, z: i32) -> Option<[f32; 256]> {
+        let mut patch = [0.0; 256];
+        for layer in self.surface_noise.layers() {
+            layer
+                .noise
+                .add_surface_patch(x, z, layer.frequency, layer.amplitude, &mut patch)
+                .ok()?;
+        }
+        Some(patch)
+    }
+
+    #[inline]
+    fn depth_from_noise(&self, block_x: i32, block_z: i32, noise_val: f64) -> i32 {
         let jitter = self.noise_random.at(block_x, 0, block_z).next_double() * 0.25;
         (noise_val * 2.75 + 3.0 + jitter) as i32
     }
@@ -1067,6 +1083,7 @@ impl SurfaceSystem {
 
         #[cfg(test)]
         let time_apply = std::time::Instant::now();
+        let patch = prepared.and_then(|_| self.surface_patch(chunk_min_x, chunk_min_z));
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -1095,7 +1112,13 @@ impl SurfaceSystem {
                 let grad_z =
                     heights[x + ((z.min(14) + 1) << 4)] - heights[x + (z.saturating_sub(1) << 4)];
 
-                ctx.update_xz(block_x, block_z, grad_x, grad_z);
+                ctx.update_xz_sample(
+                    block_x,
+                    block_z,
+                    grad_x,
+                    grad_z,
+                    patch.as_ref().map(|p| p[x + (z << 4)]),
+                );
 
                 let surface_min = if underground.is_some() {
                     ctx.min_surface_level(arena, sampler_ctx)
@@ -1416,6 +1439,7 @@ pub struct MaterialRuleContext<'a> {
     surface_gradient_x: i32,
     surface_gradient_z: i32,
     surface_depth: i32,
+    surface_sample: Option<f32>,
     last_surface_secondary_update: u64,
     surface_secondary: f64,
     last_min_surface_update: u64,
@@ -1486,6 +1510,7 @@ impl<'a> MaterialRuleContext<'a> {
             surface_gradient_x: 0,
             surface_gradient_z: 0,
             surface_depth: 0,
+            surface_sample: None,
             last_surface_secondary_update: 0,
             surface_secondary: 0.0,
             last_min_surface_update: 0,
@@ -1503,13 +1528,28 @@ impl<'a> MaterialRuleContext<'a> {
         surface_gradient_x: i32,
         surface_gradient_z: i32,
     ) {
+        self.update_xz_sample(block_x, block_z, surface_gradient_x, surface_gradient_z, None);
+    }
+
+    fn update_xz_sample(
+        &mut self,
+        block_x: i32,
+        block_z: i32,
+        surface_gradient_x: i32,
+        surface_gradient_z: i32,
+        sample: Option<f32>,
+    ) {
         self.last_update_xz += 1;
         self.last_update_y += 1;
         self.block_x = block_x;
         self.block_z = block_z;
         self.surface_gradient_x = surface_gradient_x;
         self.surface_gradient_z = surface_gradient_z;
-        self.surface_depth = self.system.get_surface_depth(block_x, block_z);
+        self.surface_sample = sample;
+        self.surface_depth = match sample {
+            Some(value) => self.system.depth_from_noise(block_x, block_z, f64::from(value)),
+            None => self.system.get_surface_depth(block_x, block_z),
+        };
     }
 
     pub fn update_y(
@@ -1572,6 +1612,7 @@ enum CompiledCond {
     BiomeVec(Vec<BiomeId>),
     Hole,
     NoiseThreshold {
+        surface: bool,
         sampler: NormalNoiseSampler,
         min: f64,
         max: f64,
@@ -2005,7 +2046,7 @@ impl CompiledMaterialRule {
                 min,
                 max,
                 is_3d,
-                ..
+                surface,
             } => {
                 let val = if *is_3d {
                     f64::from(sampler.sample(
@@ -2013,6 +2054,8 @@ impl CompiledMaterialRule {
                         f64::from(ctx.block_y),
                         f64::from(ctx.block_z),
                     ))
+                } else if *surface && let Some(value) = ctx.surface_sample {
+                    f64::from(value)
                 } else {
                     f64::from(sampler.sample(f64::from(ctx.block_x), 0.0, f64::from(ctx.block_z)))
                 };
@@ -2325,6 +2368,7 @@ impl RuleCompiler<'_, '_> {
                 max,
                 is_3d,
             } => CompiledCond::NoiseThreshold {
+                surface: noise == NoiseKey::Surface,
                 sampler: self.random_state.get_or_create_noise(noise)?.clone(),
                 min,
                 max,
@@ -2478,6 +2522,7 @@ impl RuleCompiler<'_, '_> {
                 max_threshold,
                 is_3d,
             } => CompiledCond::NoiseThreshold {
+                surface: false,
                 sampler: self.random_state.get_or_create_noise(*noise)?.clone(),
                 min: *min_threshold,
                 max: *max_threshold,

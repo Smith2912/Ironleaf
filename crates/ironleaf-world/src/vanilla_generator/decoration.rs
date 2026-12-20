@@ -13,15 +13,46 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 // A generator uses just one nine-chunk decoration window at a time.
 // Retain its block allocations (at most 9 × 384 KiB). A fork starts
-// empty. The next read overwrites all earlier edits, including writes
-// above the base terrain. No live world state enters this window.
+// empty. Changed bases or write histories overwrite all prior edits,
+// including writes above terrain. No live world data enters the window.
 #[derive(Default)]
 pub(super) struct Window {
     chunks: [Vec<VanillaBlockState>; 9],
+    inputs: [Weak<ProtoChunkData>; 9],
+    applied: Vec<Weak<Decoration>>,
     occupied: usize,
 }
 
 impl Window {
+    // Adjacent sources of a group have six input chunks in common.
+    // Reuse a buffer only with the exact same immutable base and the
+    // exact same ordered write history. Weak handles never pin a cache.
+    fn align(&mut self, target: ChunkPos, earlier: &[Arc<Decoration>]) {
+        let previous = earlier.last().filter(|_| {
+            self.applied.len() == earlier.len()
+                && self
+                    .applied
+                    .iter()
+                    .zip(earlier)
+                    .all(|(old, current)| old.ptr_eq(&Arc::downgrade(current)))
+        });
+        self.applied.clear();
+        let Some(previous) = previous else {
+            self.inputs.fill_with(Weak::new);
+            return;
+        };
+        let dx = (target.x - previous.source.x).rem_euclid(3) as usize;
+        let dz = (target.z - previous.source.z).rem_euclid(3) as usize;
+        self.inputs.rotate_left(3 * dz);
+        self.chunks.rotate_left(3 * dz);
+        for row in self.inputs.chunks_exact_mut(3) {
+            row.rotate_left(dx);
+        }
+        for row in self.chunks.chunks_exact_mut(3) {
+            row.rotate_left(dx);
+        }
+    }
+
     fn load(&mut self, slot: usize, data: &ProtoChunkData, height: usize) {
         let dst = &mut self.chunks[slot];
         dst.resize(data.blocks_y_fast.len(), BLOCK_AIR);
@@ -469,6 +500,7 @@ impl VanillaChunkGenerator {
         prepared: &mut Prepared,
     ) -> Result<Arc<Decoration>, GeneratorError> {
         let mut window = std::mem::take(&mut self.window);
+        window.align(target, earlier);
         let mut window_biomes = [BIOME_PLAINS; 9];
         let mut occupied = 0;
         let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
@@ -483,16 +515,23 @@ impl VanillaChunkGenerator {
                 if let Some(proto) = self.proto_cache.get(&npos) {
                     #[cfg(test)]
                     let time_window = std::time::Instant::now();
-                    window.load(slot, proto, self.gen_height);
-                    occupied = occupied.max(proto.occupied);
-                    for source in earlier {
-                        if let Some(i) = source.slot(npos) {
-                            for &(index, state) in &source.fragments[i].blocks {
-                                window.chunks[slot][index as usize] = state;
-                                occupied = occupied.max(index as usize % self.gen_height + 1);
+                    let base = Arc::downgrade(proto);
+                    if window.inputs[slot].ptr_eq(&base) {
+                        occupied = occupied.max(window.occupied);
+                    } else {
+                        window.load(slot, proto, self.gen_height);
+                        occupied = occupied.max(proto.occupied);
+                        for source in earlier {
+                            if let Some(i) = source.slot(npos) {
+                                for &(index, state) in &source.fragments[i].blocks {
+                                    window.chunks[slot][index as usize] = state;
+                                    let top = index as usize % self.gen_height + 1;
+                                    occupied = occupied.max(top);
+                                }
                             }
                         }
                     }
+                    window.inputs[slot] = base;
                     window_biomes[slot] = proto.surface_biome;
                     window_biomes_quart[slot] = proto.biomes_quart.clone();
                     #[cfg(test)]
@@ -503,6 +542,7 @@ impl VanillaChunkGenerator {
             }
         }
 
+        window.inputs[4] = Weak::new();
         let center_starts = self
             .proto_cache
             .get_mut(&target)
@@ -511,6 +551,9 @@ impl VanillaChunkGenerator {
                 None => p.structure_starts.clone(),
             })
             .unwrap_or_else(|| self.structure_starts(target));
+        if let Some(center) = self.proto_cache.get(&target) {
+            window.inputs[4] = Arc::downgrade(center);
+        }
 
         #[cfg(test)]
         let time_region = std::time::Instant::now();
@@ -678,8 +721,11 @@ impl VanillaChunkGenerator {
         #[cfg(test)]
         crate::vanilla_generator::record(15, time_writes);
         (window.chunks, window.occupied) = region.into_blocks();
+        let output = self.decorations.remember(writes);
+        window.applied.extend(earlier.iter().map(Arc::downgrade));
+        window.applied.push(Arc::downgrade(&output));
         self.window = window;
-        Ok(self.decorations.remember(writes))
+        Ok(output)
     }
 }
 
@@ -785,6 +831,33 @@ mod tests {
                 assert_eq!(seen, sources(at).map(|(_, p)| p).collect());
             }
         }
+    }
+
+    #[test]
+    fn aligned_window_matches_fresh_inputs_and_history_changes() -> Result<(), GeneratorError> {
+        let mut reused = VanillaChunkGenerator::new(DimensionId::Overworld, 97)?;
+        let mut fresh = VanillaChunkGenerator::new(DimensionId::Overworld, 97)?;
+        for center in [
+            ChunkPos { x: -2, z: 3 },
+            ChunkPos { x: 0, z: 3 },
+            ChunkPos { x: -2, z: 3 },
+        ] {
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            for pos in source_group(center) {
+                fresh.window = Window::default();
+                let left = reused.evaluate_source(pos, &a, &mut Prepared::default())?;
+                let right = fresh.evaluate_source(pos, &b, &mut Prepared::default())?;
+                assert!(reused.window.chunks == fresh.window.chunks, "{pos:?}");
+                for (one, two) in left.fragments.iter().zip(&right.fragments) {
+                    assert!(one.blocks == two.blocks, "{pos:?}");
+                    assert_eq!(one.extra.fluid_updates, two.extra.fluid_updates);
+                }
+                a.push(left);
+                b.push(right);
+            }
+        }
+        Ok(())
     }
 
     #[test]

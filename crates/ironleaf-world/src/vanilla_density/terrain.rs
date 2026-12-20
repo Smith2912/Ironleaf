@@ -156,6 +156,48 @@ fn interpolate_prefix(columns: &[f32], height: usize, stride: usize, out: &mut [
     }
 }
 
+// The ground bound evaluates the horizontal shape and vertical gradient.
+// For the exact same grid points, complete the cached sum with its other
+// operand instead of rebuilding all the terrain splines.
+struct Slopes {
+    values: [f32; 25 * 40],
+    cache_id: usize,
+    blend: usize,
+    levels: usize,
+}
+
+impl Slopes {
+    fn prepare(
+        &self,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+        grid: DensityVolume,
+    ) {
+        if !ctx.enable_caches || grid.size_y > 40 {
+            return;
+        }
+        let dx = ((grid.min_x - volume.min_x) / 4) as usize;
+        let dz = ((grid.min_z - volume.min_z) / 4) as usize;
+        if ctx.cache_cells.len() <= self.cache_id {
+            ctx.cache_cells
+                .resize_with(self.cache_id + 1, CacheCell::default);
+        }
+        let mut buf = std::mem::take(&mut ctx.cache_cells[self.cache_id].buffer);
+        buf.resize(grid.size(), 0.0);
+        arena.eval_volume(ctx, self.blend, grid, &mut buf);
+        for (i, col) in buf.chunks_exact_mut(grid.size_y).enumerate() {
+            let start = 40 * (dx + i % grid.size_x + 5 * (dz + i / grid.size_x));
+            for (sample, &slope) in col.iter_mut().zip(&self.values[start..]) {
+                *sample += slope;
+            }
+        }
+        let cell = &mut ctx.cache_cells[self.cache_id];
+        cell.volume = Some(grid);
+        cell.buffer = buf;
+    }
+}
+
 impl CompiledDensityArena {
     // Recognize the fixed 4x8x4 ore mask. Its two absolute-value inputs
     // are independent of each other and of the toggle. A future graph
@@ -322,7 +364,7 @@ impl CompiledDensityArena {
         input: usize,
         volume: DensityVolume,
         height: usize,
-    ) -> Option<usize> {
+    ) -> Option<Slopes> {
         let CompiledOp::ConstMul { left, right } = self.ops[input] else {
             return None;
         };
@@ -371,7 +413,7 @@ impl CompiledDensityArena {
         else {
             return None;
         };
-        let CompiledOp::PreparedCache { input, .. } = self.ops[sloped] else {
+        let CompiledOp::PreparedCache { input, cache_id } = self.ops[sloped] else {
             return None;
         };
         let CompiledOp::Add { left, right } = self.ops[input] else {
@@ -410,7 +452,12 @@ impl CompiledDensityArena {
             }
         }
         // Quantize upwards so neighboring chunks can share complete strips.
-        Some(cells.next_multiple_of(4) + 1)
+        Some(Slopes {
+            values: slopes,
+            cache_id,
+            blend: right,
+            levels: cells.next_multiple_of(4) + 1,
+        })
     }
 
     // This private path only produces block decisions. The cave branch
@@ -473,14 +520,16 @@ impl CompiledDensityArena {
         } else {
             0..0
         };
-        let levels = self
-            .terrain_levels(ctx, input, volume, height)
-            .unwrap_or(LEVELS);
+        let slopes = self.terrain_levels(ctx, input, volume, height);
+        let levels = slopes.as_ref().map_or(LEVELS, |s| s.levels);
         let limit = (levels - 1) * 8;
         let mut corners = [0.0; 25 * LEVELS];
         edges
             .terrain
             .corners(volume, levels, &mut corners, |grid, buf| {
+                if let Some(slopes) = &slopes {
+                    slopes.prepare(self, ctx, volume, grid);
+                }
                 self.eval_volume(ctx, input, grid, buf);
             });
         #[cfg(test)]
@@ -575,13 +624,29 @@ mod tests {
                 step_z: 4,
             };
             let mut ctx = SamplerContext::cached();
-            let levels = arena
+            let slopes = arena
                 .terrain_levels(&mut ctx, input, grid, 141)
                 .ok_or(DensityError::InvalidRoot)?;
+            let levels = slopes.levels;
             assert!((19..=LEVELS).contains(&levels));
             trimmed += usize::from(levels < 41);
             let mut full = [0.0; 25 * LEVELS];
             arena.eval_volume(&mut SamplerContext::uncached(), input, grid, &mut full);
+            let inner = DensityVolume {
+                size_x: 3,
+                size_z: 3,
+                size_y: levels,
+                min_x: grid.min_x + 4,
+                min_z: grid.min_z + 4,
+                ..grid
+            };
+            slopes.prepare(arena, &mut ctx, grid, inner);
+            let mut actual = vec![0.0; inner.size()];
+            arena.eval_volume(&mut ctx, input, inner, &mut actual);
+            for (index, col) in actual.chunks_exact(levels).enumerate() {
+                let start = ((index / 3 + 1) * 5 + index % 3 + 1) * LEVELS;
+                assert_eq!(col, &full[start..start + levels]);
+            }
             for col in full.as_chunks::<LEVELS>().0 {
                 assert!(col[levels - 1..].iter().all(|&v| v < 0.0));
             }

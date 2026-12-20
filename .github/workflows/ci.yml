@@ -122,12 +122,29 @@ jobs:
             carved_spans_match_individual_bits \
             interior_light_neighbors_match \
             fluid_site_rejects_stale_surface \
+            surface_patches_preserve_scalar_dot_order \
+            aligned_window_matches_fresh \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 38 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 40 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+          # Train on the existing mixed fixtures, outside the timed cold views.
+          rustup component add llvm-tools-preview --toolchain 1.99.0
+          host=$(rustc +1.99.0 -vV | sed -n 's/^host: //p')
+          profdata="$(rustc +1.99.0 --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
+          work="$RUNNER_TEMP/world-trial"
+          mkdir -p "$work"
+          RUSTFLAGS="-Cprofile-generate=$work" cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --test-threads=1 forest_corner_survives_decoration_cache_turnover \
+            prepared_terrain_is_bounded aligned_window_matches_fresh \
+            moving_views_keep_nearby_chunks streamed_sources_cross_all_four_faces
+          "$profdata" merge -o "$RUNNER_TEMP/trained.profdata" "$work"
+          echo "worker trial guided"
+          RUSTFLAGS="-Cprofile-use=$RUNNER_TEMP/trained.profdata" \
+            cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --ignored --test-threads=1 --nocapture profile_unexplored
 
   streaming:
     name: Two-player streaming and tick timings

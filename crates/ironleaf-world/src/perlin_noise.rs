@@ -323,6 +323,56 @@ impl PerlinNoise {
         }
     }
 
+    // For an X/Z patch the two axis transforms are independent. All
+    // points in one lattice cell also share their corner gradients. Keep
+    // the scalar sample's (X + Y) + Z dot order, including at cell edges.
+    pub(crate) fn add_surface_patch(
+        &self,
+        x: i32,
+        z: i32,
+        frequency: f64,
+        amplitude: f32,
+        output: &mut [f32; 256],
+    ) -> Result<(), NoiseError> {
+        let y = self.prepare_y(0.0)?;
+        let mut axes = [self.prepare_xz(f64::from(x) * frequency, f64::from(z) * frequency)?; 16];
+        for (i, slot) in axes.iter_mut().enumerate().skip(1) {
+            *slot = self.prepare_xz(
+                (f64::from(x) + i as f64) * frequency,
+                (f64::from(z) + i as f64) * frequency,
+            )?;
+        }
+        for (row, z_axis) in output.chunks_exact_mut(16).zip(axes) {
+            let mut start = 0;
+            for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
+                let mut point = PreparedPerlinXz {
+                    cell_z: z_axis.cell_z,
+                    fz: z_axis.fz,
+                    az: z_axis.az,
+                    ..run[0]
+                };
+                let gradients = self
+                    .corner_hashes(&point, y.cell)
+                    .map(|index| GRAD_TABLE[usize::from(index & 15)]);
+                let dy: [f32; 8] = std::array::from_fn(|j| {
+                    gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32)
+                });
+                let dz: [f32; 8] =
+                    std::array::from_fn(|j| gradients[j][2] * (z_axis.fz - (j >> 2) as f32));
+                for (dst, axis) in row[start..].iter_mut().zip(run) {
+                    point.ax = axis.ax;
+                    let corners = std::array::from_fn(|j| {
+                        let dx = axis.fx - (j & 1) as f32;
+                        gradients[j][0] * dx + dy[j] + dz[j]
+                    });
+                    *dst += amplitude * interpolate_cell(&point, y.fade, corners);
+                }
+                start += run.len();
+            }
+        }
+        Ok(())
+    }
+
     /// The reference 2D arguments map to X and Z. Both are wrapped before the
     /// 3D path wraps again. The injected Y offset remains active at input Y=0.
     pub fn sample_xz(&self, x: f64, z: f64) -> Result<f32, NoiseError> {
@@ -467,6 +517,25 @@ impl PerlinNoise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_patches_preserve_scalar_dot_order() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(37));
+        let noise = PerlinNoise::from_parts(permutation, [83.25, 120.875, 173.0])?;
+        for (x, z) in [(-29_999_920, 13), (-17, 0), (0, 0), (9216, 29_999_936)] {
+            for f in [0.015625, 0.0625, 0.128, 0.93, 1.0, 256.0] {
+                let mut actual = [0.125; 256];
+                noise.add_surface_patch(x, z, f, -0.75, &mut actual)?;
+                for (i, &value) in actual.iter().enumerate() {
+                    let bx = f64::from(x + (i % 16) as i32);
+                    let bz = f64::from(z + (i / 16) as i32);
+                    let expected = 0.125 - 0.75 * noise.sample([bx * f, 0.0, bz * f])?;
+                    assert_eq!(value.to_bits(), expected.to_bits(), "at {bx},{bz} f={f}");
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn vertical_cells_preserve_volume_bits() -> Result<(), NoiseError> {
