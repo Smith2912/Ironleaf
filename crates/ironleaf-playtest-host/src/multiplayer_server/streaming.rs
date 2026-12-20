@@ -207,6 +207,8 @@ pub(super) struct StreamState {
     serial_control: bool,
     #[cfg(test)]
     frame_wall: Duration,
+    #[cfg(test)]
+    queued_chunk_bytes: usize,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -809,6 +811,10 @@ impl MultiplayerWorld {
         })?;
         p.chunk_flow.blocked = blocked;
         p.chunk_flow.outstanding.push_back(bytes);
+        #[cfg(test)]
+        {
+            self.streams.queued_chunk_bytes = self.streams.queued_chunk_bytes.saturating_add(bytes);
+        }
         p.sent_chunks.extend(p.pending_chunks.drain(..count));
         p.push_frame(begin);
         p.outbound.extend(frames);

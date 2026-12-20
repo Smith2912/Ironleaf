@@ -48,42 +48,6 @@ use crate::{ChunkSnapshot, LocalBlockPos};
 mod decoration;
 mod overlap;
 
-// Count wall time inside each stage on test workers. Workers overlap, so
-// their totals are not an estimate of elapsed time for the whole view.
-#[cfg(test)]
-pub(crate) mod profile {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Instant;
-
-    static NS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
-    static CALLS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
-
-    pub(crate) struct Stage(Instant, usize);
-
-    impl Stage {
-        pub(crate) fn start(slot: usize) -> Self {
-            Self(Instant::now(), slot)
-        }
-    }
-
-    impl Drop for Stage {
-        fn drop(&mut self) {
-            let ns = self.0.elapsed().as_nanos() as u64;
-            NS[self.1].fetch_add(ns, Ordering::Relaxed);
-            CALLS[self.1].fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    pub(crate) fn report() {
-        let ms = NS
-            .each_ref()
-            .map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
-        let calls = CALLS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
-        eprintln!(
-            "work totals structure_biome_mask_noise_surface_carve_decorate_pack_stage_light ms={ms:?} calls={calls:?}"
-        );
-    }
-}
 pub(crate) use decoration::{CarveWorker, Prepared};
 use decoration::{Composed, DecorationCache};
 
@@ -122,8 +86,6 @@ impl PackedProtos {
     // mixed lanes in scalar order so even runs crossing a column or a
     // lane boundary use exactly one entry in the existing byte budget.
     fn encode(blocks: &[VanillaBlockState]) -> PackedRuns {
-        #[cfg(test)]
-        let _pack = profile::Stage::start(7);
         let Some(&first) = blocks.first() else {
             return Box::default();
         };
@@ -464,6 +426,18 @@ struct ClimateTiles {
 }
 
 impl ClimateTiles {
+    fn slot(pos: ChunkPos) -> usize {
+        ((pos.x & 31) + (pos.z & 31) * 32) as usize
+    }
+
+    // Carvers sample the first quart of each source at Y=0. Only
+    // Overworld plans populate the tile cache. Never resolve a biome
+    // here, since equal-distance choices depend on the caller's state.
+    fn origin(&self, pos: ChunkPos) -> Option<[f32; 6]> {
+        let (key, tile) = self.tiles.get(Self::slot(pos))?.as_ref()?;
+        (*key == pos).then(|| tile[0].at(0))
+    }
+
     fn padded(
         &mut self,
         router: &VanillaNoiseRouter,
@@ -480,7 +454,7 @@ impl ClimateTiles {
                 x: x >> 2,
                 z: z >> 2,
             };
-            let slot = ((pos.x & 31) + (pos.z & 31) * 32) as usize;
+            let slot = Self::slot(pos);
             let local = ((x & 3) + (z & 3) * 4) as usize;
             *point = match &self.tiles[slot] {
                 Some((key, tile)) if *key == pos => tile[local],
@@ -845,13 +819,7 @@ impl VanillaChunkGenerator {
     // Keep structure and climate decisions on the owning generator. In
     // particular, equal-distance biome matches depend on the previous leaf.
     fn plan_proto(&mut self, chunk: ChunkPos) -> Result<ProtoPlan, GeneratorError> {
-        #[cfg(test)]
-        let structure = profile::Stage::start(0);
         let structure_starts = self.structure_starts(chunk);
-        #[cfg(test)]
-        drop(structure);
-        #[cfg(test)]
-        let biome = profile::Stage::start(1);
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
         let dimension = self.dimension;
@@ -921,18 +889,15 @@ impl VanillaChunkGenerator {
                 }
             }
         }
-        drop(grid);
         let surf_qy = quart_from_block(
             self.sea_level
                 .clamp(self.geometry.min_y, self.geometry.max_y() - 1),
         );
-        let surface_biome =
-            biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
+        // Repeat the center lookup in its original position in the tie
+        // sequence, using the same padded column as the quart grid.
+        let surface_biome = sample_biome(3, (surf_qy - q_min_y) as usize, 3);
+        drop(grid);
 
-        #[cfg(test)]
-        drop(biome);
-        #[cfg(test)]
-        let _mask = profile::Stage::start(2);
         let mask = if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
             let carv_ctx = if dimension == DimensionId::Overworld {
                 CarvingContext::OVERWORLD
@@ -954,12 +919,14 @@ impl VanillaChunkGenerator {
                 let point = match *entry {
                     Some((pos, point)) if pos == src_chunk => point,
                     _ => {
-                        let values = router.sample_climate_at_quart(
-                            &mut carv_sctx,
-                            src_chunk.x << 2,
-                            0,
-                            src_chunk.z << 2,
-                        );
+                        let values = self.climate.origin(src_chunk).unwrap_or_else(|| {
+                            router.sample_climate_at_quart(
+                                &mut carv_sctx,
+                                src_chunk.x << 2,
+                                0,
+                                src_chunk.z << 2,
+                            )
+                        });
                         let point = params.nearest(ClimateTargetPoint::from_array(values));
                         *entry = Some((src_chunk, point));
                         point
@@ -1115,8 +1082,6 @@ impl ProtoPlan {
             })
         };
 
-        #[cfg(test)]
-        let noise_time = profile::Stage::start(3);
         // 3. Noise (with Beardifier hook attached to SamplerContext)
         let mut noise_ctx = SamplerContext::with_hook(true, beardifier);
         let mut noise_chunk = router.create_terrain_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
@@ -1124,10 +1089,6 @@ impl ProtoPlan {
         let mut fluid_updates =
             noise_chunk.compute_terrain(router, &mut noise_ctx, &mut blocks_y_fast)?;
 
-        #[cfg(test)]
-        drop(noise_time);
-        #[cfg(test)]
-        let surface_time = profile::Stage::start(4);
         // 4. Surface
         // The prepared Overworld rules already own their samplers. Keep
         // fallback compilation lazy instead of cloning every router octave.
@@ -1153,10 +1114,6 @@ impl ProtoPlan {
             Some(padded_biomes),
         )?;
 
-        #[cfg(test)]
-        drop(surface_time);
-        #[cfg(test)]
-        let _carving = profile::Stage::start(5);
         // 5. Carvers (Overworld + Nether; End has no carvers)
         if let Some(mask) = self.mask.as_ref().filter(|m| !m.is_empty()) {
             let mut carv_surf_ctx = SamplerContext::cached();
@@ -2118,9 +2075,15 @@ mod tests {
             let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, seed)?;
             let mut tiles = ClimateTiles::default();
             let pos = ChunkPos { x, z };
+            assert!(tiles.origin(pos).is_none());
             let _ = tiles.padded(&router, pos)?;
             let _ = tiles.padded(&router, ChunkPos { x: x - 32, z })?;
+            assert!(tiles.origin(pos).is_none());
             let points = tiles.padded(&router, pos)?;
+            assert_eq!(
+                tiles.origin(pos).map(|v| v.map(f32::to_bits)),
+                Some(points[7].at(0).map(f32::to_bits))
+            );
             let mut ctx = SamplerContext::cached();
             let mut iter = points
                 .into_iter()

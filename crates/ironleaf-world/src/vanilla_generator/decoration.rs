@@ -629,8 +629,6 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
-        #[cfg(test)]
-        let _decorate = profile::Stage::start(6);
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,

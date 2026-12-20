@@ -185,8 +185,6 @@ impl Slopes {
         }
         let mut buf = std::mem::take(&mut ctx.cache_cells[self.cache_id].buffer);
         buf.resize(grid.size(), 0.0);
-        #[cfg(test)]
-        let _blend_time = crate::vanilla_generator::profile::Stage::start(26);
         arena.eval_volume(ctx, self.blend, grid, &mut buf);
         for (i, col) in buf.chunks_exact_mut(grid.size_y).enumerate() {
             let start = 40 * (dx + i % grid.size_x + 5 * (dz + i / grid.size_x));
@@ -318,8 +316,6 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, field, grid, dest);
             });
         }
-        #[cfg(test)]
-        let _cave_time = crate::vanilla_generator::profile::Stage::start(25);
         Self::cave_columns(&corners, levels, out);
     }
 
@@ -580,13 +576,7 @@ impl CompiledDensityArena {
         } else {
             0..0
         };
-        #[cfg(test)]
-        let slope_time = crate::vanilla_generator::profile::Stage::start(21);
         let slopes = self.terrain_levels(ctx, input, volume, height);
-        #[cfg(test)]
-        drop(slope_time);
-        #[cfg(test)]
-        let base_time = crate::vanilla_generator::profile::Stage::start(22);
         let levels = slopes.as_ref().map_or(LEVELS, |s| s.levels);
         let limit = (levels - 1) * 8;
         let mut corners = [0.0; 25 * LEVELS];
@@ -598,10 +588,6 @@ impl CompiledDensityArena {
                 }
                 self.eval_volume(ctx, input, grid, buf);
             });
-        #[cfg(test)]
-        drop(base_time);
-        #[cfg(test)]
-        let fill_time = crate::vanilla_generator::profile::Stage::start(23);
         interpolate_prefix(&corners, limit, volume.size_y, out);
         for col in out.chunks_exact(volume.size_y) {
             if let Some(y) = col[height..limit].iter().rposition(|&v| v > 0.0) {
@@ -613,10 +599,6 @@ impl CompiledDensityArena {
             size_y: height,
             ..volume
         };
-        #[cfg(test)]
-        drop(fill_time);
-        #[cfg(test)]
-        let _end_time = crate::vanilla_generator::profile::Stage::start(24);
         if let Some(fields) = self.cave_fields(right) {
             self.apply_caves(ctx, fields, edges, lower, out);
         } else {

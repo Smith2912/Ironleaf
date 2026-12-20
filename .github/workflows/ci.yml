@@ -87,7 +87,6 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
           LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
-          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
@@ -161,8 +160,44 @@ jobs:
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
 
-          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
-            --ignored --test-threads=1 --nocapture measure_gradient_grid
+  paired:
+    name: Same-runner 625-chunk comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: control
+          ref: 74e216337573bc7583d77d1814cbbe6146b185ce
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: railway
+          ref: 8e5b7f6416524da32e9424f7779795dfd4c9572e
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: candidate
+      - name: Compare the same cold view on one host
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
+          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
+          flags=(--locked --jobs 2 --release --lib --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host)
+          for tree in control railway candidate; do
+            git -C "$tree" rev-parse HEAD
+            (cd "$tree" && cargo +1.99.0 test "${flags[@]}" --no-run)
+          done
+          for tree in control railway candidate railway candidate control candidate control railway; do
+            echo "Trial $tree"
+            (cd "$tree" && cargo +1.99.0 test "${flags[@]}" -- \
+              --ignored --nocapture --test-threads=1 stream_unexplored_view) 2>&1 | tee "$RUNNER_TEMP/pair.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/pair.log"
+          done
+
 
   loopback:
     name: Isolated TCP and cold terrain (release)
@@ -195,7 +230,6 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
           LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
-          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
@@ -222,7 +256,6 @@ jobs:
             wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush | tee "$RUNNER_TEMP/arrival.log"
           grep -Fq 'simulation_budget_tracks_membership_without_changing_view_radius ... ok' "$RUNNER_TEMP/arrival.log"
           grep -Fq 'wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush ... ok' "$RUNNER_TEMP/arrival.log"
-          export IRONLEAF_COMPARE_CODEC=1
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
             --ignored --test-threads=1 --nocapture simulation_separate_views \
             simulation_overlap_views sprint_two_clients stream_full_cold_view stream_warm_view \

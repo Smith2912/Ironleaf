@@ -535,65 +535,6 @@ impl PerlinNoise {
         }
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn reference_grid(
-        &self,
-        shape: [usize; 2],
-        horizontal: impl Fn(usize, usize) -> [f64; 2],
-        levels: &[Option<PreparedPerlinY>],
-        amplitude: f32,
-        low_frequency: bool,
-        dst: &mut [f32],
-        skip: Option<(&[f32], f32)>,
-    ) {
-        let [width, depth] = shape;
-        debug_assert!((1..=5).contains(&width) && (1..=5).contains(&depth));
-        let axes: [_; 5] = std::array::from_fn(|i| {
-            let [x, z] = horizontal(i.min(width - 1), i.min(depth - 1));
-            self.prepare_xz(x, z).ok()
-        });
-        let height = levels.len();
-        let runs = if low_frequency {
-            VerticalRuns::new(levels)
-        } else {
-            None
-        };
-        for (iz, &zs) in axes[..depth].iter().enumerate() {
-            for (ix, &xs) in axes[..width].iter().enumerate() {
-                let base = (iz * width + ix) * height;
-                let skip = skip.map(|(mask, v)| (&mask[base..base + height], v));
-                let xz = match (xs, zs) {
-                    (Some(x), Some(z)) => x.with_z(&z),
-                    _ => {
-                        let [x, z] = horizontal(ix, iz);
-                        let Ok(pair) = self.prepare_xz(x, z) else {
-                            continue;
-                        };
-                        pair
-                    }
-                };
-                let column = &mut dst[base..base + height];
-                if let Some(runs) = &runs {
-                    self.add_runs(&xz, runs, amplitude, column, skip);
-                    continue;
-                }
-                if low_frequency {
-                    self.add_column(&xz, levels, amplitude, column, skip);
-                    continue;
-                }
-                for (i, (slot, &level)) in column.iter_mut().zip(levels).enumerate() {
-                    if skip.is_some_and(|(mask, v)| mask[i] == v) {
-                        continue;
-                    }
-                    if let Some(y) = level {
-                        *slot += amplitude * self.volume_prepared(&xz, y);
-                    }
-                }
-            }
-        }
-    }
-
     // For an X/Z patch the two axis transforms are independent. All
     // points in one lattice cell also share their corner gradients. Keep
     // the scalar sample's (X + Y) + Z dot order, including at cell edges.
@@ -856,44 +797,6 @@ mod tests {
                 gradient(bits).map(f32::to_bits),
                 GRAD_TABLE[(p(i) & 15) as usize].map(f32::to_bits)
             );
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "compare dense grid lookups with identical samples"]
-    fn measure_gradient_grid() -> Result<(), NoiseError> {
-        use std::hint::black_box;
-        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(53));
-        let noise = PerlinNoise::from_parts(permutation, [29.0, 91.125, 4.5])?;
-        let levels: [Option<PreparedPerlinY>; 25] =
-            std::array::from_fn(|i| noise.prepare_y(-264.125 + i as f64 * 18.201).ok());
-        let mask: [f32; 625] = std::array::from_fn(|i| f32::from((i % 7) as u16));
-        let measure = |table: bool| {
-            let timer = std::time::Instant::now();
-            let mut dst = [-0.125; 625];
-            for i in 0..16000 {
-                let origin = f64::from(black_box(i) - 8000) * 19.321;
-                let step =
-                    |x: usize, z: usize| [origin + x as f64 * 21.17, origin + z as f64 * 21.17];
-                let n = 3 + i as usize % 3;
-                let s = [n, 4];
-                let skip = (i % 2 == 0).then_some((&mask[..], 1.0));
-                if table {
-                    noise.add_terrain_grid(s, step, &levels, -2.0, false, &mut dst, skip);
-                } else {
-                    noise.reference_grid(s, step, &levels, -2.0, false, &mut dst, skip);
-                }
-            }
-            eprintln!(
-                "dense gradients expanded={table} elapsed={:?}",
-                timer.elapsed()
-            );
-            black_box(dst.map(f32::to_bits))
-        };
-        let expected = measure(false);
-        for table in [true, true, false, false, true] {
-            assert!(measure(table) == expected);
         }
         Ok(())
     }

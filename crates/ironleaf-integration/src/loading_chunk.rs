@@ -2580,7 +2580,7 @@ pub(crate) fn stage_loaded_chunk_compressed(
         &merged_bes,
         &light_bytes,
     )?;
-    encode_compressed(
+    ironleaf_wire::frame::encode_chunk_compressed(
         CHUNK_WITH_LIGHT_PACKET_ID,
         &raw_payload,
         threshold,

@@ -1,7 +1,7 @@
 use crate::{
     WireError,
     primitive::{decode_varint, encode_varint},
-    zlib::{compress_zlib, decompress_zlib},
+    zlib::{compress_chunk, compress_zlib, decompress_zlib},
 };
 use std::borrow::Cow;
 
@@ -192,6 +192,31 @@ pub fn encode_compressed(
     threshold: usize,
     limits: FrameLimits,
 ) -> Result<Vec<u8>, WireError> {
+    encode_with(id, payload, threshold, limits, compress_zlib)
+}
+
+/// Use a shorter match search for streamed chunks. A marginally larger
+/// frame must still fit the caller's byte and prefix limits. Retry the
+/// regular encoder on that boundary before reporting a size error.
+pub fn encode_chunk_compressed(
+    id: i32,
+    payload: &[u8],
+    threshold: usize,
+    limits: FrameLimits,
+) -> Result<Vec<u8>, WireError> {
+    match encode_with(id, payload, threshold, limits, compress_chunk) {
+        Err(WireError::LimitExceeded) => encode_compressed(id, payload, threshold, limits),
+        result => result,
+    }
+}
+
+fn encode_with(
+    id: i32,
+    payload: &[u8],
+    threshold: usize,
+    limits: FrameLimits,
+    compress: impl FnOnce(&[u8]) -> Result<Vec<u8>, WireError>,
+) -> Result<Vec<u8>, WireError> {
     if id < 0 {
         return Err(WireError::InvalidPacketId);
     }
@@ -237,7 +262,7 @@ pub fn encode_compressed(
         .map_err(|_| WireError::AllocationFailed)?;
     raw.extend_from_slice(&id_bytes[..id_size]);
     raw.extend_from_slice(payload);
-    let compressed = compress_zlib(&raw)?;
+    let compressed = compress(&raw)?;
 
     let signed_uncompressed =
         i32::try_from(uncompressed_size).map_err(|_| WireError::LimitExceeded)?;
@@ -299,6 +324,33 @@ mod tests {
         assert_eq!(decoded_large.payload.as_ref(), large_payload.as_slice());
         assert_eq!(decoded_large.consumed, large.len());
         assert!(matches!(decoded_large.payload, Cow::Owned(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_framing_respects_thresholds_and_limits() -> Result<(), WireError> {
+        assert_eq!(encode_chunk_compressed(3, &[], 256, LIMITS)?, [2, 0, 3]);
+        let payload: Vec<_> = (0..16_383).map(|i| (i % 31) as u8).collect();
+        let frame = encode_chunk_compressed(0x2e, &payload, 256, LIMITS)?;
+        let decoded = decode_compressed(&frame, 256, LIMITS)?.ok_or(WireError::Incomplete)?;
+        assert_eq!(decoded.id, 0x2e);
+        assert_eq!(decoded.payload.as_ref(), payload);
+        assert_eq!(decoded.consumed, frame.len());
+        for limits in [
+            FrameLimits {
+                maximum_body_bytes: payload.len(),
+                ..LIMITS
+            },
+            FrameLimits {
+                maximum_length_prefix_bytes: 0,
+                ..LIMITS
+            },
+        ] {
+            assert!(matches!(
+                encode_chunk_compressed(0x2e, &payload, 256, limits),
+                Err(WireError::LimitExceeded)
+            ));
+        }
         Ok(())
     }
 

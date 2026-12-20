@@ -135,8 +135,6 @@ enum TerrainSource {
 
 impl PendingTerrain {
     fn stage(generated: StreamedChunk, mut staged: ChunkStore) -> Result<Self, DimensionError> {
-        #[cfg(test)]
-        let _stage = crate::vanilla_generator::profile::Stage::start(8);
         staged.stage_terrain(generated.position, &generated.blocks_y_fast)?;
         Ok(Self {
             generated,
@@ -187,8 +185,6 @@ pub struct DimensionState {
     prepared_light: Option<PreparedLight>,
     #[cfg(test)]
     prepared_count: usize,
-    #[cfg(test)]
-    light_timings: [std::time::Duration; 5],
     chunk_lru: VecDeque<ChunkPos>,
     // None until the host starts publishing viewer windows. An explicitly
     // empty window has no ticking mobs, even if cached chunks remain.
@@ -246,8 +242,6 @@ impl DimensionState {
             prepared_light: None,
             #[cfg(test)]
             prepared_count: 0,
-            #[cfg(test)]
-            light_timings: Default::default(),
             chunk_lru: VecDeque::new(),
             simulation_chunks: None,
             chunk_status: BTreeMap::new(),
@@ -848,53 +842,25 @@ impl DimensionState {
                 self.stream_light = None;
                 return Ok(None);
             }
-            #[cfg(test)]
-            let mut stage = std::time::Instant::now();
             if prepared.is_some_and(|light| light.install(&mut self.light_engine, &self.store, pos))
             {
                 #[cfg(test)]
                 {
                     self.prepared_count += 1;
-                    self.light_timings[0] += stage.elapsed();
-                    stage = std::time::Instant::now();
                 }
             } else if !self.light_engine.has_chunk(pos) {
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
-                #[cfg(test)]
-                {
-                    self.light_timings[0] += stage.elapsed();
-                    stage = std::time::Instant::now();
-                }
                 self.light_engine.propagate_light_sources(
                     &self.store,
                     pos,
                     &vanilla_light_shape_props,
                 );
-                #[cfg(test)]
-                {
-                    self.light_timings[1] += stage.elapsed();
-                    stage = std::time::Instant::now();
-                }
                 self.light_engine.seed_stream_sky(&self.store, pos);
-                #[cfg(test)]
-                {
-                    self.light_timings[2] += stage.elapsed();
-                    stage = std::time::Instant::now();
-                }
             }
             let affected = self.light_engine.advance_stream_light(&self.store, 8192);
-            #[cfg(test)]
-            {
-                self.light_timings[3] += stage.elapsed();
-                stage = std::time::Instant::now();
-            }
             if let Some(affected) = affected {
                 self.publish_light(pos, affected);
-                #[cfg(test)]
-                {
-                    self.light_timings[4] += stage.elapsed();
-                }
                 self.stream_light = None;
             }
             return Ok(None);
@@ -1781,11 +1747,9 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker count={workers} wall={:?} owner={owner:?} light_init_seed_sky_run_export={:?}",
-            start.elapsed(),
-            state.light_timings
+            "worker count={workers} wall={:?} owner={owner:?}",
+            start.elapsed()
         );
-        crate::vanilla_generator::profile::report();
         if workers > 2 {
             assert!(state.prepared_count > 600);
             check_streamed_lighting(&state, &order);

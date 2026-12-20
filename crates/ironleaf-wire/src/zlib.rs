@@ -17,14 +17,14 @@ const LENGTH_BASE: [u16; 29] = [
 const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
-// Use the first covering code, including the encoder's existing choice at
-// length 258. Computing this once preserves the exact stream on the wire.
+// RFC 1951 §3.2.5 reserves symbol 285 for length 258. Symbol 284
+// ends at 257, even though its five extra bits could also express 258.
 const LENGTH_INDEX: [u8; MAX_MATCH + 1] = {
     let mut table = [0; MAX_MATCH + 1];
     let mut code = 0;
     let mut len = MIN_MATCH;
     while len <= MAX_MATCH {
-        if len >= LENGTH_BASE[code] as usize + (1 << LENGTH_EXTRA[code]) {
+        if len == MAX_MATCH || len >= LENGTH_BASE[code] as usize + (1 << LENGTH_EXTRA[code]) {
             code += 1;
         }
         table[len] = code as u8;
@@ -158,7 +158,6 @@ fn distance_index(distance: usize) -> usize {
 }
 
 // Each match fits in 31 bits including the 13 possible distance extras.
-// Keep the encoder's first-covering length choice, including length 258.
 const LENGTH_WORD: [(u32, u8); MAX_MATCH + 1] = {
     let mut entries = [(0, 0); MAX_MATCH + 1];
     let mut len = MIN_MATCH;
@@ -259,14 +258,16 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
-    compress_bounded(input, MAX_CHAIN)
+    compress(input, MAX_CHAIN)
 }
 
-/// Compare bounded searches on the same uncompressed packet bodies.
-/// The encoder's existing search and allocation limits always apply.
-#[doc(hidden)]
-pub fn compress_bounded(input: &[u8], limit: usize) -> Result<Vec<u8>, WireError> {
-    let limit = limit.clamp(1, MAX_CHAIN);
+// Chunk palettes contain many short near-matches. Limit the candidates
+// searched per position while retaining the full 32 KiB history window.
+pub(crate) fn compress_chunk(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress(input, 8)
+}
+
+fn compress(input: &[u8], chain_limit: usize) -> Result<Vec<u8>, WireError> {
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -311,7 +312,7 @@ pub fn compress_bounded(input: &[u8], limit: usize) -> Result<Vec<u8>, WireError
             let mut best_dist = 0_usize;
             let mut steps = 0_usize;
 
-            while cand != NONE && steps < limit {
+            while cand != NONE && steps < chain_limit {
                 let cand_usize = cand as usize;
                 let dist = pos - cand_usize;
                 if dist == 0 || dist > WINDOW_SIZE {
@@ -788,7 +789,9 @@ mod tests {
                 (start..start + (1 << width)).contains(&value)
             })
         };
-        for (len, &code) in LENGTH_INDEX.iter().enumerate().skip(MIN_MATCH) {
+        assert_eq!(LENGTH_INDEX[MAX_MATCH], 285 - 257);
+        assert_eq!(LENGTH_WORD[MAX_MATCH], (0xa3, 8));
+        for (len, &code) in LENGTH_INDEX[..MAX_MATCH].iter().enumerate().skip(MIN_MATCH) {
             assert_eq!(
                 Some(usize::from(code)),
                 first_code(len, &LENGTH_BASE, &LENGTH_EXTRA)
@@ -959,6 +962,9 @@ mod tests {
         );
         let roundtrip = decompress_zlib(&compressed, chunk.len())?;
         assert_eq!(roundtrip, chunk);
+        let streamed = compress_chunk(&chunk)?;
+        assert!(streamed.len() <= 4096);
+        assert_eq!(decompress_zlib(&streamed, chunk.len())?, chunk);
         Ok(())
     }
 

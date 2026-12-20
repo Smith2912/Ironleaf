@@ -1904,8 +1904,6 @@ impl NoiseChunk {
         // In the fixed Overworld graph the structure field modifies only
         // final density. The aquifer surface field is independent of it.
         // Blending still takes the uncached general path above.
-        #[cfg(test)]
-        let _aq_time = crate::vanilla_generator::profile::Stage::start(27);
         aq.shared_surfaces = Some(Arc::clone(&router.surfaces));
         let mut cells = std::mem::take(&mut aq.terrain_cells);
         if cells.len() != aq.aquifer_cache.len() {
