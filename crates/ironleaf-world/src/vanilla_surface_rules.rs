@@ -516,6 +516,8 @@ impl OverworldSurface {
         volume: DensityVolume,
     ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
         let arena = &self.template.arena;
+        #[cfg(test)]
+        let _vein_time = crate::vanilla_generator::profile::Stage::start(32);
         let mut fields = VeinFields::sample(arena, self.toggle, self.ridges, ctx, volume)?;
         let mut material = self.template.clone();
         material.ore_columns = Some(fields.columns);
@@ -985,6 +987,8 @@ impl SurfaceSystem {
 
         // Precompute initial column surface heights (WORLD_SURFACE_WG = highest non-air y + 1).
         let mut heights = [min_y; 256];
+        #[cfg(test)]
+        let height_time = crate::vanilla_generator::profile::Stage::start(28);
         let mut max_filled_y = min_y;
         for x in 0..16_usize {
             for z in 0..16_usize {
@@ -1009,6 +1013,10 @@ impl SurfaceSystem {
                 && gen_ctx == SurfaceGenerationContext::OVERWORLD
                 && possible_biomes.is_some()
         });
+        #[cfg(test)]
+        drop(height_time);
+        #[cfg(test)]
+        let rule_time = crate::vanilla_generator::profile::Stage::start(29);
         let mut compiled_rule = if let Some(plan) = prepared {
             plan.material(sampler_ctx, volume)?
         } else {
@@ -1022,6 +1030,10 @@ impl SurfaceSystem {
                 volume,
             )?
         };
+        #[cfg(test)]
+        drop(rule_time);
+        #[cfg(test)]
+        let init_time = crate::vanilla_generator::profile::Stage::start(30);
         let mut ctx = if let Some(plan) = prepared {
             MaterialRuleContext::from_graph(
                 self,
@@ -1069,6 +1081,10 @@ impl SurfaceSystem {
 
         let patch = prepared
             .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z, 1.0));
+        #[cfg(test)]
+        drop(init_time);
+        #[cfg(test)]
+        let _cols_time = crate::vanilla_generator::profile::Stage::start(31);
         let ice_patches = IcePatches::default();
         for x in 0..16_usize {
             for z in 0..16_usize {

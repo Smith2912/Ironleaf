@@ -2530,6 +2530,8 @@ pub fn apply_biome_decoration_with_structures(
     let mut structure_meta = StructureMetadataBuffer::default();
 
     for step in 0..GenerationStep::COUNT {
+        #[cfg(test)]
+        let _step = crate::vanilla_generator::profile::Stage::start(10 + step);
         let step_enum = GenerationStep::ALL[step];
         if !structure_starts.is_empty() {
             let mut sink = RegionStructureSink::new(region);
