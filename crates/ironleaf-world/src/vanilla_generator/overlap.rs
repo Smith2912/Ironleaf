@@ -1,4 +1,4 @@
-//! Share only undecorated terrain where the two halves of one view meet.
+//! Share only undecorated terrain where workers in one view overlap.
 //! Both planners still visit every source in order and keep their own
 //! structure starts. Never cache a block affected by a structure hook.
 use super::*;
@@ -6,15 +6,18 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 const HALF_WIDTH: i32 = 3;
-const SLOTS: usize = 6 * 32;
-const RUN_LIMIT: usize = 4096;
+// A full 27×27 lighting area with a three-column decoration apron.
+// The same table serves smaller views and remains bounded after teleports.
+const WIDTH: usize = 34;
+const SLOTS: usize = WIDTH * WIDTH;
+const GRID: i32 = i32::MIN;
 const UPDATE_LIMIT: usize = 512;
 
 struct Column {
     pos: ChunkPos,
     biomes: Vec<BiomeId>,
     mask: Option<CarvingMask>,
-    runs: Box<[(VanillaBlockState, u32)]>,
+    runs: PackedRuns,
     updates: Box<[[i32; 3]]>,
 }
 
@@ -40,16 +43,26 @@ impl Overlap {
         self.split_x.store(x, Ordering::Relaxed);
     }
 
+    pub(super) fn set_grid(&self) {
+        // The generator rejects coordinates outside the block address space.
+        self.split_x.store(GRID, Ordering::Relaxed);
+    }
+
     pub(super) fn slot(&self, pos: ChunkPos) -> Option<usize> {
         // Source groups can reach two columns past their target. Their
         // terrain halo reaches one further column.
-        let dx = pos.x.saturating_sub(self.split_x.load(Ordering::Relaxed));
+        let split = self.split_x.load(Ordering::Relaxed);
+        if split == GRID {
+            let slot = |v: i32| v.rem_euclid(WIDTH as i32) as usize;
+            return Some(slot(pos.x) * WIDTH + slot(pos.z));
+        }
+        let dx = pos.x.saturating_sub(split);
         (-HALF_WIDTH..HALF_WIDTH)
             .contains(&dx)
             .then(|| (dx + HALF_WIDTH) as usize * 32 + (pos.z & 31) as usize)
     }
 
-    pub(super) fn load(&self, slot: usize, plan: &ProtoPlan) -> Option<TerrainCells> {
+    pub(super) fn load(&self, slot: usize, plan: &ProtoPlan) -> Option<(TerrainCells, PackedRuns)> {
         let cached = {
             let slots = self.slots.try_lock().ok()?;
             Arc::clone(slots.get(slot)?.as_ref()?)
@@ -64,10 +77,10 @@ impl Overlap {
         for &(state, len) in &cached.runs {
             blocks.resize(blocks.len() + len as usize, state);
         }
-        Some((blocks, cached.updates.to_vec()))
+        Some(((blocks, cached.updates.to_vec()), cached.runs.clone()))
     }
 
-    // At most 192 entries, each with 4096 runs, 512 scheduled updates,
+    // At most 1156 entries, each with 4096 runs, 512 scheduled updates,
     // one 6×6×96 biome grid and one 16×16×376 carve mask. The encoded
     // data is prepared outside the lock. A busy cache is just a miss.
     pub(super) fn store(
@@ -76,25 +89,17 @@ impl Overlap {
         pos: ChunkPos,
         biomes: Vec<BiomeId>,
         mask: Option<CarvingMask>,
-        blocks: &[VanillaBlockState],
+        runs: &[(VanillaBlockState, u32)],
         updates: &[[i32; 3]],
     ) {
-        if updates.len() > UPDATE_LIMIT {
-            return;
-        }
-        let runs: Box<[_]> = blocks
-            .chunk_by(|a, b| a == b)
-            .take(RUN_LIMIT + 1)
-            .map(|run| (run[0], run.len() as u32))
-            .collect();
-        if runs.len() > RUN_LIMIT {
+        if updates.len() > UPDATE_LIMIT || runs.len() > MAX_HOT_RUNS {
             return;
         }
         let column = Arc::new(Column {
             pos,
             biomes,
             mask,
-            runs,
+            runs: runs.into(),
             updates: updates.into(),
         });
         if let Ok(mut slots) = self.slots.try_lock() {

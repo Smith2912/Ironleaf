@@ -47,6 +47,41 @@ use crate::{ChunkSnapshot, LocalBlockPos};
 
 mod decoration;
 mod overlap;
+
+// Count wall time inside each stage on test workers. Workers overlap, so
+// their totals are not an estimate of elapsed time for the whole view.
+#[cfg(test)]
+pub(crate) mod profile {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    static NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    static CALLS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+    pub(crate) struct Stage(Instant, usize);
+
+    impl Stage {
+        pub(crate) fn start(slot: usize) -> Self {
+            Self(Instant::now(), slot)
+        }
+    }
+
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            let ns = self.0.elapsed().as_nanos() as u64;
+            NS[self.1].fetch_add(ns, Ordering::Relaxed);
+            CALLS[self.1].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn report() {
+        let ms = NS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
+        let calls = CALLS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+        eprintln!(
+            "work totals structure_biome_mask_noise_surface_carve_decorate_pack_stage_light ms={ms:?} calls={calls:?}"
+        );
+    }
+}
 pub(crate) use decoration::{CarveWorker, Prepared};
 use decoration::{Composed, DecorationCache};
 
@@ -85,6 +120,8 @@ impl PackedProtos {
     // mixed lanes in scalar order so even runs crossing a column or a
     // lane boundary use exactly one entry in the existing byte budget.
     fn encode(blocks: &[VanillaBlockState]) -> PackedRuns {
+        #[cfg(test)]
+        let _pack = profile::Stage::start(7);
         let Some(&first) = blocks.first() else {
             return Box::default();
         };
@@ -593,6 +630,10 @@ impl VanillaChunkGenerator {
         self.overlap.set_split(x);
     }
 
+    pub(crate) fn share_view_grid(&self) {
+        self.overlap.set_grid();
+    }
+
     /// Fork only immutable work from the original join area. Each worker
     /// still owns its LRU, packer, planner and write buffers. No saved
     /// edits, generated snapshots or live lighting are shared.
@@ -800,7 +841,13 @@ impl VanillaChunkGenerator {
     // Keep structure and climate decisions on the owning generator. In
     // particular, equal-distance biome matches depend on the previous leaf.
     fn plan_proto(&mut self, chunk: ChunkPos) -> Result<ProtoPlan, GeneratorError> {
+        #[cfg(test)]
+        let structure = profile::Stage::start(0);
         let structure_starts = self.structure_starts(chunk);
+        #[cfg(test)]
+        drop(structure);
+        #[cfg(test)]
+        let biome = profile::Stage::start(1);
         let router = self.router.as_ref();
         let biome_source = &self.biome_source;
         let dimension = self.dimension;
@@ -878,6 +925,10 @@ impl VanillaChunkGenerator {
         let surface_biome =
             biome_source.biome_at_quart(router, &mut sctx, q_min_x + 2, surf_qy, q_min_z + 2);
 
+        #[cfg(test)]
+        drop(biome);
+        #[cfg(test)]
+        let _mask = profile::Stage::start(2);
         let mask = if matches!(dimension, DimensionId::Overworld | DimensionId::Nether) {
             let carv_ctx = if dimension == DimensionId::Overworld {
                 CarvingContext::OVERWORLD
@@ -967,19 +1018,27 @@ impl ProtoPlan {
             .overlap
             .slot(self.chunk)
             .filter(|_| !beardifier.has_beardifier());
+        // A shared hit already carries the packed representation needed
+        // at eviction. On a miss encode it once for both caches.
+        let mut packed = None;
         let (blocks_y_fast, fluid_updates) = match slot.and_then(|i| self.overlap.load(i, &self)) {
-            Some(cells) => cells,
+            Some((cells, runs)) => {
+                packed = Some(runs);
+                cells
+            }
             None => {
                 let (blocks, updates) = self.compute_cells(&beardifier)?;
                 if let Some(slot) = slot {
+                    let runs = PackedProtos::encode(&blocks);
                     self.overlap.store(
                         slot,
                         self.chunk,
                         self.padded_biomes,
                         self.mask,
-                        &blocks,
+                        &runs,
                         &updates,
                     );
+                    packed = (runs.len() <= MAX_HOT_RUNS).then_some(runs);
                 }
                 (blocks, updates)
             }
@@ -997,7 +1056,7 @@ impl ProtoPlan {
         }
         Ok(ProtoChunkData {
             blocks_y_fast,
-            packed: None,
+            packed,
             occupied,
             biomes_quart: self.biomes_quart,
             biome_sections: self.biome_sections,
@@ -1043,6 +1102,8 @@ impl ProtoPlan {
             })
         };
 
+        #[cfg(test)]
+        let noise_time = profile::Stage::start(3);
         // 3. Noise (with Beardifier hook attached to SamplerContext)
         let mut noise_ctx = SamplerContext::with_hook(true, beardifier);
         let mut noise_chunk = router.create_terrain_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
@@ -1050,6 +1111,10 @@ impl ProtoPlan {
         let mut fluid_updates =
             noise_chunk.compute_terrain(router, &mut noise_ctx, &mut blocks_y_fast)?;
 
+        #[cfg(test)]
+        drop(noise_time);
+        #[cfg(test)]
+        let surface_time = profile::Stage::start(4);
         // 4. Surface
         // The prepared Overworld rules already own their samplers. Keep
         // fallback compilation lazy instead of cloning every router octave.
@@ -1075,6 +1140,10 @@ impl ProtoPlan {
             Some(padded_biomes),
         )?;
 
+        #[cfg(test)]
+        drop(surface_time);
+        #[cfg(test)]
+        let _carving = profile::Stage::start(5);
         // 5. Carvers (Overworld + Nether; End has no carvers)
         if let Some(mask) = self.mask.as_ref().filter(|m| !m.is_empty()) {
             let mut carv_surf_ctx = SamplerContext::cached();
@@ -2076,10 +2145,11 @@ mod tests {
         let original = a.finish()?;
         let mut b = west.plan_proto(center)?;
         b.structure_starts.clear();
-        let (blocks, ticks) = cache
+        let ((blocks, ticks), runs) = cache
             .load(slot, &b)
             .ok_or(FeatureError::EmptyChunkStorage)?;
         assert!(blocks == original.blocks_y_fast);
+        assert_eq!(runs, PackedProtos::encode(&blocks));
         assert_eq!(ticks, original.fluid_updates);
         b.chunk.z += 32;
         assert!(cache.load(slot, &b).is_none());
@@ -2090,6 +2160,25 @@ mod tests {
         b.padded_biomes[0] = biome;
         b.mask = None;
         assert!(cache.load(slot, &b).is_none());
+
+        let far = ChunkPos { x: -25, z: 29 };
+        assert!(cache.slot(far).is_none());
+        east.share_view_grid();
+        let slot = cache.slot(far).ok_or(FeatureError::EmptyChunkStorage)?;
+        let mut input = east.plan_proto(far)?;
+        input.structure_starts.clear();
+        let other = west.plan_proto(far)?;
+        let expected = input.finish()?;
+        let ((blocks, ticks), packed) = cache
+            .load(slot, &other)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        assert!(blocks == expected.blocks_y_fast);
+        assert_eq!(ticks, expected.fluid_updates);
+        assert_eq!(Some(packed), expected.packed);
+        let mut alias = other;
+        alias.chunk.z -= 34;
+        assert_eq!(cache.slot(alias.chunk), Some(slot));
+        assert!(cache.load(slot, &alias).is_none());
         Ok(())
     }
 

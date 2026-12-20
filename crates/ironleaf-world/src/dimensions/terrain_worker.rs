@@ -112,6 +112,8 @@ impl TerrainWorker {
                                     && workers > 2
                                     && let TerrainSource::Staged(store) = &terrain.source
                                 {
+                                    #[cfg(test)]
+                                    let _light = crate::vanilla_generator::profile::Stage::start(9);
                                     terrain.light = PreparedLight::compute(store, pos);
                                 }
                                 Ok(terrain)

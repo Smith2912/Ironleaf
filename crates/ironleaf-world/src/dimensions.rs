@@ -135,6 +135,8 @@ enum TerrainSource {
 
 impl PendingTerrain {
     fn stage(generated: StreamedChunk, mut staged: ChunkStore) -> Result<Self, DimensionError> {
+        #[cfg(test)]
+        let _stage = crate::vanilla_generator::profile::Stage::start(8);
         staged.stage_terrain(generated.position, &generated.blocks_y_fast)?;
         Ok(Self {
             generated,
@@ -580,7 +582,11 @@ impl DimensionState {
         {
             return false;
         }
-        self.generator.share_view_border(center.x | 1);
+        if self.max_workers > 2 {
+            self.generator.share_view_grid();
+        } else {
+            self.generator.share_view_border(center.x | 1);
+        }
         self.view_origins.clear();
         self.view_origins.push(center);
         self.split_halo = Some(radius + 1);
@@ -1747,6 +1753,7 @@ mod tests {
             start.elapsed(),
             state.light_timings
         );
+        crate::vanilla_generator::profile::report();
         if workers > 2 {
             assert!(state.prepared_count > 600);
             check_streamed_lighting(&state, &order);

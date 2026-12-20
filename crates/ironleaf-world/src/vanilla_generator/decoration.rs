@@ -265,8 +265,10 @@ fn run_one(work: &Work) -> bool {
     };
     // The lock is released before touching noise, caves or surfaces.
     let _ = reply.send(plan.finish().map(|mut proto| {
-        let packed = PackedProtos::encode(&proto.blocks_y_fast);
-        proto.packed = (packed.len() <= MAX_HOT_RUNS).then_some(packed);
+        if proto.packed.is_none() {
+            let packed = PackedProtos::encode(&proto.blocks_y_fast);
+            proto.packed = (packed.len() <= MAX_HOT_RUNS).then_some(packed);
+        }
         proto
     }));
     true
@@ -583,6 +585,8 @@ impl VanillaChunkGenerator {
             self.gen_min_y + 1,
             self.gen_min_y + (self.gen_height as i32) - 1,
         );
+        #[cfg(test)]
+        let _decorate = profile::Stage::start(6);
         let structure_meta = apply_biome_decoration_with_structures(
             self.seed,
             &mut region,
