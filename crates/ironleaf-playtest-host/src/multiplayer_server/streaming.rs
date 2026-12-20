@@ -201,6 +201,8 @@ pub(super) struct StreamState {
     idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
     serial_control: bool,
+    #[cfg(test)]
+    frame_wall: Duration,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -744,7 +746,13 @@ impl MultiplayerWorld {
             if budget == 0 {
                 continue;
             }
+            #[cfg(test)]
+            let encode = Instant::now();
             let frame = self.stage_chunk_frame_in_dim(dim, pos)?;
+            #[cfg(test)]
+            {
+                self.streams.frame_wall += encode.elapsed();
+            }
             // A legal oversized frame can travel alone. Avoid re-encoding a
             // frame that does not fit until the next acknowledgement.
             if bytes + frame.len() > budget && (waiting || !frames.is_empty()) {

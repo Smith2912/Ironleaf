@@ -177,6 +177,8 @@ pub struct DimensionState {
     // At most one staged chunk per dimension. No speculative light is
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
+    #[cfg(test)]
+    light_timings: [std::time::Duration; 5],
     chunk_lru: VecDeque<ChunkPos>,
     // None until the host starts publishing viewer windows. An explicitly
     // empty window has no ticking mobs, even if cached chunks remain.
@@ -231,6 +233,8 @@ impl DimensionState {
             additional: std::array::from_fn(|_| None),
             next_worker: 0,
             stream_light: None,
+            #[cfg(test)]
+            light_timings: Default::default(),
             chunk_lru: VecDeque::new(),
             simulation_chunks: None,
             chunk_status: BTreeMap::new(),
@@ -794,18 +798,45 @@ impl DimensionState {
                 self.stream_light = None;
                 return Ok(None);
             }
+            #[cfg(test)]
+            let mut stage = std::time::Instant::now();
             if !self.light_engine.has_chunk(pos) {
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
+                #[cfg(test)]
+                {
+                    self.light_timings[0] += stage.elapsed();
+                    stage = std::time::Instant::now();
+                }
                 self.light_engine.propagate_light_sources(
                     &self.store,
                     pos,
                     &vanilla_light_shape_props,
                 );
+                #[cfg(test)]
+                {
+                    self.light_timings[1] += stage.elapsed();
+                    stage = std::time::Instant::now();
+                }
                 self.light_engine.seed_stream_sky(&self.store, pos);
+                #[cfg(test)]
+                {
+                    self.light_timings[2] += stage.elapsed();
+                    stage = std::time::Instant::now();
+                }
             }
-            if let Some(affected) = self.light_engine.advance_stream_light(&self.store, 8192) {
+            let affected = self.light_engine.advance_stream_light(&self.store, 8192);
+            #[cfg(test)]
+            {
+                self.light_timings[3] += stage.elapsed();
+                stage = std::time::Instant::now();
+            }
+            if let Some(affected) = affected {
                 self.publish_light(pos, affected);
+                #[cfg(test)]
+                {
+                    self.light_timings[4] += stage.elapsed();
+                }
                 self.stream_light = None;
             }
             return Ok(None);
@@ -1685,8 +1716,9 @@ mod tests {
             owner += poll.elapsed();
         }
         eprintln!(
-            "worker count={workers} wall={:?} owner={owner:?}",
-            start.elapsed()
+            "worker count={workers} wall={:?} owner={owner:?} light_init_seed_sky_run_export={:?}",
+            start.elapsed(),
+            state.light_timings
         );
         let mut hash = DefaultHasher::new();
         assert_eq!(state.biome_grids.len(), 729);

@@ -178,8 +178,12 @@ struct Peer {
 }
 
 impl Peer {
-    fn admit(mut tcp: TcpStream, world: &mut MultiplayerWorld, distant: bool) -> Check<Self> {
-        let index = login_peer(&mut tcp)?;
+    fn admit(
+        tcp: TcpStream,
+        index: u8,
+        world: &mut MultiplayerWorld,
+        distant: bool,
+    ) -> Check<Self> {
         tcp.set_nonblocking(true)?;
         // The specified 0.1-block circles stack every body at the same
         // point. Only the isolated load world raises the damage threshold
@@ -267,28 +271,43 @@ impl Peer {
         let backlog = p.outbound.len().saturating_sub(self.join_remaining);
         self.peak_backlog = self.peak_backlog.max(backlog);
         if backlog > MAX_OUTBOUND_QUEUE_FRAMES {
-            return Err(format!("player {} outbound backlog {backlog}", self.id).into());
+            return Err(format!(
+                "player {} outbound backlog {backlog}, unsent={} chunks={} prefix={}",
+                self.id,
+                self.output.len() - self.offset,
+                p.pending_chunks.len(),
+                self.join_remaining
+            )
+            .into());
         }
-        if self.output.len() == self.offset && !p.outbound.is_empty() {
-            self.output.clear();
-            self.offset = 0;
-            let before = p.outbound.len();
-            while let Some(frame) = p.take_play_batch() {
-                self.output.extend_from_slice(&frame);
-                if self.output.len() >= 64 * 1024 {
-                    break;
+        // Keep each buffer small. As in the Play task, yield on backpressure,
+        // but give a writable stream a chance to finish a terrain batch
+        // before the next tick adds more motion and swing messages.
+        for _ in 0..8 {
+            if self.output.len() == self.offset && !p.outbound.is_empty() {
+                self.output.clear();
+                self.offset = 0;
+                let before = p.outbound.len();
+                while let Some(frame) = p.take_play_batch() {
+                    self.output.extend_from_slice(&frame);
+                    if self.output.len() >= 64 * 1024 {
+                        break;
+                    }
+                }
+                self.join_remaining = self
+                    .join_remaining
+                    .saturating_sub(before - p.outbound.len());
+            }
+            if self.output.len() > self.offset {
+                match self.tcp.write(&self.output[self.offset..]) {
+                    Ok(0) => return Err("server write stopped".into()),
+                    Ok(n) => self.offset += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e.into()),
                 }
             }
-            self.join_remaining = self
-                .join_remaining
-                .saturating_sub(before - p.outbound.len());
-        }
-        if self.output.len() > self.offset {
-            match self.tcp.write(&self.output[self.offset..]) {
-                Ok(0) => return Err("server write stopped".into()),
-                Ok(n) => self.offset += n,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
+            if self.output.len() != self.offset || p.outbound.is_empty() {
+                break;
             }
         }
         Ok(())
@@ -405,6 +424,20 @@ fn socket_benchmark_server() -> Check<()> {
         MultiplayerWorld::open_with_coordinator(&cfg, advertised, view, Box::new(coordinator))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
+    // Drive the bounded, blocking setup exchange outside the world loop.
+    // There is only one setup thread and at most 16 outstanding sockets
+    // across both channels, including the one currently being configured.
+    let (setup, incoming) = mpsc::sync_channel::<TcpStream>(16);
+    let (complete, admissions) = mpsc::sync_channel(16);
+    let login = thread::Builder::new().spawn(move || {
+        while let Ok(mut tcp) = incoming.recv() {
+            let outcome = login_peer(&mut tcp).map(|index| (tcp, index));
+            if complete.send(outcome).is_err() {
+                break;
+            }
+        }
+    })?;
+    let mut pending = 0;
     let (tx, rx) = mpsc::sync_channel(4);
     thread::spawn(move || {
         for line in std::io::stdin()
@@ -430,6 +463,11 @@ fn socket_benchmark_server() -> Check<()> {
     while start.elapsed() < Duration::from_secs(900) {
         match rx.try_recv() {
             Ok(cmd) if cmd == "stop" => {
+                if pending != 0 {
+                    return Err("shutdown during login".into());
+                }
+                drop(setup);
+                login.join().map_err(|_| "login thread panicked")?;
                 for peer in &peers {
                     let _ = peer.tcp.shutdown(std::net::Shutdown::Write);
                     world.remove_player(peer.id);
@@ -451,10 +489,23 @@ fn socket_benchmark_server() -> Check<()> {
             Err(mpsc::TryRecvError::Empty) => {}
             _ => return Err("lost benchmark controller".into()),
         }
-        match listener.accept() {
-            Ok((_, _)) if !probed => probed = true,
-            Ok((tcp, _)) if peers.len() < cap && mode != "boot" => {
-                let peer = Peer::admit(tcp, &mut world, distant).inspect_err(|e| {
+        if pending < 16 {
+            match listener.accept() {
+                Ok((_, _)) if !probed => probed = true,
+                Ok((tcp, _)) if peers.len() + pending < cap && mode != "boot" => {
+                    setup.try_send(tcp).map_err(|_| "login queue full")?;
+                    pending += 1;
+                }
+                Ok(_) => return Err("unexpected connection".into()),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match admissions.try_recv() {
+            Ok(result) => {
+                pending -= 1;
+                let (tcp, index) = result?;
+                let peer = Peer::admit(tcp, index, &mut world, distant).inspect_err(|e| {
                     eprintln!("admission failed after {} clients: {e}", peers.len());
                 })?;
                 if cold {
@@ -467,9 +518,8 @@ fn socket_benchmark_server() -> Check<()> {
                 }
                 peers.push(peer);
             }
-            Ok(_) => return Err("unexpected connection".into()),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => return Err("login thread stopped".into()),
         }
         for peer in &mut peers {
             peer.pump(&mut world).inspect_err(|e| {

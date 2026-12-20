@@ -204,9 +204,10 @@ fn stream_unexplored_view() -> Result<(), String> {
     // Terrain workers also run during these waits. Sleeping time is not
     // an estimate of the gain from removing the scheduler delay.
     eprintln!(
-        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?}",
+        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?} frame_wall={:?}",
         std::thread::available_parallelism().map_or(1, |n| n.get()),
-        ticks.iter().sum::<Duration>()
+        ticks.iter().sum::<Duration>(),
+        world.streams.frame_wall
     );
     ticks.sort_unstable();
     let n = ticks.len();
