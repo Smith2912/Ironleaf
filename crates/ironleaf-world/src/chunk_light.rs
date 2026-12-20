@@ -2110,7 +2110,7 @@ impl DataLayer {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.bytes.iter().all(|&b| b == 0)
+        self.bytes == [0; LIGHT_LAYER_BYTES]
     }
 
     /// Repeats the bottom horizontal slice (`y = 0`, first 128 bytes) across all 16 `y` slices
@@ -2168,6 +2168,93 @@ fn section_key_for_block(pos: BlockPos) -> SectionKey {
     (pos.x >> 4, pos.y >> 4, pos.z >> 4)
 }
 
+/// Keep the most recently inserted 16×16 columns directly addressable. Every
+/// slot checks all three signed coordinates. Distant views and taller worlds
+/// spill to the usual map, sharing the same one allocation per active layer.
+#[derive(Debug, Clone, Default)]
+struct LightLayers {
+    slots: Vec<Option<(SectionKey, Box<DataLayer>)>>,
+    overflow: HashMap<SectionKey, Box<DataLayer>>,
+}
+
+impl LightLayers {
+    #[inline]
+    fn slot((x, y, z): SectionKey) -> usize {
+        ((x as usize & 15) << 9) | ((z as usize & 15) << 5) | (y as usize & 31)
+    }
+
+    #[inline]
+    fn get(&self, key: &SectionKey) -> Option<&DataLayer> {
+        if let Some(Some((stored, layer))) = self.slots.get(Self::slot(*key))
+            && stored == key
+        {
+            return Some(layer);
+        }
+        self.overflow.get(key).map(Box::as_ref)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, key: &SectionKey) -> Option<&mut DataLayer> {
+        if let Some(Some((stored, layer))) = self.slots.get_mut(Self::slot(*key))
+            && stored == key
+        {
+            return Some(layer);
+        }
+        self.overflow.get_mut(key).map(Box::as_mut)
+    }
+
+    fn contains_key(&self, key: &SectionKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: SectionKey, layer: Box<DataLayer>) {
+        if self.slots.is_empty() {
+            self.slots.resize_with(16 * 16 * 32, || None);
+        }
+        if let Some((old, displaced)) = self.slots[Self::slot(key)].replace((key, layer))
+            && old != key
+        {
+            self.overflow.insert(old, displaced);
+        }
+        self.overflow.remove(&key);
+    }
+
+    fn remove(&mut self, key: &SectionKey) {
+        if let Some(slot) = self.slots.get_mut(Self::slot(*key))
+            && matches!(slot, Some((stored, _)) if stored == key)
+        {
+            *slot = None;
+            return;
+        }
+        self.overflow.remove(key);
+    }
+}
+
+/// Network invalidation is column-wide. Adjacent writes usually touch the
+/// same few columns, even when a propagation wave crosses several Y sections.
+#[derive(Debug, Clone, Default)]
+struct AffectedColumns {
+    recent: [Option<ChunkPos>; 16],
+    columns: HashSet<ChunkPos>,
+}
+
+impl AffectedColumns {
+    #[inline]
+    fn mark(&mut self, x: i32, z: i32) {
+        let pos = ChunkPos { x, z };
+        let slot = &mut self.recent[(((x & 3) << 2) | (z & 3)) as usize];
+        if *slot != Some(pos) {
+            *slot = Some(pos);
+            self.columns.insert(pos);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.columns.clear();
+        self.recent.fill(None);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LayerStorage {
     is_sky: bool,
@@ -2176,11 +2263,11 @@ struct LayerStorage {
     section_states: HashMap<SectionKey, u8>,
     // Table growth must move only pointers. Inline 2 KiB layers made a
     // single insert copy tens of MiB when a large view crossed a threshold.
-    layers: HashMap<SectionKey, Box<DataLayer>>,
+    layers: LightLayers,
     columns_with_sources: HashSet<ChunkPos>,
     to_add: Vec<SectionKey>,
     to_remove: HashSet<SectionKey>,
-    affected_sections: HashSet<SectionKey>,
+    affected_columns: AffectedColumns,
     top_sections: HashMap<ChunkPos, i32>,
     current_lowest_y: i32,
 }
@@ -2192,11 +2279,11 @@ impl LayerStorage {
             min_light_section_y,
             max_light_section_y_excl,
             section_states: HashMap::new(),
-            layers: HashMap::new(),
+            layers: LightLayers::default(),
             columns_with_sources: HashSet::new(),
             to_add: Vec::new(),
             to_remove: HashSet::new(),
-            affected_sections: HashSet::new(),
+            affected_columns: AffectedColumns::default(),
             top_sections: HashMap::new(),
             current_lowest_y: i32::MAX,
         }
@@ -2331,7 +2418,7 @@ impl LayerStorage {
             if self.is_sky {
                 self.on_sky_node_removed(sec);
             }
-            self.affected_sections.insert(sec);
+            self.affected_columns.mark(sec.0, sec.2);
         }
     }
 
@@ -2398,15 +2485,21 @@ impl LayerStorage {
 
     #[inline]
     fn get_stored_level(&self, pos: BlockPos) -> u8 {
+        self.stored_level(pos).unwrap_or(0)
+    }
+
+    #[inline]
+    fn stored_level(&self, pos: BlockPos) -> Option<u8> {
         let sec = section_key_for_block(pos);
-        let Some(layer) = self.layers.get(&sec) else {
-            return 0;
-        };
-        layer.get(
+        if sec.1 < self.min_light_section_y || sec.1 >= self.max_light_section_y_excl {
+            return None;
+        }
+        let layer = self.layers.get(&sec)?;
+        Some(layer.get(
             (pos.x & 15) as usize,
             (pos.y & 15) as usize,
             (pos.z & 15) as usize,
-        )
+        ))
     }
 
     #[inline]
@@ -2426,28 +2519,19 @@ impl LayerStorage {
     fn mark_around_and_at_block_pos(&mut self, pos: BlockPos) {
         let min_sx = (pos.x - 1) >> 4;
         let max_sx = (pos.x + 1) >> 4;
-        let min_sy = ((pos.y - 1) >> 4).max(self.min_light_section_y);
-        let max_sy = ((pos.y + 1) >> 4).min(self.max_light_section_y_excl - 1);
         let min_sz = (pos.z - 1) >> 4;
         let max_sz = (pos.z + 1) >> 4;
         for sx in min_sx..=max_sx {
-            for sy in min_sy..=max_sy {
-                for sz in min_sz..=max_sz {
-                    self.affected_sections.insert((sx, sy, sz));
-                }
+            for sz in min_sz..=max_sz {
+                self.affected_columns.mark(sx, sz);
             }
         }
     }
 
     fn mark_section_and_neighbors_affected(&mut self, sec: SectionKey) {
         for ox in -1_i32..=1 {
-            for oy in -1_i32..=1 {
-                for oz in -1_i32..=1 {
-                    let sy = sec.1 + oy;
-                    if sy >= self.min_light_section_y && sy < self.max_light_section_y_excl {
-                        self.affected_sections.insert((sec.0 + ox, sy, sec.2 + oz));
-                    }
-                }
+            for oz in -1_i32..=1 {
+                self.affected_columns.mark(sec.0 + ox, sec.2 + oz);
             }
         }
     }
@@ -2523,7 +2607,7 @@ impl LayerStorage {
         let layer_count = section_count + 2;
         let mut present_mask = 0_u32;
         let mut empty_mask = 0_u32;
-        let mut arrays = Vec::new();
+        let mut arrays = Vec::with_capacity(if self.is_sky { layer_count } else { 4 });
         let top_sec = self.sky_top_section(chunk);
         let col_enabled = self.light_on_in_column(chunk);
 
@@ -3227,10 +3311,10 @@ impl ChunkLightEngine {
             self.update_section_status(chunk, sy, true);
         }
         self.block.storage.flush_removed_sections();
-        self.block.storage.affected_sections.clear();
+        self.block.storage.affected_columns.clear();
         if let Some(sky) = &mut self.sky {
             sky.storage.flush_removed_sections();
-            sky.storage.affected_sections.clear();
+            sky.storage.affected_columns.clear();
         }
     }
 
@@ -3336,13 +3420,13 @@ impl ChunkLightEngine {
     fn take_affected_chunks(&mut self) -> Vec<ChunkPos> {
         let mut affected_chunks = Vec::new();
         collect_affected_chunks(
-            &mut self.block.storage.affected_sections,
+            &mut self.block.storage.affected_columns,
             &self.loaded_chunks,
             &mut affected_chunks,
         );
         if let Some(sky) = &mut self.sky {
             collect_affected_chunks(
-                &mut sky.storage.affected_sections,
+                &mut sky.storage.affected_columns,
                 &self.loaded_chunks,
                 &mut affected_chunks,
             );
@@ -3357,13 +3441,14 @@ impl ChunkLightEngine {
         budget: &mut PropagationBudget,
     ) {
         self.block.storage.materialize_added_sections();
+        let mut blocks = PropagationBlocks::new(store);
         let nodes: Vec<BlockPos> = self.block.block_nodes_to_check.drain().collect();
         for pos in nodes {
             let sec = section_key_for_block(pos);
             if !self.block.storage.storing_light_for_section(sec) {
                 continue;
             }
-            let props = get_engine_props(store, pos, props_fn);
+            let props = blocks.props(pos, props_fn);
             let emission = if props.emission > 0 && self.block.storage.light_on_in_section(sec) {
                 props.emission.min(MAX_LIGHT_LEVEL)
             } else {
@@ -3402,15 +3487,14 @@ impl ChunkLightEngine {
                     z: entry.pos.z + dz,
                 };
                 let to_sec = section_key_for_block(to_pos);
-                if !self.block.storage.storing_light_for_section(to_sec) {
+                let Some(to_level) = self.block.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = self.block.storage.get_stored_level(to_pos);
+                };
                 if to_level == 0 {
                     continue;
                 }
                 if to_level <= old_from_level.saturating_sub(1) {
-                    let to_props = get_engine_props(store, to_pos, props_fn);
+                    let to_props = blocks.props(to_pos, props_fn);
                     let to_emission = if to_props.emission > 0
                         && self.block.storage.light_on_in_section(to_sec)
                     {
@@ -3467,18 +3551,13 @@ impl ChunkLightEngine {
                     y: entry.pos.y + dy,
                     z: entry.pos.z + dz,
                 };
-                if !self
-                    .block
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
+                let Some(to_level) = self.block.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = self.block.storage.get_stored_level(to_pos);
+                };
                 if from_level - 1 <= to_level {
                     continue;
                 }
-                let to_props = get_engine_props(store, to_pos, props_fn);
+                let to_props = blocks.props(to_pos, props_fn);
                 let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
                 if new_to_level <= to_level {
                     continue;
@@ -3487,7 +3566,7 @@ impl ChunkLightEngine {
                     if entry.from_empty_shape {
                         BlockLightShapeProps::TRANSPARENT
                     } else {
-                        get_engine_props(store, entry.pos, props_fn)
+                        blocks.props(entry.pos, props_fn)
                     }
                 });
                 if !from_props.shape_occludes(to_props, dir) {
@@ -3519,6 +3598,7 @@ impl ChunkLightEngine {
         };
         sky.storage.materialize_added_sections();
 
+        let mut blocks = PropagationBlocks::new(store);
         let nodes: Vec<BlockPos> = sky.block_nodes_to_check.drain().collect();
         for pos in nodes {
             let sec = section_key_for_block(pos);
@@ -3573,13 +3653,9 @@ impl ChunkLightEngine {
                     y: entry.pos.y + dy,
                     z: entry.pos.z + dz,
                 };
-                if !sky
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
+                let Some(to_level) = sky.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = sky.storage.get_stored_level(to_pos);
+                };
                 if to_level == 0 {
                     continue;
                 }
@@ -3619,17 +3695,13 @@ impl ChunkLightEngine {
                     y: entry.pos.y + dy,
                     z: entry.pos.z + dz,
                 };
-                if !sky
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
+                let Some(to_level) = sky.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = sky.storage.get_stored_level(to_pos);
+                };
                 if from_level - 1 <= to_level {
                     continue;
                 }
-                let to_props = get_engine_props(store, to_pos, props_fn);
+                let to_props = blocks.props(to_pos, props_fn);
                 let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
                 if new_to_level <= to_level {
                     continue;
@@ -3638,7 +3710,7 @@ impl ChunkLightEngine {
                     if entry.from_empty_shape {
                         BlockLightShapeProps::TRANSPARENT
                     } else {
-                        get_engine_props(store, entry.pos, props_fn)
+                        blocks.props(entry.pos, props_fn)
                     }
                 });
                 if !from_props.shape_occludes(to_props, dir) {
@@ -3697,42 +3769,64 @@ impl ChunkLightEngine {
     }
 }
 
-#[inline]
-fn get_engine_props(
-    store: &ChunkStore,
-    pos: BlockPos,
-    props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
-) -> BlockLightShapeProps {
-    let chunk = ChunkPos {
-        x: pos.x >> 4,
-        z: pos.z >> 4,
-    };
-    if !store.is_loaded(chunk) {
-        return BlockLightShapeProps::OPAQUE;
+/// Borrow only for one propagation slice. A subsequent edit or unload
+/// therefore cannot leave an old section view in the cache.
+struct PropagationBlocks<'a> {
+    store: &'a ChunkStore,
+    sections: [Option<(SectionKey, Option<ChunkSectionView<'a>>)>; 16],
+}
+
+impl<'a> PropagationBlocks<'a> {
+    fn new(store: &'a ChunkStore) -> Self {
+        Self {
+            store,
+            sections: [None; 16],
+        }
     }
-    let geom = store.geometry();
-    let max_y = geom.min_y + i32::from(geom.height);
-    if pos.y < geom.min_y || pos.y >= max_y {
-        return BlockLightShapeProps::TRANSPARENT;
-    }
-    match store.block(pos) {
-        Ok(st) => props_fn(st),
-        Err(_) => BlockLightShapeProps::OPAQUE,
+
+    #[inline]
+    fn props(
+        &mut self,
+        pos: BlockPos,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+    ) -> BlockLightShapeProps {
+        let chunk = ChunkPos {
+            x: pos.x >> 4,
+            z: pos.z >> 4,
+        };
+        let Some((idx, ly)) = self.store.geometry().section_coords(pos.y) else {
+            return if self.store.is_loaded(chunk) {
+                BlockLightShapeProps::TRANSPARENT
+            } else {
+                BlockLightShapeProps::OPAQUE
+            };
+        };
+        let key = (chunk.x, idx as i32, chunk.z);
+        let slot = (((chunk.x & 1) << 3) | ((chunk.z & 1) << 2) | (key.1 & 3)) as usize;
+        let view = match self.sections[slot] {
+            Some((cached, view)) if cached == key => view,
+            _ => {
+                let view = self.store.chunk_section(chunk, idx);
+                self.sections[slot] = Some((key, view));
+                view
+            }
+        };
+        view.and_then(|v| v.get((pos.x & 15) as u8, ly as u8, (pos.z & 15) as u8))
+            .map_or(BlockLightShapeProps::OPAQUE, props_fn)
     }
 }
 
 fn collect_affected_chunks(
-    affected_sections: &mut HashSet<SectionKey>,
+    affected_columns: &mut AffectedColumns,
     loaded_chunks: &HashSet<ChunkPos>,
     out: &mut Vec<ChunkPos>,
 ) {
-    for &(sx, _sy, sz) in affected_sections.iter() {
-        let cp = ChunkPos { x: sx, z: sz };
+    for &cp in &affected_columns.columns {
         if loaded_chunks.contains(&cp) && !out.contains(&cp) {
             out.push(cp);
         }
     }
-    affected_sections.clear();
+    affected_columns.clear();
 }
 
 #[inline]
@@ -3923,6 +4017,30 @@ mod tests {
     const WATER: BlockState = BlockState(3);
     const TORCH: BlockState = BlockState(4);
     const GLOWSTONE: BlockState = BlockState(5);
+
+    #[test]
+    fn light_layers_keep_colliding_sections_independent() {
+        let mut layers = LightLayers::default();
+        let keys = [(-1, -4, -1), (15, -4, -1), (-1, 28, -1), (-1, -4, 15)];
+        for (i, &key) in keys.iter().enumerate() {
+            layers.insert(key, Box::new(DataLayer::filled(i as u8)));
+        }
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(layers.get(key), Some(&DataLayer::filled(i as u8)));
+            if let Some(layer) = layers.get_mut(key) {
+                layer.set(0, 1, 2, 7 + i as u8);
+            }
+        }
+        layers.remove(&keys[3]);
+        layers.remove(&keys[0]);
+        layers.insert(keys[1], Box::new(DataLayer::empty()));
+        assert!(!layers.contains_key(&keys[3]));
+        assert!(!layers.contains_key(&keys[0]));
+        assert_eq!(layers.get(&keys[1]), Some(&DataLayer::empty()));
+        assert_eq!(layers.get(&keys[2]).map(|d| d.get(0, 1, 2)), Some(9));
+        layers.remove(&keys[1]);
+        assert!(!layers.contains_key(&keys[1]));
+    }
 
     fn test_props(state: BlockState) -> BlockLightProps {
         match state {
