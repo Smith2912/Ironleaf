@@ -416,8 +416,8 @@ impl MultiplayerWorld {
         if !enabled {
             return;
         }
-        // Each disjoint halo maps to its own set of lanes. Clients at
-        // the same center can share the longest pending terrain request.
+        // Multiple disjoint halos may share a worker queue. Clients at
+        // the same center share the longest pending terrain request.
         for center in centers {
             let viewer = self
                 .players
@@ -686,10 +686,13 @@ impl MultiplayerWorld {
             ready.rotate_left(offset);
         }
         for id in ready {
+            if start.elapsed() >= STREAM_SLICE {
+                break;
+            }
+            self.streams.last_player = Some(id);
             let sent = self.pump_chunk_batches(id, start)?;
             if sent > 0 {
                 self.streams.sent += sent;
-                self.streams.last_player = Some(id);
                 break;
             }
         }

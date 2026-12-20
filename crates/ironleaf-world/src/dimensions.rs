@@ -348,7 +348,7 @@ impl DimensionState {
                     p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > halo.saturating_mul(2)
                 }) {
                     self.view_origins.push(center);
-                    if self.view_origins.len() == self.max_workers {
+                    if self.view_origins.len() == MAX_VIEW_WORKERS {
                         break;
                     }
                 }
@@ -602,7 +602,7 @@ impl DimensionState {
     pub fn split_disjoint_views(&mut self, centers: &[ChunkPos], radius: u32) -> bool {
         self.split_halo = None;
         if !(8..=12).contains(&radius)
-            || !(2..=self.max_workers).contains(&centers.len())
+            || !(2..=MAX_VIEW_WORKERS).contains(&centers.len())
             || centers != self.view_origins.as_slice()
             || self.max_chunks < (2 * radius + 3).pow(2) as usize * centers.len() + 75
         {
@@ -621,8 +621,9 @@ impl DimensionState {
         true
     }
 
-    /// Interleave worker IDs across distant views. Each view gets at
-    /// least one worker, then divides its own square among any spare ones.
+    /// Interleave worker IDs across distant views. With more origins than
+    /// workers, share workers in round-robin order instead of disabling
+    /// lookahead. With spare workers, split each square into a grid.
     pub fn terrain_worker_index(&self, pos: ChunkPos) -> usize {
         let origins = &self.view_origins;
         let (index, center) = match origins.as_slice() {
@@ -635,6 +636,9 @@ impl DimensionState {
                 .min_by_key(|(_, p)| p.x.abs_diff(pos.x).max(p.z.abs_diff(pos.z)))
                 .unwrap_or((0, many[0])),
         };
+        if origins.len() > self.max_workers {
+            return index % self.max_workers;
+        }
         let Some(halo) = self.split_halo else {
             return index;
         };

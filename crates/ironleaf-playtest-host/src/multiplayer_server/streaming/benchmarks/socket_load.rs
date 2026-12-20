@@ -335,6 +335,8 @@ struct TickClock {
     count: u64,
     worst: Duration,
     slow: u64,
+    // Largest uninterrupted section in the entire window, including joins.
+    peaks: [Duration; 5],
 }
 
 impl TickClock {
@@ -344,6 +346,7 @@ impl TickClock {
         self.count = 0;
         self.worst = Duration::ZERO;
         self.slow = 0;
+        self.peaks.fill(Duration::ZERO);
     }
 
     fn run_due(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
@@ -355,6 +358,7 @@ impl TickClock {
             eprintln!("tick {} failed: {e}", world.world_tick);
         })?;
         let work = now.elapsed();
+        self.peaks[0] = self.peaks[0].max(work);
         if let Some(prev) = self.previous {
             let gap = now - prev;
             self.count += 1;
@@ -377,6 +381,7 @@ impl TickClock {
 
 fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
     let ticks = &clock.ticks;
+    let [tick, admit, io, stream, idle] = clock.peaks.map(|d| d.as_secs_f64() * 1e3);
     let mut times: Vec<_> = ticks.iter().map(|(d, _)| d.as_secs_f64() * 1e3).collect();
     times.sort_by(f64::total_cmp);
     let n = times.len();
@@ -417,7 +422,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -534,7 +539,9 @@ fn socket_benchmark_server() -> Check<()> {
         count: 0,
         worst: Duration::ZERO,
         slow: 0,
+        peaks: [Duration::ZERO; 5],
     };
+    let mut waiting = None;
     while start.elapsed() < Duration::from_secs(900) {
         match rx.try_recv() {
             Ok(cmd) if cmd == "stop" => {
@@ -581,10 +588,23 @@ fn socket_benchmark_server() -> Check<()> {
                 Err(e) => return Err(e.into()),
             }
         }
-        match admissions.try_recv() {
-            Ok(result) => {
+        let admission = Instant::now();
+        if waiting.is_none() {
+            match admissions.try_recv() {
+                Ok(result) => waiting = Some(result?),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => return Err("login thread stopped".into()),
+            }
+        }
+        if let Some((tcp, index)) = waiting.take() {
+            // Synthetic profiles always join at spawn. Like the shipping
+            // listener, wait for the initial halo before synchronous encoding.
+            let center =
+                ironleaf_world::chunk_position(world.coordinator.runtime().default_spawn_pos);
+            if !peers.is_empty() && !world.prepare_inner(DIM, center, 1)? {
+                waiting = Some((tcp, index));
+            } else {
                 pending -= 1;
-                let (tcp, index) = result?;
                 let peer = Peer::admit(tcp, index, &mut world, distant).inspect_err(|e| {
                     eprintln!("admission failed after {} clients: {e}", peers.len());
                 })?;
@@ -598,18 +618,19 @@ fn socket_benchmark_server() -> Check<()> {
                 }
                 peers.push(peer);
             }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => return Err("login thread stopped".into()),
         }
+        clock.peaks[1] = clock.peaks[1].max(admission.elapsed());
         // Return to the timer between bounded I/O batches. Continue the
         // sweep at the next peer even when a tick becomes due mid-pass.
         for batch in peers.chunks_mut(16) {
             clock.run_due(&mut world)?;
+            let io = Instant::now();
             for peer in batch {
                 peer.pump(&mut world).inspect_err(|e| {
                     eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
                 })?;
             }
+            clock.peaks[2] = clock.peaks[2].max(io.elapsed());
         }
         if let Some((t0, before)) = arrival {
             let p = &world.players[&peers[0].id];
@@ -630,11 +651,14 @@ fn socket_benchmark_server() -> Check<()> {
             }
         }
         clock.run_due(&mut world)?;
-        if !peers.is_empty()
+        let stream = Instant::now();
+        let retry = !peers.is_empty()
             && world.poll_stream_burst().inspect_err(|e| {
                 eprintln!("streaming at tick {} failed: {e}", world.world_tick);
-            })?
-        {
+            })?;
+        clock.peaks[3] = clock.peaks[3].max(stream.elapsed());
+        let idle = Instant::now();
+        if retry {
             thread::yield_now();
         } else {
             let pause = Duration::from_millis(1);
@@ -644,6 +668,7 @@ fn socket_benchmark_server() -> Check<()> {
                 thread::sleep(pause.min(clock.next.saturating_duration_since(Instant::now())));
             }
         }
+        clock.peaks[4] = clock.peaks[4].max(idle.elapsed());
     }
     Err("benchmark time budget exhausted".into())
 }

@@ -229,7 +229,8 @@ def steady(server, count, mode, cpus, window):
         time.sleep(0.1)
     if window == 1:
         emit("ramp", cpus=cpus, mode=mode, clients=count, max_gap_ms=initial["window_gap_ms"],
-             gaps_100ms=initial["gaps_100ms"], ticks=initial["window_ticks"])
+             gaps_100ms=initial["gaps_100ms"], ticks=initial["window_ticks"],
+             **{key: v for key, v in initial.items() if key.startswith("peak_") and key.endswith("_ms")})
     start = NOW()
     server.command("begin")
     time.sleep(5)

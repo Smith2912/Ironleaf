@@ -459,7 +459,7 @@ mod tests {
         let all: Vec<_> = (-4..4).map(|i| ChunkPos { x: 32 * i, z: -3 }).collect();
         for workers in [2, 3, 4, 6, 8, 9, 10] {
             state.max_workers = workers;
-            for count in 2..=workers.min(all.len()) {
+            for count in 2..=all.len() {
                 let centers = &all[..count];
                 for radius in [8, 12] {
                     state.prioritize_visible_chunks(centers, radius);
@@ -475,7 +475,7 @@ mod tests {
                             for x in center.x - r..=center.x + r {
                                 let pos = ChunkPos { x, z };
                                 let lane = state.terrain_worker_index(pos);
-                                assert_eq!(lane % count, i);
+                                assert_eq!(lane % count, i % workers);
                                 assert!(state.in_split_view(pos));
                                 used[lane] = true;
                             }
