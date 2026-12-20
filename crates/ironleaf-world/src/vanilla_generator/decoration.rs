@@ -309,7 +309,8 @@ impl VanillaChunkGenerator {
             return Ok(());
         }
         let mut seen = BTreeSet::new();
-        for center in std::iter::once(chunk).chain(tail.iter().copied().take(3)) {
+        let centers = std::iter::once(chunk).chain(tail.iter().copied());
+        for center in centers.take(MAX_STREAM_BATCH) {
             if Self::validate_chunk(center).is_err() {
                 break;
             }

@@ -581,6 +581,19 @@ pub enum Aquifer {
 }
 
 impl Aquifer {
+    pub(crate) fn carve(
+        &mut self,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        [x, y, z]: [i32; 3],
+        band: &mut AquiferBand,
+    ) -> Option<VanillaBlockState> {
+        match self {
+            Self::Disabled(a) => a.compute_substance(x, y, z, 0.0),
+            Self::NoiseBased(a) => a.substance(arena, ctx, [x, y, z], 0.0, Some(band)),
+        }
+    }
+
     pub fn compute_substance(
         &mut self,
         arena: &CompiledDensityArena,
@@ -685,14 +698,14 @@ impl AquiferSurfaces {
 /// The low four bits order equal distances last-visited first, matching
 /// the scalar >= comparisons. |dx|,|dz| <= 20 and |dy| <= 22, so a key is
 /// at most (20² + 20² + 22²) * 16 + 11 = 20555, even at negative heights.
-struct AquiferBand {
+pub(crate) struct AquiferBand {
     bottom: i32,
     sites: [usize; 12],
     keys: [[i16; 12]; 4],
 }
 
 impl AquiferBand {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bottom: i32::MAX,
             sites: [0; 12],

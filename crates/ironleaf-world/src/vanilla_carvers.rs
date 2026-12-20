@@ -1420,20 +1420,10 @@ pub fn apply_carving_mask_with_gradient(
     let mycelium = blocks::default_state_by_name("mycelium");
     let dirt = blocks::default_state_by_name("dirt");
 
-    let mut world_surface_wg = [min_y; 256];
-    for x in 0..16_usize {
-        for z in 0..16_usize {
-            let col_base = (x + (z << 4)) * height;
-            for y_off in (0..height).rev() {
-                if let Some(&st) = blocks_y_fast.get(col_base + y_off)
-                    && !blocks::is_air(st)
-                {
-                    world_surface_wg[x + (z << 4)] = min_y + (y_off as i32) + 1;
-                    break;
-                }
-            }
-        }
-    }
+    // The height map only affects exposed top material. Until the
+    // first such replacement all edits are ordinary carves, so a scan
+    // then sees exactly the heights an eager map would have tracked.
+    let mut heights: Option<[i32; 256]> = None;
 
     let chunk_min_x = chunk_pos.x << 4;
     let chunk_min_z = chunk_pos.z << 4;
@@ -1447,6 +1437,7 @@ pub fn apply_carving_mask_with_gradient(
         let col_idx = lx_u + (lz_u << 4);
         let col_base = col_idx * height;
 
+        let mut band = crate::vanilla_router::AquiferBand::new();
         let mut world_y = top_y;
         while world_y >= bottom_y {
             let Some(y_off) = world_y
@@ -1472,24 +1463,25 @@ pub fn apply_carving_mask_with_gradient(
             if Some(existing) == grass_block || Some(existing) == mycelium {
                 has_grass = true;
             }
-            if let Some(carved_state) =
-                aquifer.compute_substance(arena, sampler_ctx, world_x, world_y, world_z, 0.0)
-            {
+            let pos = [world_x, world_y, world_z];
+            if let Some(carved_state) = aquifer.carve(arena, sampler_ctx, pos, &mut band) {
                 let has_fluid = blocks::has_fluid_flag(carved_state);
                 blocks_y_fast[idx] = carved_state;
-                if !blocks::is_air(carved_state) {
-                    if world_y + 1 > world_surface_wg[col_idx] {
-                        world_surface_wg[col_idx] = world_y + 1;
-                    }
-                } else if world_y + 1 == world_surface_wg[col_idx] {
-                    let mut new_h = min_y;
-                    for sy in (0..y_off).rev() {
-                        if !blocks::is_air(blocks_y_fast[col_base + sy]) {
-                            new_h = min_y + (sy as i32) + 1;
-                            break;
+                if let Some(world_surface_wg) = &mut heights {
+                    if !blocks::is_air(carved_state) {
+                        if world_y + 1 > world_surface_wg[col_idx] {
+                            world_surface_wg[col_idx] = world_y + 1;
                         }
+                    } else if world_y + 1 == world_surface_wg[col_idx] {
+                        let mut new_h = min_y;
+                        for sy in (0..y_off).rev() {
+                            if !blocks::is_air(blocks_y_fast[col_base + sy]) {
+                                new_h = min_y + (sy as i32) + 1;
+                                break;
+                            }
+                        }
+                        world_surface_wg[col_idx] = new_h;
                     }
-                    world_surface_wg[col_idx] = new_h;
                 }
                 if aquifer.should_schedule_fluid_update() && has_fluid {
                     fluid_updates.push([world_x, world_y, world_z]);
@@ -1497,6 +1489,16 @@ pub fn apply_carving_mask_with_gradient(
                 if has_grass && y_off > 0 {
                     let below_idx = idx - 1;
                     if blocks_y_fast.get(below_idx).copied() == dirt {
+                        let world_surface_wg = heights.get_or_insert_with(|| {
+                            std::array::from_fn(|i| {
+                                let start = i * height;
+                                let end = (start + height).min(blocks_y_fast.len());
+                                blocks_y_fast
+                                    .get(start..end)
+                                    .and_then(|col| col.iter().rposition(|&s| !blocks::is_air(s)))
+                                    .map_or(min_y, |y| min_y + y as i32 + 1)
+                            })
+                        });
                         let gx = world_surface_wg[lx_u.min(14) + 1 + (lz_u << 4)]
                             - world_surface_wg[lx_u.saturating_sub(1) + (lz_u << 4)];
                         let gz = world_surface_wg[lx_u + ((lz_u.min(14) + 1) << 4)]

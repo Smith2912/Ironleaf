@@ -12,7 +12,7 @@ type Completed = (Option<Generator>, Result<PendingTerrain, DimensionError>);
 
 // Only the ordered half-view scheduler supplies lookahead. Even on shutdown
 // every result of the one in-flight request fits without an owner receiving.
-pub(super) const MAX_BATCH: usize = 4;
+pub(super) const MAX_BATCH: usize = crate::vanilla_generator::MAX_STREAM_BATCH;
 
 pub(super) struct TerrainWorker {
     jobs: Option<SyncSender<Job>>,
@@ -310,7 +310,9 @@ mod tests {
     #[test]
     fn view_batch_is_bounded_claimable_and_drops_stale_lookahead() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
-        let queue: VecDeque<_> = (0..8).map(|x| ChunkPos { x, z: -3 }).collect();
+        let queue: VecDeque<_> = (0..MAX_BATCH as i32 + 2)
+            .map(|x| ChunkPos { x, z: -3 })
+            .collect();
         assert!(state.split_single_view(queue[0], 12));
         state.request_view_chunks(&queue)?;
         state.request_view_chunks(&queue)?;

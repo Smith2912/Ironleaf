@@ -54,6 +54,7 @@ use decoration::{Composed, DecorationCache};
 /// store only deltas, which must be replayed after composing terrain.
 pub const DECORATION_VERSION: &[u8; 4] = b"ILG1";
 
+pub(crate) const MAX_STREAM_BATCH: usize = 8;
 const MAX_PROTO_CACHE_CHUNKS: usize = 128;
 // A radius-12 view plus lighting and decoration needs up to 31x31
 // chunks. Keep a small uncompressed working set of carved terrain.
@@ -430,7 +431,11 @@ impl VanillaChunkGenerator {
         };
         let mut rs = router.random_state().clone();
         let sea_level = preset.sea_level();
-        let surface_system = SurfaceSystem::new(&mut rs, default_block, sea_level, prelim_graph)?;
+        let mut surface_system =
+            SurfaceSystem::new(&mut rs, default_block, sea_level, prelim_graph)?;
+        if dimension == DimensionId::Overworld {
+            surface_system.prepare_overworld(router.arena(), &mut rs)?;
+        }
         let structure_planner =
             StructurePlanner::new(dimension, seed, Some((&biome_source, &router)));
         let ns = preset.noise_settings();
@@ -1968,7 +1973,8 @@ mod tests {
                 for x in 400..425 {
                     let before = std::time::Instant::now();
                     let pos = ChunkPos { x, z };
-                    let end = (x + 4 - (x - 400) % 4).min(425);
+                    let batch = MAX_STREAM_BATCH as i32;
+                    let end = (x + batch - (x - 400) % batch).min(425);
                     let tail = (x + 1..end).map(|x| ChunkPos { x, z }).collect();
                     let worker = helper.as_ref();
                     let chunk =

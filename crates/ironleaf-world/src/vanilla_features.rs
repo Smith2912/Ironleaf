@@ -760,13 +760,13 @@ impl WorldGenRegion for StagedChunkRegion {
         self.occupied = self.occupied.max(offset);
         let column = (x & 15) as usize + ((z & 15) as usize * 16);
         let floor = &mut self.ocean_floor[slot * 256 + column];
-        if let Some(&top) = floor.get() {
-            if offset >= top {
-                if blocks::blocks_motion(state) {
-                    *floor = OnceLock::from(offset);
-                } else if offset == top {
-                    floor.take();
-                }
+        if let Some(&top) = floor.get()
+            && offset >= top
+        {
+            if blocks::blocks_motion(state) {
+                *floor = OnceLock::from(offset);
+            } else if offset == top {
+                floor.take();
             }
         }
         self.chunks[slot][idx] = state;

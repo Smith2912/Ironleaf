@@ -445,6 +445,7 @@ pub enum MaterialRule {
 
 #[derive(Debug, Clone)]
 pub struct SurfaceSystem {
+    overworld: Option<Arc<OverworldSurface>>,
     default_block: VanillaBlockState,
     sea_level: i32,
     preliminary_surface_graph: DensityGraphId,
@@ -459,6 +460,97 @@ pub struct SurfaceSystem {
     surface_noise: NormalNoiseSampler,
     surface_secondary_noise: NormalNoiseSampler,
     noise_random: VanillaPositionalFactory,
+}
+
+// Immutable noise graphs and material predicates belong to the generator's
+// seed. A chunk owns only its density samples and its pruned rule order.
+#[derive(Debug)]
+struct OverworldSurface {
+    template: CompiledMaterialRule,
+    preliminary: CompiledDensityRef,
+    toggle: CompiledDensityRef,
+    mask: CompiledDensityRef,
+}
+
+impl OverworldSurface {
+    fn material(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+    ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
+        #[cfg(test)]
+        let time_veins = std::time::Instant::now();
+        let arena = &self.template.arena;
+        let mut fields = VeinFields::sample(arena, self.toggle, self.mask, ctx, volume)?;
+        #[cfg(test)]
+        crate::vanilla_generator::record(28, time_veins);
+        let mut material = self.template.clone();
+        for rule in &mut material.rules {
+            if let CompiledRule::OreVein {
+                graph,
+                density_buf,
+                richness_buf,
+                volume: target,
+                ..
+            } = rule
+            {
+                let pair = fields.take(*graph).ok_or(DensityError::InvalidRoot)?;
+                (*density_buf, *richness_buf) = pair;
+                *target = volume;
+            }
+        }
+        Ok(material)
+    }
+}
+
+impl SurfaceSystem {
+    pub(crate) fn prepare_overworld(
+        &mut self,
+        arena: &CompiledDensityArena,
+        state: &mut VanillaRandomState,
+    ) -> Result<(), SurfaceRuleError> {
+        let mut arena = arena.clone();
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, state)?;
+        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, state)?;
+        let preliminary = arena.compile_named(self.preliminary_surface_graph, state)?;
+        let mut ctx = SamplerContext::cached();
+        // No terrain is sampled here. Empty fields stand in for the two
+        // recognized graphs until material() binds an actual chunk.
+        let mut compiler = RuleCompiler {
+            random_state: state,
+            arena,
+            sampler_ctx: &mut ctx,
+            gen_ctx: SurfaceGenerationContext::OVERWORLD,
+            expected_volume: DensityVolume::block_grid(1, 1, 1, 0, 0, 0),
+            veins: Some(VeinFields {
+                copper: Some(Vec::new()),
+                iron: Some(Vec::new()),
+                richness: Arc::default(),
+            }),
+            conds: Vec::new(),
+            rules: Vec::new(),
+        };
+        let root = compiler.compile_named_rule(NamedMaterialRuleId::Overworld)?;
+        // New or different ore rules must use ordinary compilation.
+        if compiler.rules.iter().any(|rule| {
+            matches!(rule, CompiledRule::OreVein { density_buf, .. } if !density_buf.is_empty())
+        }) {
+            return Ok(());
+        }
+        let template = CompiledMaterialRule {
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
+            rules: compiler.rules,
+            root,
+        };
+        self.overworld = Some(Arc::new(OverworldSurface {
+            template,
+            preliminary,
+            toggle,
+            mask,
+        }));
+        Ok(())
+    }
 }
 
 impl SurfaceSystem {
@@ -499,6 +591,7 @@ impl SurfaceSystem {
             .clone();
 
         Ok(Self {
+            overworld: None,
             default_block,
             sea_level,
             preliminary_surface_graph,
@@ -865,28 +958,48 @@ impl SurfaceSystem {
         );
         #[cfg(test)]
         let time_compile = std::time::Instant::now();
-        let mut compiled_rule = CompiledMaterialRule::compile_volume(
-            rule_id,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            volume,
-            possible_biomes.is_some(),
-        )?;
+        let prepared = self.overworld.as_deref().filter(|_| {
+            rule_id == NamedMaterialRuleId::Overworld
+                && gen_ctx == SurfaceGenerationContext::OVERWORLD
+                && possible_biomes.is_some()
+        });
+        let mut compiled_rule = if let Some(plan) = prepared {
+            plan.material(sampler_ctx, volume)?
+        } else {
+            CompiledMaterialRule::compile_named(
+                rule_id,
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+            )?
+        };
         #[cfg(test)]
         crate::vanilla_generator::record(25, time_compile);
         #[cfg(test)]
         let time_prelim = std::time::Instant::now();
-        let mut ctx = MaterialRuleContext::new(
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            volume,
-            self.preliminary_surface_graph,
-        )?;
+        let mut ctx = if let Some(plan) = prepared {
+            MaterialRuleContext::from_graph(
+                self,
+                Arc::clone(&plan.template.arena),
+                plan.preliminary,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+            )?
+        } else {
+            MaterialRuleContext::new(
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+                self.preliminary_surface_graph,
+            )?
+        };
         #[cfg(test)]
         crate::vanilla_generator::record(26, time_prelim);
         if let Some(biomes) = possible_biomes {
@@ -1228,7 +1341,7 @@ fn column_surface_height(
 
 pub struct MaterialRuleContext<'a> {
     system: &'a SurfaceSystem,
-    arena: CompiledDensityArena,
+    arena: Arc<CompiledDensityArena>,
     gen_ctx: SurfaceGenerationContext,
     preliminary_surface_ref: CompiledDensityRef,
     preliminary_surface_volume: DensityVolume,
@@ -1263,6 +1376,24 @@ impl<'a> MaterialRuleContext<'a> {
         let mut local_arena = arena.clone();
         let preliminary_surface_ref =
             local_arena.compile_named(preliminary_surface_graph, random_state)?;
+        Self::from_graph(
+            system,
+            Arc::new(local_arena),
+            preliminary_surface_ref,
+            sampler_ctx,
+            gen_ctx,
+            expected_volume,
+        )
+    }
+
+    fn from_graph(
+        system: &'a SurfaceSystem,
+        local_arena: Arc<CompiledDensityArena>,
+        preliminary_surface_ref: CompiledDensityRef,
+        sampler_ctx: &mut SamplerContext<'_>,
+        gen_ctx: SurfaceGenerationContext,
+        expected_volume: DensityVolume,
+    ) -> Result<Self, SurfaceRuleError> {
         let prelim_vol = DensityVolume::block_grid(
             expected_volume.size_x,
             1,
@@ -1423,6 +1554,7 @@ enum CompiledRule {
         raw_ore_block: VanillaBlockState,
         filler_block: VanillaBlockState,
         raw_ore_chance: f32,
+        graph: DensityGraphId,
         density_ref: CompiledDensityRef,
         density_buf: Vec<f32>,
         richness_ref: CompiledDensityRef,
@@ -1436,8 +1568,8 @@ enum CompiledRule {
 
 #[derive(Debug, Clone)]
 pub struct CompiledMaterialRule {
-    arena: CompiledDensityArena,
-    conds: Vec<CompiledCond>,
+    arena: Arc<CompiledDensityArena>,
+    conds: Arc<[CompiledCond]>,
     rules: Vec<CompiledRule>,
     root: usize,
 }
@@ -1603,26 +1735,6 @@ impl CompiledMaterialRule {
         gen_ctx: SurfaceGenerationContext,
         expected_volume: DensityVolume,
     ) -> Result<Self, SurfaceRuleError> {
-        Self::compile_volume(
-            id,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            expected_volume,
-            false,
-        )
-    }
-
-    fn compile_volume(
-        id: NamedMaterialRuleId,
-        random_state: &mut VanillaRandomState,
-        arena: &CompiledDensityArena,
-        sampler_ctx: &mut SamplerContext<'_>,
-        gen_ctx: SurfaceGenerationContext,
-        expected_volume: DensityVolume,
-        generated: bool,
-    ) -> Result<Self, SurfaceRuleError> {
         let mut compiler = RuleCompiler {
             random_state,
             arena: arena.clone(),
@@ -1633,36 +1745,10 @@ impl CompiledMaterialRule {
             conds: Vec::new(),
             rules: Vec::new(),
         };
-        if generated
-            && id == NamedMaterialRuleId::Overworld
-            && (1..=385).contains(&expected_volume.size_y)
-            && expected_volume
-                == DensityVolume::block_grid(
-                    16,
-                    expected_volume.size_y,
-                    16,
-                    expected_volume.min_x,
-                    -64,
-                    expected_volume.min_z,
-                )
-            && expected_volume.min_x & 15 == 0
-            && expected_volume.min_z & 15 == 0
-        {
-            #[cfg(test)]
-            let time_veins = std::time::Instant::now();
-            compiler.veins = Some(VeinFields::sample(
-                &mut compiler.arena,
-                compiler.random_state,
-                compiler.sampler_ctx,
-                expected_volume,
-            )?);
-            #[cfg(test)]
-            crate::vanilla_generator::record(28, time_veins);
-        }
         let root = compiler.compile_named_rule(id)?;
         Ok(Self {
-            arena: compiler.arena,
-            conds: compiler.conds,
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
             rules: compiler.rules,
             root,
         })
@@ -1688,8 +1774,8 @@ impl CompiledMaterialRule {
         };
         let root = compiler.compile_custom_rule(rule)?;
         Ok(Self {
-            arena: compiler.arena,
-            conds: compiler.conds,
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
             rules: compiler.rules,
             root,
         })
@@ -1737,6 +1823,7 @@ impl CompiledMaterialRule {
                 filler_gap_ref,
                 volume,
                 random_factory,
+                ..
             } => {
                 let density = if let Some(v_idx) =
                     volume.index_of_block(ctx.block_x, ctx.block_y, ctx.block_z)
@@ -1930,13 +2017,12 @@ struct VeinFields {
 
 impl VeinFields {
     fn sample(
-        arena: &mut CompiledDensityArena,
-        state: &mut VanillaRandomState,
+        arena: &CompiledDensityArena,
+        toggle: CompiledDensityRef,
+        mask: CompiledDensityRef,
         ctx: &mut SamplerContext<'_>,
         volume: DensityVolume,
     ) -> Result<Self, SurfaceRuleError> {
-        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, state)?;
-        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, state)?;
         // Y=49 is the last possible copper cell. Keep the original lower
         // plane so interpolation still performs the same repeated additions.
         let lower = DensityVolume {
@@ -2184,6 +2270,7 @@ impl RuleCompiler<'_, '_> {
                     raw_ore_block: raw_st,
                     filler_block: filler_st,
                     raw_ore_chance,
+                    graph: density,
                     density_ref,
                     density_buf,
                     richness_ref,
@@ -2313,6 +2400,7 @@ impl RuleCompiler<'_, '_> {
                     raw_ore_block: *raw_ore_block,
                     filler_block: *filler_block,
                     raw_ore_chance: *raw_ore_chance,
+                    graph: *density,
                     density_ref,
                     density_buf,
                     richness_ref,
@@ -4040,13 +4128,15 @@ mod tests {
         let mut arena = router.arena().clone();
         let mut ctx = SamplerContext::cached();
         let richness = arena.compile_named(DensityGraphId::OverworldOreVeinRichness, &mut state)?;
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, &mut state)?;
+        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, &mut state)?;
         let mut hits = [0; 2];
         for i in 0..160 {
             let x = (i * 59 - 703) * 16;
             let z = (211 - i * 137) * 16;
             let height = if i < 16 { 100 + i as usize } else { 146 };
             let vol = DensityVolume::block_grid(16, height, 16, x, -64, z);
-            let mut fields = VeinFields::sample(&mut arena, &mut state, &mut ctx, vol)?;
+            let mut fields = VeinFields::sample(&arena, toggle, mask, &mut ctx, vol)?;
             let mut expected_richness = vec![0.0; vol.size()];
             arena.sample_volume_into(&mut ctx, richness, vol, &mut expected_richness)?;
             for (index, graph) in [
@@ -4080,12 +4170,14 @@ mod tests {
     fn generated_surface_matches_callback_in_caves() -> Result<(), SurfaceRuleError> {
         let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 597)?;
         let mut state = router.random_state().clone();
-        let system = SurfaceSystem::new(
+        let mut system = SurfaceSystem::new(
             &mut state,
             BLOCK_STONE,
             63,
             DensityGraphId::OverworldChunkSurfaceLevel,
         )?;
+        system.prepare_overworld(router.arena(), &mut state)?;
+        assert!(system.overworld.is_some());
         for x in [-36, 0, 7, 26] {
             let pos = ChunkPos { x, z: -3 };
             let mut raw = vec![BLOCK_AIR; 16 * 16 * 384];
