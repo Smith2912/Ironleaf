@@ -3623,6 +3623,8 @@ fn place_ore(
     let size_xz = 2 * (spread_xy.ceil() as i32 + max_rad);
     let size_y = 2 * (2 + max_rad);
 
+    #[cfg(test)]
+    let time_probe = std::time::Instant::now();
     let mut ok = false;
     'probe: for xp in x_start..=(x_start + size_xz) {
         for zp in z_start..=(z_start + size_xz) {
@@ -3632,10 +3634,14 @@ fn place_ore(
             }
         }
     }
+    #[cfg(test)]
+    crate::vanilla_generator::record(52, time_probe);
     if !ok {
         return false;
     }
 
+    #[cfg(test)]
+    let time_spheres = std::time::Instant::now();
     let mut spheres = Vec::with_capacity(size as usize);
     for i in 0..size {
         let step = (i as f32) / (size as f32);
@@ -3647,6 +3653,10 @@ fn place_ore(
         spheres.push((sx, sy, sz, r));
     }
 
+    #[cfg(test)]
+    crate::vanilla_generator::record(53, time_spheres);
+    #[cfg(test)]
+    let time_inside = std::time::Instant::now();
     for i1 in 0..(size as usize).saturating_sub(1) {
         if spheres[i1].3 > 0.0 {
             for i2 in (i1 + 1)..(size as usize) {
@@ -3667,6 +3677,10 @@ fn place_ore(
         }
     }
 
+    #[cfg(test)]
+    crate::vanilla_generator::record(54, time_inside);
+    #[cfg(test)]
+    let time_place_vein = std::time::Instant::now();
     let min_world_y = region.min_y();
     let max_world_y = min_world_y + (region.height() as i32);
     let bitset_len = (size_xz.max(1) * size_y.max(1) * size_xz.max(1)) as usize;
@@ -3726,6 +3740,8 @@ fn place_ore(
             }
         }
     }
+    #[cfg(test)]
+    crate::vanilla_generator::record(55, time_place_vein);
     placed
 }
 

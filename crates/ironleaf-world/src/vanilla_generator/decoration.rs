@@ -6,6 +6,7 @@
 use super::*;
 use crate::vanilla_features::{BlockTagId, block_in_tag};
 use std::collections::BTreeSet;
+use std::sync::{Mutex, Weak, mpsc};
 
 const MAX_SOURCES: usize = 1024;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -176,8 +177,6 @@ fn source_group(source: ChunkPos) -> [ChunkPos; 4] {
     ]
 }
 
-type Prepared = BTreeMap<ChunkPos, ProtoChunkData>;
-
 fn sources(chunk: ChunkPos) -> impl Iterator<Item = (u8, ChunkPos)> {
     [(-1, -1), (-1, 1), (1, -1), (1, 1)]
         .into_iter()
@@ -193,39 +192,94 @@ fn sources(chunk: ChunkPos) -> impl Iterator<Item = (u8, ChunkPos)> {
         })
 }
 
-// One reusable helper per Overworld terrain worker. Never enqueue a
-// second batch before consuming the first, including on local errors.
+// At most one 6x6 source window's worth of independent terrain is in
+// flight per worker, even when looking ahead across multiple destinations.
+// Each reply has its own slot. A failed or abandoned batch cannot stall
+// the helper or leave its reply queued for the next view.
+const MAX_PLANS: usize = 36;
+type Finished = Result<ProtoChunkData, GeneratorError>;
+type Work = Mutex<Option<(ProtoPlan, mpsc::SyncSender<Finished>)>>;
+
+fn run_one(work: &Work) -> bool {
+    let task = work.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some((plan, reply)) = task else {
+        return false;
+    };
+    // The lock is released before touching noise, caves or surfaces.
+    let _ = reply.send(plan.finish());
+    true
+}
+
+#[derive(Default)]
+pub(crate) struct Prepared {
+    jobs: BTreeMap<ChunkPos, (Arc<Work>, mpsc::Receiver<Finished>)>,
+}
+
+impl Prepared {
+    fn submit(&mut self, plan: ProtoPlan, helper: &CarveWorker) {
+        let chunk = plan.chunk;
+        let (reply, result) = mpsc::sync_channel(1);
+        let work = Arc::new(Mutex::new(Some((plan, reply))));
+        // A full or stopped helper simply leaves the plan to the owner.
+        if let Some(queue) = &helper.jobs {
+            let _ = queue.try_send(Arc::downgrade(&work));
+        }
+        self.jobs.insert(chunk, (work, result));
+    }
+
+    pub(super) fn take(&mut self, chunk: ChunkPos) -> Option<Finished> {
+        let (work, result) = self.jobs.remove(&chunk)?;
+        loop {
+            match result.try_recv() {
+                Ok(done) => return Some(done),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Some(Err(GeneratorError::TerrainHelperStopped));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            // Claim this plan if still available. If the helper has it,
+            // finish another independent column while waiting for it.
+            if run_one(&work) || !self.jobs.values().any(|(other, _)| run_one(other)) {
+                break;
+            }
+        }
+        #[cfg(test)]
+        let time_wait = std::time::Instant::now();
+        let done = result
+            .recv()
+            .unwrap_or(Err(GeneratorError::TerrainHelperStopped));
+        #[cfg(test)]
+        crate::vanilla_generator::record(17, time_wait);
+        Some(done)
+    }
+}
+
 pub(crate) struct CarveWorker {
-    jobs: Option<std::sync::mpsc::SyncSender<Vec<ProtoPlan>>>,
-    results: std::sync::mpsc::Receiver<Result<Prepared, GeneratorError>>,
+    jobs: Option<mpsc::SyncSender<Weak<Work>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CarveWorker {
     pub(crate) fn new() -> Option<Self> {
-        let (jobs, input) = std::sync::mpsc::sync_channel::<Vec<ProtoPlan>>(1);
-        let (output, results) = std::sync::mpsc::sync_channel(1);
+        let (jobs, input) = mpsc::sync_channel::<Weak<Work>>(MAX_PLANS);
         let thread = std::thread::Builder::new()
             .name("ironleaf-carve".into())
             .spawn(move || {
-                while let Ok(plans) = input.recv() {
-                    #[cfg(test)]
-                    let time_helper = std::time::Instant::now();
-                    let result = plans
-                        .into_iter()
-                        .map(|plan| Ok((plan.chunk, plan.finish()?)))
-                        .collect();
-                    #[cfg(test)]
-                    crate::vanilla_generator::record(41, time_helper);
-                    if output.send(result).is_err() {
-                        break;
+                while let Ok(job) = input.recv() {
+                    if let Some(work) = job.upgrade() {
+                        #[cfg(test)]
+                        let time_helper = std::time::Instant::now();
+                        let _finished = run_one(&work);
+                        #[cfg(test)]
+                        if _finished {
+                            crate::vanilla_generator::record(41, time_helper);
+                        }
                     }
                 }
             })
             .ok()?;
         Some(Self {
             jobs: Some(jobs),
-            results,
             thread: Some(thread),
         })
     }
@@ -241,99 +295,83 @@ impl Drop for CarveWorker {
 }
 
 impl VanillaChunkGenerator {
-    // A 3x3 source window intersects four 2x2 groups. Including each
-    // source's one-chunk halo gives at most 6x6 carved chunks. Visit
-    // misses in exactly the same order as decoration, including earlier
-    // members of a group. Don't look past a planner replay on eviction.
-    fn prepare_sources(
+    // Visit the same centers and source halos as composition. Structure
+    // and climate queries stay serial and ordered. Never plan past a
+    // structure replay, a failed validation or the bounded window.
+    pub(super) fn prepare_sources(
         &mut self,
         chunk: ChunkPos,
+        tail: &VecDeque<ChunkPos>,
         helper: &CarveWorker,
-    ) -> Result<Prepared, GeneratorError> {
-        let mut missing = Vec::new();
-        let mut visit = |pos| {
-            if !self.proto_cache.contains_key(&pos)
-                && !self.packed.chunks.contains_key(&pos)
-                && !missing.contains(&pos)
-            {
-                missing.push(pos);
-            }
-        };
-        visit(chunk);
+        prepared: &mut Prepared,
+    ) -> Result<(), GeneratorError> {
+        if !prepared.jobs.is_empty() {
+            return Ok(());
+        }
         let mut seen = BTreeSet::new();
-        for (_, target) in sources(chunk) {
-            if self.decorations.sources.contains_key(&target) {
-                continue;
+        for center in std::iter::once(chunk).chain(tail.iter().copied().take(3)) {
+            if Self::validate_chunk(center).is_err() {
+                break;
             }
-            for source in source_group(target) {
-                if seen.insert(source) && !self.decorations.sources.contains_key(&source) {
-                    if self.packed.chunks.contains_key(&source)
-                        || self
-                            .proto_cache
-                            .get(&source)
-                            .is_some_and(|p| p.structure_starts.is_none())
-                    {
-                        return Ok(Prepared::new());
-                    }
-                    for dz in -1..=1 {
-                        for dx in -1..=1 {
-                            visit(ChunkPos {
-                                x: source.x + dx,
-                                z: source.z + dz,
-                            });
+            let mut missing = Vec::new();
+            let mut visit = |pos| {
+                if !self.proto_cache.contains_key(&pos)
+                    && !self.packed.chunks.contains_key(&pos)
+                    && !prepared.jobs.contains_key(&pos)
+                    && !missing.contains(&pos)
+                {
+                    missing.push(pos);
+                }
+            };
+            visit(center);
+            for (_, target) in sources(center) {
+                if self.decorations.sources.contains_key(&target) {
+                    continue;
+                }
+                for source in source_group(target) {
+                    if seen.insert(source) && !self.decorations.sources.contains_key(&source) {
+                        if self.packed.chunks.contains_key(&source)
+                            || self
+                                .proto_cache
+                                .get(&source)
+                                .is_some_and(|p| p.structure_starts.is_none())
+                        {
+                            return Ok(());
+                        }
+                        for dz in -1..=1 {
+                            for dx in -1..=1 {
+                                visit(ChunkPos {
+                                    x: source.x + dx,
+                                    z: source.z + dz,
+                                });
+                            }
                         }
                     }
+                    if source == target {
+                        break;
+                    }
                 }
-                if source == target {
-                    break;
+            }
+            if prepared.jobs.len() + missing.len() > MAX_PLANS {
+                break;
+            }
+            for pos in missing {
+                match self.plan_proto(pos) {
+                    Ok(plan) => prepared.submit(plan, helper),
+                    Err(e) if center == chunk => return Err(e),
+                    Err(_) => return Ok(()),
                 }
             }
         }
-        if missing.len() < 2 {
-            return Ok(Prepared::new());
-        }
-        let mut positions = missing.into_iter();
-        let count = positions.len().div_ceil(2);
-        let plans = positions
-            .by_ref()
-            .take(count)
-            .map(|pos| self.plan_proto(pos))
-            .collect::<Result<Vec<_>, _>>()?;
-        helper
-            .jobs
-            .as_ref()
-            .ok_or(GeneratorError::TerrainHelperStopped)?
-            .send(plans)
-            .map_err(|_| GeneratorError::TerrainHelperStopped)?;
-
-        // The first half is computing while we plan the second. Consume
-        // its reply even if this half fails, so later jobs stay aligned.
-        let local = positions
-            .map(|pos| Ok((pos, self.plan_proto(pos)?.finish()?)))
-            .collect::<Result<Prepared, GeneratorError>>();
-        #[cfg(test)]
-        let time_wait = std::time::Instant::now();
-        let mut done = helper
-            .results
-            .recv()
-            .map_err(|_| GeneratorError::TerrainHelperStopped)??;
-        #[cfg(test)]
-        crate::vanilla_generator::record(17, time_wait);
-        done.extend(local?);
-        Ok(done)
+        Ok(())
     }
 
     pub(super) fn compose(
         &mut self,
         chunk: ChunkPos,
-        helper: Option<&CarveWorker>,
+        prepared: &mut Prepared,
     ) -> Result<Composed, GeneratorError> {
-        let mut prepared = if let Some(helper) = helper {
-            self.prepare_sources(chunk, helper)?
-        } else {
-            Prepared::new()
-        };
-        self.ensure_proto_carved_with_pin(chunk, None, &mut prepared)?;
+        self.ensure_proto_carved_with_pin(chunk, None, prepared)?;
         let base = self
             .proto_cache
             .get(&chunk)
@@ -348,7 +386,7 @@ impl VanillaChunkGenerator {
         };
         let mut owners = vec![0; out.blocks_y_fast.len()];
         for (group, source) in sources(chunk) {
-            let writes = self.decoration(source, &mut prepared)?;
+            let writes = self.decoration(source, prepared)?;
             let slot = writes.slot(chunk).ok_or(FeatureError::EmptyChunkStorage)?;
             out.apply(&writes.fragments[slot], &mut owners, group);
         }
@@ -601,6 +639,51 @@ impl VanillaChunkGenerator {
 mod tests {
     use super::*;
     use crate::vanilla_features::WorldGenRegion;
+
+    #[test]
+    fn prepared_terrain_is_bounded_and_replies_cannot_leak() -> Result<(), GeneratorError> {
+        let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 17)?;
+        let helper = CarveWorker::new().ok_or(GeneratorError::TerrainHelperStopped)?;
+        let first = ChunkPos { x: 0, z: -1 };
+        let tail = VecDeque::from([
+            ChunkPos { x: 1, z: 0 },
+            ChunkPos { x: 2, z: 0 },
+            ChunkPos { x: 3, z: 0 },
+        ]);
+        let mut jobs = Prepared::default();
+        generator.prepare_sources(first, &tail, &helper, &mut jobs)?;
+        assert!(jobs.jobs.contains_key(&first));
+        assert!(jobs.jobs.len() <= MAX_PLANS);
+        drop(jobs);
+
+        let mut reference = VanillaChunkGenerator::new(DimensionId::Overworld, 17)?;
+        let mut batch = Prepared::default();
+        let mut queue = VecDeque::from([
+            ChunkPos { x: 41, z: -103 },
+            ChunkPos { x: 42, z: -103 },
+            ChunkPos { x: 43, z: -103 },
+            ChunkPos { x: 44, z: -103 },
+        ]);
+        while let Some(pos) = queue.pop_front() {
+            let a = generator.stream_with_lookahead(pos, Some(&helper), &queue, &mut batch)?;
+            let b = reference.generate_streamed_chunk(pos, None)?;
+            assert!(a.blocks_y_fast == b.blocks_y_fast);
+            assert_eq!(a.biome_sections, b.biome_sections);
+            assert_eq!(a.fluid_updates, b.fluid_updates);
+            assert_eq!(a.block_entities, b.block_entities);
+        }
+        // A stopped helper leaves an unclaimed plan for the caller.
+        let stopped = CarveWorker {
+            jobs: None,
+            thread: None,
+        };
+        let mut jobs = Prepared::default();
+        jobs.submit(generator.plan_proto(first)?, &stopped);
+        let data = jobs.take(first).ok_or(FeatureError::EmptyChunkStorage)??;
+        assert_eq!(data.blocks_y_fast.len(), 16 * 16 * generator.gen_height);
+        assert!(jobs.take(first).is_none());
+        Ok(())
+    }
 
     #[test]
     fn groups_cover_each_source_exactly_once_across_the_origin() {

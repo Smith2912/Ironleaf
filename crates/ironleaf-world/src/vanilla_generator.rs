@@ -47,7 +47,7 @@ use crate::{ChunkSnapshot, LocalBlockPos};
 
 mod decoration;
 mod overlap;
-pub(crate) use decoration::CarveWorker;
+pub(crate) use decoration::{CarveWorker, Prepared};
 use decoration::{Composed, DecorationCache};
 
 /// Checkpoint marker for immutable source decoration. Older checkpoints
@@ -664,15 +664,15 @@ impl VanillaChunkGenerator {
         &mut self,
         chunk: ChunkPos,
         pin_center: Option<ChunkPos>,
-        prepared: &mut BTreeMap<ChunkPos, ProtoChunkData>,
+        prepared: &mut Prepared,
     ) -> Result<(), GeneratorError> {
         self.restore_proto(chunk, pin_center);
         if self.proto_cache.contains_key(&chunk) {
             self.touch_proto_cache(chunk);
             return Ok(());
         }
-        let data = match prepared.remove(&chunk) {
-            Some(data) => data,
+        let data = match prepared.take(chunk) {
+            Some(result) => result?,
             None => self.plan_proto(chunk)?.finish()?,
         };
         self.insert_proto_cache(chunk, data, pin_center);
@@ -1059,8 +1059,21 @@ impl VanillaChunkGenerator {
         chunk: ChunkPos,
         helper: Option<&CarveWorker>,
     ) -> Result<StreamedChunk, GeneratorError> {
+        self.stream_with_lookahead(chunk, helper, &VecDeque::new(), &mut Prepared::default())
+    }
+
+    pub(crate) fn stream_with_lookahead(
+        &mut self,
+        chunk: ChunkPos,
+        helper: Option<&CarveWorker>,
+        tail: &VecDeque<ChunkPos>,
+        prepared: &mut Prepared,
+    ) -> Result<StreamedChunk, GeneratorError> {
         Self::validate_chunk(chunk)?;
-        let center = self.compose(chunk, helper)?;
+        if let Some(helper) = helper {
+            self.prepare_sources(chunk, tail, helper, prepared)?;
+        }
+        let center = self.compose(chunk, prepared)?;
         let block_entities = self.composed_block_entities(chunk, &center);
         let blocks_y_fast = if self.gen_height == usize::from(self.geometry.height) {
             center.blocks_y_fast
@@ -1095,7 +1108,7 @@ impl VanillaChunkGenerator {
         }
         Self::validate_chunk(chunk)?;
         if target_status < ChunkStatus::Features {
-            self.ensure_proto_carved_with_pin(chunk, None, &mut BTreeMap::new())?;
+            self.ensure_proto_carved_with_pin(chunk, None, &mut Prepared::default())?;
             let proto = self
                 .proto_cache
                 .get(&chunk)
@@ -1129,7 +1142,7 @@ impl VanillaChunkGenerator {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                window.insert(npos, self.compose(npos, None)?);
+                window.insert(npos, self.compose(npos, &mut Prepared::default())?);
             }
         }
 
@@ -1792,8 +1805,8 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-static PROFILE: [(AtomicU64, AtomicU64); 52] =
-    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 52];
+static PROFILE: [(AtomicU64, AtomicU64); 56] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 56];
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
@@ -1858,6 +1871,10 @@ pub(crate) fn print_profile() {
         "scalar_surface",
         "upper",
         "lower",
+        "probe",
+        "spheres",
+        "inside",
+        "place_vein",
     ];
     for ((ns, calls), label) in PROFILE.iter().zip(labels) {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
@@ -1933,10 +1950,14 @@ mod tests {
             let mut samples = Vec::with_capacity(625);
             let start = std::time::Instant::now();
             for z in -312..-287 {
+                let mut prepared = Prepared::default();
                 for x in 400..425 {
                     let before = std::time::Instant::now();
                     let pos = ChunkPos { x, z };
-                    let chunk = generator.generate_streamed_chunk(pos, helper.as_ref())?;
+                    let end = (x + 4 - (x - 400) % 4).min(425);
+                    let tail = (x + 1..end).map(|x| ChunkPos { x, z }).collect();
+                    let worker = helper.as_ref();
+                    let chunk = generator.stream_with_lookahead(pos, worker, &tail, &mut prepared)?;
                     samples.push(before.elapsed());
                     for state in &chunk.blocks_y_fast {
                         digest = digest.rotate_left(9).wrapping_add(state.0 as u64);
@@ -2009,7 +2030,9 @@ mod tests {
         let original = a.finish()?;
         let mut b = west.plan_proto(center)?;
         b.structure_starts.clear();
-        let (blocks, ticks) = cache.load(slot, &b).ok_or(FeatureError::EmptyChunkStorage)?;
+        let (blocks, ticks) = cache
+            .load(slot, &b)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
         assert!(blocks == original.blocks_y_fast);
         assert_eq!(ticks, original.fluid_updates);
         b.chunk.z += 32;

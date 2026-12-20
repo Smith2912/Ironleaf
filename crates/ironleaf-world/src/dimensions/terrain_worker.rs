@@ -60,12 +60,13 @@ impl TerrainWorker {
                     true
                 };
                 while let Ok((mut generator, mut pos, mut tail)) = input.recv() {
+                    let mut prepared = crate::vanilla_generator::Prepared::default();
                     let last = loop {
                         // Lighting uses the live neighbors after installation.
                         #[cfg(test)]
                         let time_worker = std::time::Instant::now();
                         let result = generator
-                            .generate_streamed_chunk(pos, helper.as_ref())
+                            .stream_with_lookahead(pos, helper.as_ref(), &tail, &mut prepared)
                             .map_err(DimensionError::from)
                             .and_then(|generated| {
                                 #[cfg(test)]
