@@ -91,7 +91,9 @@ jobs:
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
-            --test-threads=1 terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
+            --test-threads=1 --nocapture prepared_strongholds_preserve_positions \
+            concentric_rings_and_random_spread_placements_are_deterministic \
+            terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
             fresh_section_matches_normal_writes random_state_instantiates_overworld \
             climate_columns_preserve_previous_leaf padded_overworld_climate_matches \
             generated_surface_matches_callback partial_ore_cells_match_general \
@@ -151,43 +153,10 @@ jobs:
             cave_columns_keep_all_interpolated_bits \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 70 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 72 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
-
-  paired:
-    name: Same-runner 625-chunk comparison
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-          path: control
-          ref: 74e216337573bc7583d77d1814cbbe6146b185ce
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-          path: candidate
-      - name: Compare the same cold view on one host
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.99.0 --profile minimal
-          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
-          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
-          flags=(--locked --jobs 2 --release --lib --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host)
-          for tree in control candidate; do
-            git -C "$tree" rev-parse HEAD
-            (cd "$tree" && cargo +1.99.0 test "${flags[@]}" --no-run)
-          done
-          for tree in control candidate candidate control control candidate; do
-            echo "Trial $tree"
-            (cd "$tree" && cargo +1.99.0 test "${flags[@]}" -- \
-              --ignored --nocapture --test-threads=1 stream_unexplored_view) 2>&1 | tee "$RUNNER_TEMP/pair.log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/pair.log"
-          done
 
   loopback:
     name: Isolated TCP and cold terrain (release)

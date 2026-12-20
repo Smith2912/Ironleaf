@@ -111,10 +111,21 @@ pub(super) struct TickTiming {
     pub prepare: Duration,
     pub simulate: Duration,
     pub sync: Duration,
+    #[cfg(test)]
+    pub totals: [Duration; 3],
+    #[cfg(test)]
+    pub samples: u64,
 }
 
 impl TickTiming {
     pub fn record(&mut self, prepare: Duration, simulate: Duration, sync: Duration) {
+        #[cfg(test)]
+        {
+            self.totals[0] += prepare;
+            self.totals[1] += simulate;
+            self.totals[2] += sync;
+            self.samples += 1;
+        }
         let total = prepare + simulate + sync;
         if total >= TICK_INTERVAL {
             self.over_budget = self.over_budget.saturating_add(1);

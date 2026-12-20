@@ -328,8 +328,12 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
                 && !p.chunk_flow.waiting(),
         );
     }
+    let timing = &world.streams.timing;
+    let [setup, simulate, sync] = timing
+        .totals
+        .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -435,6 +439,7 @@ fn socket_benchmark_server() -> Check<()> {
             }
             Ok(cmd) if cmd == "begin" => {
                 ticks.clear();
+                world.streams.timing = Default::default();
                 for peer in &mut peers {
                     peer.moves = 0;
                     peer.swings = 0;

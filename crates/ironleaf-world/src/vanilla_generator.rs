@@ -1830,9 +1830,16 @@ fn is_water_or_river_biome(b: BiomeId) -> bool {
 /// searches spirally from `(0, 0)` for a dry solid surface column above sea level (`y >= 63`)
 /// in a non-ocean/non-river biome, returning the feet `BlockPos` (`y` of the air block above ground).
 pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
-    let Ok(mut chunk_gen) = VanillaChunkGenerator::new(DimensionId::Overworld, seed) else {
+    let Ok(chunk_gen) = VanillaChunkGenerator::new(DimensionId::Overworld, seed) else {
         return BlockPos { x: 0, y: 64, z: 0 };
     };
+    dry_spawn_with_generator(chunk_gen)
+}
+
+// The dimension has already built the noise graph and located all 128
+// strongholds. Probe with a private cache so the live generator retains
+// exactly its initial biome tie state and structure history.
+pub(crate) fn dry_spawn_with_generator(mut chunk_gen: VanillaChunkGenerator) -> BlockPos {
     let mut ctx = SamplerContext::cached();
 
     // Check spiral of chunks around origin

@@ -18,7 +18,7 @@ use crate::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 use crate::vanilla_biomes::BIOME_PLAINS;
 use crate::vanilla_generator::{
     ChunkStatus, GeneratedChunk, GeneratorError, StreamedChunk, VanillaChunkGenerator,
-    find_dry_spawn_column,
+    dry_spawn_with_generator,
 };
 use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
@@ -205,7 +205,7 @@ impl DimensionState {
         let store = terrain_store(geometry, capped_chunks);
         let generator = VanillaChunkGenerator::new(dimension, seed)?;
         let spawn_pos = match dimension {
-            DimensionId::Overworld => find_dry_spawn_column(seed),
+            DimensionId::Overworld => dry_spawn_with_generator(generator.without_cache()),
             DimensionId::Nether => BlockPos { x: 0, y: 64, z: 0 },
             DimensionId::End => BlockPos {
                 x: 100,
@@ -1671,7 +1671,11 @@ mod tests {
     #[test]
     fn synchronous_columns_match_sparse_snapshots() -> Result<(), DimensionError> {
         let pos = ChunkPos { x: -3, z: 7 };
-        for dimension in [DimensionId::Overworld, DimensionId::Nether, DimensionId::End] {
+        for dimension in [
+            DimensionId::Overworld,
+            DimensionId::Nether,
+            DimensionId::End,
+        ] {
             let mut state = DimensionState::new(dimension, 42, 2)?;
             let pending = state.generate_now(pos, ChunkStatus::Features)?;
             assert!(matches!(&pending.source, TerrainSource::Staged(_)));

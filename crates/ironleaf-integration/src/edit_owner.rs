@@ -2308,7 +2308,10 @@ mod disposable_region_tests {
             snapshots(),
         )?;
         let mut shared = ChunkEditor::from_loaded_vanilla_window(&original.world, CENTER, 1)?;
-        assert_eq!(shared.region_breakable_count, original.region_breakable_count);
+        assert_eq!(
+            shared.region_breakable_count,
+            original.region_breakable_count
+        );
         for chunk in snapshots() {
             assert_eq!(shared.world.snapshot_chunk(chunk.position), Some(chunk));
         }

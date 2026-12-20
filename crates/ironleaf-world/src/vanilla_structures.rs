@@ -24,6 +24,7 @@ use crate::vanilla_router::VanillaNoiseRouter;
 
 pub mod data_registries;
 pub mod dedicated;
+mod rings;
 pub mod templates;
 
 pub use crate::vanilla_features::PlacedEntityMeta;
@@ -959,75 +960,18 @@ pub fn generate_concentric_ring_positions(
     preferred_biomes_hi: u64,
     biome_source: Option<(&VanillaBiomeSource, &VanillaNoiseRouter)>,
 ) -> Vec<ChunkPos> {
-    if count <= 0 {
-        return Vec::new();
+    let sites = rings::candidates(seed, distance, spread_init, count);
+    let Some((source, router)) = biome_source else {
+        return sites.map(|s| s.center).collect();
+    };
+    let preferred = (preferred_biomes_lo, preferred_biomes_hi);
+    if (distance, spread_init, count) == (32, 3, 128)
+        && let VanillaBiomeSource::Overworld(params) = source
+    {
+        let sites = sites.collect::<Vec<_>>();
+        return rings::prepare_positions(&sites, params, router, preferred);
     }
-    let mut rng = LegacyRandomSource::new(seed);
-    let mut angle = rng.next_double() * std::f64::consts::TAU;
-    let mut spread = spread_init.max(1);
-    let mut pos_in_circle = 0;
-    let mut circle = 0;
-    let mut out = Vec::with_capacity(count as usize);
-    let mut ctx = SamplerContext::cached();
-
-    for i in 0..count {
-        let dist = f64::from(4 * distance + distance * circle * 6)
-            + (rng.next_double() - 0.5) * f64::from(distance) * 2.5;
-        let init_x = (angle.cos() * dist).round() as i32;
-        let init_z = (angle.sin() * dist).round() as i32;
-        let biome_seed = rng.next_long();
-
-        let chosen = if let Some((bsrc, router)) = biome_source {
-            let mut search_rng = LegacyRandomSource::new(biome_seed);
-            let center_bx = (init_x << 4) + 8;
-            let center_bz = (init_z << 4) + 8;
-            let mut found: Option<ChunkPos> = None;
-            let mut match_count = 0_i32;
-            // Quart square scan over +-112 blocks at quartY=0, step=1 (BiomeSource.findBiomeHorizontal)
-            let q_radius = 112 >> 2;
-            let q_cx = center_bx >> 2;
-            let q_cz = center_bz >> 2;
-            for dz in -q_radius..=q_radius {
-                for dx in -q_radius..=q_radius {
-                    let qx = q_cx + dx;
-                    let qz = q_cz + dz;
-                    let biome = bsrc.biome_at_quart(router, &mut ctx, qx, 0, qz);
-                    if preferred_biome_matches(preferred_biomes_lo, preferred_biomes_hi, biome) {
-                        if found.is_none()
-                            || search_rng.next_int_bound(match_count + 1).unwrap_or(0) == 0
-                        {
-                            found = Some(ChunkPos {
-                                x: qx >> 2,
-                                z: qz >> 2,
-                            });
-                        }
-                        match_count += 1;
-                    }
-                }
-            }
-            found.unwrap_or(ChunkPos {
-                x: init_x,
-                z: init_z,
-            })
-        } else {
-            ChunkPos {
-                x: init_x,
-                z: init_z,
-            }
-        };
-        out.push(chosen);
-
-        angle += std::f64::consts::TAU / f64::from(spread);
-        pos_in_circle += 1;
-        if pos_in_circle == spread {
-            circle += 1;
-            pos_in_circle = 0;
-            spread += 2 * spread / (circle + 1);
-            spread = spread.min((count - i).max(1));
-            angle += rng.next_double() * std::f64::consts::TAU;
-        }
-    }
-    out
+    rings::scan_positions(sites, source, router, preferred)
 }
 
 // ---------------------------------------------------------------------------

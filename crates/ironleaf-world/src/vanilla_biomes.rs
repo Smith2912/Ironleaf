@@ -1033,6 +1033,16 @@ impl<T: Copy> ClimateRTree<T> {
         result
     }
 
+    pub(crate) fn nearest(&self, point: ClimateTargetPoint) -> ClimateMatch {
+        let target = point.to_parameter_array();
+        let leaf = self.search_node(self.root, &target, None);
+        ClimateMatch {
+            target,
+            leaf,
+            cost: self.nodes[leaf].distance(&target),
+        }
+    }
+
     pub fn search(&self, target: ClimateTargetPoint, last_leaf: &mut Option<usize>) -> T {
         let target_arr = target.to_parameter_array();
         let best_idx = self.search_node(self.root, &target_arr, *last_leaf);
@@ -1513,13 +1523,16 @@ impl<T: Copy> ClimateParameterList<T> {
     }
 
     pub(crate) fn nearest(&self, point: ClimateTargetPoint) -> ClimateMatch {
-        let target = point.to_parameter_array();
-        let leaf = self.index.search_node(self.index.root, &target, None);
-        ClimateMatch {
-            target,
-            leaf,
-            cost: self.index.nodes[leaf].distance(&target),
-        }
+        self.index.nearest(point)
+    }
+
+    pub(crate) fn index(&self) -> &ClimateRTree<T> {
+        &self.index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_leaf(&self) -> Option<usize> {
+        *self.last_leaf.borrow()
     }
 
     #[inline]
