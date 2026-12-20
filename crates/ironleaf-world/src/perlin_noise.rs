@@ -27,7 +27,6 @@ pub enum SmearError {
 #[derive(Debug, Clone, Copy)]
 pub struct PerlinNoise {
     permutation: [u8; 256],
-    gradients: [u32; 257],
     offsets: [f64; 3],
 }
 
@@ -55,12 +54,8 @@ impl PerlinNoise {
                 return Err(NoiseError::NegativeZeroOffset);
             }
         }
-        // The last permutation is always followed by a gradient lookup.
-        // Duplicate entry zero to read both Z corners even at the wrap.
-        let gradients = std::array::from_fn(|i| GRAD_BITS[usize::from(permutation[i & 255] & 15)]);
         Ok(Self {
             permutation,
-            gradients,
             offsets,
         })
     }
@@ -344,18 +339,12 @@ impl PerlinNoise {
         let py01 = i32::from(self.permute(xz.px0 + cy1));
         let py11 = i32::from(self.permute(xz.px1 + cy1));
 
-        let [a, b, c, d] = [py00, py10, py01, py11].map(|py| ((py + xz.cell_z) & 255) as usize);
-        let g = &self.gradients;
-        [
-            g[a],
-            g[b],
-            g[c],
-            g[d],
-            g[a + 1],
-            g[b + 1],
-            g[c + 1],
-            g[d + 1],
-        ]
+        // Keep one shared 64-byte table. Native cave owners embed many
+        // samplers, so a separate gradient table per permutation would
+        // exceed their fixed memory budget. Wrap both Z corners normally.
+        let [a, b, c, d] = [py00, py10, py01, py11].map(|py| py + xz.cell_z);
+        [a, b, c, d, a + 1, b + 1, c + 1, d + 1]
+            .map(|z| GRAD_BITS[usize::from(self.permute(z) & 15)])
     }
 
     #[inline]
@@ -751,10 +740,12 @@ mod tests {
                 );
             }
         }
-        for (i, &bits) in noise.gradients.iter().enumerate() {
+        assert_eq!(std::mem::size_of::<PerlinNoise>(), 256 + 3 * 8);
+        for i in 0..=256 {
+            let bits = GRAD_BITS[usize::from(noise.permute(i) & 15)];
             assert_eq!(
                 gradient(bits).map(f32::to_bits),
-                GRAD_TABLE[(p(i as i32) & 15) as usize].map(f32::to_bits)
+                GRAD_TABLE[(p(i) & 15) as usize].map(f32::to_bits)
             );
         }
         Ok(())
