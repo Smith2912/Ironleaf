@@ -316,11 +316,6 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, field, grid, dest);
             });
         }
-        #[cfg(test)]
-        if !crate::vanilla_features::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed) {
-            Self::cave_reference(&corners, levels, out);
-            return;
-        }
         Self::cave_columns(&corners, levels, out);
     }
 
@@ -350,7 +345,9 @@ impl CompiledDensityArena {
                         v[f][x] += step[f][x] * 0.0;
                     }
                 }
-                let cells = group.each_mut().map(|col| &mut col.as_chunks_mut::<8>().0[y]);
+                let cells = group
+                    .each_mut()
+                    .map(|col| &mut col.as_chunks_mut::<8>().0[y]);
                 for dy in 0..8 {
                     for x in 0..4 {
                         let base = Self::eval_unary(UnaryOp::Squeeze, cells[x][dy]);

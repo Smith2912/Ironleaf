@@ -875,6 +875,48 @@ struct BandSites {
 }
 
 impl BandSites {
+    // Each site supplies twelve distances, one per block height.
+    // Sort three groups of four. Pair the lowest of one group with
+    // the highest of the other to discard their upper half in one pass.
+    #[inline]
+    fn closest(&self, x: i32, z: i32) -> [[i16; 12]; 4] {
+        type Keys = [[i16; 12]; 4];
+        #[inline]
+        fn order(keys: &mut Keys, i: usize, j: usize) {
+            let (a, b) = (keys[i], keys[j]);
+            keys[i] = std::array::from_fn(|k| a[k].min(b[k]));
+            keys[j] = std::array::from_fn(|k| a[k].max(b[k]));
+        }
+        let sorted = |start: usize| -> Keys {
+            let mut rows = std::array::from_fn(|i| {
+                let [sx, sz] = self.xz[start + i];
+                let dx = sx - x;
+                let dz = sz - z;
+                let horizontal = ((dx * dx + dz * dz) * 16) as i16;
+                self.vertical[start + i].map(|dy| horizontal + dy)
+            });
+            order(&mut rows, 0, 1);
+            order(&mut rows, 2, 3);
+            order(&mut rows, 0, 2);
+            order(&mut rows, 1, 3);
+            order(&mut rows, 1, 2);
+            rows
+        };
+        let mut best = sorted(0);
+        for start in [4, 8] {
+            let next = sorted(start);
+            for (row, other) in best.iter_mut().zip(next.iter().rev()) {
+                *row = std::array::from_fn(|k| row[k].min(other[k]));
+            }
+            // The four retained rows form a bitonic sequence per height.
+            order(&mut best, 0, 2);
+            order(&mut best, 1, 3);
+            order(&mut best, 0, 1);
+            order(&mut best, 2, 3);
+        }
+        best
+    }
+
     fn prepare(aq: &mut NoiseBasedAquifer, anchor: usize, [cx, cy, cz]: [i32; 3]) -> Self {
         let bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
         let mut plan = Self {
@@ -945,20 +987,31 @@ impl AquiferBand {
             aq.band_sites[slot].insert(prepared)
         };
         self.sites = plan.sites;
-        let mut best = [[i16::MAX; 12]; 4];
-        for (&[sx, sz], vertical) in plan.xz.iter().zip(&plan.vertical) {
-            let dx = sx - x;
-            let dz = sz - z;
-            let horizontal = ((dx * dx + dz * dz) * 16) as i16;
-            // Rank all twelve levels at once. Keep the levels adjacent
-            // in each min/max step so independent comparisons vectorize.
-            let mut keys = vertical.map(|dy| horizontal + dy);
-            for row in &mut best {
-                let prior = *row;
-                *row = std::array::from_fn(|i| prior[i].min(keys[i]));
-                keys = std::array::from_fn(|i| prior[i].max(keys[i]));
+        #[cfg(test)]
+        let compare =
+            crate::vanilla_features::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let best = if !compare {
+            let mut best = [[i16::MAX; 12]; 4];
+            for (&[sx, sz], vertical) in plan.xz.iter().zip(&plan.vertical) {
+                let dx = sx - x;
+                let dz = sz - z;
+                let horizontal = ((dx * dx + dz * dz) * 16) as i16;
+                // Rank all twelve levels at once. Keep the levels adjacent
+                // in each min/max step so independent comparisons vectorize.
+                let mut keys = vertical.map(|dy| horizontal + dy);
+                for row in &mut best {
+                    let prior = *row;
+                    *row = std::array::from_fn(|i| prior[i].min(keys[i]));
+                    keys = std::array::from_fn(|i| prior[i].max(keys[i]));
+                }
             }
-        }
+            best
+        } else {
+            plan.closest(x, z)
+        };
+        #[cfg(not(test))]
+        let best = plan.closest(x, z);
         #[cfg(test)]
         crate::vanilla_generator::record(76, time_band);
         self.keys = best;

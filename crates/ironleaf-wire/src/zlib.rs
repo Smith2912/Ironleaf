@@ -180,6 +180,39 @@ fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
     }
 }
 
+// Each match fits in 31 bits including the 13 possible distance extras.
+// Keep the encoder's first-covering length choice, including length 258.
+const LENGTH_WORD: [(u32, u8); MAX_MATCH + 1] = {
+    let mut entries = [(0, 0); MAX_MATCH + 1];
+    let mut len = MIN_MATCH;
+    while len <= MAX_MATCH {
+        let i = LENGTH_INDEX[len] as usize;
+        let symbol = i as u32 + 257;
+        let (word, n) = if symbol <= 279 {
+            (symbol - 256, 7)
+        } else {
+            (0xc0 + symbol - 280, 8)
+        };
+        let bits = word.reverse_bits() >> (32 - n);
+        let extra = (len as u32 - LENGTH_BASE[i] as u32) << n;
+        entries[len] = (bits | extra, n + LENGTH_EXTRA[i]);
+        len += 1;
+    }
+    entries
+};
+
+#[inline]
+fn write_packed_match(writer: &mut BitWriter, length: usize, distance: usize) {
+    let (len, width) = LENGTH_WORD[length];
+    let i = distance_index(distance);
+    let code = (i as u32).reverse_bits() >> 27;
+    let extra = distance as u32 - u32::from(DIST_BASE[i]);
+    writer.write_bits(
+        len | ((code | (extra << 5)) << width),
+        width + 5 + DIST_EXTRA[i],
+    );
+}
+
 // These equally sized windows may overlap. Count complete words first, then
 // find the first unequal byte in the partial word or the short tail.
 #[inline]
@@ -200,11 +233,37 @@ fn matching_prefix(a: &[u8], b: &[u8]) -> usize {
             .count()
 }
 
+trait History: Copy {
+    const EMPTY: Self;
+    fn store(pos: usize, previous: u32) -> Self;
+    fn previous(self, pos: usize) -> u32;
+}
+
+impl History for u32 {
+    const EMPTY: Self = NONE;
+    fn store(_: usize, previous: u32) -> Self {
+        previous
+    }
+    fn previous(self, _: usize) -> u32 {
+        self
+    }
+}
+
+impl History for u16 {
+    const EMPTY: Self = 0;
+    fn store(pos: usize, previous: u32) -> Self {
+        (pos as u32).wrapping_sub(previous).min(u32::from(u16::MAX)) as u16
+    }
+    fn previous(self, pos: usize) -> u32 {
+        (pos as u32).wrapping_sub(u32::from(self))
+    }
+}
+
 #[inline]
-fn insert_pos(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [u32]) {
+fn insert_pos<H: History>(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [H]) {
     if pos + 2 < input.len() {
         let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
-        prev[pos & WINDOW_MASK] = head[h];
+        prev[pos & WINDOW_MASK] = H::store(pos, head[h]);
         head[h] = pos as u32;
     }
 }
@@ -249,6 +308,24 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress_trial::<0, u32>(input)
+}
+
+#[doc(hidden)]
+pub fn compare_chunk_compression(input: &[u8], mode: usize) -> Result<Vec<u8>, WireError> {
+    match mode {
+        1 => compress_trial::<1, u32>(input),
+        2 => compress_trial::<2, u32>(input),
+        3 => compress_trial::<3, u32>(input),
+        4 => compress_trial::<0, u16>(input),
+        5 => compress_trial::<1, u16>(input),
+        6 => compress_trial::<2, u16>(input),
+        7 => compress_trial::<3, u16>(input),
+        _ => compress_zlib(input),
+    }
+}
+
+fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, WireError> {
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -273,7 +350,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
         let mut prev = Vec::new();
         prev.try_reserve_exact(prev_len)
             .map_err(|_| WireError::AllocationFailed)?;
-        prev.resize(prev_len, NONE);
+        prev.resize(prev_len, H::EMPTY);
 
         let mut pos = 0_usize;
         while pos < input.len() {
@@ -284,7 +361,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
             }
             let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
             let mut cand = head[h];
-            prev[pos & WINDOW_MASK] = cand;
+            prev[pos & WINDOW_MASK] = H::store(pos, cand);
             head[h] = pos as u32;
 
             let max_len = (input.len() - pos).min(MAX_MATCH);
@@ -302,7 +379,13 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 // A full match ends the search immediately, so best_len is
                 // strictly inside both slices whenever the loop continues.
                 let source = &input[cand_usize..cand_usize + max_len];
-                if source[best_len] == target[best_len] && source[0] == target[0] {
+                let possible = if MODE & 2 != 0 && best_len >= 3 {
+                    let start = best_len - 3;
+                    source[start..=best_len] == target[start..=best_len]
+                } else {
+                    source[best_len] == target[best_len] && source[0] == target[0]
+                };
+                if possible {
                     let m = matching_prefix(source, target);
                     if m >= MIN_MATCH && m > best_len {
                         best_len = m;
@@ -317,12 +400,16 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 if dist == WINDOW_SIZE {
                     break;
                 }
-                cand = prev[cand_usize & WINDOW_MASK];
+                cand = prev[cand_usize & WINDOW_MASK].previous(cand_usize);
                 steps += 1;
             }
 
             if best_len >= MIN_MATCH {
-                write_fixed_match(&mut writer, best_len, best_dist);
+                if MODE & 1 != 0 {
+                    write_packed_match(&mut writer, best_len, best_dist);
+                } else {
+                    write_fixed_match(&mut writer, best_len, best_dist);
+                }
                 if best_len <= 16 {
                     for k in (pos + 1)..(pos + best_len) {
                         insert_pos(k, input, &mut head, &mut prev);

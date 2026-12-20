@@ -4036,8 +4036,6 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
     let mut placed = false;
     let table = ore_masks();
     let grouped = size >= 32 && discard_air == 0.0 && region.staged_window().is_some();
-    #[cfg(test)]
-    let grouped = grouped && super::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed);
     visit_ore_cells(
         &spheres,
         [x_start, y_start, z_start],
