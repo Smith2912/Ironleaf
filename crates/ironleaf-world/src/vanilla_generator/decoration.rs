@@ -264,7 +264,11 @@ fn run_one(work: &Work) -> bool {
         return false;
     };
     // The lock is released before touching noise, caves or surfaces.
-    let _ = reply.send(plan.finish());
+    let _ = reply.send(plan.finish().map(|mut proto| {
+        let packed = PackedProtos::encode(&proto.blocks_y_fast);
+        proto.packed = (packed.len() <= MAX_HOT_RUNS).then_some(packed);
+        proto
+    }));
     true
 }
 
@@ -795,7 +799,31 @@ mod tests {
             assert!(window.chunks[0] == proto.blocks_y_fast);
             window.chunks[0][height - 1] = BLOCK_STONE;
             window.occupied = height;
+            // A fork may retain a copy across eviction, then become the
+            // sole owner before a second trip through the packed cache.
+            assert!(unpacked.packed.is_some());
+            let retained = Arc::new(unpacked);
+            packed.insert(pos, Arc::clone(&retained));
+            let shared = packed
+                .take(pos, height)
+                .ok_or(FeatureError::EmptyChunkStorage)?;
+            assert_eq!(shared.blocks_y_fast, proto.blocks_y_fast);
+            packed.insert(pos, retained);
+            let unique = packed
+                .take(pos, height)
+                .ok_or(FeatureError::EmptyChunkStorage)?;
+            assert_eq!(unique.blocks_y_fast, proto.blocks_y_fast);
+            assert_eq!(packed.runs, 0);
         }
+        for (i, state) in proto.blocks_y_fast.iter_mut().enumerate() {
+            *state = if i % 2 == 0 { BLOCK_AIR } else { BLOCK_STONE };
+        }
+        packed.insert(pos, Arc::new(proto.clone()));
+        let mixed = packed
+            .take(pos, height)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        assert!(mixed.packed.is_none());
+        assert_eq!(mixed.blocks_y_fast, proto.blocks_y_fast);
         Ok(())
     }
 

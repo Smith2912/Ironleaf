@@ -69,44 +69,35 @@ struct PackedProtos {
     runs: usize,
 }
 
+type PackedRuns = Box<[(VanillaBlockState, u32)]>;
+// One optional copy per active immutable proto or outstanding terrain
+// plan (128 + 36 per worker), capped at 32 KiB each. Move it into the
+// existing 48 MiB packed cache on eviction rather than scanning twice.
+const MAX_HOT_RUNS: usize = 4096;
+
 struct PackedProto {
     metadata: ProtoChunkData,
-    columns: Box<[(VanillaBlockState, u32)]>,
+    columns: PackedRuns,
 }
 
 impl PackedProtos {
     // Uniform lanes let LLVM compare an entire span at once. Split
     // mixed lanes in scalar order so even runs crossing a column or a
     // lane boundary use exactly one entry in the existing byte budget.
-    fn encode(
-        blocks: &[VanillaBlockState],
-        height: usize,
-        occupied: usize,
-    ) -> Box<[(VanillaBlockState, u32)]> {
+    fn encode(blocks: &[VanillaBlockState]) -> PackedRuns {
         let Some(&first) = blocks.first() else {
             return Box::default();
         };
         let mut runs = Vec::with_capacity(1024);
         let mut state = first;
         let mut count = 0_u32;
-        let sky = (height - occupied) as u32;
-        for column in blocks.chunks_exact(height) {
-            let (lanes, tail) = column[..occupied].as_chunks::<16>();
-            for lane in lanes {
-                if *lane == [state; 16] {
-                    count += 16;
-                    continue;
-                }
-                for &next in lane {
-                    if next != state {
-                        runs.push((state, count));
-                        state = next;
-                        count = 0;
-                    }
-                    count += 1;
-                }
+        let (lanes, tail) = blocks.as_chunks::<16>();
+        for lane in lanes {
+            if *lane == [state; 16] {
+                count += 16;
+                continue;
             }
-            for &next in tail {
+            for &next in lane {
                 if next != state {
                     runs.push((state, count));
                     state = next;
@@ -114,15 +105,14 @@ impl PackedProtos {
                 }
                 count += 1;
             }
-            // The immutable proto has already checked all omitted sections.
-            if sky != 0 {
-                if state != BLOCK_AIR {
-                    runs.push((state, count));
-                    state = BLOCK_AIR;
-                    count = 0;
-                }
-                count += sky;
+        }
+        for &next in tail {
+            if next != state {
+                runs.push((state, count));
+                state = next;
+                count = 0;
             }
+            count += 1;
         }
         runs.push((state, count));
         runs.into_boxed_slice()
@@ -134,24 +124,32 @@ impl PackedProtos {
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
-        let height = data.blocks_y_fast.len() / 256;
-        let columns = Self::encode(&data.blocks_y_fast, height, data.occupied);
-        // Neither packer needs to copy a shared 384 KiB block buffer.
-        let metadata = match Arc::try_unwrap(data) {
+        let (metadata, columns) = match Arc::try_unwrap(data) {
             Ok(mut owned) => {
+                let columns = owned
+                    .packed
+                    .take()
+                    .unwrap_or_else(|| Self::encode(&owned.blocks_y_fast));
                 owned.structure_starts = None;
                 owned.blocks_y_fast = Vec::new();
-                owned
+                (owned, columns)
             }
-            Err(shared) => ProtoChunkData {
-                blocks_y_fast: Vec::new(),
-                structure_starts: None,
-                occupied: shared.occupied,
-                biomes_quart: shared.biomes_quart.clone(),
-                biome_sections: shared.biome_sections.clone(),
-                surface_biome: shared.surface_biome,
-                fluid_updates: shared.fluid_updates.clone(),
-            },
+            Err(shared) => (
+                ProtoChunkData {
+                    blocks_y_fast: Vec::new(),
+                    packed: None,
+                    structure_starts: None,
+                    occupied: shared.occupied,
+                    biomes_quart: shared.biomes_quart.clone(),
+                    biome_sections: shared.biome_sections.clone(),
+                    surface_biome: shared.surface_biome,
+                    fluid_updates: shared.fluid_updates.clone(),
+                },
+                shared
+                    .packed
+                    .clone()
+                    .unwrap_or_else(|| Self::encode(&shared.blocks_y_fast)),
+            ),
         };
         while self.chunks.len() >= MAX_PACKED_CHUNKS || self.runs + columns.len() > MAX_PACKED_RUNS
         {
@@ -184,6 +182,7 @@ impl PackedProtos {
         }
         debug_assert_eq!(blocks.len(), 256 * height);
         metadata.blocks_y_fast = blocks;
+        metadata.packed = (columns.len() <= MAX_HOT_RUNS).then_some(columns);
         #[cfg(test)]
         crate::vanilla_generator::record(11, time_unpack);
         Some(metadata)
@@ -291,6 +290,7 @@ impl std::error::Error for GeneratorError {}
 #[derive(Debug, Clone)]
 struct ProtoChunkData {
     blocks_y_fast: Vec<VanillaBlockState>,
+    packed: Option<PackedRuns>,
     occupied: usize,
     biomes_quart: Vec<BiomeId>,
     biome_sections: Vec<[i32; 64]>,
@@ -1046,6 +1046,7 @@ impl ProtoPlan {
         }
         Ok(ProtoChunkData {
             blocks_y_fast,
+            packed: None,
             occupied,
             biomes_quart: self.biomes_quart,
             biome_sections: self.biome_sections,
@@ -2104,7 +2105,7 @@ mod tests {
                     .chunk_by(|a, b| a == b)
                     .map(|run| (run[0], run.len() as u32))
                     .collect();
-                let packed = PackedProtos::encode(&blocks, count, count);
+                let packed = PackedProtos::encode(&blocks);
                 assert_eq!(&*packed, &expected[..]);
             }
         }

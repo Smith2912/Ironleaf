@@ -798,7 +798,9 @@ pub fn template_jigsaws(
     static ROTATED: [OnceLock<Box<[JigsawBlockInfo]>>; TEMPLATE_COUNT * 4] =
         [const { OnceLock::new() }; TEMPLATE_COUNT * 4];
     let slot = usize::from(id.0) * 4 + rot as usize;
-    let mut out = if slice.jigsaws.len() <= 16 && let Some(cache) = ROTATED.get(slot) {
+    let mut out = if slice.jigsaws.len() <= 16
+        && let Some(cache) = ROTATED.get(slot)
+    {
         cache
             .get_or_init(|| relative_jigsaws(&slice, rot).into_boxed_slice())
             .to_vec()
@@ -2771,20 +2773,30 @@ impl PoolAliasLookup {
     }
 
     pub fn lookup(&self, pool_id: Option<TemplatePoolId>, pool_str_idx: u16) -> TemplatePoolId {
+        let fallback = pool_id.unwrap_or(TemplatePoolId(124)); // minecraft:empty
+        if self.map.is_empty() {
+            return fallback;
+        }
         if let Some(&mapped) = self.map.get(&pool_str_idx) {
             return mapped;
         }
-        if let Some(pid) = pool_id {
-            // Check if pid's name is also overridden
-            if let Some(p) = TEMPLATE_POOLS.get(usize::from(pid.0))
-                && let Some(idx) = STRING_TABLE.iter().position(|&s| s == p.name)
-                && let Some(&mapped) = self.map.get(&(idx as u16))
-            {
-                return mapped;
-            }
-            return pid;
+        // A string alias takes precedence over a pool-name alias. The
+        // table index is immutable, but the mapping depends on the start.
+        static NAMES: [OnceLock<Option<u16>>; TEMPLATE_POOL_COUNT] =
+            [const { OnceLock::new() }; TEMPLATE_POOL_COUNT];
+        if let Some(slot) = pool_id.map(|id| usize::from(id.0))
+            && let Some(name) = NAMES.get(slot)
+            && let Some(key) = name.get_or_init(|| {
+                STRING_TABLE
+                    .iter()
+                    .position(|&s| s == TEMPLATE_POOLS[slot].name)
+                    .map(|i| i as u16)
+            })
+            && let Some(&mapped) = self.map.get(key)
+        {
+            return mapped;
         }
-        TemplatePoolId(124) // minecraft:empty
+        fallback
     }
 }
 
@@ -3294,6 +3306,11 @@ fn expand_jigsaw_children(
                 }
                 for tgt_rot in Rotation::shuffled(rng) {
                     let tgt_jigsaws = element_jigsaws(cand_el, [0, 0, 0], tgt_rot, rng);
+                    let mut compatible =
+                        tgt_jigsaws.iter().filter(|j| src_j.can_attach(j)).peekable();
+                    if compatible.peek().is_none() {
+                        continue;
+                    }
                     let Some(hack_bb) = element_bounding_box(cand_el, [0, 0, 0], tgt_rot) else {
                         continue;
                     };
@@ -3317,18 +3334,13 @@ fn expand_jigsaw_children(
                         0
                     };
 
-                    for tgt_j in &tgt_jigsaws {
-                        if !src_j.can_attach(tgt_j) {
-                            continue;
-                        }
+                    for tgt_j in compatible {
                         let raw_pos = [
                             tgt_jigsaw_pos[0] - tgt_j.pos[0],
                             tgt_jigsaw_pos[1] - tgt_j.pos[1],
                             tgt_jigsaw_pos[2] - tgt_j.pos[2],
                         ];
-                        let Some(raw_bb) = element_bounding_box(cand_el, raw_pos, tgt_rot) else {
-                            continue;
-                        };
+                        let raw_bb = hack_bb.moved(raw_pos[0], raw_pos[1], raw_pos[2]);
                         let tgt_rigid = cand_el.projection == Projection::Rigid;
                         let tgt_j_local_y = tgt_j.pos[1];
                         let delta_y = src_j_local_y - tgt_j_local_y + step[1];
@@ -5334,6 +5346,27 @@ mod tests {
         ) {
             self.be_data.push((pos, data.to_vec(), cleared));
         }
+    }
+
+    #[test]
+    fn alias_index_preserves_precedence_across_structure_starts() {
+        let empty = PoolAliasLookup::default();
+        let mut aliases = PoolAliasLookup::default();
+        for (slot, pool) in TEMPLATE_POOLS.iter().enumerate() {
+            let id = TemplatePoolId(slot as u8);
+            assert_eq!(empty.lookup(Some(id), 0), id);
+            let Some(idx) = STRING_TABLE.iter().position(|&s| s == pool.name) else {
+                continue;
+            };
+            aliases.map.clear();
+            aliases.map.insert(idx as u16, TemplatePoolId(1));
+            assert_eq!(aliases.lookup(Some(id), u16::MAX), TemplatePoolId(1));
+            aliases.map.insert(u16::MAX, TemplatePoolId(2));
+            assert_eq!(aliases.lookup(Some(id), u16::MAX), TemplatePoolId(2));
+            assert_eq!(aliases.lookup(None, u16::MAX), TemplatePoolId(2));
+            assert_eq!(empty.lookup(Some(id), u16::MAX), id);
+        }
+        assert_eq!(empty.lookup(None, 0), TemplatePoolId(124));
     }
 
     #[test]

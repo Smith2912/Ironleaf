@@ -141,14 +141,13 @@ jobs:
             streamed_sky_columns_match_queue \
             jigsaw_reservations_match voxel_shape_attach_inside_source \
             cached_jigsaws_keep_translation \
+            alias_index_preserves_precedence \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 59 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 60 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
-          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
-            --ignored --test-threads=1 --nocapture compare_mixed_palettes
 
   streaming:
     name: Two-player streaming and tick timings
@@ -187,6 +186,33 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+      - name: Compare release and profile-guided builds on the same processor
+        shell: bash
+        run: |
+          set -euo pipefail
+          host=(cargo +1.99.0 test --locked --jobs 2 --release --lib
+            --target x86_64-unknown-linux-gnu -p ironleaf-playtest-host)
+          flags="-Ctarget-cpu=x86-64-v3"
+          RUSTFLAGS="$flags" "${host[@]}" --no-run
+          rustup component add llvm-tools-preview --toolchain 1.99.0
+          cpu=$(rustc +1.99.0 -vV | sed -n 's/^host: //p')
+          profdata="$(rustc +1.99.0 --print sysroot)/lib/rustlib/$cpu/bin/llvm-profdata"
+          work=$(mktemp -d "$RUNNER_TEMP/ironleaf-profile.XXXXXX")
+          # No training on the measured destination or on a player save.
+          RUSTFLAGS="$flags -Cprofile-generate=$work" "${host[@]}" -- \
+            --ignored --test-threads=1 stream_full_cold_view stream_crowded_view
+          "$profdata" merge -o "$RUNNER_TEMP/ironleaf.profdata" "$work"
+          guided="$flags -Cprofile-use=$RUNNER_TEMP/ironleaf.profdata"
+          RUSTFLAGS="$guided" "${host[@]}" --no-run
+          for profile in release guided guided release release guided; do
+            codegen="$flags"
+            if [[ "$profile" == guided ]]; then codegen="$guided"; fi
+            echo "release profile=$profile"
+            RUSTFLAGS="$codegen" "${host[@]}" -- \
+              --ignored --test-threads=1 --nocapture stream_unexplored_view \
+              | tee "$RUNNER_TEMP/production.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/production.log"
+          done
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})
