@@ -2431,19 +2431,55 @@ fn place_geode(
     let min_z = origin[2] + p.min_gen_off;
     let max_z = origin[2] + p.max_gen_off;
 
+    // The current geode is a 33³ cube. Share lattice work across its
+    // planes, then consume samples in the original Z/Y/X feature order.
+    // Fall back per point for other sizes or out-of-range coordinates.
+    let planes = geode_noise.as_ref().and_then(|sampler| {
+        if max_x - min_x != 32 {
+            return None;
+        }
+        let mut values = vec![[[0.0; 33]; 33]; 33];
+        for layer in sampler.layers() {
+            layer
+                .noise
+                .add_block_planes(
+                    [min_x, min_y, min_z],
+                    layer.frequency,
+                    layer.amplitude,
+                    &mut values,
+                )
+                .ok()?;
+        }
+        Some(values)
+    });
+    // Both fields use exact inverse distances from integer squared
+    // offsets. The table occupies 16 KiB across all workers.
+    static DISTANCES: OnceLock<[f64; 2048]> = OnceLock::new();
+    let table = DISTANCES.get_or_init(|| std::array::from_fn(|i| 1.0 / (i as f64).sqrt()));
+    let distance = |d2: i32| {
+        table
+            .get(d2 as usize)
+            .copied()
+            .unwrap_or_else(|| 1.0 / f64::from(d2).sqrt())
+    };
+
     for z in min_z..=max_z {
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let pos = [x, y, z];
-                let n_off = geode_noise.as_ref().map_or(0.0, |n| {
-                    f64::from(n.sample(f64::from(x), f64::from(y), f64::from(z))) * p.noise_mult
-                });
+                let noise = match &planes {
+                    Some(data) => {
+                        data[(y - min_y) as usize][(z - min_z) as usize][(x - min_x) as usize]
+                    }
+                    None => geode_noise
+                        .as_ref()
+                        .map_or(0.0, |n| n.sample(f64::from(x), f64::from(y), f64::from(z))),
+                };
+                let n_off = f64::from(noise) * p.noise_mult;
                 let mut dist_shell = 0.0_f64;
                 for &(pt, po) in &points {
-                    let d2 = f64::from(
-                        (x - pt[0]).pow(2) + (y - pt[1]).pow(2) + (z - pt[2]).pow(2) + po,
-                    );
-                    dist_shell += 1.0 / d2.sqrt() + n_off;
+                    let d2 = (x - pt[0]).pow(2) + (y - pt[1]).pow(2) + (z - pt[2]).pow(2) + po;
+                    dist_shell += distance(d2) + n_off;
                 }
                 if dist_shell.is_nan() || dist_shell < outer_crust {
                     continue;
@@ -2457,13 +2493,11 @@ fn place_geode(
                 } else {
                     let mut dist_crack = 0.0_f64;
                     for &cp in &crack_pts {
-                        let d2 = f64::from(
-                            (x - cp[0]).pow(2)
-                                + (y - cp[1]).pow(2)
-                                + (z - cp[2]).pow(2)
-                                + p.crack_off,
-                        );
-                        dist_crack += 1.0 / d2.sqrt() + n_off;
+                        let d2 = (x - cp[0]).pow(2)
+                            + (y - cp[1]).pow(2)
+                            + (z - cp[2]).pow(2)
+                            + p.crack_off;
+                        dist_crack += distance(d2) + n_off;
                     }
                     if gen_crack && dist_crack >= crack_size {
                         let _ = region.set_block(x, y, z, air);

@@ -155,6 +155,8 @@ pub(super) struct StreamState {
     serial_control: bool,
     #[cfg(test)]
     phases: [Duration; 4],
+    #[cfg(test)]
+    encoded_bytes: usize,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -681,6 +683,10 @@ impl MultiplayerWorld {
                 break;
             }
             bytes += frame.len();
+            #[cfg(test)]
+            {
+                self.streams.encoded_bytes += frame.len();
+            }
             frames.push(frame);
             if bytes >= budget {
                 break;

@@ -93,6 +93,62 @@ pub(crate) struct PreparedPerlinY {
     fade: f32,
 }
 
+// Common low octaves sample the same cell for many consecutive Y
+// levels. Partition a whole grid once, keeping the two vertical inputs
+// contiguous so the compiler can process independent lanes together.
+struct VerticalRuns {
+    ends: [u8; 13],
+    cells: [i32; 13],
+    count: usize,
+    fraction: [f32; 49],
+    fade: [f32; 49],
+}
+
+impl VerticalRuns {
+    fn new(levels: &[Option<PreparedPerlinY>]) -> Option<Self> {
+        if !(6..=49).contains(&levels.len()) {
+            return None;
+        }
+        let mut runs = Self {
+            ends: [0; 13],
+            cells: [0; 13],
+            count: 0,
+            fraction: [0.0; 49],
+            fade: [0.0; 49],
+        };
+        for (i, &sample) in levels.iter().enumerate() {
+            let y = sample?;
+            if runs.count == 0 || y.cell != runs.cells[runs.count - 1] {
+                if runs.count >= levels.len().div_ceil(4) {
+                    return None;
+                }
+                runs.cells[runs.count] = y.cell;
+                runs.count += 1;
+            }
+            runs.ends[runs.count - 1] = (i + 1) as u8;
+            runs.fraction[i] = y.fraction;
+            runs.fade[i] = y.fade;
+        }
+        Some(runs)
+    }
+}
+
+struct VerticalCell {
+    horizontal: [f32; 8],
+    vertical: [f32; 8],
+}
+
+impl VerticalCell {
+    #[inline]
+    fn value(&self, xz: &PreparedPerlinXz, fraction: f32, fade: f32) -> f32 {
+        let corners = std::array::from_fn(|j| {
+            let dy = fraction - ((j >> 1) & 1) as f32;
+            self.horizontal[j] + self.vertical[j] * dy
+        });
+        interpolate_cell(xz, fade, corners)
+    }
+}
+
 impl PerlinNoise {
     /// Precompute all X/Z invariants for a vertical `(x, z)` column.
     pub(crate) fn prepare_xz(&self, x: f64, z: f64) -> Result<PreparedPerlinXz, NoiseError> {
@@ -297,6 +353,60 @@ impl PerlinNoise {
         ]
     }
 
+    #[inline]
+    fn vertical_cell(&self, xz: &PreparedPerlinXz, y: i32) -> VerticalCell {
+        let hashes = self.corner_hashes(xz, y);
+        let mut horizontal = [0.0; 8];
+        let mut vertical = [0.0; 8];
+        for (j, hash) in hashes.into_iter().enumerate() {
+            let g = GRAD_TABLE[usize::from(hash & 15)];
+            let dx = xz.fx - (j & 1) as f32;
+            let dz = xz.fz - (j >> 2) as f32;
+            horizontal[j] = g[0] * dx + g[2] * dz;
+            vertical[j] = g[1];
+        }
+        VerticalCell {
+            horizontal,
+            vertical,
+        }
+    }
+
+    fn add_runs(
+        &self,
+        xz: &PreparedPerlinXz,
+        runs: &VerticalRuns,
+        amplitude: f32,
+        dst: &mut [f32],
+        skip: Option<(&[f32], f32)>,
+    ) {
+        let mut start = 0;
+        for i in 0..runs.count {
+            let end = usize::from(runs.ends[i]);
+            let range = start..end;
+            start = end;
+            let mask = skip.map(|(m, v)| (&m[range.clone()], v));
+            if mask.is_some_and(|(m, v)| m.iter().all(|&s| s == v)) {
+                continue;
+            }
+            let cell = self.vertical_cell(xz, runs.cells[i]);
+            let dst = &mut dst[range.clone()];
+            let fraction = &runs.fraction[range.clone()];
+            let fade = &runs.fade[range];
+            if let Some((mask, val)) = mask {
+                for j in 0..dst.len() {
+                    let value = dst[j] + amplitude * cell.value(xz, fraction[j], fade[j]);
+                    if mask[j] != val {
+                        dst[j] = value;
+                    }
+                }
+            } else {
+                for j in 0..dst.len() {
+                    dst[j] += amplitude * cell.value(xz, fraction[j], fade[j]);
+                }
+            }
+        }
+    }
+
     // Low-frequency octaves can stay inside one cell for dozens of
     // samples. Horizontal dot products precede the Y term in the volume
     // kernel. Reuse exactly those products, with no reassociation.
@@ -309,29 +419,17 @@ impl PerlinNoise {
         skip: Option<(&[f32], f32)>,
     ) {
         let mut cell = None;
-        let mut horizontal = [0.0; 8];
-        let mut vertical = [0.0; 8];
         for (i, (slot, &level)) in dst.iter_mut().zip(levels).enumerate() {
             let Some(y) = level else { continue };
             if skip.is_some_and(|(mask, val)| mask[i] == val) {
                 continue;
             }
-            if cell != Some(y.cell) {
-                let hashes = self.corner_hashes(xz, y.cell);
-                for j in 0..8 {
-                    let g = GRAD_TABLE[usize::from(hashes[j] & 15)];
-                    let dx = xz.fx - (j & 1) as f32;
-                    let dz = xz.fz - (j >> 2) as f32;
-                    horizontal[j] = g[0] * dx + g[2] * dz;
-                    vertical[j] = g[1];
-                }
-                cell = Some(y.cell);
+            let (key, dots) = cell.get_or_insert_with(|| (y.cell, self.vertical_cell(xz, y.cell)));
+            if *key != y.cell {
+                *key = y.cell;
+                *dots = self.vertical_cell(xz, y.cell);
             }
-            let corners = std::array::from_fn(|j| {
-                let dy = y.fraction - ((j >> 1) & 1) as f32;
-                horizontal[j] + vertical[j] * dy
-            });
-            *slot += amplitude * interpolate_cell(xz, y.fade, corners);
+            *slot += amplitude * dots.value(xz, y.fraction, y.fade);
         }
     }
 
@@ -357,6 +455,11 @@ impl PerlinNoise {
             self.prepare_xz(x, z).ok()
         });
         let height = levels.len();
+        let runs = if low_frequency {
+            VerticalRuns::new(levels)
+        } else {
+            None
+        };
         for (iz, &zs) in axes[..depth].iter().enumerate() {
             for (ix, &xs) in axes[..width].iter().enumerate() {
                 let base = (iz * width + ix) * height;
@@ -372,6 +475,10 @@ impl PerlinNoise {
                     }
                 };
                 let column = &mut dst[base..base + height];
+                if let Some(runs) = &runs {
+                    self.add_runs(&xz, runs, amplitude, column, skip);
+                    continue;
+                }
                 if low_frequency {
                     self.add_column(&xz, levels, amplitude, column, skip);
                     continue;
@@ -401,34 +508,50 @@ impl PerlinNoise {
         amplitude: f32,
         output: &mut [f32; 256],
     ) -> Result<(), NoiseError> {
-        let y = self.prepare_y(0.0)?;
-        let mut axes = [self.prepare_xz(f64::from(x) * frequency, f64::from(z) * frequency)?; 16];
+        let rows = output.as_chunks_mut::<16>().0;
+        self.add_block_planes([x, 0, z], frequency, amplitude, rows.as_chunks_mut::<16>().0)
+    }
+
+    /// Contiguous X rows in Z order, one square plane per Y level.
+    pub(crate) fn add_block_planes<const SIDE: usize>(
+        &self,
+        [x, min_y, z]: [i32; 3],
+        frequency: f64,
+        amplitude: f32,
+        planes: &mut [[[f32; SIDE]; SIDE]],
+    ) -> Result<(), NoiseError> {
+        let first = self.prepare_xz(f64::from(x) * frequency, f64::from(z) * frequency)?;
+        let mut axes = [first; SIDE];
         for (i, slot) in axes.iter_mut().enumerate().skip(1) {
             *slot = self.prepare_xz(
                 (f64::from(x) + i as f64) * frequency,
                 (f64::from(z) + i as f64) * frequency,
             )?;
         }
-        for (row, z_axis) in output.as_chunks_mut::<16>().0.iter_mut().zip(axes) {
-            let mut start = 0;
-            for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
-                let mut point = run[0].with_z(&z_axis);
-                let gradients = self
-                    .corner_hashes(&point, y.cell)
-                    .map(|index| GRAD_TABLE[usize::from(index & 15)]);
-                let dy: [f32; 8] =
-                    std::array::from_fn(|j| gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32));
-                let dz: [f32; 8] =
-                    std::array::from_fn(|j| gradients[j][2] * (z_axis.fz - (j >> 2) as f32));
-                for (dst, axis) in row[start..].iter_mut().zip(run) {
-                    point.ax = axis.ax;
-                    let corners = std::array::from_fn(|j| {
-                        let dx = axis.fx - (j & 1) as f32;
-                        gradients[j][0] * dx + dy[j] + dz[j]
+        for (iy, plane) in planes.iter_mut().enumerate() {
+            let y = self.prepare_y((f64::from(min_y) + iy as f64) * frequency)?;
+            for (row, &z_axis) in plane.iter_mut().zip(&axes) {
+                let mut start = 0;
+                for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
+                    let mut point = run[0].with_z(&z_axis);
+                    let gradients = self
+                        .corner_hashes(&point, y.cell)
+                        .map(|index| GRAD_TABLE[usize::from(index & 15)]);
+                    let dy: [f32; 8] = std::array::from_fn(|j| {
+                        gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32)
                     });
-                    *dst += amplitude * interpolate_cell(&point, y.fade, corners);
+                    let dz: [f32; 8] =
+                        std::array::from_fn(|j| gradients[j][2] * (z_axis.fz - (j >> 2) as f32));
+                    for (dst, axis) in row[start..].iter_mut().zip(run) {
+                        point.ax = axis.ax;
+                        let corners = std::array::from_fn(|j| {
+                            let dx = axis.fx - (j & 1) as f32;
+                            gradients[j][0] * dx + dy[j] + dz[j]
+                        });
+                        *dst += amplitude * interpolate_cell(&point, y.fade, corners);
+                    }
+                    start += run.len();
                 }
-                start += run.len();
             }
         }
         Ok(())
@@ -635,6 +758,71 @@ mod tests {
                     let bz = f64::from(z + (i / 16) as i32);
                     let expected = 0.125 - 0.75 * noise.sample([bx * f, 0.0, bz * f])?;
                     assert_eq!(value.to_bits(), expected.to_bits(), "at {bx},{bz} f={f}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn geode_planes_preserve_scalar_dot_order() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(147));
+        let noise = PerlinNoise::from_parts(permutation, [0.0, 120.875, 195.75])?;
+        let start = [-29_999_976, -16, 239];
+        let mut planes = vec![[[0.0; 33]; 33]; 33];
+        let layers = [(0.0625, -0.75), (0.0636, 1.125)];
+        for (f, a) in layers {
+            noise.add_block_planes(start, f, a, &mut planes)?;
+        }
+        for (y, plane) in planes.iter().enumerate() {
+            for (z, row) in plane.iter().enumerate() {
+                for (x, &value) in row.iter().enumerate() {
+                    let offsets = [x, y, z];
+                    let mut expected = 0.0;
+                    for (f, a) in layers {
+                        let xyz =
+                            std::array::from_fn(|i| f64::from(start[i] + offsets[i] as i32) * f);
+                        expected += a * noise.sample(xyz)?;
+                    }
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_vertical_samples_match_independent_points() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(41));
+        let noise = PerlinNoise::from_parts(permutation, [86.5, 244.8125, 0.75])?;
+        let xz = noise.prepare_xz(790.0, -1234.5)?;
+        let mask: [f32; 49] = std::array::from_fn(|i| (i / 6 % 2) as f32);
+        for step in [-0.15625, -0.03125, 0.0, 0.025, 0.125] {
+            let levels: [_; 49] = std::array::from_fn(|i| {
+                let y = (i as f64 - 23.5) * step;
+                if i % 3 == 0 {
+                    noise.prepare_smeared_y(y, 0.125).ok()
+                } else {
+                    noise.prepare_y(y).ok()
+                }
+            });
+            for n in 6..=49 {
+                let Some(runs) = VerticalRuns::new(&levels[..n]) else {
+                    assert!(n < 16);
+                    continue;
+                };
+                for skip in [None, Some((&mask[..], 0.0)), Some((&mask[..], 1.0))] {
+                    let mut expected = [0.25; 49];
+                    let mut actual = expected;
+                    noise.add_runs(&xz, &runs, 0.625, &mut actual[..n], skip);
+                    for (i, &level) in levels[..n].iter().enumerate() {
+                        if let Some(y) = level
+                            && !skip.is_some_and(|(m, v)| m[i] == v)
+                        {
+                            expected[i] += 0.625 * noise.volume_prepared(&xz, y);
+                        }
+                    }
+                    assert_eq!(expected.map(f32::to_bits), actual.map(f32::to_bits));
                 }
             }
         }
