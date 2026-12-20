@@ -435,13 +435,11 @@ impl VanillaChunkGenerator {
                         }
                         prepared.starts.insert(pos, self.structure_starts(pos));
                     }
-                    PlanStep::Terrain(pos) => {
-                        match self.plan_proto(pos) {
-                            Ok(plan) => prepared.submit(plan, helper),
-                            Err(e) if center == chunk => return Err(e),
-                            Err(_) => return Ok(()),
-                        }
-                    }
+                    PlanStep::Terrain(pos) => match self.plan_proto(pos) {
+                        Ok(plan) => prepared.submit(plan, helper),
+                        Err(e) if center == chunk => return Err(e),
+                        Err(_) => return Ok(()),
+                    },
                 }
             }
             if center == last {

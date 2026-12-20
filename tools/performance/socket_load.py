@@ -87,7 +87,8 @@ class Child:
         self.proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8")
-        threading.Thread(target=self.read, daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
 
     def read(self):
         try:
@@ -122,9 +123,14 @@ class Child:
 
     def end(self):
         if self.proc.poll() is None:
-            self.proc.kill()
+            try:
+                self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
         self.proc.wait(timeout=10)
+        self.reader.join(timeout=2)
         self.proc.stdin.close()
+        self.proc.stdout.close()
 
 
 def launch(binary, cores, mode):
@@ -140,11 +146,17 @@ def launch(binary, cores, mode):
 
 
 def shutdown(server):
-    start = NOW()
-    server.command("stop")
-    if server.proc.wait(timeout=30):
-        raise RuntimeError("fixture failed to stop normally")
-    return 1000 * (NOW() - start)
+    # Popen.wait(timeout=...) can poll with a long backoff on older Python.
+    guard = threading.Timer(30, server.proc.kill)
+    guard.start()
+    try:
+        start = NOW()
+        server.command("stop")
+        if server.proc.wait():
+            raise RuntimeError("fixture failed to stop normally")
+        return 1000 * (NOW() - start)
+    finally:
+        guard.cancel()
 
 
 def boot(binary, cores):

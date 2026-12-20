@@ -3354,9 +3354,8 @@ fn build_shard_editor(
 ) -> Result<ChunkEditor, MultiplayerError> {
     let center = shard_id.center_chunk();
     let editor_radius = editor_radius.clamp(0, 2);
-    let mut streamer = OverworldStreamer::new(world_seed)
+    let mut streamer = OverworldStreamer::new_full_overworld(world_seed)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
-    streamer.enable_full_overworld_worldgen();
     let snapshots = streamer
         .generate_window(center, editor_radius)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;

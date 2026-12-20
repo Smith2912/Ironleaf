@@ -343,9 +343,15 @@ fn socket_benchmark_server() -> Check<()> {
         .with_world_seed(if cold { 0 } else { 42 });
     assert!(cfg.region_save_dir().is_none());
     let cap = if cold { 1 } else { usize::from(MAX_BOTS) };
-    let coordinator =
-        MultiplayerWorldCoordinator::open_for_streaming(&cfg, YardPolicy::Material64, view, 0, cap)
-            .map_err(diagnostic)?;
+    let bootstrap = if cold { 0 } else { 2 };
+    let coordinator = MultiplayerWorldCoordinator::open_for_streaming(
+        &cfg,
+        YardPolicy::Material64,
+        view,
+        bootstrap,
+        cap,
+    )
+    .map_err(diagnostic)?;
     // The wire contract advertises at most 64 slots. Beyond that, only this
     // in-memory coordinator accepts extra synthetic sessions for stress data.
     let advertised = cap.min(DEFAULT_MAX_PLAYERS);
@@ -379,6 +385,7 @@ fn socket_benchmark_server() -> Check<()> {
         match rx.try_recv() {
             Ok(cmd) if cmd == "stop" => {
                 for peer in &peers {
+                    let _ = peer.tcp.shutdown(std::net::Shutdown::Write);
                     world.remove_player(peer.id);
                 }
                 world.coordinator.shutdown().map_err(diagnostic)?;
@@ -399,7 +406,9 @@ fn socket_benchmark_server() -> Check<()> {
         match listener.accept() {
             Ok((_, _)) if !probed => probed = true,
             Ok((tcp, _)) if peers.len() < cap && mode != "boot" => {
-                let peer = Peer::admit(tcp, &mut world, distant)?;
+                let peer = Peer::admit(tcp, &mut world, distant).inspect_err(|e| {
+                    eprintln!("admission failed after {} clients: {e}", peers.len());
+                })?;
                 if cold {
                     let [x, y, z] = destination();
                     check_square(&world, false);
@@ -415,7 +424,9 @@ fn socket_benchmark_server() -> Check<()> {
             Err(e) => return Err(e.into()),
         }
         for peer in &mut peers {
-            peer.pump(&mut world)?;
+            peer.pump(&mut world).inspect_err(|e| {
+                eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
+            })?;
         }
         if let Some((t0, before)) = arrival {
             let p = &world.players[&peers[0].id];
@@ -437,7 +448,9 @@ fn socket_benchmark_server() -> Check<()> {
         }
         let now = Instant::now();
         if now >= next && !peers.is_empty() {
-            world.step_world_tick()?;
+            world.step_world_tick().inspect_err(|e| {
+                eprintln!("tick {} failed: {e}", world.world_tick);
+            })?;
             if ticks.len() == 100 {
                 ticks.pop_front();
             }
@@ -449,7 +462,9 @@ fn socket_benchmark_server() -> Check<()> {
             }
         }
         if !peers.is_empty() {
-            world.poll_chunk_streams()?;
+            world.poll_chunk_streams().inspect_err(|e| {
+                eprintln!("streaming at tick {} failed: {e}", world.world_tick);
+            })?;
         }
         thread::sleep(Duration::from_millis(1));
     }

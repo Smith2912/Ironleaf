@@ -4580,14 +4580,7 @@ impl StructurePlanner {
                 if !is_valid_stub_biome(st, center.stub_pos, biome_fn) {
                     return None;
                 }
-                expand_jigsaw_children(
-                    &cfg,
-                    center,
-                    &mut rng,
-                    min_y,
-                    gen_height,
-                    &mut *height_fn,
-                )
+                expand_jigsaw_children(&cfg, center, &mut rng, min_y, gen_height, &mut *height_fn)
             }
             StaticStructureKind::BuriedTreasure => {
                 if !check_col(st, center_x, center_z, biome_fn) {
