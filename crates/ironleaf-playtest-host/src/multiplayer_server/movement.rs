@@ -217,21 +217,33 @@ impl Tracker {
         // motion runs. Resume at the first skipped ID after congestion.
         let cursor = motion.0.partition_point(|u| u.id < self.next);
         let (prefix, suffix) = motion.0.split_at_mut(cursor);
-        for update in suffix.iter_mut().chain(prefix) {
-            let Some(last) = self.sent.get_mut(&update.id) else {
+        // Both sides are sorted by entity ID. Walk them together so a
+        // distant region does not cost a tree lookup per invisible mob.
+        for segment in [suffix, prefix] {
+            let (Some(first), Some(end)) = (segment.first(), segment.last()) else {
                 continue;
             };
-            if !visible(update.pose.position) && !visible(last.pose.position) {
-                last.deferred |= last.pose.position != update.pose.position;
-                continue;
-            }
-            let previous = (!last.deferred).then_some(last.pose);
-            match update.enqueue(previous, queue, pool) {
-                Delivery::Sent => *last = update.pose.into(),
-                Delivery::Unchanged => {}
-                Delivery::Full => {
-                    self.next = update.id;
-                    return;
+            let sent = self.sent.range_mut(first.id..=end.id);
+            let mut updates = segment.iter_mut().peekable();
+            for (&id, last) in sent {
+                while updates.peek().is_some_and(|u| u.id < id) {
+                    updates.next();
+                }
+                let Some(update) = updates.next_if(|u| u.id == id) else {
+                    continue;
+                };
+                if !visible(update.pose.position) && !visible(last.pose.position) {
+                    last.deferred |= last.pose.position != update.pose.position;
+                    continue;
+                }
+                let previous = (!last.deferred).then_some(last.pose);
+                match update.enqueue(previous, queue, pool) {
+                    Delivery::Sent => *last = update.pose.into(),
+                    Delivery::Unchanged => {}
+                    Delivery::Full => {
+                        self.next = update.id;
+                        return;
+                    }
                 }
             }
         }
@@ -309,7 +321,11 @@ mod tests {
         assert_eq!(delayed.sent[&1].pose, START);
         pose.position[2] += 0.25;
         let mut tick = TickMotion::new(&BTreeMap::from([(1, pose)]));
-        for (tracker, expected) in [(&mut first, 1024), (&mut delayed, 2048), (&mut second, 1024)] {
+        for (tracker, expected) in [
+            (&mut first, 1024),
+            (&mut delayed, 2048),
+            (&mut second, 1024),
+        ] {
             a.clear();
             tracker.sync_tick(&mut tick, &mut a, &mut pool, |_| true);
             assert!(matches!(
@@ -317,6 +333,37 @@ mod tests {
                 [Packet::MoveEntityPos { delta: [0, 0, dz], .. }] if *dz == expected
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_views_resume_in_order_with_gaps_on_both_sides() -> Result<(), String> {
+        let mut tracker = Tracker {
+            next: 6,
+            ..Tracker::default()
+        };
+        for id in [1, 4, 5, 8, 13] {
+            tracker.sent.insert(id, START.into());
+        }
+        let mut pose = START;
+        pose.position[0] += 0.5;
+        let live = BTreeMap::from([2, 4, 6, 8, 11, 13, 19].map(|id| (id, pose)));
+        let mut queue = VecDeque::new();
+        tracker.sync_tick(
+            &mut TickMotion::new(&live),
+            &mut queue,
+            &mut FramePool::default(),
+            |_| true,
+        );
+        let ids: Vec<_> = packets(&mut queue)?
+            .into_iter()
+            .filter_map(|packet| match packet {
+                Packet::MoveEntityPos { entity_id, .. } => Some(entity_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [8, 13, 4]);
+        assert_eq!(tracker.next, 0);
         Ok(())
     }
 

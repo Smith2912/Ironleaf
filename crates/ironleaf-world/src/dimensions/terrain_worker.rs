@@ -10,7 +10,7 @@ type Generator = Box<VanillaChunkGenerator>;
 type Job = (Generator, ChunkPos, VecDeque<ChunkPos>);
 type Completed = (Option<Generator>, Result<PendingTerrain, DimensionError>);
 
-// Only the ordered half-view scheduler supplies lookahead. Even on shutdown
+// Only the ordered view scheduler supplies lookahead. Even on shutdown
 // every result of the one in-flight request fits without an owner receiving.
 pub(super) const MAX_BATCH: usize = crate::vanilla_generator::MAX_STREAM_BATCH;
 
@@ -427,6 +427,50 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_batches_respect_memory_and_share_workers_evenly() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 4096)?;
+        let all: Vec<_> = (-4..4).map(|i| ChunkPos { x: 32 * i, z: -3 }).collect();
+        for workers in [2, 3, 4, 6, 8, 9, 10] {
+            state.max_workers = workers;
+            for count in 2..=workers.min(all.len()) {
+                let centers = &all[..count];
+                for radius in [8, 12] {
+                    state.prioritize_visible_chunks(centers, radius);
+                    if radius == 12 && count > 5 {
+                        assert!(!state.split_disjoint_views(centers, radius));
+                        continue;
+                    }
+                    assert!(state.split_disjoint_views(centers, radius));
+                    let mut used = vec![false; workers];
+                    let r = radius as i32 + 1;
+                    for (i, center) in centers.iter().enumerate() {
+                        for z in center.z - r..=center.z + r {
+                            for x in center.x - r..=center.x + r {
+                                let pos = ChunkPos { x, z };
+                                let lane = state.terrain_worker_index(pos);
+                                assert_eq!(lane % count, i);
+                                assert!(state.in_split_view(pos));
+                                used[lane] = true;
+                            }
+                        }
+                    }
+                    assert!(used.into_iter().all(|yes| yes));
+                }
+            }
+        }
+        let overlapping = [all[0], ChunkPos { x: -102, z: -3 }];
+        state.prioritize_visible_chunks(&overlapping, 12);
+        assert!(!state.split_disjoint_views(&overlapping, 12));
+        assert!(!state.in_split_view(all[0]));
+        state.max_chunks = 1532;
+        state.prioritize_visible_chunks(&all[..2], 12);
+        assert!(!state.split_disjoint_views(&all[..2], 12));
+        state.max_chunks += 1;
+        assert!(state.split_disjoint_views(&all[..2], 12));
+        Ok(())
+    }
+
+    #[test]
     fn single_view_uses_both_slots_and_resets_on_overlap() -> Result<(), DimensionError> {
         let center = ChunkPos { x: -15, z: 1 };
         let west = ChunkPos { x: -16, z: 1 };
@@ -439,7 +483,7 @@ mod tests {
         state.request_chunk(center)?;
         state.request_chunk(west)?;
         state.prioritize_visible_chunks(&[west, center], 12);
-        assert!(state.split_at.is_none());
+        assert!(state.split_halo.is_none());
         state.request_chunk(west)?;
         assert_eq!(
             state.terrain_worker.as_ref().and_then(|w| w.pending),

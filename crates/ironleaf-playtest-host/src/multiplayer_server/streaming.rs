@@ -392,24 +392,35 @@ impl MultiplayerWorld {
         if self.streams.serial_control {
             return;
         }
-        let [center] = centers.as_slice() else {
-            return;
-        };
-        let Some(viewer) = self
-            .players
-            .values()
-            .filter(|p| p.dimension == dim && !p.pending_disconnect)
-            .max_by_key(|p| p.pending_chunks.len())
-        else {
-            return;
-        };
         let state = rt.dimensions.dimension_mut(dim);
         let radius = self.streaming_radius.max(0) as u32;
-        if viewer.pending_chunks.is_empty() || !state.split_single_view(*center, radius) {
+        let waiting = |p: &PlayerSessionState| {
+            p.dimension == dim && !p.pending_disconnect && !p.pending_chunks.is_empty()
+        };
+        if !self.players.values().any(waiting) {
             return;
         }
-        self.streams
-            .plan_queues(state, *center, radius, &viewer.pending_chunks);
+        let enabled = match centers.as_slice() {
+            [] => false,
+            [center] => state.split_single_view(*center, radius),
+            many => state.split_disjoint_views(many, radius),
+        };
+        if !enabled {
+            return;
+        }
+        // Each disjoint halo maps to its own set of lanes. Clients at
+        // the same center can share the longest pending terrain request.
+        for center in centers {
+            let viewer = self
+                .players
+                .values()
+                .filter(|p| p.dimension == dim && !p.pending_disconnect && p.center_chunk == center)
+                .max_by_key(|p| p.pending_chunks.len());
+            if let Some(viewer) = viewer {
+                self.streams
+                    .plan_queues(state, center, radius, &viewer.pending_chunks);
+            }
+        }
     }
 
     // A client may request a smaller view or already hold a previously

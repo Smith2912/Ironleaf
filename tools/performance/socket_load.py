@@ -178,8 +178,10 @@ def cold_views(binary, cores, repeats):
     queued = []
     delivered = []
     for trial in range(1, repeats + 1):
-        run = subprocess.run(test(binary, "stream_unexplored_view"), env=ENV, timeout=200,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        command = ["taskset", "-c", ",".join(map(str, cores))]
+        command += test(binary, "stream_unexplored_view")
+        run = subprocess.run(command, env=ENV, timeout=200, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
         for line in run.stdout.splitlines():
             if any(t in line for t in ("capacity", "cold timeline", "unexplored streaming")):
                 print(line, flush=True)
@@ -328,6 +330,7 @@ def main():
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             emit("failed", cpus=cpus, mode=mode, error=str(error)[:500])
             failures.append((cpus, mode))
+    emit("complete", full=args.full, failures=failures)
     if failures:
         raise SystemExit(f"incomplete cold view or load below 64 for {failures}")
 
