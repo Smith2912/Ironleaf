@@ -2,7 +2,7 @@
 //! 7D `Climate` parameter space & `RTree` (`CHILDREN_PER_NODE = 19`),
 //! `OverworldBiomeBuilder`, Nether multi-noise, and End ring biome source.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use ironleaf_model::{BIOME_COUNT, BiomeId};
 
@@ -1285,8 +1285,8 @@ pub(crate) struct ClimateColumn<'a, T> {
 }
 
 impl<T: Copy> ClimateColumn<'_, T> {
-    fn visit(&mut self, idx: usize, target: &[i64; CLIMATE_PARAMETER_COUNT], order: &mut usize) {
-        let node = &self.list.index.nodes[idx];
+    #[inline]
+    fn horizontal_cost(node: &RTreeNode<T>, target: &[i64; CLIMATE_PARAMETER_COUNT]) -> i64 {
         let mut cost = 0;
         for (axis, (range, &value)) in node.space().iter().zip(target).enumerate() {
             if axis != DEPTH_AXIS {
@@ -1294,6 +1294,12 @@ impl<T: Copy> ClimateColumn<'_, T> {
                 cost += d * d;
             }
         }
+        cost
+    }
+
+    fn visit(&mut self, idx: usize, target: &[i64; CLIMATE_PARAMETER_COUNT], order: &mut usize) {
+        let node = &self.list.index.nodes[idx];
+        let cost = Self::horizontal_cost(node, target);
         let groups = self.list.depth_masks[idx];
         match node {
             RTreeNode::Leaf { .. } => {
@@ -1387,6 +1393,7 @@ pub struct ClimateParameterList<T> {
     index: ClimateRTree<T>,
     depth_masks: Vec<u8>,
     columns: RefCell<Vec<Option<ColumnPlan>>>,
+    bounds: Cell<[Option<usize>; MAX_DEPTH_GROUPS]>,
     last_leaf: RefCell<Option<usize>>,
 }
 
@@ -1404,6 +1411,7 @@ impl<T: Copy> ClimateParameterList<T> {
             values,
             depth_masks: Self::depth_masks(&index),
             columns: RefCell::new(Vec::new()),
+            bounds: Cell::new([None; MAX_DEPTH_GROUPS]),
             index,
             last_leaf: RefCell::new(None),
         })
@@ -1471,7 +1479,22 @@ impl<T: Copy> ClimateParameterList<T> {
             }; MAX_DEPTH_GROUPS],
         };
         if !self.depth_masks.is_empty() {
-            column.visit(self.index.root, &base.to_parameter_array(), &mut 0);
+            // The previous column supplies an upper bound for each
+            // depth group. It never supplies the winner. Visit ties in
+            // tree order, even if another leaf gave us the same bound.
+            let target = base.to_parameter_array();
+            for (candidate, bound) in column.best.iter_mut().zip(self.bounds.get()) {
+                if let Some(leaf) = bound {
+                    let cost = ClimateColumn::horizontal_cost(&self.index.nodes[leaf], &target);
+                    candidate.cost = cost.saturating_add(1);
+                }
+            }
+            column.visit(self.index.root, &target, &mut 0);
+            self.bounds.set(
+                column
+                    .best
+                    .map(|c| (c.order != usize::MAX).then_some(c.leaf)),
+            );
             column.best.sort_unstable_by_key(|c| c.order);
             cache[slot] = Some((key, column.best));
         }
@@ -3179,6 +3202,28 @@ mod tests {
             for (point, nearest) in bases.into_iter().zip(cached).rev() {
                 let expected = list.index.search(point, &mut last);
                 assert_eq!(list.resolve(nearest), expected);
+                assert_eq!(*list.last_leaf.borrow(), last);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn column_bounds_never_change_the_winning_leaf() -> Result<(), ClimateError> {
+        let list = OverworldBiomeBuilder::new().build_parameter_list()?;
+        let mut last = None;
+        let mut x = 0x7351_75a3_u32;
+        let mut next = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((x >> 12) as i32 % 201 - 100) as f32 / 100.0
+        };
+        for _ in 0..512 {
+            let base = ClimateTargetPoint::from_floats(next(), next(), next(), next(), 0.0, next());
+            let column = list.column(base);
+            for depth in [-15000, 0, 4999, 5000, 5001, 10000, 15000] {
+                let target = ClimateTargetPoint { depth, ..base };
+                let expected = list.index.search(target, &mut last);
+                assert_eq!(column.find_value(target), expected);
                 assert_eq!(*list.last_leaf.borrow(), last);
             }
         }

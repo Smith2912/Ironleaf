@@ -912,6 +912,8 @@ impl VanillaChunkGenerator {
                 let point = match *entry {
                     Some((pos, point)) if pos == src_chunk => point,
                     _ => {
+                        #[cfg(test)]
+                        let time_carver_channel = std::time::Instant::now();
                         let values = router.sample_climate_at_quart(
                             &mut carv_sctx,
                             src_chunk.x << 2,
@@ -919,6 +921,8 @@ impl VanillaChunkGenerator {
                             src_chunk.z << 2,
                         );
                         let point = params.nearest(ClimateTargetPoint::from_array(values));
+                        #[cfg(test)]
+                        crate::vanilla_generator::record(73, time_carver_channel);
                         *entry = Some((src_chunk, point));
                         point
                     }
@@ -1944,8 +1948,10 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-static PROFILE: [(AtomicU64, AtomicU64); 66] =
-    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 66];
+const TIMERS: usize = 76 + crate::vanilla_features::PLACED_FEATURE_COUNT;
+#[cfg(test)]
+static PROFILE: [(AtomicU64, AtomicU64); TIMERS] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; TIMERS];
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
@@ -2024,11 +2030,26 @@ pub(crate) fn print_profile() {
         "all_cells",
         "reuse_window",
         "aux_plan",
+        "deep",
+        "top",
+        "simple",
+        "only",
+        "source_build",
+        "source_walk",
+        "compress_mask",
+        "carver_channel",
+        "scan_any",
+        "scan_special",
     ];
-    for ((ns, calls), label) in PROFILE.iter().zip(labels) {
+    let labels = labels
+        .into_iter()
+        .chain(crate::vanilla_features::PlacedFeatureId::ALL.map(|p| p.name()));
+    for (idx, ((ns, calls), label)) in PROFILE.iter().zip(labels).enumerate() {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
         let count = calls.swap(0, Ordering::Relaxed);
-        eprintln!("cpu_profile {label} {ms}ms count={count}");
+        if idx < 76 || ms > 0 {
+            eprintln!("cpu_profile {label} {ms}ms count={count}");
+        }
     }
 }
 

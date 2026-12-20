@@ -3664,15 +3664,18 @@ fn visit_ore_cells(
         if r < 0.0 {
             continue;
         }
-        let min_bx = ((sx - r).floor() as i32).max(x_start);
-        let min_by = ((sy - r).floor() as i32).max(y_start).max(world_y.start);
-        let min_bz = ((sz - r).floor() as i32).max(z_start);
-        let max_bx = ((sx + r).floor() as i32).min(x_start + width - 1);
-        let max_by = ((sy + r).floor() as i32).min(world_y.end - 1);
-        let max_bz = ((sz + r).floor() as i32).min(z_start + width - 1);
-        // Test only block centers. The positive edge at start + width
-        // lies outside every possible sphere by at least half a block.
-        if max_by < min_by || max_bz < min_bz {
+        // Only centers at k + 0.5 can be inside. Keep both endpoints
+        // inclusive even when rounding lands on a half-integer. The
+        // normalized distance test below still decides membership.
+        let lower = |s: f64| (s - r - 0.5).ceil() as i32;
+        let upper = |s: f64| (s + r - 0.5).floor() as i32;
+        let min_bx = lower(sx).max(x_start);
+        let min_by = lower(sy).max(y_start).max(world_y.start);
+        let min_bz = lower(sz).max(z_start);
+        let max_bx = upper(sx).min(x_start + width - 1);
+        let max_by = upper(sy).min(world_y.end - 1);
+        let max_bz = upper(sz).min(z_start + width - 1);
+        if max_bx < min_bx || max_by < min_by || max_bz < min_bz {
             continue;
         }
         // The 64-step limit gives a maximum diameter of nine blocks.
@@ -9206,6 +9209,31 @@ mod tests {
                     b.push([x, y, z]);
                 });
                 assert_eq!(a, b, "size {size}, origin {x},{y},{z}");
+            }
+        }
+    }
+
+    #[test]
+    fn ore_centers_keep_half_integer_boundaries() {
+        for p in [-29_999_970, -1, 0, 29_999_970] {
+            for r in [0.5_f64, 1.0, 1.5, 2.0, 3.5, 4.5] {
+                for radius in [r.next_down(), r, r.next_up()] {
+                    let center = f64::from(p) + 0.5 - r;
+                    for s in [center.next_down(), center, center.next_up()] {
+                        let spheres = [(s, 0.5, s, radius)];
+                        let start = [p - 13, -7, p - 13];
+                        let shape = [26, 14];
+                        let mut a = Vec::new();
+                        let mut b = Vec::new();
+                        visit_ore_cells(&spheres, start, shape, -64..320, |x, y, z| {
+                            a.push([x, y, z])
+                        });
+                        visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
+                            b.push([x, y, z])
+                        });
+                        assert_eq!(a, b);
+                    }
+                }
             }
         }
     }

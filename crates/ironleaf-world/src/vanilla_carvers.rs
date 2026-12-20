@@ -1309,6 +1309,8 @@ impl CarvingSource {
         source: ChunkPos,
         carvers: &'static [CarverId],
     ) -> Self {
+        #[cfg(test)]
+        let time_source_walk = std::time::Instant::now();
         let mut masks = std::collections::BTreeMap::new();
         let mut target = CarveTarget::Nearby {
             source,
@@ -1327,6 +1329,10 @@ impl CarvingSource {
             }
         }
         let mut bytes = 0;
+        #[cfg(test)]
+        crate::vanilla_generator::record(71, time_source_walk);
+        #[cfg(test)]
+        let time_compress_mask = std::time::Instant::now();
         let mut patches = Vec::new();
         for (target, mask) in masks {
             if mask.is_empty() {
@@ -1341,6 +1347,8 @@ impl CarvingSource {
             bytes += size_of::<Patch>() + std::mem::size_of_val(&*words);
             patches.push(Patch { target, words });
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(72, time_compress_mask);
         Self {
             source,
             carvers,
@@ -1403,7 +1411,11 @@ impl CarvingCache {
                     entry.apply(chunk, &mut mask);
                     continue;
                 }
+                #[cfg(test)]
+                let time_source_build = std::time::Instant::now();
                 let entry = CarvingSource::build(seed, ctx, source, ids);
+                #[cfg(test)]
+                crate::vanilla_generator::record(70, time_source_build);
                 entry.apply(chunk, &mut mask);
                 if entry.bytes > Self::CAPACITY {
                     continue;

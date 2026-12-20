@@ -1390,29 +1390,37 @@ pub(crate) fn check_surface_flora(blocks_y_fast: &mut [VanillaBlockState], heigh
         table
     });
     for column in blocks_y_fast.chunks_exact_mut(height.max(1)) {
-        for y in 0..column.len() {
-            let plant = column[y];
-            if flora.get(plant.0 as usize) != Some(&true) {
+        // A full-height column contains many sections of empty sky.
+        // Mixed sections still walk upward across section boundaries.
+        for start in (0..column.len()).step_by(16) {
+            let end = (start + 16).min(column.len());
+            if column[start..end] == [VanillaBlockState::AIR; 16] {
                 continue;
             }
-            let below = if y == 0 {
-                VanillaBlockState::AIR
-            } else {
-                column[y - 1]
-            };
-            let supported = match blocks::get_property(plant, "half") {
-                Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
-                Some("lower") => {
-                    is_supports_vegetation(below)
-                        && column.get(y + 1).is_some_and(|&top| {
-                            blocks::with_property(plant, "half", "upper") == Some(top)
-                        })
+            for y in start..end {
+                let plant = column[y];
+                if flora.get(plant.0 as usize) != Some(&true) {
+                    continue;
                 }
-                _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
-                _ => is_supports_vegetation(below),
-            };
-            if !supported {
-                column[y] = VanillaBlockState::AIR;
+                let below = if y == 0 {
+                    VanillaBlockState::AIR
+                } else {
+                    column[y - 1]
+                };
+                let supported = match blocks::get_property(plant, "half") {
+                    Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
+                    Some("lower") => {
+                        is_supports_vegetation(below)
+                            && column.get(y + 1).is_some_and(|&top| {
+                                blocks::with_property(plant, "half", "upper") == Some(top)
+                            })
+                    }
+                    _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
+                    _ => is_supports_vegetation(below),
+                };
+                if !supported {
+                    column[y] = VanillaBlockState::AIR;
+                }
             }
         }
     }
@@ -2487,6 +2495,8 @@ pub fn apply_biome_decoration_with_structures(
                 );
                 #[cfg(test)]
                 crate::vanilla_generator::record(29 + step, time_steps);
+                #[cfg(test)]
+                crate::vanilla_generator::record(76 + pf_id as usize, time_steps);
             }
         }
     }
@@ -2967,6 +2977,12 @@ mod tests {
             [upper, grass, short],
             [grass, lower, leaves],
         ];
+        let mut sections = [air; 49];
+        sections[14..17].copy_from_slice(&[grass, lower, upper]);
+        sections[47..].copy_from_slice(&[lower, upper]);
+        check_surface_flora(&mut sections, 49);
+        assert_eq!(sections[14..17], [grass, lower, upper]);
+        assert_eq!(sections[47..], [air, air]);
         check_surface_flora(columns.as_flattened_mut(), 3);
         assert_eq!(
             columns,

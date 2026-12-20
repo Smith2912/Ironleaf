@@ -1152,6 +1152,8 @@ impl SurfaceSystem {
                 } else {
                     min_y
                 };
+                #[cfg(test)]
+                let time_top = std::time::Instant::now();
                 while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
@@ -1223,6 +1225,10 @@ impl SurfaceSystem {
                     y -= 1;
                 }
 
+                #[cfg(test)]
+                crate::vanilla_generator::record(67, time_top);
+                #[cfg(test)]
+                let time_deep = std::time::Instant::now();
                 if let Some(deep) = simple
                     && y >= min_y
                 {
@@ -1282,6 +1288,8 @@ impl SurfaceSystem {
                     }
                 }
 
+                #[cfg(test)]
+                crate::vanilla_generator::record(66, time_deep);
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(
@@ -1301,6 +1309,10 @@ impl SurfaceSystem {
 
         #[cfg(test)]
         crate::vanilla_generator::record(27, time_apply);
+        #[cfg(test)]
+        crate::vanilla_generator::record(if simple.is_some() { 68 } else { 74 }, time_apply);
+        #[cfg(test)]
+        crate::vanilla_generator::record(if floor_only { 69 } else { 75 }, time_apply);
         Ok(())
     }
 

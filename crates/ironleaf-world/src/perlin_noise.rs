@@ -409,7 +409,7 @@ impl PerlinNoise {
                 (f64::from(z) + i as f64) * frequency,
             )?;
         }
-        for (row, z_axis) in output.chunks_exact_mut(16).zip(axes) {
+        for (row, z_axis) in output.as_chunks_mut::<16>().0.iter_mut().zip(axes) {
             let mut start = 0;
             for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
                 let mut point = run[0].with_z(&z_axis);

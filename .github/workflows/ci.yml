@@ -125,9 +125,11 @@ jobs:
             surface_patches_preserve_scalar_dot_order \
             aligned_window_matches_fresh \
             mixed_axes_match_individual_volume \
+            ore_centers_keep_half_integer composed_flora_keeps_supported \
+            column_bounds_never_change_the_winning_leaf \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 41 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 44 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"

@@ -45,10 +45,10 @@ impl Window {
         let dz = (target.z - previous.source.z).rem_euclid(3) as usize;
         self.inputs.rotate_left(3 * dz);
         self.chunks.rotate_left(3 * dz);
-        for row in self.inputs.chunks_exact_mut(3) {
+        for row in self.inputs.as_chunks_mut::<3>().0 {
             row.rotate_left(dx);
         }
-        for row in self.chunks.chunks_exact_mut(3) {
+        for row in self.chunks.as_chunks_mut::<3>().0 {
             row.rotate_left(dx);
         }
     }
