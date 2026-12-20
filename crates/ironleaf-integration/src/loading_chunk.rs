@@ -3345,7 +3345,10 @@ mod vanilla_chunk_tests {
             let encode = |views: &[ChunkSectionView<'_>]| {
                 encode_vanilla_chunk_sections(pos, views, &biomes, geometry).map_err(show)
             };
-            assert!(encode(&indirect)? == encode(&direct)?, "storage bits={bits}");
+            assert!(
+                encode(&indirect)? == encode(&direct)?,
+                "storage bits={bits}"
+            );
         }
         let invalid = vec![[67; 64]; geometry.section_count];
         let air = vec![ChunkSectionView::SingleValue(BlockState(0)); invalid.len()];

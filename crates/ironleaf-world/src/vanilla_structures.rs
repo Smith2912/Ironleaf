@@ -2583,6 +2583,80 @@ impl DensityFieldHook for Beardifier {
         self.affected_box.map_or((0, -1), |b| (b.min_y, b.max_y))
     }
 
+    fn beardifier_column(&self, x: i32, min_y: i32, z: i32, out: &mut [f32]) {
+        out.fill(0.0);
+        if out.is_empty() {
+            return;
+        }
+        let Some(bb) = self.affected_box else {
+            return;
+        };
+        if !(bb.min_x..=bb.max_x).contains(&x) || !(bb.min_z..=bb.max_z).contains(&z) {
+            return;
+        }
+        // Intersect each piece's vertical support with this column once.
+        // Keep the original piece/junction order for every accumulation.
+        let last = min_y.saturating_add(i32::try_from(out.len()).unwrap_or(i32::MAX) - 1);
+        let range = |lo: i32, hi: i32| {
+            lo.max(min_y).max(bb.min_y)..=hi.min(last).min(bb.max_y)
+        };
+        for rigid in &self.pieces {
+            let b = rigid.box_bb;
+            let dx = (b.min_x - x).max(x - b.max_x).max(0);
+            let dz = (b.min_z - z).max(z - b.max_z).max(0);
+            if dx >= 12 || dz >= 12 {
+                continue;
+            }
+            let ground = b.min_y + rigid.ground_level_delta;
+            match rigid.adaptation {
+                TerrainAdaptation::None => {}
+                TerrainAdaptation::Bury => {
+                    if dx < 6 && dz < 6 {
+                        for y in range(ground - 11, ground + 11) {
+                            let dy = (y - ground) as f32 * 0.5;
+                            out[(y - min_y) as usize] +=
+                                get_bury_contribution(dx as f32, dy, dz as f32);
+                        }
+                    }
+                }
+                TerrainAdaptation::Encapsulate => {
+                    for y in range(b.min_y - 11, b.max_y + 11) {
+                        let dy = (b.min_y - y).max(y - b.max_y).max(0);
+                        out[(y - min_y) as usize] += get_bury_contribution(
+                            dx as f32 * 0.5,
+                            dy as f32 * 0.5,
+                            dz as f32 * 0.5,
+                        ) * 0.8;
+                    }
+                }
+                TerrainAdaptation::BeardThin => {
+                    for y in range(ground - 12, ground + 11) {
+                        let dy = y - ground;
+                        out[(y - min_y) as usize] += get_beard_contribution(dx, dy, dz, dy) * 0.8;
+                    }
+                }
+                TerrainAdaptation::BeardBox => {
+                    for y in range(ground - 11, b.max_y + 11) {
+                        let dy = (ground - y).max(y - b.max_y).max(0);
+                        out[(y - min_y) as usize] +=
+                            get_beard_contribution(dx, dy, dz, y - ground) * 0.8;
+                    }
+                }
+            }
+        }
+        for j in &self.junctions {
+            let dx = x - j.source_x;
+            let dz = z - j.source_z;
+            if !(-12..12).contains(&dx) || !(-12..12).contains(&dz) {
+                continue;
+            }
+            for y in range(j.source_ground_y - 12, j.source_ground_y + 11) {
+                let dy = y - j.source_ground_y;
+                out[(y - min_y) as usize] += get_beard_contribution(dx, dy, dz, dy) * 0.4;
+            }
+        }
+    }
+
     #[inline]
     fn beardifier(&self, x: i32, y: i32, z: i32) -> f32 {
         self.sample(x, y, z)
@@ -4771,6 +4845,46 @@ mod tests {
         BIOME_PLAINS, BIOME_SNOWY_PLAINS,
     };
     use crate::vanilla_features::StagedChunkRegion;
+
+    #[test]
+    fn structure_columns_preserve_scalar_support_and_accumulation() {
+        let bounds = BoundingBox::new(-9, 52, -4, 8, 77, 13);
+        let pieces = [
+            TerrainAdaptation::Bury,
+            TerrainAdaptation::BeardBox,
+            TerrainAdaptation::Encapsulate,
+            TerrainAdaptation::BeardThin,
+        ]
+        .into_iter()
+        .zip([-5, 3, -1, 4])
+        .map(|(adaptation, ground_level_delta)| BeardRigid {
+            box_bb: bounds,
+            adaptation,
+            ground_level_delta,
+        })
+        .collect();
+        let beard = Beardifier {
+            pieces,
+            junctions: vec![JigsawJunction {
+                source_x: 7,
+                source_ground_y: 62,
+                source_z: -1,
+                delta_y: 3,
+                dest_projection: Projection::Rigid,
+            }],
+            affected_box: Some(bounds.inflated_by(24)),
+        };
+        let mut column = [0.0; 144];
+        for x in -35..=34 {
+            for z in -30..=39 {
+                beard.beardifier_column(x, -8, z, &mut column);
+                for (i, value) in column.iter().enumerate() {
+                    let expected = beard.sample(x, i as i32 - 8, z);
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
 
     #[test]
     fn structure_registries_match_exact_mc_26_3_counts_and_lookups() {

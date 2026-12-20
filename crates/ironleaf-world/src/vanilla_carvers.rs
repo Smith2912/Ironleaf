@@ -746,12 +746,46 @@ struct Reach {
     thickness: f32,
 }
 
+// A winding tunnel repeatedly touches the same few target chunks.
+// Cache the verified trail prefix, never a decision across a fork.
+#[derive(Default)]
+struct ReachTrail {
+    steps: Vec<Reach>,
+    verified: [Option<(ChunkPos, usize)>; 4],
+}
+
+impl ReachTrail {
+    fn rewind(&mut self, checkpoint: usize) {
+        self.steps.truncate(checkpoint);
+        for (_, len) in self.verified.iter_mut().flatten() {
+            *len = (*len).min(checkpoint);
+        }
+    }
+
+    fn reaches(&mut self, chunk: ChunkPos) -> bool {
+        let slot = (chunk.x & 1) | ((chunk.z & 1) << 1);
+        let entry = &mut self.verified[slot as usize];
+        let start = match *entry {
+            Some((pos, len)) if pos == chunk => len,
+            _ => 0,
+        };
+        for (index, step) in self.steps[start..].iter().enumerate() {
+            if !can_reach(chunk, step.x, step.z, 0, step.remaining, step.thickness) {
+                *entry = Some((chunk, start + index));
+                return false;
+            }
+        }
+        *entry = Some((chunk, self.steps.len()));
+        true
+    }
+}
+
 enum CarveTarget<'a> {
     Single(ChunkPos, &'a mut CarvingMask),
     Nearby {
         source: ChunkPos,
         bounds: (i32, i32),
-        trail: Vec<Reach>,
+        trail: ReachTrail,
         masks: &'a mut std::collections::BTreeMap<ChunkPos, CarvingMask>,
     },
 }
@@ -760,13 +794,13 @@ impl CarveTarget<'_> {
     fn checkpoint(&self) -> usize {
         match self {
             Self::Single(..) => 0,
-            Self::Nearby { trail, .. } => trail.len(),
+            Self::Nearby { trail, .. } => trail.steps.len(),
         }
     }
 
     fn rewind(&mut self, checkpoint: usize) {
         if let Self::Nearby { trail, .. } = self {
-            trail.truncate(checkpoint);
+            trail.rewind(checkpoint);
         }
     }
 
@@ -774,7 +808,7 @@ impl CarveTarget<'_> {
         match self {
             Self::Single(chunk, _) => can_reach(*chunk, x, z, 0, remaining, thickness),
             Self::Nearby { trail, .. } => {
-                trail.push(Reach {
+                trail.steps.push(Reach {
                     x,
                     z,
                     remaining,
@@ -812,11 +846,7 @@ impl CarveTarget<'_> {
                 for cx in range(x, source.x) {
                     for cz in range(z, source.z) {
                         let chunk = ChunkPos { x: cx, z: cz };
-                        if trail
-                            .iter()
-                            .rev()
-                            .any(|s| !can_reach(chunk, s.x, s.z, 0, s.remaining, s.thickness))
-                        {
+                        if !trail.reaches(chunk) {
                             continue;
                         }
                         let mask = masks
@@ -1231,7 +1261,7 @@ impl CarvingSource {
         let mut target = CarveTarget::Nearby {
             source,
             bounds: ctx.default_mask_bounds(7),
-            trail: Vec::new(),
+            trail: ReachTrail::default(),
             masks: &mut masks,
         };
         for (index, &id) in carvers.iter().enumerate() {
@@ -1563,6 +1593,32 @@ mod tests {
                 (15, 15, 312, 312)
             ]
         );
+    }
+
+    #[test]
+    fn reach_prefix_rechecks_sibling_forks_and_collisions() {
+        let mut trail = ReachTrail::default();
+        let a = ChunkPos { x: -1, z: -2 };
+        let b = ChunkPos { x: 1, z: -2 };
+        let step = |x| Reach {
+            x,
+            z: -24.0,
+            remaining: 0,
+            thickness: 1.0,
+        };
+        trail.steps.push(step(8.0));
+        assert!(trail.reaches(a));
+        trail.steps.push(step(-8.0));
+        assert!(trail.reaches(a));
+        assert!(!trail.reaches(b));
+        assert!(trail.reaches(a));
+        trail.rewind(1);
+        trail.steps.push(step(24.0));
+        assert!(!trail.reaches(a));
+        assert!(trail.reaches(b));
+        trail.rewind(0);
+        trail.steps.push(step(-8.0));
+        assert!(!trail.reaches(b));
     }
 
     #[test]

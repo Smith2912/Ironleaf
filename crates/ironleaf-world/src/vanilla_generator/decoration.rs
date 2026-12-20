@@ -332,7 +332,7 @@ impl VanillaChunkGenerator {
         helper: &CarveWorker,
         prepared: &mut Prepared,
     ) -> Result<(), GeneratorError> {
-        if !prepared.jobs.is_empty() {
+        if prepared.jobs.len() == MAX_PLANS {
             return Ok(());
         }
         let mut seen = BTreeSet::new();
@@ -352,20 +352,18 @@ impl VanillaChunkGenerator {
                 }
             };
             visit(center);
-            for (_, target) in sources(center) {
+            let mut replay = false;
+            'sources: for (_, target) in sources(center) {
                 if self.decorations.sources.contains_key(&target) {
                     continue;
                 }
                 for source in source_group(target) {
                     if seen.insert(source) && !self.decorations.sources.contains_key(&source) {
-                        if self.packed.chunks.contains_key(&source)
+                        replay = self.packed.chunks.contains_key(&source)
                             || self
                                 .proto_cache
                                 .get(&source)
-                                .is_some_and(|p| p.structure_starts.is_none())
-                        {
-                            return Ok(());
-                        }
+                                .is_some_and(|p| p.structure_starts.is_none());
                         for dz in -1..=1 {
                             for dx in -1..=1 {
                                 visit(ChunkPos {
@@ -374,21 +372,27 @@ impl VanillaChunkGenerator {
                                 });
                             }
                         }
+                        // Replaying a source's starts happens *after* all
+                        // nine inputs have been visited. Plan that prefix.
+                        if replay {
+                            break 'sources;
+                        }
                     }
                     if source == target {
                         break;
                     }
                 }
             }
-            if prepared.jobs.len() + missing.len() > MAX_PLANS {
-                break;
-            }
-            for pos in missing {
+            let remaining = MAX_PLANS - prepared.jobs.len();
+            for pos in missing.into_iter().take(remaining) {
                 match self.plan_proto(pos) {
                     Ok(plan) => prepared.submit(plan, helper),
                     Err(e) if center == chunk => return Err(e),
                     Err(_) => return Ok(()),
                 }
+            }
+            if replay || prepared.jobs.len() == MAX_PLANS {
+                break;
             }
         }
         Ok(())

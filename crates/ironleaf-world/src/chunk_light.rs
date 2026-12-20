@@ -2995,8 +2995,13 @@ impl ChunkLightEngine {
                             y: sec_min_y + ly,
                             z: min_z + lz,
                         };
-                        self.block
-                            .enqueue_increase(pos, emission, ALL_DIRECTIONS_MASK, empty, true);
+                        self.block.enqueue_increase(
+                            pos,
+                            emission,
+                            ALL_DIRECTIONS_MASK,
+                            empty,
+                            true,
+                        );
                     }
                 }
             }

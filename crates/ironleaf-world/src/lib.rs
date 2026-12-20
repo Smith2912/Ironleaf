@@ -351,7 +351,10 @@ impl PalettedSection {
                     let key = state.0 as usize & 63;
                     let mut index = usize::from(reverse[key]);
                     if palette[index] != state {
-                        index = palette[..len].iter().position(|&s| s == state).unwrap_or(len);
+                        index = palette[..len]
+                            .iter()
+                            .position(|&s| s == state)
+                            .unwrap_or(len);
                         if index == len {
                             *palette.get_mut(len)? = state;
                             len += 1;

@@ -520,11 +520,15 @@ impl CompiledDensityArena {
         #[cfg(test)]
         crate::vanilla_generator::record(23, time_caves);
         if !influence.is_empty() {
+            let mut field = [0.0; 384];
+            let start = volume.block_y(influence.start);
+            let field = &mut field[..influence.len()];
             for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
                 let x = volume.block_x(index % 16);
                 let z = volume.block_z(index / 16);
-                for i in influence.clone() {
-                    col[i] += ctx.hook.beardifier(x, volume.block_y(i), z);
+                ctx.hook.beardifier_column(x, start, z, field);
+                for (slot, &v) in col[influence.clone()].iter_mut().zip(field.iter()) {
+                    *slot += v;
                 }
             }
         }

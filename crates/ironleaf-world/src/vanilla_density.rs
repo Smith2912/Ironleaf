@@ -128,6 +128,14 @@ pub trait DensityFieldHook {
     fn beardifier(&self, _x: i32, _y: i32, _z: i32) -> f32 {
         0.0
     }
+    /// Consecutive Y values for one structure column, lowest first.
+    /// Arbitrary hooks keep their exact scalar sample order.
+    fn beardifier_column(&self, x: i32, mut y: i32, z: i32, out: &mut [f32]) {
+        for sample in out {
+            *sample = self.beardifier(x, y, z);
+            y = y.saturating_add(1);
+        }
+    }
     fn blend_alpha(&self, _x: i32, _z: i32) -> f32 {
         1.0
     }
