@@ -122,8 +122,9 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
             --ignored --test-threads=1 --nocapture simulation_separate_views \
             simulation_overlap_views sprint_two_clients stream_full_cold_view stream_warm_view \
+            stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
-          grep -Fq 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+          grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

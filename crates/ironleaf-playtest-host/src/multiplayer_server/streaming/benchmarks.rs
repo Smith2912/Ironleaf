@@ -112,6 +112,94 @@ fn stream_cold_view() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "single player moving to an entirely unexplored 25x25 view"]
+fn stream_unexplored_view() -> Result<(), String> {
+    let cfg = super::super::tests::test_config()?;
+    let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
+    let id = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
+    let dim = VanillaDimensionId::Overworld;
+    world.handle_accept_teleportation(id, 1, None);
+    world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
+    world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+    let center = ChunkPos { x: 412, z: -300 };
+    let store = world.coordinator.runtime().dimensions.dimension(dim).store();
+    for z in center.z - 13..=center.z + 13 {
+        for x in center.x - 13..=center.x + 13 {
+            assert!(!store.is_loaded(ChunkPos { x, z }));
+        }
+    }
+
+    // Include the teleport, all 729 terrain jobs (625 + lighting halo),
+    // simulation, edit replay and compression. No idle preparation.
+    let before = world.streams.generated;
+    let start = Instant::now();
+    let x = f64::from(center.x * 16) + 8.5;
+    let z = f64::from(center.z * 16) + 8.5;
+    world.teleport_player_to(id, dim, x, 135., z, 0., 0.);
+    if let Some(tid) = world.players[&id].pending_teleport_id {
+        world.handle_accept_teleportation(id, tid, None);
+    }
+    assert_eq!(world.players[&id].center_chunk, center);
+    let mut next = start;
+    let mut ticks = Vec::new();
+    let mut milestones = [None; 4];
+    while start.elapsed() < Duration::from_secs(180) {
+        let now = Instant::now();
+        if now >= next {
+            world.step_world_tick()?;
+            ticks.push(now.elapsed());
+            next += Duration::from_millis(50);
+            if next <= now {
+                next = now + Duration::from_millis(50);
+            }
+        }
+        world.poll_chunk_streams()?;
+        let p = world.players.get_mut(&id).ok_or("player dropped")?;
+        assert!(!p.pending_disconnect);
+        for (time, count) in milestones.iter_mut().zip([1, 9, 201, 625]) {
+            if p.sent_chunks.len() >= count {
+                time.get_or_insert(start.elapsed());
+            }
+        }
+        if milestones[3].is_some() {
+            break;
+        }
+        p.outbound.clear();
+        let keepalive = p.last_keepalive_id;
+        if p.chunk_flow.waiting() {
+            world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+        }
+        if let Some(k) = keepalive {
+            world.handle_client_packet(id, 0x1c, &k.to_be_bytes());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed = start.elapsed();
+    let generated = world.streams.generated - before;
+    ticks.sort_unstable();
+    let n = ticks.len();
+    eprintln!(
+        "unexplored streaming at_1_9_201_625={milestones:?} generated={generated} tps={:.2} tick_p99={:?} max_slice={:?}",
+        n as f64 / elapsed.as_secs_f64(),
+        ticks[n * 99 / 100],
+        world.streams.max_slice
+    );
+    let viewer = &world.players[&id];
+    assert_eq!(viewer.sent_chunks.len(), 625);
+    assert!(viewer.pending_chunks.is_empty());
+    assert!(generated >= 729);
+    let state = world.coordinator.runtime().dimensions.dimension(dim);
+    assert!(state.pending_stream_light().is_none());
+    for z in center.z - 12..=center.z + 12 {
+        for x in center.x - 12..=center.x + 12 {
+            assert!(viewer.sent_chunks.contains(&ChunkPos { x, z }));
+            assert!(state.store().is_loaded(ChunkPos { x, z }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "cold 25x25 control with no preexisting herd"]
 fn stream_full_cold_view() -> Result<(), String> {
     stream_trial(0, 625, true)?;
