@@ -469,7 +469,7 @@ struct OverworldSurface {
     template: CompiledMaterialRule,
     preliminary: CompiledDensityRef,
     toggle: CompiledDensityRef,
-    mask: CompiledDensityRef,
+    ridges: [CompiledDensityRef; 2],
 }
 
 impl OverworldSurface {
@@ -481,7 +481,7 @@ impl OverworldSurface {
         #[cfg(test)]
         let time_veins = std::time::Instant::now();
         let arena = &self.template.arena;
-        let mut fields = VeinFields::sample(arena, self.toggle, self.mask, ctx, volume)?;
+        let mut fields = VeinFields::sample(arena, self.toggle, self.ridges, ctx, volume)?;
         #[cfg(test)]
         crate::vanilla_generator::record(28, time_veins);
         let mut material = self.template.clone();
@@ -512,6 +512,9 @@ impl SurfaceSystem {
         let mut arena = arena.clone();
         let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, state)?;
         let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, state)?;
+        let Some(ridges) = arena.ore_ridges(toggle, mask) else {
+            return Ok(());
+        };
         let preliminary = arena.compile_named(self.preliminary_surface_graph, state)?;
         let mut ctx = SamplerContext::cached();
         // No terrain is sampled here. Empty fields stand in for the two
@@ -547,7 +550,7 @@ impl SurfaceSystem {
             template,
             preliminary,
             toggle,
-            mask,
+            ridges,
         }));
         Ok(())
     }
@@ -2015,53 +2018,109 @@ struct VeinFields {
     richness: Arc<Vec<f32>>,
 }
 
+// A 16x114x16 field needs just 5x16x5 corners. Expand one vertical
+// cell at a time, preserving the original Z/X lerps and Y additions.
+struct OreLattice([f32; 5 * 16 * 5]);
+
+impl OreLattice {
+    fn sample(
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        field: CompiledDensityRef,
+        volume: DensityVolume,
+    ) -> Result<Self, DensityError> {
+        let grid = DensityVolume {
+            size_x: 5,
+            size_y: 16,
+            size_z: 5,
+            step_x: 4,
+            step_y: 8,
+            step_z: 4,
+            ..volume
+        };
+        let mut values = Self([0.0; 5 * 16 * 5]);
+        arena.sample_volume_into(ctx, field, grid, &mut values.0)?;
+        Ok(values)
+    }
+
+    #[inline]
+    fn cell(&self, column: usize, y: usize) -> [f32; 8] {
+        let (x, z) = (column % 16, column / 16);
+        let base = (x / 4 + z / 4 * 5) * 16 + y;
+        let ax = (x % 4) as f32 * 0.25;
+        let az = (z % 4) as f32 * 0.25;
+        let row = |i: usize| self.0[i] + az * (self.0[i + 80] - self.0[i]);
+        let plane = |i: usize| {
+            let first = row(i);
+            first + ax * (row(i + 16) - first)
+        };
+        let lower = plane(base);
+        let step = (plane(base + 1) - lower) * 0.125;
+        let mut v = lower + step * 0.0;
+        std::array::from_fn(|_| {
+            let value = v;
+            v += step;
+            value
+        })
+    }
+}
+
 impl VeinFields {
     fn sample(
         arena: &CompiledDensityArena,
         toggle: CompiledDensityRef,
-        mask: CompiledDensityRef,
+        fields: [CompiledDensityRef; 2],
         ctx: &mut SamplerContext<'_>,
         volume: DensityVolume,
     ) -> Result<Self, SurfaceRuleError> {
-        // Y=49 is the last possible copper cell. Keep the original lower
-        // plane so interpolation still performs the same repeated additions.
-        let lower = DensityVolume {
-            size_y: volume.size_y.min(114),
-            ..volume
-        };
-        let mut values = vec![0.0; lower.size()];
-        arena.sample_volume_into(ctx, toggle, lower, &mut values)?;
+        let toggle = OreLattice::sample(arena, ctx, toggle, volume)?;
+        let mut ridges = None;
         let mut copper = vec![-1.0; volume.size()];
         let mut iron = vec![-1.0; volume.size()];
         let mut richness = Vec::new();
-        if values.iter().any(|v| !(-0.4..0.4).contains(v)) {
-            let mut masks = vec![0.0; lower.size()];
-            arena.sample_volume_into(ctx, mask, lower, &mut masks)?;
-            for (column, (t, m)) in values
-                .chunks_exact(lower.size_y)
-                .zip(masks.chunks_exact(lower.size_y))
-                .enumerate()
-            {
-                for (i, (&v, &gate)) in t.iter().zip(m).enumerate() {
-                    if !(0.0..1_000_000.0).contains(&gate) {
+        let height = volume.size_y.min(114);
+        for column in 0..256 {
+            for cell in 0..height.div_ceil(8) {
+                let toggles = toggle.cell(column, cell);
+                if toggles.iter().all(|v| (-0.4..0.4).contains(v)) {
+                    continue;
+                }
+                let mut samples = None;
+                for (offset, v) in toggles.into_iter().enumerate() {
+                    let i = cell * 8 + offset;
+                    if i >= height || (-0.4..0.4).contains(&v) {
                         continue;
                     }
-                    let y = lower.block_y(i);
-                    let (out, strength, edge) = match y {
-                        -60..=-9 => (&mut iron, -v, (y + 60).min(-8 - y)),
-                        0..=49 => (&mut copper, v, y.min(50 - y)),
+                    let (out, strength, edge) = match volume.block_y(i) {
+                        y @ -60..=-9 => (&mut iron, -v, (y + 60).min(-8 - y)),
+                        y @ 0..=49 => (&mut copper, v, y.min(50 - y)),
                         _ => continue,
                     };
-                    // Preserve the graph's f32 rounding and sign at zero.
                     let fade = edge.min(20) as f32 * 0.01 - 0.2;
-                    if (0.0..1_000_000.0).contains(&((strength - 0.4) + fade)) {
-                        let idx = column * volume.size_y + i;
-                        out[idx] = 0.7;
-                        if richness.is_empty() {
-                            richness.resize(volume.size(), 0.0);
-                        }
-                        richness[idx] = v.abs().clamp(0.4, 0.6) - 0.3;
+                    if !(0.0..1_000_000.0).contains(&((strength - 0.4) + fade)) {
+                        continue;
                     }
+                    // Avoid both ridge grids until a real candidate needs
+                    // them. Skip interpolation in all other vertical cells.
+                    if ridges.is_none() {
+                        ridges = Some([
+                            OreLattice::sample(arena, ctx, fields[0], volume)?,
+                            OreLattice::sample(arena, ctx, fields[1], volume)?,
+                        ]);
+                    }
+                    let [a, b] = ridges.as_ref().ok_or(DensityError::InvalidRoot)?;
+                    let (a, b) = samples.get_or_insert_with(|| {
+                        (a.cell(column, cell), b.cell(column, cell))
+                    });
+                    if a[offset].abs().max(b[offset].abs()) > 0.08 {
+                        continue;
+                    }
+                    let idx = column * volume.size_y + i;
+                    out[idx] = 0.7;
+                    if richness.is_empty() {
+                        richness.resize(volume.size(), 0.0);
+                    }
+                    richness[idx] = v.abs().clamp(0.4, 0.6) - 0.3;
                 }
             }
         }
@@ -4130,13 +4189,16 @@ mod tests {
         let richness = arena.compile_named(DensityGraphId::OverworldOreVeinRichness, &mut state)?;
         let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, &mut state)?;
         let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, &mut state)?;
+        let ridges = arena
+            .ore_ridges(toggle, mask)
+            .ok_or(DensityError::InvalidRoot)?;
         let mut hits = [0; 2];
         for i in 0..160 {
             let x = (i * 59 - 703) * 16;
             let z = (211 - i * 137) * 16;
             let height = if i < 16 { 100 + i as usize } else { 146 };
             let vol = DensityVolume::block_grid(16, height, 16, x, -64, z);
-            let mut fields = VeinFields::sample(&arena, toggle, mask, &mut ctx, vol)?;
+            let mut fields = VeinFields::sample(&arena, toggle, ridges, &mut ctx, vol)?;
             let mut expected_richness = vec![0.0; vol.size()];
             arena.sample_volume_into(&mut ctx, richness, vol, &mut expected_richness)?;
             for (index, graph) in [

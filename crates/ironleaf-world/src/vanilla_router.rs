@@ -1879,7 +1879,7 @@ mod tests {
             assert_eq!(ticks, expected);
             assert!(a == b);
             if hook.0 == 220 {
-                assert!(a.chunks_exact(384).any(|col| col[284] == BLOCK_STONE));
+                assert!(a.as_chunks::<384>().0.iter().any(|col| col[284] == BLOCK_STONE));
             }
         }
         Ok(())

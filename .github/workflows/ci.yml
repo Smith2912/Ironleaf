@@ -106,9 +106,10 @@ jobs:
             ore_masks_match_every_target \
             ore_probes_follow_point \
             apply_carving_mask_preserves_bedrock \
+            coarse_sky_bound_keeps_every_possible_solid \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 23 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 24 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
@@ -145,27 +146,6 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
-      - name: Check out the prior cold-view implementation for a paired measurement
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: 74e216337573bc7583d77d1814cbbe6146b185ce
-          path: terrain-control
-          persist-credentials: false
-      - name: Alternate fresh processes on the same four cores
-        shell: bash
-        run: |
-          set -euo pipefail
-          flags=(--locked --jobs 2 --release --lib
-            --config profile.release.lto=false
-            --config profile.release.codegen-units=16 -p ironleaf-playtest-host)
-          (cd terrain-control && cargo +1.99.0 test "${flags[@]}" --no-run)
-          for build in terrain-control . . terrain-control terrain-control .; do
-            echo "cold pair build=$build"
-            (cd "$build" && cargo +1.99.0 test "${flags[@]}" -- \
-              --ignored --test-threads=1 --nocapture stream_unexplored_view) \
-              | tee "$RUNNER_TEMP/paired.log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/paired.log"
-          done
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

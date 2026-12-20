@@ -3588,7 +3588,10 @@ impl CompiledDensityArena {
                 // and step so each remaining sample has identical coordinates.
                 if ctx.enable_caches
                     && volume.step_y == 8
-                    && volume.size_y == 49
+                    && (volume.size_y == 49
+                        || ((2..49).contains(&volume.size_y)
+                            && min_inc == -1_000_000.0
+                            && max_exc == 1.5625))
                     && volume.min_y == -64
                     && volume.step_x == 4
                     && volume.step_z == 4

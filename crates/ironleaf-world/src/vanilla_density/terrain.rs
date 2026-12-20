@@ -9,6 +9,7 @@ const SLOTS: usize = 2 * 32 * 32;
 
 struct Strip {
     key: (i32, i32, bool),
+    levels: usize,
     values: [f32; STRIP],
 }
 
@@ -25,6 +26,7 @@ impl TerrainEdges {
     fn corners(
         &self,
         volume: DensityVolume,
+        levels: usize,
         values: &mut [f32],
         sample: impl FnOnce(DensityVolume, &mut [f32]),
     ) {
@@ -47,10 +49,11 @@ impl TerrainEdges {
             for (side, key) in keys.into_iter().enumerate() {
                 if let Some(Some(edge)) = slots.get(Self::slot(key))
                     && edge.key == key
+                    && edge.levels >= levels
                 {
                     for (i, src) in edge.values.as_chunks::<LEVELS>().0.iter().enumerate() {
-                        let start = column(side, i) * LEVELS;
-                        values[start..start + LEVELS].copy_from_slice(src);
+                        let start = column(side, i) * levels;
+                        values[start..start + levels].copy_from_slice(&src[..levels]);
                     }
                     hit[side] = true;
                 }
@@ -63,7 +66,7 @@ impl TerrainEdges {
             min_y: -64,
             min_z: volume.min_z + 4 * north as i32,
             size_x: 5 - west - east,
-            size_y: LEVELS,
+            size_y: levels,
             size_z: 5 - north - south,
             step_x: 4,
             step_y: 8,
@@ -71,9 +74,9 @@ impl TerrainEdges {
         };
         let mut interior = [0.0; 25 * LEVELS];
         sample(grid, &mut interior[..grid.size()]);
-        let width = grid.size_x * LEVELS;
+        let width = grid.size_x * levels;
         for row in 0..grid.size_z {
-            let start = ((row + north) * 5 + west) * LEVELS;
+            let start = ((row + north) * 5 + west) * levels;
             values[start..start + width].copy_from_slice(&interior[row * width..][..width]);
         }
         if let Ok(mut slots) = self.0.try_lock() {
@@ -84,10 +87,14 @@ impl TerrainEdges {
                 if !hit[side] {
                     let mut data = [0.0; STRIP];
                     for (i, dest) in data.as_chunks_mut::<LEVELS>().0.iter_mut().enumerate() {
-                        let start = column(side, i) * LEVELS;
-                        dest.copy_from_slice(&values[start..start + LEVELS]);
+                        let start = column(side, i) * levels;
+                        dest[..levels].copy_from_slice(&values[start..start + levels]);
                     }
-                    slots[Self::slot(key)] = Some(Strip { key, values: data });
+                    slots[Self::slot(key)] = Some(Strip {
+                        key,
+                        levels,
+                        values: data,
+                    });
                 }
             }
         }
@@ -97,8 +104,13 @@ impl TerrainEdges {
 // Visit contiguous Y columns. Compute each horizontal plane once and
 // preserve the original Z, X, then repeated Y additions bit for bit.
 pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
+    interpolate_prefix(columns, height, height, out);
+}
+
+fn interpolate_prefix(columns: &[f32], height: usize, stride: usize, out: &mut [f32]) {
     let levels = (height - 1).div_ceil(8) + 1;
-    for (index, col) in out.chunks_exact_mut(height).enumerate() {
+    for (index, dest) in out.chunks_exact_mut(stride).enumerate() {
+        let col = &mut dest[..height];
         let x = index % 16;
         let z = index / 16;
         let offset = (x / 4 + z / 4 * 5) * levels;
@@ -138,6 +150,158 @@ pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
 }
 
 impl CompiledDensityArena {
+    // Recognize the fixed 4x8x4 ore mask. Its two absolute-value inputs
+    // are independent of each other and of the toggle. A future graph
+    // that no longer has this shape uses ordinary surface compilation.
+    pub(crate) fn ore_ridges(
+        &self,
+        toggle: CompiledDensityRef,
+        mask: CompiledDensityRef,
+    ) -> Option<[CompiledDensityRef; 2]> {
+        let cached = |i: usize| match self.ops[i] {
+            CompiledOp::PreparedCache { input, .. } => Some(input),
+            _ => None,
+        };
+        let lattice = |i: usize| match self.ops[i] {
+            CompiledOp::Interpolated {
+                cell_size_xz: 4,
+                cell_size_y: 8,
+                input,
+                ..
+            } => Some(CompiledDensityRef(input as u32)),
+            _ => None,
+        };
+        lattice(cached(toggle.0 as usize)?)?;
+        let CompiledOp::RangeChoice {
+            input,
+            min_inc: -0.4,
+            max_exc: 0.4,
+            when_in,
+            when_out,
+        } = self.ops[cached(mask.0 as usize)?]
+        else {
+            return None;
+        };
+        if input != toggle.0 as usize || !matches!(self.ops[when_in], CompiledOp::Constant(-1.0)) {
+            return None;
+        }
+        let CompiledOp::ConstSub { left: 0.08, right } = self.ops[when_out] else {
+            return None;
+        };
+        let CompiledOp::Max { left, right, .. } = self.ops[right] else {
+            return None;
+        };
+        let ridge = |i: usize| match self.ops[i] {
+            CompiledOp::Unary {
+                op: UnaryOp::Abs,
+                input,
+            } => lattice(input),
+            _ => None,
+        };
+        Some([ridge(left)?, ridge(right)?])
+    }
+
+    // Bound sloped cheese before sampling the expensive 40-octave stack.
+    // In the ordinary Overworld graph a negative slope can only be reduced
+    // by the entrance branch. Above the top slide the result is constant.
+    // Require the compiled shape before using either fact.
+    fn terrain_levels(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        input: usize,
+        volume: DensityVolume,
+        height: usize,
+    ) -> Option<usize> {
+        let CompiledOp::ConstMul { left, right } = self.ops[input] else {
+            return None;
+        };
+        let CompiledOp::BlendDensity { input } = self.ops[left] else {
+            return None;
+        };
+        let CompiledOp::ConstFirstLerp { alpha, second, .. } = self.ops[input] else {
+            return None;
+        };
+        let CompiledOp::ConstFirstLerp {
+            alpha: top,
+            first: ceiling,
+            second: branches,
+        } = self.ops[second]
+        else {
+            return None;
+        };
+        let gradient = |i: usize, start, end, from, step| {
+            matches!(
+                self.ops[i],
+                CompiledOp::GradientClamped {
+                    axis: Axis::Y,
+                    from_coord,
+                    min_coord,
+                    max_coord,
+                    from_val,
+                    factor,
+                } if from_coord == start && min_coord == start && max_coord == end
+                    && from_val == from && factor == step
+            )
+        };
+        if right != 0.64
+            || ceiling != -0.078125
+            || !gradient(alpha, -64, -40, 0.0, 1.0 / 24.0)
+            || !gradient(top, 240, 256, 1.0, -1.0 / 16.0)
+        {
+            return None;
+        }
+        let CompiledOp::RangeChoice {
+            input: sloped,
+            min_inc,
+            max_exc,
+            when_in,
+            ..
+        } = self.ops[branches]
+        else {
+            return None;
+        };
+        let CompiledOp::PreparedCache { input, .. } = self.ops[sloped] else {
+            return None;
+        };
+        let CompiledOp::Add { left, right } = self.ops[input] else {
+            return None;
+        };
+        let CompiledOp::OldBlendedNoise { blended_idx } = self.ops[right] else {
+            return None;
+        };
+        if !matches!(self.ops[when_in], CompiledOp::Min { left, .. } if left == sloped)
+            || min_inc > -10000.0
+            || max_exc < 0.0
+        {
+            return None;
+        }
+        // The lower slide ends at level 3. Level 40 (Y=256) and all
+        // levels above it have the same negative upper-slide value.
+        let grid = DensityVolume {
+            size_x: 5,
+            size_y: 40,
+            size_z: 5,
+            step_x: 4,
+            step_y: 8,
+            step_z: 4,
+            ..volume
+        };
+        let mut slopes = [0.0; 25 * 40];
+        self.eval_volume(ctx, left, grid, &mut slopes);
+        // The sampler's amplitude bound includes the smear term. Leave
+        // extra margin for f32 rounding, interpolation and the branch floor.
+        let bound = self.blended_noises[blended_idx].range().1 + 0.125;
+        let mut cells = height.div_ceil(8).max(3);
+        for col in slopes.as_chunks::<40>().0 {
+            let eligible = |&v: &f32| !(-9000.0..-bound).contains(&v);
+            if let Some(i) = col.iter().rposition(eligible) {
+                cells = cells.max(i + 1);
+            }
+        }
+        // Quantize upwards so neighboring chunks can share complete strips.
+        Some(cells.next_multiple_of(4) + 1)
+    }
+
     // This private path only produces block decisions. The cave branch
     // of min(base, caves) cannot add solid above the last positive base
     // value. Keep the full aquifer and sea-level range in every column.
@@ -185,21 +349,7 @@ impl CompiledDensityArena {
         };
         #[cfg(test)]
         let time_coarse = std::time::Instant::now();
-        let mut corners = [0.0; 25 * LEVELS];
-        edges.corners(volume, &mut corners, |grid, buf| {
-            self.eval_volume(ctx, input, grid, buf);
-        });
-        #[cfg(test)]
-        crate::vanilla_generator::record(21, time_coarse);
-        #[cfg(test)]
-        let time_interpolate = std::time::Instant::now();
-        interpolate(&corners, volume.size_y, out);
         let mut height = (air_from.clamp(-63, 320) + 64) as usize;
-        for col in out.chunks_exact(volume.size_y) {
-            if let Some(y) = col[height..].iter().rposition(|&v| v > 0.0) {
-                height += y + 1;
-            }
-        }
         // The Overworld graph adds the structure field *after* both
         // density branches. Only the input of the interpolator is shared.
         // A structure may also add solid high above the unmodified ground.
@@ -212,6 +362,24 @@ impl CompiledDensityArena {
         } else {
             0..0
         };
+        let levels = self
+            .terrain_levels(ctx, input, volume, height)
+            .unwrap_or(LEVELS);
+        let limit = (levels - 1) * 8;
+        let mut corners = [0.0; 25 * LEVELS];
+        edges.corners(volume, levels, &mut corners, |grid, buf| {
+            self.eval_volume(ctx, input, grid, buf);
+        });
+        #[cfg(test)]
+        crate::vanilla_generator::record(21, time_coarse);
+        #[cfg(test)]
+        let time_interpolate = std::time::Instant::now();
+        interpolate_prefix(&corners, limit, volume.size_y, out);
+        for col in out.chunks_exact(volume.size_y) {
+            if let Some(y) = col[height..limit].iter().rposition(|&v| v > 0.0) {
+                height += y + 1;
+            }
+        }
         height = height.next_multiple_of(8);
         let lower = DensityVolume {
             size_y: height,
@@ -247,5 +415,56 @@ impl CompiledDensityArena {
             }
         }
         Some(height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vanilla_router::{NoiseSettingsPreset, VanillaNoiseRouter};
+
+    #[test]
+    fn coarse_sky_bound_keeps_every_possible_solid() -> Result<(), DensityError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, -123)?;
+        let arena = router.arena();
+        let CompiledOp::Add { left, .. } = arena.ops[router.final_density.0 as usize] else {
+            return Err(DensityError::InvalidRoot);
+        };
+        let CompiledOp::Min { left, .. } = arena.ops[left] else {
+            return Err(DensityError::InvalidRoot);
+        };
+        let CompiledOp::Unary { input, .. } = arena.ops[left] else {
+            return Err(DensityError::InvalidRoot);
+        };
+        let CompiledOp::Interpolated { input, .. } = arena.ops[input] else {
+            return Err(DensityError::InvalidRoot);
+        };
+        let mut trimmed = 0;
+        for i in -32..32 {
+            let grid = DensityVolume {
+                size_x: 5,
+                size_y: LEVELS,
+                size_z: 5,
+                min_x: i * 11264,
+                min_y: -64,
+                min_z: i * -5920,
+                step_x: 4,
+                step_y: 8,
+                step_z: 4,
+            };
+            let mut ctx = SamplerContext::cached();
+            let levels = arena
+                .terrain_levels(&mut ctx, input, grid, 141)
+                .ok_or(DensityError::InvalidRoot)?;
+            assert!((19..=LEVELS).contains(&levels));
+            trimmed += usize::from(levels < 41);
+            let mut full = [0.0; 25 * LEVELS];
+            arena.eval_volume(&mut SamplerContext::uncached(), input, grid, &mut full);
+            for col in full.as_chunks::<LEVELS>().0 {
+                assert!(col[levels - 1..].iter().all(|&v| v < 0.0));
+            }
+        }
+        assert!(trimmed > 0);
+        Ok(())
     }
 }
