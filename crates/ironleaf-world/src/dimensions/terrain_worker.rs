@@ -1,4 +1,4 @@
-//! One in-flight job per worker. A second Overworld worker can serve
+//! One bounded request per worker. A second Overworld worker can serve
 //! disjoint viewers using the same seed and an independent bounded cache.
 use super::*;
 use std::sync::Arc;
@@ -7,8 +7,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 
 type Generator = Box<VanillaChunkGenerator>;
-type Job = (Generator, ChunkPos);
-type Completed = (Generator, Result<PendingTerrain, DimensionError>);
+type Job = (Generator, ChunkPos, VecDeque<ChunkPos>);
+type Completed = (Option<Generator>, Result<PendingTerrain, DimensionError>);
+
+// Only the ordered half-view scheduler supplies lookahead. Even on shutdown
+// every result of the one in-flight request fits without an owner receiving.
+pub(super) const MAX_BATCH: usize = 4;
 
 pub(super) struct TerrainWorker {
     jobs: Option<SyncSender<Job>>,
@@ -17,6 +21,8 @@ pub(super) struct TerrainWorker {
     published: Arc<AtomicUsize>,
     received: usize,
     pub(super) pending: Option<ChunkPos>,
+    tail: VecDeque<ChunkPos>,
+    pub(super) lookahead: bool,
     // While the generator is busy, the main thread can still use its
     // dimension's immutable seed, biome and structure queries.
     spare: Option<Generator>,
@@ -30,7 +36,7 @@ impl TerrainWorker {
         // sections, never live blocks, edits, entities or lighting.
         let template = terrain_store(generator.geometry(), 1);
         let (jobs, input) = mpsc::sync_channel::<Job>(1);
-        let (output, results) = mpsc::sync_channel(1);
+        let (output, results) = mpsc::sync_channel(MAX_BATCH);
         let published = Arc::new(AtomicUsize::new(0));
         let finished = Arc::clone(&published);
         let thread = thread::Builder::new()
@@ -45,32 +51,47 @@ impl TerrainWorker {
                     None
                 };
                 let mut sequence = 0usize;
-                while let Ok((mut generator, pos)) = input.recv() {
-                    // Lighting uses the live neighbors after installation.
-                    #[cfg(test)]
-                    let time_worker = std::time::Instant::now();
-                    let result = generator
-                        .generate_streamed_chunk(pos, helper.as_ref())
-                        .map_err(DimensionError::from)
-                        .and_then(|generated| {
-                            #[cfg(test)]
-                            let time_stage = std::time::Instant::now();
-                            let mut staged = template.clone();
-                            staged.stage_terrain(pos, &generated.blocks_y_fast)?;
-                            #[cfg(test)]
-                            crate::vanilla_generator::record(42, time_stage);
-                            Ok(PendingTerrain {
-                                generated,
-                                source: TerrainSource::Staged(staged),
-                            })
-                        });
-                    #[cfg(test)]
-                    crate::vanilla_generator::record(40, time_worker);
-                    if output.send((generator, result)).is_err() {
-                        break;
+                let mut publish = |message| {
+                    if output.send(message).is_err() {
+                        return false;
                     }
                     sequence = sequence.wrapping_add(1);
                     finished.store(sequence, Ordering::Release);
+                    true
+                };
+                while let Ok((mut generator, mut pos, mut tail)) = input.recv() {
+                    let last = loop {
+                        // Lighting uses the live neighbors after installation.
+                        #[cfg(test)]
+                        let time_worker = std::time::Instant::now();
+                        let result = generator
+                            .generate_streamed_chunk(pos, helper.as_ref())
+                            .map_err(DimensionError::from)
+                            .and_then(|generated| {
+                                #[cfg(test)]
+                                let time_stage = std::time::Instant::now();
+                                let mut staged = template.clone();
+                                staged.stage_terrain(pos, &generated.blocks_y_fast)?;
+                                #[cfg(test)]
+                                crate::vanilla_generator::record(42, time_stage);
+                                Ok(PendingTerrain {
+                                    generated,
+                                    source: TerrainSource::Staged(staged),
+                                })
+                            });
+                        #[cfg(test)]
+                        crate::vanilla_generator::record(40, time_worker);
+                        let Some(next) = tail.pop_front() else {
+                            break result;
+                        };
+                        if !publish((None, result)) {
+                            return;
+                        }
+                        pos = next;
+                    };
+                    if !publish((Some(generator), last)) {
+                        break;
+                    }
                 }
             })
             .map_err(|_| DimensionError::TerrainWorker)?;
@@ -81,34 +102,63 @@ impl TerrainWorker {
             published,
             received: 0,
             pending: None,
+            tail: VecDeque::new(),
+            lookahead: false,
             spare: Some(spare),
         })
+    }
+
+    pub fn contains(&self, pos: ChunkPos) -> bool {
+        self.pending == Some(pos) || self.tail.contains(&pos)
     }
 
     pub fn request(
         &mut self,
         generator: &mut VanillaChunkGenerator,
         pos: ChunkPos,
+        mut tail: VecDeque<ChunkPos>,
     ) -> Result<(), DimensionError> {
         let Some(mut job) = self.spare.take() else {
             return Ok(());
         };
+        tail.truncate(MAX_BATCH - 1);
         std::mem::swap(generator, &mut job);
         if let Err(
-            mpsc::TrySendError::Full((mut returned, _))
-            | mpsc::TrySendError::Disconnected((mut returned, _)),
+            mpsc::TrySendError::Full((mut returned, _, _))
+            | mpsc::TrySendError::Disconnected((mut returned, _, _)),
         ) = self
             .jobs
             .as_ref()
             .ok_or(DimensionError::TerrainWorker)?
-            .try_send((job, pos))
+            .try_send((job, pos, tail.clone()))
         {
             std::mem::swap(generator, &mut returned);
             self.spare = Some(returned);
             return Err(DimensionError::TerrainWorker);
         }
         self.pending = Some(pos);
+        self.tail = tail;
+        self.lookahead = false;
         Ok(())
+    }
+
+    // Only a request for a specific queued column can block here. Earlier
+    // disposable columns are still absent from the store and will be
+    // rescheduled from the active view if needed.
+    pub fn claim(
+        &mut self,
+        generator: &mut VanillaChunkGenerator,
+        pos: ChunkPos,
+    ) -> Result<Option<PendingTerrain>, DimensionError> {
+        while self.contains(pos) {
+            let Some(ready) = self.receive(generator, true)? else {
+                return Err(DimensionError::TerrainWorker);
+            };
+            if ready.generated.position == pos {
+                return Ok(Some(ready));
+            }
+        }
+        Ok(None)
     }
 
     pub fn receive(
@@ -119,12 +169,15 @@ impl TerrainWorker {
         if self.spare.is_some() {
             return Ok(None);
         }
-        // Most polls find the generator busy. Keep those polls off the result
-        // channel until send has returned. A synchronous receive can take a
-        // result before its publisher signals, so match the exact job instead
-        // of a ready bit. Only one job can be outstanding, even across wrap.
+        // A synchronous reader can beat publication, and several results
+        // can be published between polls. Reject an old counter even across
+        // wraparound. Future publications are bounded by the channel size.
         let next = self.received.wrapping_add(1);
-        if !wait && self.published.load(Ordering::Acquire) != next {
+        let ready = self
+            .published
+            .load(Ordering::Acquire)
+            .wrapping_sub(self.received);
+        if !wait && !(1..=MAX_BATCH).contains(&ready) {
             if self
                 .thread
                 .as_ref()
@@ -134,7 +187,7 @@ impl TerrainWorker {
             }
             return Ok(None);
         }
-        let (mut returned, result) = if wait {
+        let (returned, result) = if wait {
             self.results
                 .recv()
                 .map_err(|_| DimensionError::TerrainWorker)?
@@ -145,10 +198,13 @@ impl TerrainWorker {
                 Err(TryRecvError::Disconnected) => return Err(DimensionError::TerrainWorker),
             }
         };
-        self.pending = None;
+        self.pending = self.tail.pop_front();
+        self.lookahead = self.pending.is_some();
         self.received = next;
-        std::mem::swap(generator, &mut returned);
-        self.spare = Some(returned);
+        if let Some(mut returned) = returned {
+            std::mem::swap(generator, &mut returned);
+            self.spare = Some(returned);
+        }
         Ok(Some(result?))
     }
 }
@@ -157,7 +213,7 @@ impl Drop for TerrainWorker {
     fn drop(&mut self) {
         self.jobs.take();
         if let Some(thread) = self.thread.take() {
-            // One job at most, and the result channel has one free slot.
+            // The result channel can hold the whole outstanding request.
             let _ = thread.join();
         }
     }
@@ -179,7 +235,7 @@ mod tests {
         worker.published.store(worker.received, Ordering::Release);
         let queue = |worker: &mut TerrainWorker| {
             let job = worker.spare.take().ok_or(DimensionError::TerrainWorker)?;
-            send.send((job, Err(DimensionError::TerrainWorker)))
+            send.send((Some(job), Err(DimensionError::TerrainWorker)))
                 .map_err(|_| DimensionError::TerrainWorker)
         };
         queue(&mut worker)?;
@@ -247,6 +303,72 @@ mod tests {
             state.distant.as_ref().and_then(|d| d.worker.pending),
             Some(west)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn view_batch_is_bounded_claimable_and_drops_stale_lookahead() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        let queue: VecDeque<_> = (0..8).map(|x| ChunkPos { x, z: -3 }).collect();
+        assert!(state.split_single_view(queue[0], 12));
+        state.request_view_chunks(&queue)?;
+        state.request_view_chunks(&queue)?;
+        for (index, &pos) in queue.iter().enumerate() {
+            assert_eq!(state.terrain_pending(pos), index < MAX_BATCH);
+        }
+
+        // Claim a later entry synchronously, even when the first is waiting.
+        let ready = state.generate_now(queue[1], ChunkStatus::Features)?;
+        assert_eq!(ready.generated.position, queue[1]);
+        assert!(!state.terrain_pending(queue[0]));
+        assert!(!state.terrain_pending(queue[1]));
+        let moved = ChunkPos { x: 1000, z: -3 };
+        state.prioritize_visible_chunks(&[moved], 12);
+        assert!(state.split_single_view(moved, 12));
+        state.request_chunk(queue[2])?;
+        assert!(
+            state
+                .distant
+                .as_ref()
+                .is_none_or(|d| d.worker.pending.is_none())
+        );
+        let start = std::time::Instant::now();
+        while state.terrain_pending(queue[MAX_BATCH - 1]) {
+            assert!(start.elapsed().as_secs() < 60);
+            assert!(state.poll_chunk()?.is_none());
+            thread::yield_now();
+        }
+        assert_eq!(state.store().loaded_chunks(), 0);
+        assert!(
+            state
+                .terrain_worker
+                .as_ref()
+                .is_some_and(|w| w.spare.is_some())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn batch_poll_accepts_multiple_publications_across_wrap() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 7, 1)?;
+        let mut worker = TerrainWorker::new(&state.generator)?;
+        let (send, results) = mpsc::sync_channel(MAX_BATCH);
+        worker.results = results;
+        worker.received = usize::MAX - 1;
+        let job = worker.spare.take().ok_or(DimensionError::TerrainWorker)?;
+        for back in [None, Some(job)] {
+            send.send((back, Err(DimensionError::TerrainWorker)))
+                .map_err(|_| DimensionError::TerrainWorker)?;
+        }
+        worker.published.store(0, Ordering::Release);
+        for count in [usize::MAX, 0] {
+            assert!(matches!(
+                worker.receive(&mut state.generator, false),
+                Err(DimensionError::TerrainWorker)
+            ));
+            assert_eq!(worker.received, count);
+        }
+        assert!(worker.spare.is_some());
         Ok(())
     }
 

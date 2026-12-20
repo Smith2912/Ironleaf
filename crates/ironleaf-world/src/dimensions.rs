@@ -158,7 +158,7 @@ pub struct DimensionState {
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
     primary_view: Option<(ChunkPos, u32)>,
-    split_at: Option<i32>,
+    split_at: Option<(ChunkPos, u32)>,
     distant: Option<Box<DistantTerrain>>,
     distant_first: bool,
     // At most one staged chunk per dimension. No speculative light is
@@ -540,19 +540,78 @@ impl DimensionState {
         {
             return false;
         }
-        self.split_at = Some(center.x);
+        self.split_at = Some((center, radius + 1));
         true
     }
 
-    /// Keep one job per worker, even if a teleport changes the routing
-    /// while a request is in flight. Busy workers never accumulate a backlog.
-    pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
-        if self.store.is_loaded(pos)
-            || self.terrain_worker.as_ref().and_then(|w| w.pending) == Some(pos)
-            || self.distant.as_ref().and_then(|d| d.worker.pending) == Some(pos)
-        {
+    fn terrain_pending(&self, pos: ChunkPos) -> bool {
+        self.terrain_worker.as_ref().is_some_and(|w| w.contains(pos))
+            || self
+                .distant
+                .as_ref()
+                .is_some_and(|d| d.worker.contains(pos))
+    }
+
+    fn in_split_view(&self, pos: ChunkPos) -> bool {
+        self.split_at.is_some_and(|(center, halo)| {
+            pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) <= halo
+        })
+    }
+
+    /// Prefetch only from the front of an already planned half of a single
+    /// view. Never queue behind a busy worker or cross its routing boundary.
+    pub fn request_view_chunks(
+        &mut self,
+        queue: &VecDeque<ChunkPos>,
+    ) -> Result<(), DimensionError> {
+        let Some(&pos) = queue.front() else {
+            return Ok(());
+        };
+        let Some((center, _)) = self.split_at else {
+            return self.request_chunk(pos);
+        };
+        let west = pos.x < center.x;
+        let busy = if west {
+            self.distant
+                .as_ref()
+                .is_some_and(|d| d.worker.pending.is_some())
+        } else {
+            self.terrain_worker
+                .as_ref()
+                .is_some_and(|w| w.pending.is_some())
+        };
+        if busy || self.store.is_loaded(pos) || self.terrain_pending(pos) {
             return Ok(());
         }
+        let mut tail = VecDeque::new();
+        for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(1) {
+            if (next.x < center.x) != west || !self.in_split_view(next) {
+                break;
+            }
+            if next != pos
+                && !tail.contains(&next)
+                && !self.store.is_loaded(next)
+                && !self.terrain_pending(next)
+            {
+                tail.push_back(next);
+            }
+        }
+        self.request_terrain(pos, tail)
+    }
+
+    /// An individual request never adds speculative work.
+    pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
+        if self.store.is_loaded(pos) || self.terrain_pending(pos) {
+            return Ok(());
+        }
+        self.request_terrain(pos, VecDeque::new())
+    }
+
+    fn request_terrain(
+        &mut self,
+        pos: ChunkPos,
+        tail: VecDeque<ChunkPos>,
+    ) -> Result<(), DimensionError> {
         // Capture warm immutable data before the primary worker swaps
         // out its generator. Disjoint viewers have no useful overlap.
         if self.split_at.is_some() && self.distant.is_none() {
@@ -561,7 +620,7 @@ impl DimensionState {
                 generator: self.generator.fork_view(),
             }));
         }
-        if self.split_at.is_some_and(|x| pos.x < x)
+        if self.split_at.is_some_and(|(center, _)| pos.x < center.x)
             || self.primary_view.is_some_and(|(center, halo)| {
                 pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
             })
@@ -573,14 +632,14 @@ impl DimensionState {
                 }));
             }
             if let Some(d) = &mut self.distant {
-                return d.worker.request(&mut d.generator, pos);
+                return d.worker.request(&mut d.generator, pos, tail);
             }
         }
         if self.terrain_worker.is_none() {
             self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
         }
         if let Some(worker) = &mut self.terrain_worker {
-            worker.request(&mut self.generator, pos)?;
+            worker.request(&mut self.generator, pos, tail)?;
         }
         Ok(())
     }
@@ -642,20 +701,26 @@ impl DimensionState {
     // after each success and never wait on the slower generator.
     fn next_ready_terrain(&mut self) -> Result<Option<PendingTerrain>, DimensionError> {
         for far in [self.distant_first, !self.distant_first] {
-            let ready = if far {
+            let (worker, generator) = if far {
                 let Some(d) = &mut self.distant else {
                     continue;
                 };
-                d.worker.receive(&mut d.generator, false)?
+                (&mut d.worker, &mut d.generator)
             } else {
                 let Some(worker) = &mut self.terrain_worker else {
                     continue;
                 };
-                worker.receive(&mut self.generator, false)?
+                (worker, &mut self.generator)
             };
-            if ready.is_some() {
+            let lookahead = worker.lookahead;
+            if let Some(ready) = worker.receive(generator, false)? {
+                // After a teleport, never evict current terrain to install
+                // speculative results from the former view.
+                if lookahead && !self.in_split_view(ready.generated.position) {
+                    continue;
+                }
                 self.distant_first = !far;
-                return Ok(ready);
+                return Ok(Some(ready));
             }
         }
         Ok(None)
@@ -669,15 +734,13 @@ impl DimensionState {
         target: ChunkStatus,
     ) -> Result<PendingTerrain, DimensionError> {
         if let Some(d) = &mut self.distant
-            && d.worker.pending == Some(pos)
-            && let Some(ready) = d.worker.receive(&mut d.generator, true)?
+            && let Some(ready) = d.worker.claim(&mut d.generator, pos)?
             && target == ChunkStatus::Features
         {
             return Ok(ready);
         }
         if let Some(worker) = &mut self.terrain_worker
-            && let Some(ready) = worker.receive(&mut self.generator, true)?
-            && ready.generated.position == pos
+            && let Some(ready) = worker.claim(&mut self.generator, pos)?
             && target == ChunkStatus::Features
         {
             return Ok(ready);
@@ -1464,7 +1527,7 @@ mod tests {
             for queue in &mut halves {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
-                        state.request_chunk(pos)?;
+                        state.request_view_chunks(queue)?;
                         break;
                     }
                     queue.pop_front();
@@ -1480,7 +1543,10 @@ mod tests {
             }
             owner += poll.elapsed();
         }
-        eprintln!("worker breakdown wall={:?} owner={owner:?}", start.elapsed());
+        eprintln!(
+            "worker breakdown wall={:?} owner={owner:?}",
+            start.elapsed()
+        );
         crate::vanilla_generator::print_profile();
         Ok(())
     }

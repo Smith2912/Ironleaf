@@ -367,7 +367,7 @@ impl MultiplayerWorld {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
                         state
-                            .request_chunk(pos)
+                            .request_view_chunks(queue)
                             .map_err(|_| "view terrain request failed")?;
                         break;
                     }
@@ -589,31 +589,41 @@ impl MultiplayerWorld {
                 self.prepare_simulation(dim)?;
             }
         }
-        // Give generation, outgoing batches and respawns first use of the
-        // poll above. Spend spare time advancing already-installed terrain
-        // instead of waiting through another scheduler sleep for each slice.
-        // One slice checks its 2 ms deadline every 256 propagation steps.
-        for _ in 0..2 {
+        // Continue a split view only after every dimension, respawns and
+        // outgoing packets have had their turn. Bound both work and time.
+        // The runtime applies edits before the following lighting slice.
+        for _ in 0..8 {
+            let mut progressed = false;
             for dim in DIMENSIONS {
                 if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
                     break;
                 }
+                let split = dim == VanillaDimensionId::Overworld
+                    && self.streams.halves.iter().any(|queue| !queue.is_empty());
                 let rt = self.coordinator.runtime_mut();
-                if rt
-                    .dimensions
-                    .dimension(dim)
-                    .pending_stream_light()
-                    .is_some()
+                let lighting = rt.dimensions.dimension(dim).pending_stream_light().is_some();
+                if !lighting && !split {
+                    continue;
+                }
+                #[cfg(test)]
+                let started = Instant::now();
+                let installed = rt
+                    .poll_streamed_chunk(dim)
+                    .map_err(|_| "stream generation or lighting failed")?;
+                #[cfg(test)]
                 {
-                    #[cfg(test)]
-                    let lighting = Instant::now();
-                    rt.poll_streamed_chunk(dim)
-                        .map_err(|_| "stream lighting failed")?;
-                    #[cfg(test)]
-                    {
-                        self.streams.phases[2] += lighting.elapsed();
+                    self.streams.phases[2] += started.elapsed();
+                }
+                progressed |= lighting || installed;
+                if installed {
+                    self.streams.generated += 1;
+                    if start.elapsed() < STREAM_SLICE {
+                        self.prepare_simulation(dim)?;
                     }
                 }
+            }
+            if !progressed {
+                break;
             }
         }
         self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
