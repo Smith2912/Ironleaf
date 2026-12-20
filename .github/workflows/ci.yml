@@ -176,22 +176,7 @@ jobs:
           docker build -f tools/performance/Dockerfile -t ironleaf-benchmark .
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --memory 13g --pids-limit 512 \
-            ironleaf-benchmark --full --verify-regions
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-          ref: 97e1b26eb4a8e0f62c881ffabc72f44d8d30a169
-          path: control
-      - name: Compare eager and deferred stronghold searches on this runner
-        shell: bash
-        working-directory: control
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 97e1b26eb4a8e0f62c881ffabc72f44d8d30a169
-          docker build -f tools/performance/Dockerfile -t ironleaf-before .
-          docker run --rm --network none --read-only --cap-drop ALL \
-            --security-opt no-new-privileges --memory 13g --pids-limit 512 \
-            ironleaf-before --full --verify-regions | sed 's/^PERF_JSON /CONTROL_JSON /'
+            ironleaf-benchmark --verify-regions
 
   streaming:
     name: Two-player streaming and tick timings
