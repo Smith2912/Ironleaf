@@ -81,13 +81,9 @@ impl PackedProtos {
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
-        // The same known air suffix occurs 256 times. Omit it and
-        // terminate runs on column boundaries for direct restoration.
-        let height = data.blocks_y_fast.len() / 256;
         let columns: Box<[_]> = data
             .blocks_y_fast
-            .chunks_exact(height)
-            .flat_map(|column| column[..data.occupied].chunk_by(|a, b| a == b))
+            .chunk_by(|a, b| a == b)
             .map(|run| (run[0], run.len() as u32))
             .collect();
         // Neither packer needs to copy a shared 384 KiB block buffer.
@@ -132,19 +128,11 @@ impl PackedProtos {
         let time_unpack = std::time::Instant::now();
         self.order.retain(|&p| p != pos);
         self.runs -= columns.len();
-        let mut blocks = vec![BLOCK_AIR; 256 * height];
-        let mut index = 0;
-        let mut end = metadata.occupied;
+        let mut blocks = Vec::with_capacity(256 * height);
         for &(state, len) in &columns {
-            let next = index + len as usize;
-            blocks[index..next].fill(state);
-            index = next;
-            if index == end {
-                index += height - metadata.occupied;
-                end += height;
-            }
+            blocks.resize(blocks.len() + len as usize, state);
         }
-        debug_assert!(metadata.occupied == 0 || index == blocks.len());
+        debug_assert_eq!(blocks.len(), 256 * height);
         metadata.blocks_y_fast = blocks;
         #[cfg(test)]
         crate::vanilla_generator::record(11, time_unpack);

@@ -201,6 +201,116 @@ impl CompiledDensityArena {
         Some([ridge(left)?, ridge(right)?])
     }
 
+    // The fixed noodle-cave graph has four aligned scalar lattices.
+    // Evaluate only the corners in the arena, then blend and select in
+    // the destination column. A changed graph uses ordinary evaluation.
+    fn cave_fields(&self, root: usize) -> Option<[usize; 4]> {
+        let CompiledOp::RangeChoice {
+            input,
+            min_inc: -1_000_000.0,
+            max_exc: 0.0,
+            when_in,
+            when_out,
+        } = self.ops[root]
+        else {
+            return None;
+        };
+        if !matches!(self.ops[when_in], CompiledOp::Constant(64.0)) {
+            return None;
+        }
+        let CompiledOp::Add { left, right } = self.ops[when_out] else {
+            return None;
+        };
+        let thickness = left;
+        let CompiledOp::ConstMul { left, right: 1.5 } = self.ops[right] else {
+            return None;
+        };
+        let CompiledOp::Max { left, right, .. } = self.ops[left] else {
+            return None;
+        };
+        let lattice = |i: usize| match self.ops[i] {
+            CompiledOp::Interpolated {
+                input,
+                cell_size_xz: 4,
+                cell_size_y: 8,
+                ..
+            } => Some(input),
+            _ => None,
+        };
+        let ridge = |i: usize| match self.ops[i] {
+            CompiledOp::Unary {
+                op: UnaryOp::Abs,
+                input,
+            } => lattice(input),
+            _ => None,
+        };
+        Some([
+            lattice(input)?,
+            lattice(thickness)?,
+            ridge(left)?,
+            ridge(right)?,
+        ])
+    }
+
+    fn apply_caves(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        fields: [usize; 4],
+        volume: DensityVolume,
+        out: &mut [f32],
+    ) {
+        let levels = volume.size_y / 8 + 1;
+        let grid = DensityVolume {
+            size_x: 5,
+            size_y: levels,
+            size_z: 5,
+            step_x: 4,
+            step_y: 8,
+            step_z: 4,
+            ..volume
+        };
+        let mut corners = [[0.0; 25 * LEVELS]; 4];
+        for (field, values) in fields.into_iter().zip(&mut corners) {
+            self.eval_volume(ctx, field, grid, &mut values[..grid.size()]);
+        }
+        for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
+            let (x, z) = (index % 16, index / 16);
+            let offset = (x / 4 + z / 4 * 5) * levels;
+            let ax = (x % 4) as f32 * 0.25;
+            let az = (z % 4) as f32 * 0.25;
+            let plane = |field: &[f32; 25 * LEVELS], y: usize| {
+                let a = offset + y;
+                let near = mth_lerp(az, field[a], field[a + 5 * levels]);
+                let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
+                mth_lerp(ax, near, far)
+            };
+            let mut low = corners.each_ref().map(|field| plane(field, 0));
+            for (y, cell) in col[..volume.size_y]
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let high = corners.each_ref().map(|field| plane(field, y + 1));
+                let step: [f32; 4] = std::array::from_fn(|i| (high[i] - low[i]) * 0.125);
+                let mut v: [f32; 4] = std::array::from_fn(|i| low[i] + step[i] * 0.0);
+                for slot in cell {
+                    let base = Self::eval_unary(UnaryOp::Squeeze, *slot);
+                    let cave = if (-1_000_000.0..0.0).contains(&v[0]) {
+                        64.0
+                    } else {
+                        v[1] + v[2].abs().max(v[3].abs()) * 1.5
+                    };
+                    *slot = if cave < base { cave } else { base };
+                    for i in 0..4 {
+                        v[i] += step[i];
+                    }
+                }
+                low = high;
+            }
+        }
+    }
+
     // Bound sloped cheese before sampling the expensive 40-octave stack.
     // In the ordinary Overworld graph a negative slope can only be reduced
     // by the entrance branch. Above the top slide the result is constant.
@@ -389,22 +499,26 @@ impl CompiledDensityArena {
         crate::vanilla_generator::record(22, time_interpolate);
         #[cfg(test)]
         let time_caves = std::time::Instant::now();
-        let mut caves = ctx.acquire_buffer(lower.size());
-        self.eval_volume(ctx, right, lower, &mut caves);
-        for (base, cave) in out
-            .as_chunks_mut::<384>()
-            .0
-            .iter_mut()
-            .zip(caves.chunks_exact(height))
-        {
-            for (v, &r) in base.iter_mut().zip(cave) {
-                let l = Self::eval_unary(UnaryOp::Squeeze, *v);
-                *v = if r < l { r } else { l };
+        if let Some(fields) = self.cave_fields(right) {
+            self.apply_caves(ctx, fields, lower, out);
+        } else {
+            let mut caves = ctx.acquire_buffer(lower.size());
+            self.eval_volume(ctx, right, lower, &mut caves);
+            for (base, cave) in out
+                .as_chunks_mut::<384>()
+                .0
+                .iter_mut()
+                .zip(caves.chunks_exact(height))
+            {
+                for (v, &r) in base.iter_mut().zip(cave) {
+                    let l = Self::eval_unary(UnaryOp::Squeeze, *v);
+                    *v = if r < l { r } else { l };
+                }
             }
+            ctx.release_buffer(caves);
         }
         #[cfg(test)]
         crate::vanilla_generator::record(23, time_caves);
-        ctx.release_buffer(caves);
         if !influence.is_empty() {
             for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
                 let x = volume.block_x(index % 16);
@@ -430,9 +544,10 @@ mod tests {
         let CompiledOp::Add { left, .. } = arena.ops[router.final_density.0 as usize] else {
             return Err(DensityError::InvalidRoot);
         };
-        let CompiledOp::Min { left, .. } = arena.ops[left] else {
+        let CompiledOp::Min { left, right, .. } = arena.ops[left] else {
             return Err(DensityError::InvalidRoot);
         };
+        assert!(arena.cave_fields(right).is_some());
         let CompiledOp::Unary { input, .. } = arena.ops[left] else {
             return Err(DensityError::InvalidRoot);
         };

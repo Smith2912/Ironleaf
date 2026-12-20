@@ -517,6 +517,7 @@ impl OverworldSurface {
         #[cfg(test)]
         crate::vanilla_generator::record(28, time_veins);
         let mut material = self.template.clone();
+        material.ore_columns = Some(fields.columns);
         for rule in &mut material.rules {
             if let CompiledRule::OreVein {
                 graph,
@@ -558,6 +559,7 @@ impl SurfaceSystem {
             gen_ctx: SurfaceGenerationContext::OVERWORLD,
             expected_volume: DensityVolume::block_grid(1, 1, 1, 0, 0, 0),
             veins: Some(VeinFields {
+                columns: [0; 4],
                 copper: Some(Vec::new()),
                 iron: Some(Vec::new()),
                 richness: Arc::default(),
@@ -573,6 +575,7 @@ impl SurfaceSystem {
             return Ok(());
         }
         let template = CompiledMaterialRule {
+            ore_columns: None,
             arena: Arc::new(compiler.arena),
             conds: compiler.conds.into(),
             rules: compiler.rules,
@@ -1101,7 +1104,11 @@ impl SurfaceSystem {
                 } else {
                     min_y
                 };
-                let ore_start = (x + (z << 4)) * volume.size_y;
+                let column = x + (z << 4);
+                let ore_start = column * volume.size_y;
+                let veined = compiled_rule.ore_columns.is_none_or(|bits| {
+                    bits[column / 64] & (1_u64 << (column % 64)) != 0
+                });
                 let mut stone_above_depth = 0_i32;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
@@ -1155,8 +1162,7 @@ impl SurfaceSystem {
                             && y >= surface_min
                             && y >= deep.floor_end.max(deep.blend_end)
                             && y_off < volume.size_y
-                            && deep.copper[ore_start + y_off] <= 0.0
-                            && deep.iron[ore_start + y_off] <= 0.0
+                            && (!veined || !deep.has_ore(ore_start + y_off))
                         {
                             if floor_only && stone_above_depth > depth_limit {
                                 None
@@ -1177,8 +1183,7 @@ impl SurfaceSystem {
                                 && let Some(deep) = &underground
                                 && y >= deep.floor_end
                                 && (y <= deep.solid_end || y >= deep.blend_end)
-                                && deep.copper[ore_start + y_off] <= 0.0
-                                && deep.iron[ore_start + y_off] <= 0.0
+                                && (!veined || !deep.has_ore(ore_start + y_off))
                                 && !deep.exceptions.contains(&biome)
                             {
                                 (y <= deep.solid_end).then_some(deep.solid)
@@ -1204,12 +1209,15 @@ impl SurfaceSystem {
                     // Below the surface guard no rule reads stone depths or
                     // water height. Only ore, the two vertical gradients and
                     // biome exceptions can affect the material here.
+                    let count = if veined {
+                        count
+                    } else {
+                        count.min((deep.blend_end.max(deep.floor_end) - min_y).max(0) as usize)
+                    };
                     let column = &mut blocks_y_fast[col_base..col_base + count];
-                    let copper = &deep.copper[ore_start..ore_start + count];
-                    let iron = &deep.iron[ore_start..ore_start + count];
                     for (i, block) in column.iter_mut().enumerate().rev() {
                         let by = min_y + i as i32;
-                        let has_ore = copper[i] > 0.0 || iron[i] > 0.0;
+                        let has_ore = veined && deep.has_ore(ore_start + i);
                         if !has_ore && by >= deep.blend_end.max(deep.floor_end) {
                             continue;
                         }
@@ -1380,8 +1388,13 @@ fn column_surface_height(
     height: usize,
 ) -> i32 {
     let col_base = (x + (z << 4)) * height;
-    for y_off in (0..height).rev() {
-        if !blocks::is_air(blocks_y_fast[col_base + y_off]) {
+    let col = &blocks_y_fast[col_base..col_base + height];
+    let mut top = height;
+    while top >= 16 && col[top - 16..top] == [crate::vanilla_router::BLOCK_AIR; 16] {
+        top -= 16;
+    }
+    for y_off in (0..top).rev() {
+        if !blocks::is_air(col[y_off]) {
             return min_y + (y_off as i32) + 1;
         }
     }
@@ -1621,6 +1634,7 @@ enum CompiledRule {
 
 #[derive(Debug, Clone)]
 pub struct CompiledMaterialRule {
+    ore_columns: Option<[u64; 4]>,
     arena: Arc<CompiledDensityArena>,
     conds: Arc<[CompiledCond]>,
     rules: Vec<CompiledRule>,
@@ -1641,6 +1655,14 @@ struct Underground<'a> {
     solid_end: i32,
     solid: VanillaBlockState,
     blend_end: i32,
+}
+
+impl Underground<'_> {
+    #[inline]
+    fn has_ore(&self, index: usize) -> bool {
+        self.copper.get(index).is_some_and(|v| *v > 0.0)
+            || self.iron.get(index).is_some_and(|v| *v > 0.0)
+    }
 }
 
 impl CompiledMaterialRule {
@@ -1800,6 +1822,7 @@ impl CompiledMaterialRule {
         };
         let root = compiler.compile_named_rule(id)?;
         Ok(Self {
+            ore_columns: None,
             arena: Arc::new(compiler.arena),
             conds: compiler.conds.into(),
             rules: compiler.rules,
@@ -1827,6 +1850,7 @@ impl CompiledMaterialRule {
         };
         let root = compiler.compile_custom_rule(rule)?;
         Ok(Self {
+            ore_columns: None,
             arena: Arc::new(compiler.arena),
             conds: compiler.conds.into(),
             rules: compiler.rules,
@@ -1881,7 +1905,7 @@ impl CompiledMaterialRule {
                 let density = if let Some(v_idx) =
                     volume.index_of_block(ctx.block_x, ctx.block_y, ctx.block_z)
                 {
-                    density_buf[v_idx]
+                    density_buf.get(v_idx).copied().unwrap_or(-1.0)
                 } else {
                     self.arena.sample_value(
                         sampler_ctx,
@@ -2063,6 +2087,7 @@ impl CompiledMaterialRule {
 /// vertical windows are disjoint, and both use the same toggle, mask and
 /// richness inputs. Keep the ordinary graph evaluator for arbitrary volumes.
 struct VeinFields {
+    columns: [u64; 4],
     copper: Option<Vec<f32>>,
     iron: Option<Vec<f32>>,
     richness: Arc<Vec<f32>>,
@@ -2125,12 +2150,32 @@ impl VeinFields {
     ) -> Result<Self, SurfaceRuleError> {
         let toggle = OreLattice::sample(arena, ctx, toggle, volume)?;
         let mut ridges = None;
-        let mut copper = vec![-1.0; volume.size()];
-        let mut iron = vec![-1.0; volume.size()];
+        // Empty is the uniform -1.0 rejection field. Most columns have
+        // no ore, so retain the exact candidate columns separately too.
+        let mut copper = Vec::new();
+        let mut iron = Vec::new();
+        let mut columns = [0_u64; 4];
         let mut richness = Vec::new();
         let height = volume.size_y.min(114);
+        // All samples are interpolations of the eight corners. Leave
+        // 0.01 clearance for f32 rounding over the seven additions.
+        let mut active = [0_u16; 16];
+        for (index, bits) in active.iter_mut().enumerate() {
+            let base = (index % 4 + index / 4 * 5) * 16;
+            for y in 0..height.div_ceil(8) {
+                if [0, 16, 80, 96].into_iter().any(|off| {
+                    let i = base + off + y;
+                    toggle.0[i].abs() >= 0.39 || toggle.0[i + 1].abs() >= 0.39
+                }) {
+                    *bits |= 1 << y;
+                }
+            }
+        }
         for column in 0..256 {
-            for cell in 0..height.div_ceil(8) {
+            let mut pending = active[column % 16 / 4 + column / 64 * 4];
+            while pending != 0 {
+                let cell = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
                 let toggles = toggle.cell(column, cell);
                 if toggles.iter().all(|v| (-0.4..0.4).contains(v)) {
                     continue;
@@ -2165,6 +2210,10 @@ impl VeinFields {
                         continue;
                     }
                     let idx = column * volume.size_y + i;
+                    columns[column / 64] |= 1 << (column % 64);
+                    if out.is_empty() {
+                        out.resize(volume.size(), -1.0);
+                    }
                     out[idx] = 0.7;
                     if richness.is_empty() {
                         richness.resize(volume.size(), 0.0);
@@ -2174,6 +2223,7 @@ impl VeinFields {
             }
         }
         Ok(Self {
+            columns,
             copper: Some(copper),
             iron: Some(iron),
             richness: Arc::new(richness),
@@ -4260,10 +4310,15 @@ mod tests {
                 let field = arena.compile_named(graph, &mut state)?;
                 let mut expected = vec![0.0; vol.size()];
                 arena.sample_volume_into(&mut ctx, field, vol, &mut expected)?;
-                let (density, values) = fields.take(graph).ok_or(DensityError::InvalidRoot)?;
+                let (mut density, values) = fields.take(graph).ok_or(DensityError::InvalidRoot)?;
+                if density.is_empty() {
+                    density.resize(vol.size(), -1.0);
+                }
                 assert!(density == expected, "graph={graph:?} chunk={x},{z}");
                 for (cell, &v) in expected.iter().enumerate() {
                     if v > 0.0 {
+                        let col = cell / vol.size_y;
+                        assert_ne!(fields.columns[col / 64] & (1 << (col % 64)), 0);
                         assert_eq!(values[cell], expected_richness[cell]);
                         hits[index] += 1;
                     }

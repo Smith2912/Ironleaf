@@ -9173,7 +9173,9 @@ mod tests {
                 let shape = [2 * w, 2 * (2 + h)];
                 let mut a = Vec::new();
                 let mut b = Vec::new();
-                visit_ore_cells(&spheres, start, shape, -64..320, |x, y, z| a.push([x, y, z]));
+                visit_ore_cells(&spheres, start, shape, -64..320, |x, y, z| {
+                    a.push([x, y, z])
+                });
                 visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
                     b.push([x, y, z]);
                 });

@@ -86,6 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
+          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
@@ -131,6 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
+          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
