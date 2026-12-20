@@ -863,6 +863,47 @@ impl AquiferSurfaces {
     }
 }
 
+// Per aquifer, adjacent columns also share the vertical component
+// of every site distance. Index by the anchor cell, never by height
+// alone. A 128-entry direct map holds at most 64 KiB of sample data.
+#[derive(Debug, Clone)]
+struct BandSites {
+    anchor: usize,
+    sites: [usize; 12],
+    xz: [[i32; 2]; 12],
+    vertical: [[i16; 12]; 12],
+}
+
+impl BandSites {
+    fn prepare(aq: &mut NoiseBasedAquifer, anchor: usize, [cx, cy, cz]: [i32; 3]) -> Self {
+        let bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
+        let mut plan = Self {
+            anchor,
+            sites: [0; 12],
+            xz: [[0; 2]; 12],
+            vertical: [[0; 12]; 12],
+        };
+        let mut order = 12;
+        for gx in cx..=cx + 1 {
+            for gy in cy - 1..=cy + 1 {
+                for gz in cz..=cz + 1 {
+                    order -= 1;
+                    let idx = aq.grid_index(gx, gy, gz);
+                    plan.sites[order] = idx;
+                    let [sx, sy, sz] = aq.location(idx, gx, gy, gz);
+                    plan.xz[order] = [sx, sz];
+                    let start = (sy - bottom) as i16;
+                    plan.vertical[order] = std::array::from_fn(|i| {
+                        let dy = start - i as i16;
+                        dy * dy * 16 + order as i16
+                    });
+                }
+            }
+        }
+        plan
+    }
+}
+
 /// Adjacent blocks in one 12-high cell share the same 12 sites. Rank all
 /// heights together with integer min/max, keeping the four closest sites.
 /// The low four bits order equal distances last-visited first, matching
@@ -888,31 +929,38 @@ impl AquiferBand {
         let cy = NoiseBasedAquifer::grid_y(y + NoiseBasedAquifer::SAMPLE_OFFSET_Y);
         let cz = NoiseBasedAquifer::grid_z(z + NoiseBasedAquifer::SAMPLE_OFFSET_Z);
         self.bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
+        #[cfg(test)]
+        let time_band = std::time::Instant::now();
+        if aq.band_sites.is_empty() {
+            aq.band_sites.resize_with(128, || None);
+        }
+        let anchor = aq.grid_index(cx, cy, cz);
+        let slot = anchor & 127;
+        let plan = if let Some(plan) = &aq.band_sites[slot]
+            && plan.anchor == anchor
+        {
+            plan
+        } else {
+            let prepared = BandSites::prepare(aq, anchor, [cx, cy, cz]);
+            aq.band_sites[slot].insert(prepared)
+        };
+        self.sites = plan.sites;
         let mut best = [[i16::MAX; 12]; 4];
-        let mut order = 12;
-        for gx in cx..=cx + 1 {
-            for gy in cy - 1..=cy + 1 {
-                for gz in cz..=cz + 1 {
-                    order -= 1;
-                    let idx = aq.grid_index(gx, gy, gz);
-                    self.sites[order] = idx;
-                    let [sx, sy, sz] = aq.location(idx, gx, gy, gz);
-                    let dx = sx - x;
-                    let dz = sz - z;
-                    let horizontal = (dx * dx + dz * dz) as i16;
-                    let start = (sy - self.bottom) as i16;
-                    for i in 0..12 {
-                        let dy = start - i as i16;
-                        let mut key = (horizontal + dy * dy) * 16 + order as i16;
-                        for row in &mut best {
-                            let prev = row[i];
-                            row[i] = prev.min(key);
-                            key = prev.max(key);
-                        }
-                    }
+        for (&[sx, sz], vertical) in plan.xz.iter().zip(&plan.vertical) {
+            let dx = sx - x;
+            let dz = sz - z;
+            let horizontal = ((dx * dx + dz * dz) * 16) as i16;
+            for (i, &dy) in vertical.iter().enumerate() {
+                let mut key = horizontal + dy;
+                for row in &mut best {
+                    let prev = row[i];
+                    row[i] = prev.min(key);
+                    key = prev.max(key);
                 }
             }
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(76, time_band);
         self.keys = best;
     }
 
@@ -980,6 +1028,7 @@ pub struct NoiseBasedAquifer {
     global_fluid_picker: VanillaFluidPicker,
     aquifer_cache: Box<[Option<FluidStatus>]>,
     terrain_cells: Vec<Option<AquiferCell>>,
+    band_sites: Vec<Option<BandSites>>,
     aquifer_location_cache: Box<[Option<[i32; 3]>]>,
     should_schedule_fluid_update: bool,
     skip_sampling_above_y: i32,
@@ -1066,6 +1115,7 @@ impl NoiseBasedAquifer {
             global_fluid_picker,
             aquifer_cache: vec![None; total_grid_size].into_boxed_slice(),
             terrain_cells: Vec::new(),
+            band_sites: Vec::new(),
             aquifer_location_cache: vec![None; total_grid_size].into_boxed_slice(),
             should_schedule_fluid_update: false,
             skip_sampling_above_y: i32::MAX,

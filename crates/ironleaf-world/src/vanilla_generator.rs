@@ -1948,7 +1948,7 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-const TIMERS: usize = 76 + crate::vanilla_features::PLACED_FEATURE_COUNT;
+const TIMERS: usize = 77 + crate::vanilla_features::PLACED_FEATURE_COUNT;
 #[cfg(test)]
 static PROFILE: [(AtomicU64, AtomicU64); TIMERS] =
     [const { (AtomicU64::new(0), AtomicU64::new(0)) }; TIMERS];
@@ -2015,7 +2015,7 @@ pub(crate) fn print_profile() {
         "fluid",
         "scalar_surface",
         "ice",
-        "lower",
+        "cuts",
         "probe",
         "spheres",
         "inside",
@@ -2040,6 +2040,7 @@ pub(crate) fn print_profile() {
         "carver_channel",
         "scan_any",
         "scan_special",
+        "band",
     ];
     let labels = labels
         .into_iter()
@@ -2047,7 +2048,7 @@ pub(crate) fn print_profile() {
     for (idx, ((ns, calls), label)) in PROFILE.iter().zip(labels).enumerate() {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
         let count = calls.swap(0, Ordering::Relaxed);
-        if idx < 76 || ms > 0 {
+        if idx < 77 || ms > 0 {
             eprintln!("cpu_profile {label} {ms}ms count={count}");
         }
     }

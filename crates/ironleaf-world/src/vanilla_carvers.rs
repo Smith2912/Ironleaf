@@ -1,6 +1,8 @@
 //! MC 26.3 (`70d65961` / `2b0e90a6`) `WorldCarver`, `CarvingMask`, and `CarvingContext`
 //! for all 4 vanilla carvers (`cave`, `cave_extra_underground`, `canyon`, `nether_cave`).
 
+use std::sync::Arc;
+
 use ironleaf_model::{BiomeId, ChunkPos, VanillaBlockState, blocks};
 
 use crate::vanilla_biomes::{
@@ -832,13 +834,50 @@ impl ReachTrail {
     }
 }
 
+enum CarveShape {
+    Cave(f64),
+    Canyon { min_y: i32, widths: Arc<[f32]> },
+}
+
+struct Cut {
+    center: [f64; 3],
+    horizontal: f64,
+    vertical: f64,
+    shape: CarveShape,
+}
+
+impl Cut {
+    fn apply(&self, chunk: ChunkPos, mask: &mut CarvingMask) {
+        let [x, y, z] = self.center;
+        let (h, v) = (self.horizontal, self.vertical);
+        match &self.shape {
+            CarveShape::Cave(floor) => {
+                carve_ellipsoid(chunk, x, y, z, h, v, mask, |xd, yd, zd, _| {
+                    yd <= *floor || xd * xd + yd * yd + zd * zd >= 1.0
+                });
+            }
+            CarveShape::Canyon { min_y, widths } => {
+                carve_ellipsoid(chunk, x, y, z, h, v, mask, |xd, yd, zd, world_y| {
+                    let y_idx = world_y - min_y;
+                    let factor = if y_idx > 0 {
+                        widths.get((y_idx - 1) as usize).copied().unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    (xd * xd + zd * zd) * f64::from(factor) + yd * yd / 6.0 >= 1.0
+                });
+            }
+        }
+    }
+}
+
 enum CarveTarget<'a> {
     Single(ChunkPos, &'a mut CarvingMask),
     Nearby {
         source: ChunkPos,
-        bounds: (i32, i32),
         trail: ReachTrail,
-        masks: &'a mut std::collections::BTreeMap<ChunkPos, CarvingMask>,
+        cuts: &'a mut Vec<Cut>,
+        targets: &'a mut std::collections::BTreeMap<ChunkPos, Vec<usize>>,
     },
 }
 
@@ -878,21 +917,28 @@ impl CarveTarget<'_> {
         z: f64,
         horizontal: f64,
         vertical: f64,
-        mut skip: impl FnMut(f64, f64, f64, i32) -> bool,
+        shape: CarveShape,
     ) {
+        let cut = Cut {
+            center: [x, y, z],
+            horizontal,
+            vertical,
+            shape,
+        };
         match self {
-            Self::Single(chunk, mask) => {
-                carve_ellipsoid(*chunk, x, y, z, horizontal, vertical, mask, skip);
-            }
+            Self::Single(chunk, mask) => cut.apply(*chunk, mask),
             Self::Nearby {
                 source,
-                bounds,
                 trail,
-                masks,
+                cuts,
+                targets,
             } => {
+                let mut needed = false;
                 let range = |p: f64, origin: i32| {
-                    let lo = ((p - horizontal).floor() as i32 - 1) >> 4;
-                    let hi = (p + horizontal).floor() as i32 >> 4;
+                    // A horizontal hit requires a block center inside
+                    // the radius. Keep both half-integer endpoints.
+                    let lo = (p - horizontal - 0.5).ceil() as i32 >> 4;
+                    let hi = (p + horizontal - 0.5).floor() as i32 >> 4;
                     lo.max(origin - CARVER_REACH_CHUNKS)..=hi.min(origin + CARVER_REACH_CHUNKS)
                 };
                 for cx in range(x, source.x) {
@@ -901,11 +947,12 @@ impl CarveTarget<'_> {
                         if !trail.reaches(chunk) {
                             continue;
                         }
-                        let mask = masks
-                            .entry(chunk)
-                            .or_insert_with(|| CarvingMask::new(bounds.0, bounds.1));
-                        carve_ellipsoid(chunk, x, y, z, horizontal, vertical, mask, &mut skip);
+                        targets.entry(chunk).or_default().push(cuts.len());
+                        needed = true;
                     }
+                }
+                if needed {
+                    cuts.push(cut);
                 }
             }
         }
@@ -1009,7 +1056,7 @@ fn create_room(
         z,
         horizontal_radius,
         vertical_radius,
-        |xd, yd, zd, _| yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0,
+        CarveShape::Cave(floor_level),
     );
 }
 
@@ -1107,7 +1154,7 @@ fn create_tunnel(
                 z,
                 horizontal_radius * h_mult,
                 vertical_radius * v_mult,
-                |xd, yd, zd, _| yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0,
+                CarveShape::Cave(floor_level),
             );
         }
     }
@@ -1184,7 +1231,7 @@ impl CanyonCarverConfig {
         y_scale: f64,
     ) {
         let mut rng = LegacyRandomSource::new(tunnel_seed);
-        let width_factors = self.init_width_factors(ctx, &mut rng);
+        let widths: Arc<[f32]> = self.init_width_factors(ctx, &mut rng).into();
         let mut y_rota = 0.0_f32;
         let mut x_rota = 0.0_f32;
 
@@ -1225,17 +1272,9 @@ impl CanyonCarverConfig {
                     z,
                     horizontal_radius,
                     vertical_radius,
-                    |xd, yd, zd, world_y| {
-                        let y_idx = world_y - ctx.min_gen_y;
-                        let factor = if y_idx > 0 {
-                            width_factors
-                                .get((y_idx - 1) as usize)
-                                .copied()
-                                .unwrap_or(1.0)
-                        } else {
-                            1.0
-                        };
-                        (xd * xd + zd * zd) * f64::from(factor) + yd * yd / 6.0 >= 1.0
+                    CarveShape::Canyon {
+                        min_y: ctx.min_gen_y,
+                        widths: Arc::clone(&widths),
                     },
                 );
             }
@@ -1288,17 +1327,18 @@ pub fn is_carver_replaceable(state: VanillaBlockState) -> bool {
     !is_uncarvable(state) && !blocks::is_air(state)
 }
 
-/// A source can affect 17×17 target masks. Store only its nonzero words
-/// and combine them by OR. No surface blocks or player edits enter this cache.
+/// Keep only geometry and the cuts that reached each target. Applying
+/// a mask never needs to rasterize the rest of the 17×17 neighborhood.
 struct Patch {
     target: ChunkPos,
-    words: Box<[(usize, u64)]>,
+    cuts: Box<[usize]>,
 }
 
 struct CarvingSource {
     source: ChunkPos,
     carvers: &'static [CarverId],
     patches: Box<[Patch]>,
+    cuts: Box<[Cut]>,
     bytes: usize,
 }
 
@@ -1311,12 +1351,13 @@ impl CarvingSource {
     ) -> Self {
         #[cfg(test)]
         let time_source_walk = std::time::Instant::now();
-        let mut masks = std::collections::BTreeMap::new();
+        let mut cuts = Vec::new();
+        let mut targets = std::collections::BTreeMap::new();
         let mut target = CarveTarget::Nearby {
             source,
-            bounds: ctx.default_mask_bounds(7),
             trail: ReachTrail::default(),
-            masks: &mut masks,
+            cuts: &mut cuts,
+            targets: &mut targets,
         };
         for (index, &id) in carvers.iter().enumerate() {
             let mut rng = large_feature_seed(seed.wrapping_add(index as i64), source.x, source.z);
@@ -1328,24 +1369,28 @@ impl CarvingSource {
                 }
             }
         }
-        let mut bytes = 0;
         #[cfg(test)]
         crate::vanilla_generator::record(71, time_source_walk);
         #[cfg(test)]
         let time_compress_mask = std::time::Instant::now();
-        let mut patches = Vec::new();
-        for (target, mask) in masks {
-            if mask.is_empty() {
-                continue;
+        let mut bytes = std::mem::size_of_val(cuts.as_slice());
+        // Canyon cuts share one immutable width profile per path.
+        let mut last = None;
+        for cut in &cuts {
+            if let CarveShape::Canyon { widths, .. } = &cut.shape
+                && last.is_none_or(|prior| !Arc::ptr_eq(prior, widths))
+            {
+                bytes += std::mem::size_of_val(&**widths) + 2 * size_of::<usize>();
+                last = Some(widths);
             }
-            let words: Box<[_]> = mask
-                .words
-                .into_iter()
-                .enumerate()
-                .filter(|&(_, word)| word != 0)
-                .collect();
-            bytes += size_of::<Patch>() + std::mem::size_of_val(&*words);
-            patches.push(Patch { target, words });
+        }
+        let mut patches = Vec::with_capacity(targets.len());
+        for (target, indices) in targets {
+            bytes += size_of::<Patch>() + std::mem::size_of_val(indices.as_slice());
+            patches.push(Patch {
+                target,
+                cuts: indices.into_boxed_slice(),
+            });
         }
         #[cfg(test)]
         crate::vanilla_generator::record(72, time_compress_mask);
@@ -1353,22 +1398,26 @@ impl CarvingSource {
             source,
             carvers,
             patches: patches.into_boxed_slice(),
+            cuts: cuts.into_boxed_slice(),
             bytes,
         }
     }
 
     fn apply(&self, chunk: ChunkPos, mask: &mut CarvingMask) {
         if let Some(patch) = self.patches.iter().find(|p| p.target == chunk) {
-            for &(i, bits) in &patch.words {
-                mask.words[i] |= bits;
+            #[cfg(test)]
+            let time_cut = std::time::Instant::now();
+            for &index in &patch.cuts {
+                self.cuts[index].apply(chunk, mask);
             }
-            mask.any_set = true;
+            #[cfg(test)]
+            crate::vanilla_generator::record(51, time_cut);
         }
     }
 }
 
 /// Per generator, scoped to one seed, dimension and mask height. Up to
-/// 4096 source keys and 8 MiB of sparse patches, with rotating eviction.
+/// 4096 source keys and 8 MiB of cuts and indices, with rotating eviction.
 #[derive(Default)]
 pub(crate) struct CarvingCache {
     settings: Option<(i64, CarvingContext)>,
@@ -1717,6 +1766,48 @@ mod tests {
         trail.rewind(0);
         trail.steps.push(step(-8.0));
         assert!(!trail.reaches(b));
+    }
+
+    #[test]
+    fn delayed_cuts_cover_all_corner_masks() {
+        let source = ChunkPos { x: -1, z: -1 };
+        let mut hits = [0; 2];
+        for i in 0..4096_i64 {
+            if i >= 64 && hits.into_iter().all(|count| count > 0) {
+                break;
+            }
+            let seed = (i - 32) * 1_000_003;
+            let ctx = CarvingContext::OVERWORLD;
+            let ids = &OVERWORLD_BIOME_CARVERS[..];
+            let origin = CarvingSource::build(seed, ctx, source, ids);
+            if origin.cuts.is_empty() {
+                continue;
+            }
+            let (min_y, max_y) = ctx.default_mask_bounds(7);
+            for patch in &origin.patches {
+                for &idx in &patch.cuts {
+                    let canyon = matches!(origin.cuts[idx].shape, CarveShape::Canyon { .. });
+                    hits[usize::from(canyon)] += 1;
+                }
+            }
+            for x in -3..=1 {
+                for z in -3..=1 {
+                    let chunk = ChunkPos { x, z };
+                    let mut expected = CarvingMask::new(min_y, max_y);
+                    let mut actual = expected.clone();
+                    origin.apply(chunk, &mut actual);
+                    populate_carving_mask(
+                        seed,
+                        ctx,
+                        chunk,
+                        |pos| if pos == source { ids } else { &[] },
+                        &mut expected,
+                    );
+                    assert!(actual == expected, "seed={seed}, chunk={chunk:?}");
+                }
+            }
+        }
+        assert!(hits.into_iter().all(|count| count > 0));
     }
 
     #[test]

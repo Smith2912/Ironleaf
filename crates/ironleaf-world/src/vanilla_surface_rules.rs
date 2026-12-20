@@ -1087,9 +1087,8 @@ impl SurfaceSystem {
         let time_apply = std::time::Instant::now();
         #[cfg(test)]
         let time_patch = std::time::Instant::now();
-        let patch = prepared.and_then(|_| {
-            Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z)
-        });
+        let patch = prepared
+            .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z));
         let mut ice_patch = None;
         #[cfg(test)]
         crate::vanilla_generator::record(60, time_patch);

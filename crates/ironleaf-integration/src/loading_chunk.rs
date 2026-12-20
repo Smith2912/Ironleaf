@@ -1912,7 +1912,8 @@ pub fn encode_vanilla_chunk_sections(
                                 nonair += 16;
                                 let height = (sec_idx * 16 + (cell_idx >> 8) + 1) as u16;
                                 let col = cell_idx & 255;
-                                let n = 1 + usize::from(meta.is_motion)
+                                let n = 1
+                                    + usize::from(meta.is_motion)
                                     + usize::from(meta.is_no_leaves);
                                 for map in &mut heights[..n] {
                                     for h in &mut map[col..col + 16] {
