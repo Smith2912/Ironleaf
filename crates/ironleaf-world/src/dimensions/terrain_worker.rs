@@ -1,5 +1,5 @@
-//! One bounded request per worker. A second Overworld worker can serve
-//! disjoint viewers using the same seed and an independent bounded cache.
+//! One bounded request per worker. Each generator has an independent
+//! bounded cache and shares immutable input data with its peers.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -81,7 +81,7 @@ impl TerrainWorker {
         let thread = thread::Builder::new()
             .name("ironleaf-terrain".into())
             .spawn(move || {
-                // Up to two Overworld workers, each with at most one
+                // Each Overworld terrain worker has at most one
                 // reusable helper. Small hosts keep the original path.
                 let cores = thread::available_parallelism().map_or(1, |n| n.get());
                 let helper = if overworld && cores >= 4 {
@@ -379,8 +379,46 @@ mod tests {
     }
 
     #[test]
+    fn wide_views_assign_every_chunk_once() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 4096)?;
+        let center = ChunkPos { x: -27, z: 40 };
+        for count in [2, 3, 4, 6, 8, 9, 10] {
+            state.max_workers = count;
+            for r in 8..=12 {
+                assert!(state.split_single_view(center, r));
+                let mut lanes = vec![0; count];
+                let halo = r as i32 + 1;
+                for x in center.x - halo..=center.x + halo {
+                    for z in center.z - halo..=center.z + halo {
+                        let lane = state.terrain_worker_index(ChunkPos { x, z });
+                        lanes[lane] += 1;
+                    }
+                }
+                assert_eq!(lanes.iter().sum::<i32>(), (2 * halo + 1).pow(2));
+                assert!(lanes.iter().all(|&n| n > 0));
+            }
+        }
+        // Only start two generators. Exercise the last slot,
+        // move the view and claim its exact pending result synchronously.
+        let last = ChunkPos { x: -40, z: 53 };
+        let first = ChunkPos { x: -14, z: 27 };
+        assert_eq!(state.terrain_worker_index(last), 9);
+        assert_eq!(state.terrain_worker_index(first), 0);
+        state.request_chunk(last)?;
+        state.request_chunk(first)?;
+        assert_eq!(state.additional.iter().flatten().count(), 1);
+        state.prioritize_visible_chunks(&[first], 12);
+        let ready = state.generate_now(last, ChunkStatus::Features)?;
+        assert_eq!(ready.generated.position, last);
+        assert!(state.terrain_pending(first));
+        assert!(!state.terrain_pending(last));
+        Ok(())
+    }
+
+    #[test]
     fn split_tracks_source_pairs_on_both_sides_of_zero() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        state.max_workers = 2;
         for x in -3..=3 {
             for radius in 8..=12 {
                 let center = ChunkPos { x, z: 3 };
@@ -389,7 +427,7 @@ mod tests {
                 let mut counts = [0; 2];
                 for dx in -halo..=halo {
                     let pos = ChunkPos { x: x + dx, z: 3 };
-                    let west = state.in_western_half(pos);
+                    let west = state.terrain_worker_index(pos) == 1;
                     counts[usize::from(west)] += 1;
                     assert_eq!(west, pos.x <= (x & !1));
                     assert!(state.in_split_view(pos));
@@ -408,6 +446,7 @@ mod tests {
         let mut small = DimensionState::new(DimensionId::Overworld, 7, 512)?;
         assert!(!small.split_single_view(center, 12));
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        state.max_workers = 2;
         state.prioritize_visible_chunks(&[center], 12);
         assert!(state.split_single_view(center, 12));
         state.request_chunk(center)?;
@@ -420,7 +459,7 @@ mod tests {
             Some(center)
         );
         assert_eq!(
-            state.distant.as_ref().and_then(|d| d.worker.pending),
+            state.additional[0].as_ref().and_then(|d| d.worker.pending),
             Some(west)
         );
         Ok(())
@@ -429,6 +468,7 @@ mod tests {
     #[test]
     fn view_batch_is_bounded_claimable_and_drops_stale_lookahead() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        state.max_workers = 2;
         let queue: VecDeque<_> = (0..MAX_BATCH as i32 + 2)
             .map(|i| ChunkPos {
                 x: 1 + i % 12,
@@ -452,8 +492,7 @@ mod tests {
         assert!(state.split_single_view(moved, 12));
         state.request_chunk(queue[2])?;
         assert!(
-            state
-                .distant
+            state.additional[0]
                 .as_ref()
                 .is_none_or(|d| d.worker.pending.is_none())
         );
@@ -508,7 +547,7 @@ mod tests {
         let pending = |s: &DimensionState| {
             (
                 s.terrain_worker.as_ref().and_then(|w| w.pending),
-                s.distant.as_ref().and_then(|d| d.worker.pending),
+                s.additional[0].as_ref().and_then(|d| d.worker.pending),
             )
         };
         assert_eq!(pending(&state), (Some(near), Some(far)));

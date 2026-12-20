@@ -142,14 +142,15 @@ jobs:
             jigsaw_reservations_match voxel_shape_attach_inside_source \
             cached_jigsaws_keep_translation \
             alias_index_preserves_precedence \
-            split_refill_closes_before_the_last_publication \
+            terrain_budget_respects_both_container_limits wide_views_assign_every_chunk \
+            split_tracks_source_pairs split_refill_closes_before_the_last_publication \
             feature_coverage_matches_individual_biome_filters \
             universal_ore_filters_keep_the_same_writes \
             normal_rows_use_the_exact_vertical_scale \
             cave_columns_keep_all_interpolated_bits \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 65 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 68 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"

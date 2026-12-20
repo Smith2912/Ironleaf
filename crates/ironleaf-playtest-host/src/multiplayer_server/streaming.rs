@@ -149,7 +149,7 @@ pub(super) struct StreamState {
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
     // Only for a single large Overworld view. At most 27² unique positions,
     // including the light border. Jobs themselves stay in the two workers.
-    halves: [VecDeque<ChunkPos>; 2],
+    queues: Vec<VecDeque<ChunkPos>>,
     idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
     serial_control: bool,
@@ -173,14 +173,16 @@ pub(super) struct StreamState {
 }
 
 impl StreamState {
-    fn plan_halves(
+    fn plan_queues(
         &mut self,
         state: &ironleaf_world::dimensions::DimensionState,
         center: ChunkPos,
         radius: u32,
         pending: &VecDeque<ChunkPos>,
     ) {
-        // Preserve each half's original request order, including halo work.
+        self.queues
+            .resize_with(state.terrain_worker_limit(), VecDeque::new);
+        // Preserve each worker's original request order, including halo work.
         // The wire queue is still consumed strictly from the front.
         let mut seen = [[false; 27]; 27];
         for p in pending.iter().take(625) {
@@ -196,7 +198,7 @@ impl StreamState {
                     let x = (pos.x - center.x + 13) as usize;
                     let z = (pos.z - center.z + 13) as usize;
                     if !std::mem::replace(&mut seen[z][x], true) && !state.store().is_loaded(pos) {
-                        self.halves[usize::from(state.in_western_half(pos))].push_back(pos);
+                        self.queues[state.terrain_worker_index(pos)].push_back(pos);
                     }
                 }
             }
@@ -245,7 +247,7 @@ impl MultiplayerWorld {
         }
         sort_chunks_for_streaming(view.make_contiguous(), center);
         self.streams
-            .plan_halves(state, center, radius as u32, &view);
+            .plan_queues(state, center, radius as u32, &view);
         self.streams.idle_view = view;
     }
 
@@ -256,7 +258,7 @@ impl MultiplayerWorld {
 
     pub(super) fn stop_idle_view(&mut self) {
         self.streams.idle_view.clear();
-        for queue in &mut self.streams.halves {
+        for queue in &mut self.streams.queues {
             queue.clear();
         }
     }
@@ -284,12 +286,15 @@ impl MultiplayerWorld {
     }
 
     pub(super) fn simulation_distance(&self, dim: VanillaDimensionId, joining: bool) -> i32 {
-        let viewers = self
+        // Players sharing an identical chunk center share one simulation
+        // square. A new arrival reserves a square until its center is known.
+        let centers: BTreeSet<_> = self
             .players
             .values()
             .filter(|p| p.dimension == dim && !p.pending_disconnect)
-            .count()
-            + usize::from(joining);
+            .map(|p| p.center_chunk)
+            .collect();
+        let viewers = centers.len() + usize::from(joining);
         self.coordinator
             .runtime()
             .dimensions
@@ -307,7 +312,9 @@ impl MultiplayerWorld {
             .values_mut()
             .filter(|p| p.dimension == dim && !p.pending_disconnect)
         {
-            centers.push(player.center_chunk);
+            if !centers.contains(&player.center_chunk) {
+                centers.push(player.center_chunk);
+            }
             if player.simulation_distance != distance
                 && let Ok(frame) =
                     encode_multiplayer_frame(&ClientboundMultiplayer::SetSimulationDistance {
@@ -334,7 +341,7 @@ impl MultiplayerWorld {
         if dim != VanillaDimensionId::Overworld {
             return;
         }
-        for queue in &mut self.streams.halves {
+        for queue in &mut self.streams.queues {
             queue.clear();
         }
         #[cfg(test)]
@@ -347,7 +354,8 @@ impl MultiplayerWorld {
         let Some(viewer) = self
             .players
             .values()
-            .find(|p| p.dimension == dim && !p.pending_disconnect)
+            .filter(|p| p.dimension == dim && !p.pending_disconnect)
+            .max_by_key(|p| p.pending_chunks.len())
         else {
             return;
         };
@@ -357,7 +365,7 @@ impl MultiplayerWorld {
             return;
         }
         self.streams
-            .plan_halves(state, *center, radius, &viewer.pending_chunks);
+            .plan_queues(state, *center, radius, &viewer.pending_chunks);
     }
 
     // A client may request a smaller view or already hold a previously
@@ -365,7 +373,7 @@ impl MultiplayerWorld {
     fn prepare_simulation(&mut self, dim: VanillaDimensionId) -> Result<(), &'static str> {
         let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
         if dim == VanillaDimensionId::Overworld {
-            for queue in &mut self.streams.halves {
+            for queue in &mut self.streams.queues {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
                         state
@@ -529,7 +537,7 @@ impl MultiplayerWorld {
                 // Refill the freed worker before encoding packets. The
                 // runtime has already replayed edits on this installation.
                 if dim == VanillaDimensionId::Overworld
-                    && self.streams.halves.iter().any(|queue| !queue.is_empty())
+                    && self.streams.queues.iter().any(|queue| !queue.is_empty())
                     && start.elapsed() < STREAM_SLICE
                 {
                     self.prepare_simulation(dim)?;
@@ -625,7 +633,7 @@ impl MultiplayerWorld {
                     break;
                 }
                 let split = dim == VanillaDimensionId::Overworld
-                    && self.streams.halves.iter().any(|queue| !queue.is_empty());
+                    && self.streams.queues.iter().any(|queue| !queue.is_empty());
                 let rt = self.coordinator.runtime_mut();
                 let lighting = rt
                     .dimensions

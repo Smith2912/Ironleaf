@@ -850,11 +850,25 @@ impl MultiplayerWorldCoordinator {
 
         let mut saved_players = BTreeMap::new();
         let mut saved_players_v3 = BTreeMap::new();
+        let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
+        if !legacy_editors {
+            eprintln!(
+                "Ironleaf capacity logical_cpus={} memory_bytes={:?} terrain_workers={} chunks_per_dimension={}",
+                capacity.logical_cpus,
+                capacity.memory_bytes,
+                capacity.view_workers,
+                capacity.chunks_per_dimension
+            );
+        }
         let rt_cfg = WorldRuntimeConfig {
             seed: world_seed,
             overworld_radius: shard_radius.clamp(1, 4),
             secondary_radius: 1,
-            max_chunks_per_dimension: 1024,
+            max_chunks_per_dimension: if legacy_editors {
+                1024
+            } else {
+                capacity.chunks_per_dimension
+            },
             ..WorldRuntimeConfig::default()
         };
         let mut runtime = Box::new(if let Some(ref cp3) = loaded_checkpoint {

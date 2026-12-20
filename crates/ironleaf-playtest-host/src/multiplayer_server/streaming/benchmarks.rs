@@ -270,7 +270,7 @@ fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), Strin
     let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
     world.streams.serial_control = serial;
     let eid = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
-    assert_eq!(world.streams.halves.iter().all(VecDeque::is_empty), serial);
+    assert_eq!(world.streams.queues.iter().all(VecDeque::is_empty), serial);
     world.handle_accept_teleportation(eid, 1, None);
     world.handle_client_packet(eid, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
     let player = world.players.get(&eid).ok_or("missing player")?;

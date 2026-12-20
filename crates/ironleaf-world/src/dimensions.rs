@@ -24,7 +24,9 @@ use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
 use crate::{BlockWorld, ChunkStore, SnapshotError};
 
+mod resources;
 mod terrain_worker;
+pub use resources::{MAX_VIEW_WORKERS, TerrainCapacity};
 use terrain_worker::TerrainWorker;
 
 pub const MAX_PENDING_TICKS: usize = 65_536;
@@ -157,10 +159,11 @@ pub struct DimensionState {
     store_exposed: bool,
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
-    primary_view: Option<(ChunkPos, u32)>,
+    view_origins: Vec<ChunkPos>,
     split_at: Option<(ChunkPos, u32)>,
-    distant: Option<Box<DistantTerrain>>,
-    distant_first: bool,
+    max_workers: usize,
+    additional: [Option<Box<DistantTerrain>>; MAX_VIEW_WORKERS - 1],
+    next_worker: usize,
     // At most one staged chunk per dimension. No speculative light is
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
@@ -208,10 +211,15 @@ impl DimensionState {
             store_exposed: false,
             generator,
             terrain_worker: None,
-            primary_view: None,
+            view_origins: Vec::new(),
             split_at: None,
-            distant: None,
-            distant_first: false,
+            max_workers: if dimension == DimensionId::Overworld {
+                TerrainCapacity::detect().view_workers
+            } else {
+                2
+            },
+            additional: std::array::from_fn(|_| None),
+            next_worker: 0,
             stream_light: None,
             chunk_lru: VecDeque::new(),
             simulation_chunks: None,
@@ -312,13 +320,19 @@ impl DimensionState {
         // Only split disjoint lighting footprints. Keep nearby viewers on
         // the same generator so they share decoration and carving work.
         let halo = view_radius.saturating_add(1);
-        self.primary_view = centers.first().copied().and_then(|first| {
-            let split = self.dimension == DimensionId::Overworld
-                && centers.iter().any(|p| {
-                    p.x.abs_diff(first.x).max(p.z.abs_diff(first.z)) > halo.saturating_mul(2)
-                });
-            split.then_some((first, halo))
-        });
+        self.view_origins.clear();
+        if self.dimension == DimensionId::Overworld {
+            for &center in centers {
+                if self.view_origins.iter().all(|p| {
+                    p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > halo.saturating_mul(2)
+                }) {
+                    self.view_origins.push(center);
+                    if self.view_origins.len() == self.max_workers {
+                        break;
+                    }
+                }
+            }
+        }
         let chunks = self.simulation_chunks.get_or_insert_with(BTreeMap::new);
         chunks.clear();
         let mut missing = Vec::new();
@@ -529,12 +543,12 @@ impl DimensionState {
         self.chunk_lru.retain(|cp| store.is_loaded(*cp));
     }
 
-    /// Reuse the second Overworld worker for the western half of a single
-    /// large view. Leave room for the full lighting border and the same
+    /// Use a bounded grid of workers for a large single Overworld view.
+    /// Leave room for the full lighting border and the same
     /// spawn and arrival reserves as simulation_radius. Reset on every move.
     pub fn split_single_view(&mut self, center: ChunkPos, radius: u32) -> bool {
         if self.dimension != DimensionId::Overworld
-            || self.primary_view.is_some()
+            || self.view_origins.len() > 1
             || !(8..=12).contains(&radius)
             || self.max_chunks < (2 * radius + 3).pow(2) as usize + 75
         {
@@ -545,24 +559,55 @@ impl DimensionState {
         true
     }
 
-    /// Split between the two columns of a 2×2 decoration group. Each
-    /// half needs one extra feature source across the seam. An even
-    /// boundary would also pull in two additional groups' outer columns.
-    /// The odd boundary is within one column of the center for either
-    /// sign and never changes the requested halo or network order.
-    pub fn in_western_half(&self, pos: ChunkPos) -> bool {
-        self.split_at
-            .is_some_and(|(center, _)| pos.x < (center.x | 1))
+    /// An ordinal within the current view. Each queue retains its original
+    /// front-to-back order and the owner still sends packets in wire order.
+    pub fn terrain_worker_index(&self, pos: ChunkPos) -> usize {
+        let Some((center, halo)) = self.split_at else {
+            return self
+                .view_origins
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| p.x.abs_diff(pos.x).max(p.z.abs_diff(pos.z)))
+                .map_or(0, |(i, _)| i);
+        };
+        if self.max_workers == 2 {
+            return usize::from(pos.x < (center.x | 1));
+        }
+        // Align cuts inside a 2x2 source group. Both sides already need one
+        // neighboring source. An outside cut would repeat its other column.
+        // Feature groups start at even X and odd Z, including below zero.
+        let (nx, nz) = match self.max_workers {
+            3 => (3, 1),
+            4 => (2, 2),
+            6 => (3, 2),
+            8 => (4, 2),
+            9 => (3, 3),
+            10 => (5, 2),
+            _ => return 0,
+        };
+        let band = |v: i32, c: i32, count: usize, parity: i64| {
+            let start = i64::from(c) - i64::from(halo);
+            (1..count)
+                .filter(|&i| {
+                    let cut = start + i64::from(2 * halo + 1) * i as i64 / count as i64;
+                    i64::from(v) >= cut + ((cut ^ parity) & 1)
+                })
+                .count()
+        };
+        let col = band(pos.x, center.x, nx, 1);
+        let row = band(pos.z, center.z, nz, 0);
+        row * nx + nx - 1 - col
+    }
+
+    pub const fn terrain_worker_limit(&self) -> usize {
+        self.max_workers
     }
 
     fn terrain_pending(&self, pos: ChunkPos) -> bool {
         self.terrain_worker
             .as_ref()
             .is_some_and(|w| w.contains(pos))
-            || self
-                .distant
-                .as_ref()
-                .is_some_and(|d| d.worker.contains(pos))
+            || self.additional.iter().flatten().any(|d| d.worker.contains(pos))
     }
 
     fn in_split_view(&self, pos: ChunkPos) -> bool {
@@ -583,11 +628,11 @@ impl DimensionState {
         if self.split_at.is_none() {
             return self.request_chunk(pos);
         }
-        let west = self.in_western_half(pos);
-        let worker = if west {
-            self.distant.as_ref().map(|d| &d.worker)
-        } else {
+        let lane = self.terrain_worker_index(pos);
+        let worker = if lane == 0 {
             self.terrain_worker.as_ref()
+        } else {
+            self.additional[lane - 1].as_ref().map(|d| &d.worker)
         };
         let busy = worker.filter(|w| w.pending.is_some());
         let skip = if let Some(worker) = busy {
@@ -609,7 +654,7 @@ impl DimensionState {
         }
         let mut tail = VecDeque::new();
         for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(skip) {
-            if self.in_western_half(next) != west || !self.in_split_view(next) {
+            if self.terrain_worker_index(next) != lane || !self.in_split_view(next) {
                 break;
             }
             if next != pos
@@ -623,10 +668,10 @@ impl DimensionState {
         if busy.is_none() {
             return self.request_terrain(pos, tail);
         }
-        let worker = if west {
-            self.distant.as_mut().map(|d| &mut d.worker)
-        } else {
+        let worker = if lane == 0 {
             self.terrain_worker.as_mut()
+        } else {
+            self.additional[lane - 1].as_mut().map(|d| &mut d.worker)
         };
         if let Some(worker) = worker {
             worker.extend_view(tail);
@@ -647,28 +692,30 @@ impl DimensionState {
         pos: ChunkPos,
         tail: VecDeque<ChunkPos>,
     ) -> Result<(), DimensionError> {
-        // Capture warm immutable data before the primary worker swaps
-        // out its generator. Disjoint viewers have no useful overlap.
-        if self.split_at.is_some() && self.distant.is_none() {
-            self.distant = Some(Box::new(DistantTerrain {
+        let lane = self.terrain_worker_index(pos);
+        // Preserve hot join data before the primary swaps out its generator.
+        // Larger grids start additional workers only when sent actual work.
+        if self.max_workers == 2 && self.split_at.is_some() && self.additional[0].is_none() {
+            self.additional[0] = Some(Box::new(DistantTerrain {
                 worker: TerrainWorker::new(&self.generator)?,
                 generator: self.generator.fork_view(),
             }));
         }
-        if self.in_western_half(pos)
-            || self.primary_view.is_some_and(|(center, halo)| {
-                pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
-            })
-        {
-            if self.distant.is_none() {
-                self.distant = Some(Box::new(DistantTerrain {
-                    worker: TerrainWorker::new(&self.generator)?,
-                    generator: self.generator.without_cache(),
+        if lane != 0 {
+            let slot = &mut self.additional[lane - 1];
+            if slot.is_none() {
+                let generator = if self.split_at.is_some() {
+                    self.generator.fork_view()
+                } else {
+                    self.generator.without_cache()
+                };
+                *slot = Some(Box::new(DistantTerrain {
+                    worker: TerrainWorker::new(&generator)?,
+                    generator,
                 }));
             }
-            if let Some(d) = &mut self.distant {
-                return d.worker.request(&mut d.generator, pos, tail);
-            }
+            let d = slot.as_mut().ok_or(DimensionError::TerrainWorker)?;
+            return d.worker.request(&mut d.generator, pos, tail);
         }
         if self.terrain_worker.is_none() {
             self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
@@ -733,20 +780,21 @@ impl DimensionState {
         Ok(Some(pos))
     }
 
-    // Install at most one result per poll. Alternate the first choice
-    // after each success and never wait on the slower generator.
+    // Advance fairly across all created workers, including jobs finishing
+    // after a view change. Never wait on a slower worker during a poll.
     fn next_ready_terrain(&mut self) -> Result<Option<PendingTerrain>, DimensionError> {
-        for far in [self.distant_first, !self.distant_first] {
-            let (worker, generator) = if far {
-                let Some(d) = &mut self.distant else {
-                    continue;
-                };
-                (&mut d.worker, &mut d.generator)
-            } else {
+        for offset in 0..self.max_workers {
+            let lane = (self.next_worker + offset) % self.max_workers;
+            let (worker, generator) = if lane == 0 {
                 let Some(worker) = &mut self.terrain_worker else {
                     continue;
                 };
                 (worker, &mut self.generator)
+            } else {
+                let Some(d) = &mut self.additional[lane - 1] else {
+                    continue;
+                };
+                (&mut d.worker, &mut d.generator)
             };
             let lookahead = worker.lookahead;
             if let Some(ready) = worker.receive(generator, false)? {
@@ -755,25 +803,26 @@ impl DimensionState {
                 if lookahead && !self.in_split_view(ready.generated.position) {
                     continue;
                 }
-                self.distant_first = !far;
+                self.next_worker = (lane + 1) % self.max_workers;
                 return Ok(Some(ready));
             }
         }
         Ok(None)
     }
 
-    // Reuse an exact in-flight result from either worker. A synchronous
+    // Reuse an exact in-flight result from any worker. A synchronous
     // request for another area must not drain the distant viewer's job.
     fn generate_now(
         &mut self,
         pos: ChunkPos,
         target: ChunkStatus,
     ) -> Result<PendingTerrain, DimensionError> {
-        if let Some(d) = &mut self.distant
-            && let Some(ready) = d.worker.claim(&mut d.generator, pos)?
-            && target == ChunkStatus::Features
-        {
-            return Ok(ready);
+        for d in self.additional.iter_mut().flatten() {
+            if let Some(ready) = d.worker.claim(&mut d.generator, pos)?
+                && target == ChunkStatus::Features
+            {
+                return Ok(ready);
+            }
         }
         if let Some(worker) = &mut self.terrain_worker
             && let Some(ready) = worker.claim(&mut self.generator, pos)?
@@ -1548,7 +1597,7 @@ mod tests {
             };
             ((r - 1) / 3, side, along, r)
         });
-        let mut halves = [VecDeque::new(), VecDeque::new()];
+        let mut halves = vec![VecDeque::new(); state.terrain_worker_limit()];
         let mut seen = [[false; 27]; 27];
         for p in chunks {
             for z in p.z - 1..=p.z + 1 {
@@ -1557,7 +1606,7 @@ mod tests {
                     let row = (z - center.z + 13) as usize;
                     if !std::mem::replace(&mut seen[row][col], true) {
                         let pos = ChunkPos { x, z };
-                        halves[usize::from(state.in_western_half(pos))].push_back(pos);
+                        halves[state.terrain_worker_index(pos)].push_back(pos);
                     }
                 }
             }
