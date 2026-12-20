@@ -592,9 +592,9 @@ impl VanillaChunkGenerator {
 
         // Always replay planning and restore starts before checking the
         // cache. Both operations may change the previous climate leaf.
-        let shared = versions[4].upgrade().filter(|_| {
-            center_starts.is_empty() && versions.iter().all(|v| v.strong_count() > 0)
-        });
+        let shared = versions[4]
+            .upgrade()
+            .filter(|_| center_starts.is_empty() && versions.iter().all(|v| v.strong_count() > 0));
         if let Some(column) = &shared
             && let Some(entry) = column.decoration.get()
             && let Some(hit) = entry.matching(&versions, earlier)
@@ -943,17 +943,37 @@ mod tests {
         a.share_view_grid();
         let mut b = a.without_cache();
         let first = ChunkPos { x: 412, z: -301 };
-        // Exclude structures and caves so every test input fits the
-        // bounded table, independently of changes to placement.
+        // Use a flat fixture. Actual cave columns can exceed the packed
+        // run or fluid budget and must then bypass this optional cache.
+        let mut blocks = vec![BLOCK_AIR; 256 * a.gen_height];
+        for column in blocks.chunks_exact_mut(a.gen_height) {
+            column[..128].fill(BLOCK_STONE);
+        }
+        let runs = PackedProtos::encode(&blocks);
         for z in first.z - 1..=first.z + 2 {
             for x in first.x - 1..=first.x + 2 {
                 let p = ChunkPos { x, z };
+                let slot = a.overlap.slot(p).ok_or(FeatureError::EmptyChunkStorage)?;
+                let version = a.overlap.store(
+                    slot,
+                    (p, BIOME_PLAINS),
+                    vec![BIOME_PLAINS; 36 * 96],
+                    None,
+                    &runs,
+                    &[],
+                );
+                assert!(version.strong_count() > 0);
                 for generator in [&mut a, &mut b] {
                     let mut plan = generator.plan_proto(p)?;
                     plan.structure_starts.clear();
                     plan.mask = None;
+                    plan.surface_biome = BIOME_PLAINS;
+                    plan.padded_biomes.fill(BIOME_PLAINS);
+                    plan.biomes_quart.fill(BIOME_PLAINS);
+                    plan.biome_sections.fill([i32::from(BIOME_PLAINS.0); 64]);
                     let data = plan.finish()?;
-                    assert!(data.shared.strong_count() > 0, "{p:?}");
+                    assert!(data.shared.ptr_eq(&version));
+                    assert!(data.blocks_y_fast == blocks);
                     generator.insert_proto_cache(p, data, None);
                 }
             }
