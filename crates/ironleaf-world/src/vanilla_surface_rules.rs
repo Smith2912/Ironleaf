@@ -1673,7 +1673,12 @@ impl RuleCompiler<'_, '_> {
             }
         }
         let mut values = vec![0.0; self.expected_volume.size()];
-        self.arena.sample_volume_into(self.sampler_ctx, field, self.expected_volume, &mut values)?;
+        self.arena.sample_volume_into(
+            self.sampler_ctx,
+            field,
+            self.expected_volume,
+            &mut values,
+        )?;
         Ok(Arc::new(values))
     }
 

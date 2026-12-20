@@ -622,14 +622,20 @@ impl VanillaChunkGenerator {
         let q_height = sec_count * 4;
         let grid = match biome_source {
             VanillaBiomeSource::Overworld(params) => {
-                Some((params, overworld_climate_grid(router, chunk)?))
+                let points = overworld_climate_grid(router, chunk)?;
+                let columns: Vec<_> = points
+                    .chunks_exact(q_height)
+                    .map(|col| params.column(ClimateTargetPoint::from_array(col[0])))
+                    .collect();
+                Some((columns, points))
             }
             _ => None,
         };
         let mut sample_biome = |px: usize, py: usize, pz: usize| {
-            if let Some((params, points)) = &grid {
-                let point = points[(px + pz * 6) * q_height + py];
-                params.find_value(ClimateTargetPoint::from_array(point))
+            if let Some((columns, points)) = &grid {
+                let i = px + pz * 6;
+                let point = points[i * q_height + py];
+                columns[i].find_value(ClimateTargetPoint::from_array(point))
             } else {
                 biome_source.biome_at_quart(
                     router,

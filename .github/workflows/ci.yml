@@ -92,9 +92,10 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --test-threads=1 terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
             fresh_section_matches_normal_writes random_state_instantiates_overworld \
+            climate_columns_preserve_previous_leaf padded_overworld_climate_matches \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 8 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
@@ -131,6 +132,22 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 9321797c29bf0b7a2a7ccd0e27f7d766bd4f7ea1
+          path: terrain-control
+          persist-credentials: false
+      - name: Run the pre-optimization control on this runner
+        working-directory: terrain-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.99.0 test --locked --jobs 2 --release --lib \
+            --config profile.release.lto=false --config profile.release.codegen-units=16 \
+            -p ironleaf-playtest-host -- --ignored --test-threads=1 --nocapture \
+            stream_full_cold_view stream_unexplored_view | tee "$RUNNER_TEMP/control.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/control.log"
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})
