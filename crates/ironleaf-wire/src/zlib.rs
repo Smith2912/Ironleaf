@@ -789,7 +789,7 @@ mod tests {
                 (start..start + (1 << width)).contains(&value)
             })
         };
-        assert_eq!(LENGTH_INDEX[MAX_MATCH], 285 - 257);
+        assert_eq!(usize::from(LENGTH_INDEX[MAX_MATCH]), 285 - 257);
         assert_eq!(LENGTH_WORD[MAX_MATCH], (0xa3, 8));
         for (len, &code) in LENGTH_INDEX[..MAX_MATCH].iter().enumerate().skip(MIN_MATCH) {
             assert_eq!(
