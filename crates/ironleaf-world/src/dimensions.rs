@@ -118,8 +118,8 @@ fn terrain_store(geometry: DimensionGeometry, capacity: usize) -> ChunkStore {
     ChunkStore::new_with_geometry(geometry, BlockState(0), capacity, NORMAL_BLOCK_COUNT)
 }
 
-/// Only the terrain worker pre-packs the block sections. Both paths install
-/// metadata and replay edits against the current world on the owning thread.
+/// Internal generation packs the dense columns once. Metadata installation
+/// and edit replay always use the live world on the owning thread.
 struct PendingTerrain {
     generated: StreamedChunk,
     source: TerrainSource,
@@ -128,6 +128,16 @@ struct PendingTerrain {
 enum TerrainSource {
     Staged(ChunkStore),
     Snapshot(crate::ChunkSnapshot),
+}
+
+impl PendingTerrain {
+    fn stage(generated: StreamedChunk, mut staged: ChunkStore) -> Result<Self, DimensionError> {
+        staged.stage_terrain(generated.position, &generated.blocks_y_fast)?;
+        Ok(Self {
+            generated,
+            source: TerrainSource::Staged(staged),
+        })
+    }
 }
 
 impl From<GeneratedChunk> for PendingTerrain {
@@ -822,6 +832,10 @@ impl DimensionState {
         {
             return Ok(ready);
         }
+        if target == ChunkStatus::Features {
+            let generated = self.generator.generate_streamed_chunk(pos, None)?;
+            return PendingTerrain::stage(generated, terrain_store(self.geometry, 1));
+        }
         Ok(self.generator.generate_chunk_to_status(pos, target)?.into())
     }
 
@@ -917,8 +931,8 @@ impl DimensionState {
             }
         }
 
-        // Preserve the ordinary validation path for synchronous loads and
-        // for callers that replaced the store while the job was in flight.
+        // Keep snapshot validation for external inputs, partial stages and
+        // callers that replaced the store while a job was in flight.
         match source {
             TerrainSource::Snapshot(snapshot) => self.store.restore_chunk(&snapshot)?,
             TerrainSource::Staged(staged) => {
@@ -1655,6 +1669,20 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_columns_match_sparse_snapshots() -> Result<(), DimensionError> {
+        let pos = ChunkPos { x: -3, z: 7 };
+        for dimension in [DimensionId::Overworld, DimensionId::Nether, DimensionId::End] {
+            let mut state = DimensionState::new(dimension, 42, 2)?;
+            let pending = state.generate_now(pos, ChunkStatus::Features)?;
+            assert!(matches!(&pending.source, TerrainSource::Staged(_)));
+            let expected = pending.generated.snapshot();
+            state.install_generated_chunk_inner(pending, false)?;
+            assert_eq!(state.store().snapshot_chunk(pos), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn staged_columns_recheck_the_live_store_before_transfer() -> Result<(), DimensionError> {
         let at = ChunkPos { x: 0, z: 0 };
         let other = ChunkPos { x: 1, z: 0 };
@@ -1663,9 +1691,11 @@ mod tests {
         source.load_chunk(at)?;
         source.set_block(cell, BlockState(3))?;
         let mut dest = terrain_store(DimensionGeometry::OVERWORLD, 1);
+        assert!(!dest.share_loaded_chunk(&source, other));
         assert!(!dest.adopt_staged_chunk(source.clone(), other));
         assert_eq!(dest.loaded_chunks(), 0);
         dest.load_chunk(other)?;
+        assert!(!dest.share_loaded_chunk(&source, at));
         assert!(!dest.adopt_staged_chunk(source.clone(), at));
         assert!(dest.is_loaded(other));
         for mut incompatible in [
@@ -1673,10 +1703,14 @@ mod tests {
             ChunkStore::new(BlockState(1), 1, NORMAL_BLOCK_COUNT),
             terrain_store(DimensionId::Nether.geometry(), 1),
         ] {
+            assert!(!incompatible.share_loaded_chunk(&source, at));
             assert!(!incompatible.adopt_staged_chunk(source.clone(), at));
             assert_eq!(incompatible.loaded_chunks(), 0);
         }
         dest.unload_chunk(other);
+        assert!(dest.share_loaded_chunk(&source, at));
+        assert!(Arc::ptr_eq(&source.chunks[&at], &dest.chunks[&at]));
+        assert!(!dest.share_loaded_chunk(&source, at));
         assert!(dest.adopt_staged_chunk(source.clone(), at));
         assert!(Arc::ptr_eq(&source.chunks[&at], &dest.chunks[&at]));
         dest.set_block(cell, BlockState(5))?;

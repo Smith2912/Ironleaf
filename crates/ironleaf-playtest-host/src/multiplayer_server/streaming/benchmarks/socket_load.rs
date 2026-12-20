@@ -171,6 +171,9 @@ struct Peer {
     offset: usize,
     moves: u64,
     swings: u64,
+    join_frames: usize,
+    join_remaining: usize,
+    peak_backlog: usize,
     loaded: bool,
 }
 
@@ -195,6 +198,18 @@ impl Peer {
             let (x, z) = region(index);
             world.teleport_player_to(id, DIM, x as f64 + 0.5, 120.0, z as f64 + 0.5, 0., 0.);
         }
+        let join_frames = world.players[&id].outbound.len();
+        // Stress-only admissions can have more than a thousand mandatory
+        // roster packets. Account for this prefix separately, drain it in
+        // FIFO order and enforce the normal live limit on every later frame.
+        let join_remaining = if world.players.len() > world.max_players {
+            if join_frames > MAX_OUTBOUND_QUEUE_FRAMES + 8 * usize::from(MAX_BOTS) {
+                return Err("oversized initial roster".into());
+            }
+            join_frames
+        } else {
+            0
+        };
         Ok(Self {
             tcp,
             id,
@@ -203,6 +218,9 @@ impl Peer {
             offset: 0,
             moves: 0,
             swings: 0,
+            join_frames,
+            join_remaining,
+            peak_backlog: 0,
             loaded: false,
         })
     }
@@ -246,18 +264,24 @@ impl Peer {
             )
             .into());
         }
-        if p.outbound.len() > MAX_OUTBOUND_QUEUE_FRAMES {
-            return Err(format!("player {} outbound backlog {}", self.id, p.outbound.len()).into());
+        let backlog = p.outbound.len().saturating_sub(self.join_remaining);
+        self.peak_backlog = self.peak_backlog.max(backlog);
+        if backlog > MAX_OUTBOUND_QUEUE_FRAMES {
+            return Err(format!("player {} outbound backlog {backlog}", self.id).into());
         }
         if self.output.len() == self.offset && !p.outbound.is_empty() {
             self.output.clear();
             self.offset = 0;
+            let before = p.outbound.len();
             while let Some(frame) = p.take_play_batch() {
                 self.output.extend_from_slice(&frame);
                 if self.output.len() >= 64 * 1024 {
                     break;
                 }
             }
+            self.join_remaining = self
+                .join_remaining
+                .saturating_sub(before - p.outbound.len());
         }
         if self.output.len() > self.offset {
             match self.tcp.write(&self.output[self.offset..]) {
@@ -297,6 +321,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         simulation = simulation.min(p.simulation_distance);
         ready += usize::from(
             peer.loaded
+                && peer.join_remaining == 0
                 && p.pending_teleport_id.is_none()
                 && p.sent_chunks.len() == 289
                 && p.pending_chunks.is_empty()
@@ -304,7 +329,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         );
     }
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -317,6 +342,9 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         peers.iter().map(|p| p.moves).sum::<u64>(),
         peers.iter().map(|p| p.moves).min().unwrap_or(0),
         peers.iter().map(|p| p.swings).sum::<u64>(),
+        peers.iter().map(|p| p.swings).min().unwrap_or(0),
+        peers.iter().map(|p| p.join_frames).max().unwrap_or(0),
+        peers.iter().map(|p| p.peak_backlog).max().unwrap_or(0),
         world.streams.corrections,
         world.streams.generated,
         state.store().loaded_chunks(),
@@ -410,6 +438,7 @@ fn socket_benchmark_server() -> Check<()> {
                 for peer in &mut peers {
                     peer.moves = 0;
                     peer.swings = 0;
+                    peer.peak_backlog = 0;
                 }
                 println!("PERF begin");
             }

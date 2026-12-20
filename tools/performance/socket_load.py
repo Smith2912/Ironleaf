@@ -244,7 +244,7 @@ def steady(server, count, mode, cpus):
     checks = dict(
         all_connected=sample["clients"] == sample["ready"] == count,
         all_moving=sample["min_moves"] >= 18 * duration and sample["accepted_hz"] >= 19.5,
-        all_swinging=sample["swing_hz"] >= 19.5,
+        all_swinging=sample["min_swings"] >= 18 * duration and sample["swing_hz"] >= 19.5,
         stable=sample["new_chunks"] == sample["new_corrections"] == sample["light_pending"] == 0,
         complete=sample["ticks"] == 100 and sample["sim"] == 8,
         cramming=sample["max_cramming"] == (256 if count > 24 * sample["regions"] else 24),

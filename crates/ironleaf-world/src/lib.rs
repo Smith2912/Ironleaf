@@ -850,6 +850,10 @@ impl ChunkStore {
         self.default_state
     }
 
+    pub fn chunk_capacity(&self) -> usize {
+        self.max_chunks
+    }
+
     pub fn loaded_chunks(&self) -> usize {
         self.chunks.len()
     }
@@ -1090,6 +1094,26 @@ impl ChunkStore {
             }),
         );
         Ok(())
+    }
+
+    /// Share one resident column with a compatible, independently editable
+    /// store. Never overwrite a destination or bypass its capacity limits.
+    pub fn share_loaded_chunk(&mut self, source: &Self, position: ChunkPos) -> bool {
+        if source.geometry != self.geometry
+            || source.default_state != self.default_state
+            || self.loaded_chunks() >= self.max_chunks
+            || self.is_loaded(position)
+        {
+            return false;
+        }
+        let Some(chunk) = source.chunks.get(&position) else {
+            return false;
+        };
+        if chunk.entry_count > self.max_entries_per_chunk {
+            return false;
+        }
+        self.chunks.insert(position, Arc::clone(chunk));
+        true
     }
 
     /// Move a validated column from a single-chunk staging store. Recheck

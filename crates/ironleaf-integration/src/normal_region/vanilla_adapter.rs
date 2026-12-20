@@ -185,22 +185,25 @@ impl VanillaStreamingAdapter {
         })
     }
 
-    /// Generates/ensures the `(2 * radius + 1) x (2 * radius + 1)` window inside `DimensionManager`
-    /// and bridges snapshots, biome grids, and block entities into `ChunkEditor`.
+    /// Generate the initial window in the dimension manager, share its
+    /// packed sections with the editor and copy biome and entity metadata.
     pub fn from_dimension_manager(
         mgr: &mut DimensionManager,
         dimension: DimensionId,
         center: ChunkPos,
         radius: i32,
     ) -> Result<Self, VanillaAdapterError> {
-        if radius < 0 {
-            return Err(VanillaAdapterError::Edit(EditError::InvalidRegion));
+        let (_, capacity) = crate::edit_owner::streaming_window_bounds(center, radius)?;
+        if capacity > mgr.store(dimension).chunk_capacity() {
+            return Err(WorldError::Unavailable.into());
         }
         mgr.generate_area(dimension, center, radius)?;
         let dim_state = mgr.dimension(dimension);
-        let geometry = dim_state.geometry();
-        let side = (radius * 2 + 1) as usize;
-        let mut snapshots = Vec::with_capacity(side * side);
+        if dim_state.geometry() != dim_state.store().geometry() {
+            return Err(EditError::InvalidRegion.into());
+        }
+        let mut editor =
+            ChunkEditor::from_loaded_vanilla_window(dim_state.store(), center, radius)?;
         let mut biome_sections = BTreeMap::new();
         let mut block_entities = Vec::new();
         let mut loot_chests = BTreeMap::new();
@@ -212,14 +215,9 @@ impl VanillaStreamingAdapter {
                     x: center.x + dx,
                     z: center.z + dz,
                 };
-                let snap = dim_state
-                    .store()
-                    .snapshot_chunk(pos)
-                    .ok_or(VanillaAdapterError::World(WorldError::Unavailable))?;
                 let grid = dim_state
                     .biome_grid(pos)
                     .ok_or(VanillaAdapterError::MissingChunkBiomes(pos))?;
-                snapshots.push(snap);
                 biome_sections.insert(pos, grid.sections.clone());
                 for rec in dim_state.chunk_block_entities(pos) {
                     block_entities.push(rec.clone());
@@ -233,8 +231,6 @@ impl VanillaStreamingAdapter {
             }
         }
 
-        let mut editor =
-            ChunkEditor::new_vanilla_streaming_with_geometry(geometry, center, radius, snapshots)?;
         for rec in block_entities {
             editor.set_block_entity(rec)?;
         }

@@ -106,12 +106,7 @@ impl TerrainWorker {
                             .stream_with_lookahead(pos, helper.as_ref(), &tail, &mut prepared)
                             .map_err(DimensionError::from)
                             .and_then(|generated| {
-                                let mut staged = template.clone();
-                                staged.stage_terrain(pos, &generated.blocks_y_fast)?;
-                                Ok(PendingTerrain {
-                                    generated,
-                                    source: TerrainSource::Staged(staged),
-                                })
+                                PendingTerrain::stage(generated, template.clone())
                             });
                         let Some(next) = more.next(&mut tail) else {
                             break result;

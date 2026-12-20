@@ -265,13 +265,7 @@ impl ChunkEditor {
         snapshots: Vec<ChunkSnapshot>,
         vanilla_ids: bool,
     ) -> Result<Self, EditError> {
-        let radius_u32 = valid_window_bounds(center, radius)?;
-        let side_i32 = radius
-            .checked_mul(2)
-            .and_then(|v| v.checked_add(1))
-            .ok_or(EditError::InvalidRegion)?;
-        let side = usize::try_from(side_i32).map_err(|_| EditError::InvalidRegion)?;
-        let expected_len = side.checked_mul(side).ok_or(EditError::InvalidRegion)?;
+        let (radius_u32, expected_len) = streaming_window_bounds(center, radius)?;
         if snapshots.len() != expected_len {
             return Err(EditError::InvalidRegion);
         }
@@ -296,7 +290,59 @@ impl ChunkEditor {
                 .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
             world.restore_chunk(&snapshot).map_err(EditError::Restore)?;
         }
-        Ok(Self {
+        Ok(Self::streaming_store(
+            world,
+            center,
+            radius,
+            region_breakable_count,
+            vanilla_ids,
+        ))
+    }
+
+    /// The dimension already owns validated sections. Share the initial
+    /// window until an edit on either side detaches the affected section.
+    pub(crate) fn from_loaded_vanilla_window(
+        source: &ChunkStore,
+        center: ChunkPos,
+        radius: i32,
+    ) -> Result<Self, EditError> {
+        let (_, capacity) = streaming_window_bounds(center, radius)?;
+        if capacity > source.loaded_chunks() {
+            return Err(EditError::InvalidRegion);
+        }
+        let mut world = ChunkStore::new_with_geometry(
+            source.geometry(),
+            source.default_state(),
+            capacity,
+            FULL_DEPTH_REGION_ENTRIES,
+        );
+        let mut count = 0_u64;
+        for z in center.z - radius..=center.z + radius {
+            for x in center.x - radius..=center.x + radius {
+                let pos = ChunkPos { x, z };
+                if source.chunk_has_extra_entries(pos) != Some(false)
+                    || !world.share_loaded_chunk(source, pos)
+                {
+                    return Err(EditError::InvalidRegion);
+                }
+                let entries =
+                    count_chunk_breakable_materials(source, pos, FULL_DEPTH_REGION_ENTRIES)?;
+                count = count
+                    .checked_add(entries)
+                    .ok_or(EditError::SnapshotCapture(SnapshotCaptureError::Capacity))?;
+            }
+        }
+        Ok(Self::streaming_store(world, center, radius, count, true))
+    }
+
+    fn streaming_store(
+        world: ChunkStore,
+        center: ChunkPos,
+        radius: i32,
+        region_breakable_count: u64,
+        vanilla_ids: bool,
+    ) -> Self {
+        Self {
             world,
             simulation: Simulation::new(1),
             position: center,
@@ -314,7 +360,7 @@ impl ChunkEditor {
             wire_payload_cache: RwLock::new(BTreeMap::new()),
             compressed_frame_cache: RwLock::new(BTreeMap::new()),
             light_cache: RwLock::new(BTreeMap::new()),
-        })
+        }
     }
 
     fn construct_disposable_region_with_geometry(
@@ -1991,6 +2037,17 @@ fn block_entity_to_stored_container(record: &BlockEntityRecord) -> Option<Stored
     })
 }
 
+pub(crate) fn streaming_window_bounds(
+    center: ChunkPos,
+    radius: i32,
+) -> Result<(u32, usize), EditError> {
+    let r = valid_window_bounds(center, radius)?;
+    // Block-coordinate validation bounds the side to less than 2^29.
+    let side = usize::try_from(2 * r + 1).map_err(|_| EditError::InvalidRegion)?;
+    let area = side.checked_mul(side).ok_or(EditError::InvalidRegion)?;
+    Ok((r, area))
+}
+
 fn valid_window_bounds(center: ChunkPos, radius: i32) -> Result<u32, EditError> {
     let radius_u32 = u32::try_from(radius).map_err(|_| EditError::InvalidRegion)?;
     for axis in [center.x, center.z] {
@@ -2240,6 +2297,37 @@ mod disposable_region_tests {
                 entries: vec![(LocalBlockPos { x: 0, y: 60, z: 0 }, SOLID)],
             })
             .collect()
+    }
+
+    #[test]
+    fn loaded_vanilla_window_preserves_counts_and_isolates_writes() -> Result<(), EditError> {
+        let mut original = ChunkEditor::new_vanilla_streaming_with_geometry(
+            DimensionGeometry::NETHER,
+            CENTER,
+            1,
+            snapshots(),
+        )?;
+        let mut shared = ChunkEditor::from_loaded_vanilla_window(&original.world, CENTER, 1)?;
+        assert_eq!(shared.region_breakable_count, original.region_breakable_count);
+        for chunk in snapshots() {
+            assert_eq!(shared.world.snapshot_chunk(chunk.position), Some(chunk));
+        }
+        let here = BlockPos {
+            x: -16,
+            y: 60,
+            z: 0,
+        };
+        let next = BlockPos { x: 0, ..here };
+        assert!(shared.world.set_block(here, AIR).is_ok());
+        assert_eq!(original.world.block(here), Ok(SOLID));
+        assert!(original.world.set_block(next, AIR).is_ok());
+        assert_eq!(shared.world.block(next), Ok(SOLID));
+        assert!(ChunkEditor::from_loaded_vanilla_window(&original.world, CENTER, 2).is_err());
+        assert!(ChunkEditor::from_loaded_vanilla_window(&original.world, CENTER, -1).is_err());
+        let outside = BlockPos { y: 256, ..here };
+        assert!(original.world.set_block(outside, SOLID).is_ok());
+        assert!(ChunkEditor::from_loaded_vanilla_window(&original.world, CENTER, 1).is_err());
+        Ok(())
     }
 
     #[test]

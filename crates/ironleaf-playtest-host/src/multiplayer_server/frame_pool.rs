@@ -17,7 +17,10 @@ impl FramePool {
         if bytes.len() > SMALL {
             return bytes.to_vec();
         }
-        let mut frame = self.spare.pop().unwrap_or_else(|| Vec::with_capacity(SMALL));
+        let mut frame = self
+            .spare
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(SMALL));
         frame.extend_from_slice(bytes);
         frame
     }
