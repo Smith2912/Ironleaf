@@ -79,12 +79,16 @@ fn region(index: u8) -> (i32, i32) {
 fn login_peer(tcp: &mut TcpStream) -> Check<u8> {
     settings(tcp)?;
     let bytes = read_one(tcp, SMALL)?;
-    let h = decode_uncompressed(&bytes, SMALL).map_err(diagnostic)?.ok_or("handshake")?;
+    let h = decode_uncompressed(&bytes, SMALL)
+        .map_err(diagnostic)?
+        .ok_or("handshake")?;
     if h.id != 0 || h.payload != handshake(tcp.local_addr()?.port()) {
         return Err("expected loopback protocol 777".into());
     }
     let bytes = read_one(tcp, SMALL)?;
-    let hello = decode_uncompressed(&bytes, SMALL).map_err(diagnostic)?.ok_or("hello")?;
+    let hello = decode_uncompressed(&bytes, SMALL)
+        .map_err(diagnostic)?
+        .ok_or("hello")?;
     let ServerboundLogin::Hello { name, profile_id } =
         login::decode_serverbound(hello.id, hello.payload, LOGIN).map_err(diagnostic)?
     else {
@@ -100,7 +104,11 @@ fn login_peer(tcp: &mut TcpStream) -> Check<u8> {
     let packet = ClientboundLogin::Compression {
         threshold: COMPRESSION_THRESHOLD as i32,
     };
-    write_login(tcp, packet.id(), &login::encode_clientbound(&packet, LOGIN).map_err(diagnostic)?)?;
+    write_login(
+        tcp,
+        packet.id(),
+        &login::encode_clientbound(&packet, LOGIN).map_err(diagnostic)?,
+    )?;
     let finished = ClientboundLogin::Finished {
         name,
         profile_id,
@@ -110,7 +118,9 @@ fn login_peer(tcp: &mut TcpStream) -> Check<u8> {
     let payload = login::encode_clientbound(&finished, LOGIN).map_err(diagnostic)?;
     tcp.write_all(&encode_play_frame(finished.id(), &payload)?)?;
     let ack = read_one(tcp, SMALL)?;
-    let ack = decode_compressed(&ack, COMPRESSION_THRESHOLD, SMALL).map_err(diagnostic)?.ok_or("login ack")?;
+    let ack = decode_compressed(&ack, COMPRESSION_THRESHOLD, SMALL)
+        .map_err(diagnostic)?
+        .ok_or("login ack")?;
     if !matches!(
         login::decode_serverbound(ack.id, &ack.payload, LOGIN).map_err(diagnostic)?,
         ServerboundLogin::Acknowledged
@@ -231,9 +241,17 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
     let mut times: Vec<_> = ticks.iter().map(|(d, _)| d.as_secs_f64() * 1e3).collect();
     times.sort_by(f64::total_cmp);
     let n = times.len();
-    let percentile = |p| times.get((n * p as usize).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0.0);
+    let percentile = |p| {
+        times
+            .get((n * p as usize).div_ceil(100).saturating_sub(1))
+            .copied()
+            .unwrap_or(0.0)
+    };
     let elapsed = ticks.iter().map(|(_, gap)| gap.as_secs_f64()).sum::<f64>();
-    let gap = ticks.iter().map(|(_, g)| g.as_secs_f64() * 1e3).fold(0., f64::max);
+    let gap = ticks
+        .iter()
+        .map(|(_, g)| g.as_secs_f64() * 1e3)
+        .fold(0., f64::max);
     let rt = world.coordinator.runtime();
     let state = rt.dimensions.dimension(DIM);
     let mut views = BTreeSet::new();
@@ -285,7 +303,14 @@ fn socket_benchmark_server() -> Check<()> {
     let roster = (1..=MAX_BOTS)
         .map(|i| {
             let id = format!("{i:02x}").repeat(16);
-            format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..])
+            format!(
+                "{}-{}-{}-{}-{}",
+                &id[..8],
+                &id[8..12],
+                &id[12..16],
+                &id[16..20],
+                &id[20..]
+            )
         })
         .collect::<Vec<_>>()
         .join(",");
@@ -295,15 +320,21 @@ fn socket_benchmark_server() -> Check<()> {
         .with_world_seed(42);
     assert!(cfg.region_save_dir().is_none());
     let cap = usize::from(MAX_BOTS);
-    let coordinator = MultiplayerWorldCoordinator::open_for_streaming(
-        &cfg, YardPolicy::Material64, VIEW, 2, cap,
-    ).map_err(diagnostic)?;
-    let mut world = MultiplayerWorld::open_with_coordinator(&cfg, cap, VIEW, Box::new(coordinator))?;
+    let coordinator =
+        MultiplayerWorldCoordinator::open_for_streaming(&cfg, YardPolicy::Material64, VIEW, 2, cap)
+            .map_err(diagnostic)?;
+    let mut world =
+        MultiplayerWorld::open_with_coordinator(&cfg, cap, VIEW, Box::new(coordinator))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::sync_channel(4);
     thread::spawn(move || {
-        for line in std::io::stdin().lock().take(4096).lines().map_while(Result::ok) {
+        for line in std::io::stdin()
+            .lock()
+            .take(4096)
+            .lines()
+            .map_while(Result::ok)
+        {
             if tx.send(line).is_err() {
                 break;
             }
@@ -382,7 +413,9 @@ fn configure(tcp: &mut TcpStream, port: u16, index: u8) -> Check<()> {
     let data = login::encode_serverbound(&hello, LOGIN).map_err(diagnostic)?;
     write_login(tcp, 0, &data)?;
     let raw = read_one(tcp, SMALL)?;
-    let packet = decode_uncompressed(&raw, SMALL).map_err(diagnostic)?.ok_or("compression")?;
+    let packet = decode_uncompressed(&raw, SMALL)
+        .map_err(diagnostic)?
+        .ok_or("compression")?;
     if packet.id != 3 || packet.payload != [128, 2] {
         return Err("expected compression at 256".into());
     }
@@ -394,7 +427,10 @@ fn configure(tcp: &mut TcpStream, port: u16, index: u8) -> Check<()> {
         return Err("login failed".into());
     }
     tcp.write_all(&encode_play_frame(3, &[])?)?;
-    tcp.write_all(&encode_play_frame(0, b"\x05en_us\x08\x00\x01\x7f\x01\x00\x01\x00")?)?;
+    tcp.write_all(&encode_play_frame(
+        0,
+        b"\x05en_us\x08\x00\x01\x7f\x01\x00\x01\x00",
+    )?)?;
     for _ in 0..1024 {
         let raw = read_one(tcp, wire_frame_limits())?;
         let packet = decode_compressed(&raw, COMPRESSION_THRESHOLD, wire_frame_limits())
@@ -474,7 +510,8 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
                 multiplayer_packets::CLIENTBOUND_LOGIN_ID => joined = true,
                 multiplayer_packets::CLIENTBOUND_PLAYER_POSITION_ID => {
                     let ClientboundMultiplayer::PlayerPosition { id, change, .. } =
-                        multiplayer_packets::decode_clientbound(p.id, &p.payload).map_err(diagnostic)?
+                        multiplayer_packets::decode_clientbound(p.id, &p.payload)
+                            .map_err(diagnostic)?
                     else {
                         return Err("expected teleport".into());
                     };
@@ -488,7 +525,10 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
                         x_rot: change.x_rot,
                     })?)?;
                     let (rx, rz) = region(index);
-                    if origin.is_none() && (!distant || [x, y, z] == [f64::from(rx) + 0.5, 120., f64::from(rz) + 0.5]) {
+                    if origin.is_none()
+                        && (!distant
+                            || [x, y, z] == [f64::from(rx) + 0.5, 120., f64::from(rz) + 0.5])
+                    {
                         tcp.write_all(&play(&ServerboundMultiplayer::PlayerLoaded)?)?;
                         origin = Some(change.position);
                         next = Instant::now();
@@ -500,10 +540,9 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
                         &16_f32.to_be_bytes(),
                     )?)?;
                 }
-                multiplayer_packets::CLIENTBOUND_KEEP_ALIVE_ID => tcp.write_all(&encode_play_frame(
-                    multiplayer_packets::SERVERBOUND_KEEP_ALIVE_ID,
-                    &p.payload,
-                )?)?,
+                multiplayer_packets::CLIENTBOUND_KEEP_ALIVE_ID => tcp.write_all(
+                    &encode_play_frame(multiplayer_packets::SERVERBOUND_KEEP_ALIVE_ID, &p.payload)?,
+                )?,
                 multiplayer_packets::CLIENTBOUND_LEVEL_CHUNK_WITH_LIGHT_ID if !ready => {
                     let pos = p.payload.get(..8).ok_or("empty chunk")?;
                     let x = i32::from_be_bytes(pos[..4].try_into()?);
@@ -518,10 +557,16 @@ fn drive_client(port: u16, index: u8, distant: bool) -> Check<()> {
             }
         }
         input.drain(..used);
-        if !ready && joined && chunks.len() >= 289 && let Some([x, _, z]) = origin {
+        if !ready
+            && joined
+            && chunks.len() >= 289
+            && let Some([x, _, z]) = origin
+        {
             let cx = (x.floor() as i32).div_euclid(16);
             let cz = (z.floor() as i32).div_euclid(16);
-            if (-VIEW..=VIEW).all(|dx| (-VIEW..=VIEW).all(|dz| chunks.contains(&(cx + dx, cz + dz)))) {
+            if (-VIEW..=VIEW)
+                .all(|dx| (-VIEW..=VIEW).all(|dz| chunks.contains(&(cx + dx, cz + dz))))
+            {
                 println!("PERF bot id={index} chunks=289");
                 ready = true;
             }

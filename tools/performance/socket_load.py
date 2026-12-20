@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Run only Ironleaf's isolated Linux test fixture. No live host or save input.
+
+Workload description https://docs.pumpkinmc.org/about/benchmarks
+Usage and measurement boundaries are in docs/SERVER_BENCHMARKS.md.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import statistics
+import subprocess
+import threading
+import time
+
+
+PREFIX = "multiplayer_server::streaming::benchmarks::"
+NOW = time.perf_counter
+CLOCK = os.sysconf("SC_CLK_TCK")
+# Provide only the synthetic workload settings to the test binary.
+ENV = {"PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+
+
+def emit(event, **fields):
+    print("PERF_JSON", json.dumps(dict(event=event, **fields), sort_keys=True), flush=True)
+
+
+def value(path, fallback=""):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return fallback
+
+
+def cpu_layout():
+    available = sorted(os.sched_getaffinity(0))
+    # Group siblings before partitioning to avoid sharing a core if topology is visible.
+    groups = {}
+    for cpu in available:
+        key = value(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list", str(cpu))
+        groups.setdefault(key, []).append(cpu)
+    layout = [n for group in groups.values() for n in group]
+    quota = value("/sys/fs/cgroup/cpu.max").split()
+    budget = len(layout)
+    if len(quota) == 2 and quota[0].isdigit() and int(quota[1]) > 0:
+        budget = min(budget, max(1, int(quota[0]) // int(quota[1])))
+    budget = min(budget, 24)
+    cpu = next((line.split(":", 1)[1].strip() for line in value("/proc/cpuinfo").splitlines()
+                if line.startswith("model name")), "unknown")
+    emit("hardware", model=cpu, affinity=layout[:24], logical_available=len(layout),
+         budget=budget, cpu_max=quota, memory_max=value("/sys/fs/cgroup/memory.max"),
+         clock_hz=CLOCK, kernel=os.uname().release)
+    return layout[:budget]
+
+
+def memory(pid):
+    result = {}
+    for name, field in [("status", "VmRSS"), ("smaps_rollup", "Pss")]:
+        lines = value(f"/proc/{pid}/{name}").splitlines()
+        kb = next((int(s.split()[1]) for s in lines if s.startswith(field + ":")), None)
+        result[field.lower() + "_mib"] = None if kb is None else round(kb / 1024, 2)
+    return result
+
+
+def cpu_seconds(pid):
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / CLOCK
+
+
+def test(binary, name):
+    return [str(binary), "--ignored", "--exact", "--test-threads=1", "--nocapture", PREFIX + name]
+
+
+class Child:
+    def __init__(self, binary, role, cores, mode, **settings):
+        command = ["taskset", "-c", ",".join(map(str, cores))]
+        command += test(binary, "socket_load::socket_benchmark_" + role)
+        env = dict(ENV, IRONLEAF_BENCHMARK=mode)
+        env.update({"IRONLEAF_LOAD_" + k.upper(): str(v) for k, v in settings.items()})
+        self.messages = queue.Queue()
+        self.role = role
+        self.started = NOW()
+        self.proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8")
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        try:
+            for line in self.proc.stdout:
+                if "PERF " in line:
+                    self.messages.put(line.split("PERF ", 1)[1].strip())
+                elif "Ironleaf capacity" in line:
+                    print(line.strip(), flush=True)
+                elif line.strip() and not line.startswith(("running 1 test", "test result:", "ok")):
+                    print(self.role, line.rstrip()[:600], flush=True)
+        finally:
+            self.messages.put("eof")
+
+    def wait(self, key, deadline):
+        try:
+            msg = self.messages.get(timeout=max(0, deadline - NOW()))
+        except queue.Empty as error:
+            raise RuntimeError(f"{self.role} timed out waiting for {key}") from error
+        tag, *fields = msg.split()
+        if tag != key:
+            raise RuntimeError(f"{self.role} expected {key}, got {msg}")
+        return dict(part.split("=", 1) for part in fields)
+
+    def command(self, key):
+        self.proc.stdin.write(key + "\n")
+        self.proc.stdin.flush()
+        if key != "stop":
+            return self.wait(key, NOW() + 15)
+
+    def sample(self):
+        return {k: float(v) if "." in v else int(v) for k, v in self.command("sample").items()}
+
+    def end(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(timeout=10)
+        self.proc.stdin.close()
+
+
+def launch(binary, cores, mode):
+    server = Child(binary, "server", cores, mode)
+    try:
+        port = int(server.wait("ready", NOW() + 120)["port"])
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            elapsed = 1000 * (NOW() - server.started)
+        return server, port, elapsed
+    except BaseException:
+        server.end()
+        raise
+
+
+def shutdown(server):
+    start = NOW()
+    server.command("stop")
+    if server.proc.wait(timeout=30):
+        raise RuntimeError("fixture failed to stop normally")
+    return 1000 * (NOW() - start)
+
+
+def boot(binary, cores):
+    runs = []
+    for _ in range(3):
+        server, _, elapsed = launch(binary, cores, "boot")
+        try:
+            usage = memory(server.proc.pid)
+            runs.append(dict(boot_ms=round(elapsed, 3), stop_ms=round(shutdown(server), 3), **usage))
+        finally:
+            server.end()
+    emit("lifecycle", cpus=len(cores), runs=runs,
+         boot_ms=statistics.median(s["boot_ms"] for s in runs),
+         stop_ms=statistics.median(s["stop_ms"] for s in runs))
+
+
+def steady(server, count, mode, cpus):
+    deadline = NOW() + 120
+    while True:
+        initial = server.sample()
+        if initial["ready"] == count and initial["light_pending"] == 0:
+            break
+        if NOW() > deadline:
+            raise RuntimeError(f"incomplete server views {initial}")
+        time.sleep(0.1)
+    start = NOW()
+    server.command("begin")
+    time.sleep(5)
+    pid = server.proc.pid
+    t0, c0 = NOW(), cpu_seconds(pid)
+    time.sleep(3)
+    t1, c1 = NOW(), cpu_seconds(pid)
+    sample = server.sample()
+    duration = NOW() - start
+    sample.update(memory(pid))
+    sample.update(cpus=cpus, mode=mode, elapsed_s=round(duration, 4),
+                  cpu_pct=round((c1 - c0) * 100 / ((t1 - t0) * cpus), 3),
+                  accepted_hz=round(sample["moves"] / (duration * count), 3),
+                  swing_hz=round(sample["swings"] / (duration * count), 3),
+                  new_chunks=sample["chunks"] - initial["chunks"],
+                  new_corrections=sample["corrections"] - initial["corrections"])
+    checks = dict(
+        all_connected=sample["clients"] == sample["ready"] == count,
+        all_moving=sample["min_moves"] >= 18 * duration and sample["accepted_hz"] >= 19.5,
+        all_swinging=sample["swing_hz"] >= 19.5,
+        stable=sample["new_chunks"] == sample["new_corrections"] == sample["light_pending"] == 0,
+        complete=sample["ticks"] == 100 and sample["sim"] == 8,
+        regions=sample["regions"] == (8 if mode == "regions" else 1),
+        cadence=sample["tps"] >= 19.5,
+    )
+    failed = [name for name, ok in checks.items() if not ok]
+    emit("step", **sample, failed=failed)
+    return not failed
+
+
+def tier(binary, cores, cpus, mode, maximum):
+    server_cores, client_cores = cores[:cpus], cores[cpus:]
+    emit("start", server=server_cores, clients=client_cores, mode=mode)
+    server, port, _ = launch(binary, server_cores, mode)
+    clients = []
+    count = passed = 0
+    try:
+        for count in range(50, maximum + 1, 50):
+            start = NOW()
+            client = Child(binary, "clients", client_cores, mode, port=port, first=count - 49, count=50)
+            clients.append(client)
+            seen = set()
+            for _ in range(50):
+                bot = client.wait("bot", start + 150)
+                if bot["chunks"] != "289":
+                    raise RuntimeError(f"unexpected view {bot}")
+                seen.add(int(bot["id"]))
+            if seen != set(range(count - 49, count + 1)):
+                raise RuntimeError("incomplete client roster")
+            emit("joined", clients=count, seconds=round(NOW() - start, 4), cpus=cpus, mode=mode)
+            if not steady(server, count, mode, cpus):
+                break
+            passed = count
+        elapsed = shutdown(server)
+        emit("end", cpus=cpus, mode=mode, stop_loaded_ms=round(elapsed, 3), passed=passed)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        emit("aborted", cpus=cpus, mode=mode, clients=count, passed=passed, error=str(error)[:500])
+        if not passed:
+            raise
+    finally:
+        server.end()
+        for client in clients:
+            client.end()
+    return passed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--full", action="store_true")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    cores = cpu_layout()
+    if len(cores) < 3:
+        raise RuntimeError("need two server CPUs and an isolated load generator")
+    boot(binary, cores)
+    failures = []
+    tiers = [(2, "shared")]
+    if args.full:
+        tiers += [(8, "shared"), (16, "regions")]
+    for cpus, mode in tiers:
+        if cpus >= len(cores):
+            emit("skipped", cpus=cpus, mode=mode, reason="insufficient CPUs")
+            continue
+        try:
+            if not tier(binary, cores, cpus, mode, 250 if args.full else 50):
+                failures.append((cpus, mode))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            emit("failed", cpus=cpus, mode=mode, error=str(error)[:500])
+            failures.append((cpus, mode))
+    if failures:
+        raise SystemExit(f"no complete step for {failures}")
+
+
+if __name__ == "__main__":
+    main()
