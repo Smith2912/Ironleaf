@@ -148,6 +148,12 @@ fn stream_unexplored_view() -> Result<(), String> {
     let mut next = start;
     let mut ticks = Vec::new();
     let mut milestones = [None; 4];
+    let mut first_install = None;
+    let mut last_install = Duration::ZERO;
+    let mut poll_time = Duration::ZERO;
+    let mut sleep_time = Duration::ZERO;
+    let mut polls = 0_usize;
+    let mut lighting_polls = 0_usize;
     while start.elapsed() < Duration::from_secs(180) {
         let now = Instant::now();
         if now >= next {
@@ -158,7 +164,17 @@ fn stream_unexplored_view() -> Result<(), String> {
                 next = now + Duration::from_millis(50);
             }
         }
+        let previous = world.streams.generated;
+        let poll = Instant::now();
         world.poll_chunk_streams()?;
+        poll_time += poll.elapsed();
+        polls += 1;
+        if previous != world.streams.generated {
+            last_install = start.elapsed();
+            first_install.get_or_insert(last_install);
+        }
+        let state = world.coordinator.runtime().dimensions.dimension(dim);
+        lighting_polls += usize::from(state.pending_stream_light().is_some());
         let p = world.players.get_mut(&id).ok_or("player dropped")?;
         assert!(!p.pending_disconnect);
         for (time, count) in milestones.iter_mut().zip([1, 9, 201, 625]) {
@@ -177,10 +193,19 @@ fn stream_unexplored_view() -> Result<(), String> {
         if let Some(k) = keepalive {
             world.handle_client_packet(id, 0x1c, &k.to_be_bytes());
         }
+        let pause = Instant::now();
         std::thread::sleep(Duration::from_millis(1));
+        sleep_time += pause.elapsed();
     }
     let elapsed = start.elapsed();
     let generated = world.streams.generated - before;
+    // Terrain workers also run during these waits. Sleeping time is not
+    // an estimate of the gain from removing the scheduler delay.
+    eprintln!(
+        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?}",
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+        ticks.iter().sum::<Duration>()
+    );
     ticks.sort_unstable();
     let n = ticks.len();
     eprintln!(
