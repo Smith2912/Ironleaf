@@ -31,7 +31,7 @@ use crate::vanilla_features::{
     FeatureError, FeatureEvalContext, HeightmapType, PlacedEntityMeta, StagedChunkRegion,
     apply_biome_decoration_with_structures,
 };
-use crate::vanilla_noise_defs::NoiseBuildError;
+use crate::vanilla_noise_defs::{NoiseBuildError, VanillaRandomState};
 use crate::vanilla_router::{
     BLOCK_AIR, BLOCK_END_STONE, BLOCK_NETHERRACK, BLOCK_STONE, NoiseSettingsPreset,
     VanillaNoiseRouter, quart_from_block, quart_to_block,
@@ -951,7 +951,7 @@ impl ProtoPlan {
         let time_aquiferinit = std::time::Instant::now();
         // 3. Noise (with Beardifier hook attached to SamplerContext)
         let mut noise_ctx = SamplerContext::with_hook(true, beardifier);
-        let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
+        let mut noise_chunk = router.create_terrain_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
         #[cfg(test)]
         crate::vanilla_generator::record(4, time_aquiferinit);
         #[cfg(test)]
@@ -965,7 +965,13 @@ impl ProtoPlan {
         #[cfg(test)]
         let time_surface = std::time::Instant::now();
         // 4. Surface
-        let mut rs = router.random_state().clone();
+        // The prepared Overworld rules already own their samplers. Keep
+        // fallback compilation lazy instead of cloning every router octave.
+        let mut rs = if router.settings.preset == NoiseSettingsPreset::Overworld {
+            VanillaRandomState::new(self.seed, false)
+        } else {
+            router.random_state().clone()
+        };
         let surf_ctx = SurfaceGenerationContext {
             min_gen_y: self.gen_min_y,
             gen_depth: self.gen_height as i32,

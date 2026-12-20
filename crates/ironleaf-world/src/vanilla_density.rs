@@ -274,6 +274,10 @@ pub struct SamplerContext<'a> {
 }
 
 impl<'a> SamplerContext<'a> {
+    pub(crate) fn has_blender(&self) -> bool {
+        self.hook.has_blender()
+    }
+
     pub fn uncached() -> Self {
         static NOOP: NoopFieldHook = NoopFieldHook;
         Self {

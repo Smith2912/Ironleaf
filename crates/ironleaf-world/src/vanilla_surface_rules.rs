@@ -473,6 +473,38 @@ struct OverworldSurface {
 }
 
 impl OverworldSurface {
+    // A carved surface has no chunk volume. Preserve the compiler's
+    // one-point volume sampling, including its interpolation rounding.
+    fn carved_material(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        point: DensityVolume,
+    ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
+        let mut material = self.template.clone();
+        let arena = &material.arena;
+        for rule in &mut material.rules {
+            if let CompiledRule::OreVein {
+                density_ref,
+                richness_ref,
+                density_buf,
+                richness_buf,
+                volume,
+                ..
+            } = rule
+            {
+                *volume = point;
+                density_buf.push(0.0);
+                arena.sample_volume_into(ctx, *density_ref, point, density_buf)?;
+                if density_buf[0] > 0.0 {
+                    let mut value = vec![0.0];
+                    arena.sample_volume_into(ctx, *richness_ref, point, &mut value)?;
+                    *richness_buf = Arc::new(value);
+                }
+            }
+        }
+        Ok(material)
+    }
+
     fn material(
         &self,
         ctx: &mut SamplerContext<'_>,
@@ -1292,24 +1324,42 @@ impl SurfaceSystem {
         gradient_z: i32,
     ) -> Result<Option<VanillaBlockState>, SurfaceRuleError> {
         let vol = DensityVolume::block_grid(1, 1, 1, block_x, block_y, block_z);
-        let compiled_rule = CompiledMaterialRule::compile_named(
-            rule_id,
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            vol,
-        )?;
-        let mut ctx = MaterialRuleContext::new(
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            vol,
-            self.preliminary_surface_graph,
-        )?;
+        let plan = self.overworld.as_deref().filter(|_| {
+            rule_id == NamedMaterialRuleId::Overworld
+                && gen_ctx == SurfaceGenerationContext::OVERWORLD
+        });
+        let (compiled_rule, mut ctx) = if let Some(plan) = plan {
+            let material = plan.carved_material(sampler_ctx, vol)?;
+            let ctx = MaterialRuleContext::from_graph(
+                self,
+                Arc::clone(&plan.template.arena),
+                plan.preliminary,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+            )?;
+            (material, ctx)
+        } else {
+            let compiled_rule = CompiledMaterialRule::compile_named(
+                rule_id,
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+            )?;
+            let ctx = MaterialRuleContext::new(
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+                self.preliminary_surface_graph,
+            )?;
+            (compiled_rule, ctx)
+        };
         ctx.update_xz(block_x, block_z, gradient_x, gradient_z);
         ctx.update_y(
             1,
@@ -2109,9 +2159,8 @@ impl VeinFields {
                         ]);
                     }
                     let [a, b] = ridges.as_ref().ok_or(DensityError::InvalidRoot)?;
-                    let (a, b) = samples.get_or_insert_with(|| {
-                        (a.cell(column, cell), b.cell(column, cell))
-                    });
+                    let (a, b) =
+                        samples.get_or_insert_with(|| (a.cell(column, cell), b.cell(column, cell)));
                     if a[offset].abs().max(b[offset].abs()) > 0.08 {
                         continue;
                     }
@@ -4238,6 +4287,7 @@ mod tests {
             63,
             DensityGraphId::OverworldChunkSurfaceLevel,
         )?;
+        let reference = system.clone();
         system.prepare_overworld(router.arena(), &mut state)?;
         assert!(system.overworld.is_some());
         for x in [-36, 0, 7, 26] {
@@ -4291,6 +4341,25 @@ mod tests {
                     Some(&[alternate, BIOME_PLAINS]),
                 )?;
                 assert!(actual == expected, "chunk {pos:?}, biome {alternate:?}");
+                for y in [-55, -3, 17, 61, 96] {
+                    let mut top = |s: &SurfaceSystem| {
+                        s.top_material_with_gradient(
+                            SurfaceGenerationContext::OVERWORLD,
+                            &mut state,
+                            router.arena(),
+                            &mut SamplerContext::cached(),
+                            NamedMaterialRuleId::Overworld,
+                            alternate,
+                            x * 16,
+                            y,
+                            -44,
+                            y < 63,
+                            4,
+                            -6,
+                        )
+                    };
+                    assert_eq!(top(&system)?, top(&reference)?);
+                }
             }
         }
         Ok(())

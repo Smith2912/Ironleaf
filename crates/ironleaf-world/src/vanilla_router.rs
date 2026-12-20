@@ -472,15 +472,25 @@ impl VanillaNoiseRouter {
         ctx: &mut SamplerContext<'_>,
         volume: DensityVolume,
     ) -> Result<NoiseChunk, DensityError> {
+        self.prepare_chunk(ctx, volume, None)
+    }
+
+    fn prepare_chunk(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+        shared: Option<Arc<AquiferSurfaces>>,
+    ) -> Result<NoiseChunk, DensityError> {
         let picker = self.global_fluid_picker();
         let aquifer = match self.settings.aquifers {
-            Some(config) => Aquifer::NoiseBased(NoiseBasedAquifer::new(
+            Some(config) => Aquifer::NoiseBased(NoiseBasedAquifer::with_surfaces(
                 &self.arena,
                 ctx,
                 config,
                 self.aquifer_random,
                 volume,
                 picker,
+                shared,
             )?),
             None => Aquifer::Disabled(DisabledAquifer::new(picker)),
         };
@@ -498,16 +508,31 @@ impl VanillaNoiseRouter {
         chunk_x: i32,
         chunk_z: i32,
     ) -> Result<NoiseChunk, DensityError> {
+        self.create_noise_chunk(ctx, self.chunk_volume(chunk_x, chunk_z))
+    }
+
+    // Only the generator uses the fixed, unblended Overworld router.
+    pub(crate) fn create_terrain_chunk(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        x: i32,
+        z: i32,
+    ) -> Result<NoiseChunk, DensityError> {
+        let shared = (self.settings.preset == NoiseSettingsPreset::Overworld && !ctx.has_blender())
+            .then(|| Arc::clone(&self.surfaces));
+        self.prepare_chunk(ctx, self.chunk_volume(x, z), shared)
+    }
+
+    fn chunk_volume(&self, chunk_x: i32, chunk_z: i32) -> DensityVolume {
         let ns = self.settings.noise;
-        let volume = DensityVolume::block_grid(
+        DensityVolume::block_grid(
             16,
             ns.height.max(0) as usize,
             16,
             chunk_x << 4,
             ns.min_y,
             chunk_z << 4,
-        );
-        self.create_noise_chunk(ctx, volume)
+        )
     }
 }
 
@@ -651,11 +676,97 @@ impl DisabledAquifer {
     }
 }
 
-// The 13 preliminary-surface probes in a fluid decision extend several
-// chunks beyond its own surface volume. Reuse *scalar* samples only, without
-// mixing their rounding with the separately evaluated 11×11 volume.
 #[derive(Debug, Default)]
-struct AquiferSurfaces(std::sync::Mutex<Vec<Option<SurfacePoint>>>);
+struct AquiferSurfaces {
+    points: std::sync::Mutex<Vec<Option<SurfacePoint>>>,
+    tiles: std::sync::Mutex<Vec<Option<SurfaceTile>>>,
+}
+
+// Keep the 4×4 quart tiles sampled in volume mode separate from the
+// scalar samples. The two evaluation paths may round differently.
+#[derive(Debug, Clone, Copy)]
+struct SurfaceTile {
+    x: i32,
+    z: i32,
+    field: CompiledDensityRef,
+    levels: [i32; 16],
+}
+
+impl AquiferSurfaces {
+    fn tile(
+        &self,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        field: CompiledDensityRef,
+        volume: DensityVolume,
+    ) -> Result<[i32; 16], DensityError> {
+        let (x, z) = (volume.min_x, volume.min_z);
+        let slot = (((x >> 4) & 31) + 32 * ((z >> 4) & 31)) as usize;
+        if let Ok(tiles) = self.tiles.try_lock()
+            && let Some(Some(tile)) = tiles.get(slot)
+            && tile.x == x
+            && tile.z == z
+            && tile.field == field
+        {
+            return Ok(tile.levels);
+        }
+        let mut samples = [0.0; 16];
+        arena.sample_volume_into(ctx, field, volume, &mut samples)?;
+        let levels = samples.map(|v| v.floor() as i32);
+        if let Ok(mut tiles) = self.tiles.try_lock() {
+            if tiles.is_empty() {
+                tiles.resize(32 * 32, None);
+            }
+            tiles[slot] = Some(SurfaceTile {
+                x,
+                z,
+                field,
+                levels,
+            });
+        }
+        Ok(levels)
+    }
+}
+
+// The ordinary 11×11 quart volume plus the 13 fluid offsets extending
+// three chunks west and one to each other side. Other shapes retain the
+// general map. A miss outside the window is always safe to resample.
+#[derive(Debug, Clone)]
+enum SurfaceLevels {
+    Window {
+        x: i32,
+        z: i32,
+        cells: Box<[Option<i32>; 27 * 19]>,
+    },
+    General(HashMap<(i32, i32), i32>),
+}
+
+impl SurfaceLevels {
+    fn index(x: i32, z: i32) -> Option<usize> {
+        let (x, z) = ((x >> 2) as usize, (z >> 2) as usize);
+        (x < 27 && z < 19).then(|| x + z * 27)
+    }
+
+    fn get(&self, bx: i32, bz: i32) -> Option<i32> {
+        match self {
+            Self::Window { x, z, cells } => cells[Self::index(bx - *x, bz - *z)?],
+            Self::General(map) => map.get(&(bx, bz)).copied(),
+        }
+    }
+
+    fn insert(&mut self, bx: i32, bz: i32, value: i32) {
+        match self {
+            Self::Window { x, z, cells } => {
+                if let Some(slot) = Self::index(bx - *x, bz - *z) {
+                    cells[slot] = Some(value);
+                }
+            }
+            Self::General(map) => {
+                map.insert((bx, bz), value);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct SurfacePoint {
@@ -674,7 +785,7 @@ impl AquiferSurfaces {
         sample: impl FnOnce() -> i32,
     ) -> i32 {
         let slot = (((x >> 2) & 127) + 128 * ((z >> 2) & 127)) as usize;
-        if let Ok(entries) = self.0.try_lock()
+        if let Ok(entries) = self.points.try_lock()
             && let Some(Some(point)) = entries.get(slot)
             && point.x == x
             && point.z == z
@@ -683,7 +794,7 @@ impl AquiferSurfaces {
             return point.value;
         }
         let value = sample();
-        if let Ok(mut entries) = self.0.try_lock() {
+        if let Ok(mut entries) = self.points.try_lock() {
             if entries.is_empty() {
                 entries.resize(128 * 128, None);
             }
@@ -817,7 +928,7 @@ pub struct NoiseBasedAquifer {
     min_grid_z: i32,
     grid_size_x: i32,
     grid_size_z: i32,
-    surface_level_cache: HashMap<(i32, i32), i32>,
+    surface_level_cache: SurfaceLevels,
     shared_surfaces: Option<Arc<AquiferSurfaces>>,
 }
 
@@ -853,6 +964,26 @@ impl NoiseBasedAquifer {
         volume: DensityVolume,
         global_fluid_picker: VanillaFluidPicker,
     ) -> Result<Self, DensityError> {
+        Self::with_surfaces(
+            arena,
+            ctx,
+            config,
+            positional_random,
+            volume,
+            global_fluid_picker,
+            None,
+        )
+    }
+
+    fn with_surfaces(
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        config: AquiferConfig,
+        positional_random: VanillaPositionalFactory,
+        volume: DensityVolume,
+        global_fluid_picker: VanillaFluidPicker,
+        shared_surfaces: Option<Arc<AquiferSurfaces>>,
+    ) -> Result<Self, DensityError> {
         let min_grid_x = Self::grid_x(volume.min_x + Self::SAMPLE_OFFSET_X);
         let max_grid_x = Self::grid_x(volume.max_block_x() + Self::SAMPLE_OFFSET_X) + 1;
         let grid_size_x = max_grid_x - min_grid_x + 1;
@@ -882,8 +1013,8 @@ impl NoiseBasedAquifer {
             min_grid_z,
             grid_size_x,
             grid_size_z,
-            surface_level_cache: HashMap::new(),
-            shared_surfaces: None,
+            surface_level_cache: SurfaceLevels::General(HashMap::new()),
+            shared_surfaces,
         };
 
         let max_surface = this.max_surface_level(
@@ -967,6 +1098,41 @@ impl NoiseBasedAquifer {
             step_y: 1,
             step_z: 4,
         };
+        if let Some(shared) = &self.shared_surfaces
+            && vol.size_x == 11
+            && vol.size_z == 11
+        {
+            let mut max_y = i32::MIN;
+            let mut cells = Box::new([None; 27 * 19]);
+            for z in [0, 4, 8] {
+                for x in [0, 4, 8] {
+                    let tile = DensityVolume {
+                        size_x: 4,
+                        size_z: 4,
+                        min_x: vol.block_x(x),
+                        min_z: vol.block_z(z),
+                        ..vol
+                    };
+                    let levels = shared.tile(arena, ctx, self.config.surface_level, tile)?;
+                    // The last tile on each axis has just three in-volume
+                    // samples. The extra row/column must stay scalar misses.
+                    for dz in 0..(11 - z).min(4) {
+                        let base = x + 12 + (z + dz + 4) * 27;
+                        for dx in 0..(11 - x).min(4) {
+                            let level = levels[dx + dz * 4];
+                            cells[base + dx] = Some(level);
+                            max_y = max_y.max(level);
+                        }
+                    }
+                }
+            }
+            self.surface_level_cache = SurfaceLevels::Window {
+                x: vol.min_x - 48,
+                z: vol.min_z - 16,
+                cells,
+            };
+            return Ok(max_y);
+        }
         let mut buf = vec![0.0_f32; vol.size()];
         arena.sample_volume_into(ctx, self.config.surface_level, vol, &mut buf)?;
         let mut max_y = i32::MIN;
@@ -975,7 +1141,7 @@ impl NoiseBasedAquifer {
             for ix in 0..vol.size_x {
                 let bx = vol.block_x(ix);
                 let surface = buf[vol.index_unchecked(ix, 0, iz)].floor() as i32;
-                self.surface_level_cache.insert((bx, bz), surface);
+                self.surface_level_cache.insert(bx, bz, surface);
                 if surface > max_y {
                     max_y = surface;
                 }
@@ -993,7 +1159,7 @@ impl NoiseBasedAquifer {
     ) -> i32 {
         let qx = quart_to_block(quart_from_block(block_x));
         let qz = quart_to_block(quart_from_block(block_z));
-        if let Some(&cached) = self.surface_level_cache.get(&(qx, qz)) {
+        if let Some(cached) = self.surface_level_cache.get(qx, qz) {
             return cached;
         }
         let field = self.config.surface_level;
@@ -1009,7 +1175,7 @@ impl NoiseBasedAquifer {
             Some(shared) => shared.level(qx, qz, field, sample),
             None => sample(),
         };
-        self.surface_level_cache.insert((qx, qz), val);
+        self.surface_level_cache.insert(qx, qz, val);
         val
     }
 
@@ -1879,7 +2045,44 @@ mod tests {
             assert_eq!(ticks, expected);
             assert!(a == b);
             if hook.0 == 220 {
-                assert!(a.as_chunks::<384>().0.iter().any(|col| col[284] == BLOCK_STONE));
+                assert!(
+                    a.as_chunks::<384>()
+                        .0
+                        .iter()
+                        .any(|col| col[284] == BLOCK_STONE)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tiled_aquifer_matches_volume_and_scalar_edges() -> Result<(), DensityError> {
+        for seed in [-13902, 0, 32] {
+            let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, seed)?;
+            for x in [-35, -4, -3, -2, 29, -3, 409, 410] {
+                let z = x / 2 - 11;
+                let mut a = SamplerContext::cached();
+                let mut b = SamplerContext::cached();
+                let mut actual = router.create_terrain_chunk(&mut a, x, z)?;
+                let mut full = router.create_chunk_noise_chunk(&mut b, x, z)?;
+                let (Aquifer::NoiseBased(aq), Aquifer::NoiseBased(expected)) =
+                    (actual.aquifer_mut(), full.aquifer_mut())
+                else {
+                    return Err(DensityError::InvalidRoot);
+                };
+                assert!(matches!(aq.surface_level_cache, SurfaceLevels::Window { .. }));
+                assert_eq!(aq.skip_sampling_above_y, expected.skip_sampling_above_y);
+                for dz in -9..=11 {
+                    for dx in -17..=11 {
+                        let (bx, bz) = (16 * x + 4 * dx, 16 * z + 4 * dz);
+                        assert_eq!(
+                            aq.surface_level(router.arena(), &mut a, bx, bz),
+                            expected.surface_level(router.arena(), &mut b, bx, bz),
+                            "seed={seed} x={bx} z={bz}"
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -1900,7 +2103,7 @@ mod tests {
                 (-1, -1),
             ] {
                 let mut ctx = SamplerContext::cached();
-                let mut actual = router.create_chunk_noise_chunk(&mut ctx, x, z)?;
+                let mut actual = router.create_terrain_chunk(&mut ctx, x, z)?;
                 let mut full =
                     router.create_chunk_noise_chunk(&mut SamplerContext::cached(), x, z)?;
                 let mut a = vec![BLOCK_STONE; actual.volume.size()];
