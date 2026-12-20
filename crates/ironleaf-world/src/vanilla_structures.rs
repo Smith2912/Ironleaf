@@ -765,6 +765,9 @@ impl JigsawBlockInfo {
     }
 
     pub fn can_attach(&self, target: &Self) -> bool {
+        if self.target_idx != target.name_idx {
+            return false;
+        }
         let (sf, st) = self.front_and_top();
         let (tf, tt) = target.front_and_top();
         let opp = match sf {
@@ -776,14 +779,7 @@ impl JigsawBlockInfo {
             "east" => "west",
             _ => "",
         };
-        if tf != opp {
-            return false;
-        }
-        if !self.aligned_joint || st == tt {
-            self.target_idx == target.name_idx
-        } else {
-            false
-        }
+        tf == opp && (!self.aligned_joint || st == tt)
     }
 }
 
@@ -796,6 +792,40 @@ pub fn template_jigsaws(
     let Some(slice) = template_shard_data(id) else {
         return Vec::new();
     };
+    // Only the relative connectors are immutable. Translation, random
+    // draws and the stable priority sort belong to each placement. Keep
+    // at most 16 entries per template and rotation across all worlds.
+    static ROTATED: [OnceLock<Box<[JigsawBlockInfo]>>; TEMPLATE_COUNT * 4] =
+        [const { OnceLock::new() }; TEMPLATE_COUNT * 4];
+    let slot = usize::from(id.0) * 4 + rot as usize;
+    let mut out = if slice.jigsaws.len() <= 16 && let Some(cache) = ROTATED.get(slot) {
+        cache
+            .get_or_init(|| relative_jigsaws(&slice, rot).into_boxed_slice())
+            .to_vec()
+    } else {
+        relative_jigsaws(&slice, rot)
+    };
+    if pos != [0; 3] {
+        for info in &mut out {
+            for (axis, offset) in info.pos.iter_mut().zip(pos) {
+                *axis += offset;
+            }
+        }
+    }
+    shuffle_jigsaws(&mut out, rng);
+    out
+}
+
+fn shuffle_jigsaws(out: &mut [JigsawBlockInfo], rng: &mut WorldgenRandom) {
+    // Fisher-Yates shuffle, then stable-sort descending by selection_priority
+    for i in (1..out.len()).rev() {
+        let j = rng.next_int_bound((i + 1) as i32) as usize;
+        out.swap(i, j);
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.selection_priority));
+}
+
+fn relative_jigsaws(slice: &TemplateShardSlice, rot: Rotation) -> Vec<JigsawBlockInfo> {
     let mut out = Vec::with_capacity(slice.jigsaws.len());
     for j in slice.jigsaws {
         let rel = transform_relative_pos(
@@ -820,7 +850,7 @@ pub fn template_jigsaws(
             None
         };
         out.push(JigsawBlockInfo {
-            pos: [pos[0] + rel[0], pos[1] + rel[1], pos[2] + rel[2]],
+            pos: rel,
             state: st,
             final_state: fst,
             pool_id: pid,
@@ -832,12 +862,6 @@ pub fn template_jigsaws(
             selection_priority: j.selection_priority,
         });
     }
-    // Fisher-Yates shuffle, then stable-sort descending by selection_priority
-    for i in (1..out.len()).rev() {
-        let j = rng.next_int_bound((i + 1) as i32) as usize;
-        out.swap(i, j);
-    }
-    out.sort_by_key(|a| std::cmp::Reverse(a.selection_priority));
     out
 }
 
@@ -2983,6 +3007,14 @@ fn build_pool_element_piece(
 }
 
 fn pool_max_size(pool_id: TemplatePoolId) -> i32 {
+    static HEIGHTS: [OnceLock<i32>; TEMPLATE_POOL_COUNT] =
+        [const { OnceLock::new() }; TEMPLATE_POOL_COUNT];
+    HEIGHTS
+        .get(usize::from(pool_id.0))
+        .map_or(0, |slot| *slot.get_or_init(|| measure_pool(pool_id)))
+}
+
+fn measure_pool(pool_id: TemplatePoolId) -> i32 {
     let mut max_s = 0;
     for &e in pool_elements(pool_id) {
         if matches!(e.kind, StaticPoolElementKind::Empty) {
@@ -5301,6 +5333,34 @@ mod tests {
             cleared: bool,
         ) {
             self.be_data.push((pos, data.to_vec(), cleared));
+        }
+    }
+
+    #[test]
+    fn cached_jigsaws_keep_translation_priority_and_random_draws() {
+        for i in 0..TEMPLATE_POOL_COUNT {
+            let pool = TemplatePoolId(i as u8);
+            assert_eq!(pool_max_size(pool), measure_pool(pool));
+        }
+        let mut expected = WorldgenRandom::new_legacy(2408);
+        let mut actual = WorldgenRandom::new_legacy(2408);
+        for i in 0..TEMPLATE_COUNT {
+            let id = TemplateId(i as u16);
+            let Some(slice) = template_shard_data(id) else {
+                continue;
+            };
+            for rot in Rotation::ALL {
+                for pos in [[0, 0, 0], [-812, 57, 39]] {
+                    let mut reference = relative_jigsaws(&slice, rot);
+                    for j in &mut reference {
+                        j.pos = std::array::from_fn(|axis| j.pos[axis] + pos[axis]);
+                    }
+                    shuffle_jigsaws(&mut reference, &mut expected);
+                    let found = template_jigsaws(id, pos, rot, &mut actual);
+                    assert_eq!(found, reference);
+                    assert_eq!(actual.next_long(), expected.next_long());
+                }
+            }
         }
     }
 

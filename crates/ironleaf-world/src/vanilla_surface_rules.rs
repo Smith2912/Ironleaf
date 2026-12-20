@@ -755,12 +755,7 @@ impl SurfaceSystem {
         self.depth_from_noise(block_x, block_z, noise_val)
     }
 
-    fn surface_patch(
-        noise: &NormalNoiseSampler,
-        x: i32,
-        z: i32,
-        scale: f64,
-    ) -> Option<[f32; 256]> {
+    fn surface_patch(noise: &NormalNoiseSampler, x: i32, z: i32, scale: f64) -> Option<[f32; 256]> {
         let mut patch = [0.0; 256];
         for layer in noise.layers() {
             layer
@@ -879,9 +874,8 @@ impl SurfaceSystem {
     ) {
         let sample = |slot: usize, noise: &NormalNoiseSampler, scale: f64| {
             if let Some(patches) = patches
-                && let Some(patch) = patches[slot].get_or_init(|| {
-                    Self::surface_patch(noise, block_x & !15, block_z & !15, scale)
-                })
+                && let Some(patch) = patches[slot]
+                    .get_or_init(|| Self::surface_patch(noise, block_x & !15, block_z & !15, scale))
             {
                 let index = (block_x & 15) + 16 * (block_z & 15);
                 return patch[index as usize];

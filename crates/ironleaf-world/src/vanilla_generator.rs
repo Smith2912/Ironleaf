@@ -78,20 +78,35 @@ impl PackedProtos {
     // Uniform lanes let LLVM compare an entire span at once. Split
     // mixed lanes in scalar order so even runs crossing a column or a
     // lane boundary use exactly one entry in the existing byte budget.
-    fn encode(blocks: &[VanillaBlockState]) -> Box<[(VanillaBlockState, u32)]> {
+    fn encode(
+        blocks: &[VanillaBlockState],
+        height: usize,
+        occupied: usize,
+    ) -> Box<[(VanillaBlockState, u32)]> {
         let Some(&first) = blocks.first() else {
             return Box::default();
         };
         let mut runs = Vec::with_capacity(1024);
         let mut state = first;
         let mut count = 0_u32;
-        let (lanes, tail) = blocks.as_chunks::<16>();
-        for lane in lanes {
-            if *lane == [state; 16] {
-                count += 16;
-                continue;
+        let sky = (height - occupied) as u32;
+        for column in blocks.chunks_exact(height) {
+            let (lanes, tail) = column[..occupied].as_chunks::<16>();
+            for lane in lanes {
+                if *lane == [state; 16] {
+                    count += 16;
+                    continue;
+                }
+                for &next in lane {
+                    if next != state {
+                        runs.push((state, count));
+                        state = next;
+                        count = 0;
+                    }
+                    count += 1;
+                }
             }
-            for &next in lane {
+            for &next in tail {
                 if next != state {
                     runs.push((state, count));
                     state = next;
@@ -99,14 +114,15 @@ impl PackedProtos {
                 }
                 count += 1;
             }
-        }
-        for &next in tail {
-            if next != state {
-                runs.push((state, count));
-                state = next;
-                count = 0;
+            // The immutable proto has already checked all omitted sections.
+            if sky != 0 {
+                if state != BLOCK_AIR {
+                    runs.push((state, count));
+                    state = BLOCK_AIR;
+                    count = 0;
+                }
+                count += sky;
             }
-            count += 1;
         }
         runs.push((state, count));
         runs.into_boxed_slice()
@@ -118,7 +134,8 @@ impl PackedProtos {
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
-        let columns = Self::encode(&data.blocks_y_fast);
+        let height = data.blocks_y_fast.len() / 256;
+        let columns = Self::encode(&data.blocks_y_fast, height, data.occupied);
         // Neither packer needs to copy a shared 384 KiB block buffer.
         let metadata = match Arc::try_unwrap(data) {
             Ok(mut owned) => {
@@ -2087,7 +2104,8 @@ mod tests {
                     .chunk_by(|a, b| a == b)
                     .map(|run| (run[0], run.len() as u32))
                     .collect();
-                assert_eq!(&*PackedProtos::encode(&blocks), &expected[..]);
+                let packed = PackedProtos::encode(&blocks, count, count);
+                assert_eq!(&*packed, &expected[..]);
             }
         }
     }

@@ -345,6 +345,79 @@ impl PalettedSection {
         let mut len = 1;
         let mut data = [0_u64; 256];
         let mut non_default = 0;
+        let mut lookup = |state: BlockState| -> Option<u64> {
+            let key = state.0 as usize & 63;
+            let mut index = usize::from(reverse[key]);
+            if palette[index] != state {
+                index = palette[..len]
+                    .iter()
+                    .position(|&s| s == state)
+                    .unwrap_or(len);
+                if index == len {
+                    *palette.get_mut(len)? = state;
+                    len += 1;
+                }
+                reverse[key] = index as u8;
+            }
+            Some(index as u64)
+        };
+        for x in 0..16 {
+            let shift = x * 4;
+            let mut repeated = [0_u64; 16];
+            let mut mixed = 0_u32;
+            // Visit Y=0 in order, then broadcast only columns that never
+            // change. The others keep the exact X/Y/Z palette encounter order.
+            for z in 0..16 {
+                let start = (x + 16 * z) * height + base;
+                let column = &blocks[start..start + 16];
+                let state = BlockState(column[0].0);
+                let bits = lookup(state)? << shift;
+                if column.iter().fold(0, |d, v| d | (v.0 ^ state.0)) == 0 {
+                    repeated[z] = bits;
+                    non_default += u16::from(bits != 0) * 16;
+                } else {
+                    mixed |= 1 << z;
+                    data[z] |= bits;
+                    non_default += u16::from(bits != 0);
+                }
+            }
+            for row in data.as_chunks_mut::<16>().0 {
+                for z in 0..16 {
+                    row[z] |= repeated[z];
+                }
+            }
+            if mixed == 0 {
+                continue;
+            }
+            for y in 1..16 {
+                let start = x * height + base + y;
+                let mut columns = mixed;
+                while columns != 0 {
+                    let z = columns.trailing_zeros() as usize;
+                    columns &= columns - 1;
+                    let state = BlockState(blocks[start + z * 16 * height].0);
+                    if state.0 != 0 {
+                        data[y * 16 + z] |= lookup(state)? << shift;
+                        non_default += 1;
+                    }
+                }
+            }
+        }
+        Some(Self::Indirect {
+            palette: palette[..len].to_vec(),
+            bits_per_entry: 4,
+            data: Box::new(data),
+            non_default,
+        })
+    }
+
+    #[cfg(test)]
+    fn scalar_terrain(blocks: &[VanillaBlockState], height: usize, base: usize) -> Option<Self> {
+        let mut palette = [BlockState(0); 16];
+        let mut reverse = [0_u8; 64];
+        let mut len = 1;
+        let mut data = [0_u64; 256];
+        let mut non_default = 0;
         for x in 0..16 {
             let shift = x * 4;
             for y in 0..16 {
@@ -1271,6 +1344,56 @@ impl BlockWorld for ChunkStore {
 #[cfg(test)]
 mod restore_chunk_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "palette timing comparison"]
+    fn compare_mixed_palettes() -> Result<(), crate::vanilla_generator::GeneratorError> {
+        use crate::vanilla_generator::VanillaChunkGenerator;
+        use ironleaf_model::DimensionId;
+        use std::hint::black_box;
+        for (seed, x, z) in [(0, 403, -305), (1, -4, -3)] {
+            let mut g = VanillaChunkGenerator::new(DimensionId::Overworld, seed)?;
+            let mut set = Vec::new();
+            for i in 0..48 {
+                let p = ChunkPos {
+                    x: x + i % 8,
+                    z: z + i / 8,
+                };
+                let data = g.generate_streamed_chunk(p, None)?.blocks_y_fast;
+                let mut levels = Vec::new();
+                for base in (0..384).step_by(16) {
+                    if matches!(
+                        PalettedSection::from_terrain(&data, 384, base),
+                        PalettedSection::SingleValue(_)
+                    ) {
+                        continue;
+                    }
+                    assert_eq!(
+                        PalettedSection::four_bit_terrain(&data, 384, base),
+                        PalettedSection::scalar_terrain(&data, 384, base)
+                    );
+                    levels.push(base);
+                }
+                set.push((data, levels));
+            }
+            for fast in [false, true, true, false] {
+                let start = std::time::Instant::now();
+                for _ in 0..32 {
+                    for (data, levels) in &set {
+                        for &base in levels {
+                            if fast {
+                                black_box(PalettedSection::four_bit_terrain(data, 384, base));
+                            } else {
+                                black_box(PalettedSection::scalar_terrain(data, 384, base));
+                            }
+                        }
+                    }
+                }
+                eprintln!("palette trial {seed} {fast} {:?}", start.elapsed());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn packed_nibbles_read_each_lane_and_preserve_short_input_fallback() {
