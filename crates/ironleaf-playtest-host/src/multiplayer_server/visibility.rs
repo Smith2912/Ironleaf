@@ -5,16 +5,30 @@ use super::*;
 use ironleaf_integration::world_runtime::WorldRuntime;
 use ironleaf_sim::entities::EntityInstance;
 
-// One read-only index per active dimension per tick. Only allocate wire
-// snapshots for newly visible entities or a deferred metadata update.
-pub(super) fn live(rt: &WorldRuntime, dim: VanillaDimensionId) -> BTreeMap<i32, &EntityInstance> {
-    rt.dim_runtime(dim)
+// One read-only entity index and one packet cache per dimension per
+// tick. The references prevent reusing wire bytes after a world mutation.
+pub(super) struct Live<'a> {
+    entities: BTreeMap<i32, &'a EntityInstance>,
+    motion: movement::TickMotion,
+    has_riders: bool,
+}
+
+pub(super) fn live(rt: &WorldRuntime, dim: VanillaDimensionId) -> Live<'_> {
+    let entities: BTreeMap<_, _> = rt
+        .dim_runtime(dim)
         .entities
         .entities()
         .iter()
         .filter(|e| !e.removed && e.type_id != EntityTypeId::PLAYER)
         .map(|e| (e.id, e))
-        .collect()
+        .collect();
+    let motion = movement::TickMotion::new(&entities);
+    let has_riders = entities.values().any(|e| !e.passenger_ids.is_empty());
+    Live {
+        entities,
+        motion,
+        has_riders,
+    }
 }
 
 impl From<&EntityInstance> for movement::Pose {
@@ -227,11 +241,12 @@ impl PlayerSessionState {
         &mut self,
         rt: &WorldRuntime,
         wire: &BTreeMap<i32, i32>,
-        entities: &BTreeMap<i32, &EntityInstance>,
+        live: &mut Live<'_>,
     ) {
         if self.pending_disconnect {
             return;
         }
+        let entities = &live.entities;
         let exits = self
             .view
             .known
@@ -252,25 +267,32 @@ impl PlayerSessionState {
         }
 
         let mut budget = Budget::new(self);
-        for (&id, entity) in entities {
-            if self.view.knows(id) || !self.received_terrain(entity.pos) {
-                continue;
-            }
-            if self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
-                break;
-            }
-            if let Some(snapshot) = rt.entity_snapshot(self.dimension, id)
-                && !self.enter(&snapshot, &mut budget)
-            {
-                break;
+        // After successful removals, every known non-dying entity has a
+        // matching UUID and terrain in this view. Equal counts then imply
+        // there are no pending spawns.
+        if self.view.known.len() != entities.len() || !self.view.dying.is_empty() {
+            for (&id, entity) in entities {
+                if self.view.knows(id) || !self.received_terrain(entity.pos) {
+                    continue;
+                }
+                if self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
+                    break;
+                }
+                if let Some(snapshot) = rt.entity_snapshot(self.dimension, id)
+                    && !self.enter(&snapshot, &mut budget)
+                {
+                    break;
+                }
             }
         }
 
         // Parent and rider must both have a spawn in this stream. Recompute
         // even when a previous passenger event preceded either spawn.
-        for (&id, ent) in entities {
-            if !ent.passenger_ids.is_empty() || self.view.links.contains_key(&id) {
-                self.vehicle_links(id, &ent.passenger_ids, wire, &mut budget, false);
+        if live.has_riders || !self.view.links.is_empty() {
+            for (&id, ent) in entities {
+                if !ent.passenger_ids.is_empty() || self.view.links.contains_key(&id) {
+                    self.vehicle_links(id, &ent.passenger_ids, wire, &mut budget, false);
+                }
             }
         }
         while let Some(&id) = self.view.metadata.first() {
@@ -288,7 +310,12 @@ impl PlayerSessionState {
             return;
         }
         if !self.view.known.is_empty() {
-            self.movement.sync(entities, &mut self.outbound, |_| true);
+            self.movement.sync_tick(
+                &mut live.motion,
+                &mut self.outbound,
+                &mut self.frames,
+                |_| true,
+            );
         }
     }
 }
@@ -310,7 +337,7 @@ impl MultiplayerWorld {
         let wire = self.wire_player_ids(dim);
         if let Some(p) = self.players.get_mut(&id) {
             let rt = self.coordinator.runtime();
-            p.sync_entities(rt, &wire, &live(rt, dim));
+            p.sync_entities(rt, &wire, &mut live(rt, dim));
         }
     }
 

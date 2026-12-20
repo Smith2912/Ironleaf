@@ -152,9 +152,46 @@ fn slowest_tick_keeps_its_own_breakdown() {
     );
 }
 
+// Let sockets run between useful slices. Bound both re-polls and cumulative
+// work so an always-ready terrain queue still returns to the timer driver.
+#[derive(Default)]
+struct StreamBurst {
+    retries: u8,
+    spent: Duration,
+}
+
+impl StreamBurst {
+    fn retry(&mut self, progressed: bool, spent: Duration) -> bool {
+        self.spent += spent;
+        if progressed && self.retries < 2 && self.spent < STREAM_SLICE {
+            self.retries += 1;
+            true
+        } else {
+            *self = Self::default();
+            false
+        }
+    }
+}
+
+#[test]
+fn stream_burst_stops_on_wait_or_budget() {
+    let mut burst = StreamBurst::default();
+    let ms = Duration::from_millis;
+    assert!(!burst.retry(false, ms(0)));
+    assert!(burst.retry(true, ms(1)));
+    assert!(burst.retry(true, ms(1)));
+    assert!(!burst.retry(true, ms(1)));
+    assert!(burst.retry(true, ms(2)));
+    assert!(!burst.retry(true, ms(3)));
+    assert!(burst.retry(true, ms(1)));
+    assert!(!burst.retry(false, ms(0)));
+    assert!(!burst.retry(true, STREAM_SLICE));
+}
+
 #[derive(Default)]
 pub(super) struct StreamState {
     pub timing: TickTiming,
+    burst: StreamBurst,
     last_player: Option<i32>,
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
@@ -518,6 +555,17 @@ impl MultiplayerWorld {
 
     pub(super) fn cancel_respawn(&mut self, id: i32) {
         self.streams.pending_respawns.retain(|&p| p != id);
+    }
+
+    /// Return true when the listener should yield and retry without
+    /// waiting for its timer. Errors and stalled polls reset the burst.
+    pub(super) fn poll_stream_burst(&mut self) -> Result<bool, &'static str> {
+        let before = (self.streams.generated, self.streams.sent);
+        let start = Instant::now();
+        let result = self.poll_chunk_streams();
+        let progressed = result.is_ok() && before != (self.streams.generated, self.streams.sent);
+        let retry = self.streams.burst.retry(progressed, start.elapsed());
+        result.map(|()| retry)
     }
 
     /// Serve one ready batch in round-robin order. A player waiting for

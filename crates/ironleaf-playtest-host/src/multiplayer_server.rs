@@ -8869,9 +8869,9 @@ impl MultiplayerWorld {
         for dim in active_dims {
             let wire = self.wire_player_ids(dim);
             let rt = self.coordinator.runtime();
-            let live = visibility::live(rt, dim);
+            let mut live = visibility::live(rt, dim);
             for player in self.players.values_mut().filter(|p| p.dimension == dim) {
-                player.sync_entities(rt, &wire, &live);
+                player.sync_entities(rt, &wire, &mut live);
             }
         }
         resolved
@@ -11443,7 +11443,11 @@ mod runtime_server {
         let streaming_world = world.clone();
         local.spawn_local(async move {
             loop {
-                let result = streaming_world.borrow_mut().poll_chunk_streams();
+                let result = streaming_world.borrow_mut().poll_stream_burst();
+                if matches!(result, Ok(true)) {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
                 let pause = if let Err(reason) = result {
                     if streaming_world.borrow().warming_view() {
                         streaming_world.borrow_mut().stop_idle_view();
@@ -17444,7 +17448,7 @@ mod tests {
         rt.overworld.entities.get_mut(pig).ok_or("pig")?.silent = true;
         // Extra receivers exercise filtering without adding AI targets.
         let listener = world.players.get_mut(&eid).ok_or("listener")?;
-        listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+        listener.sync_entities(rt, &BTreeMap::new(), &mut visibility::live(rt, dim));
         listener.outbound.clear();
         let listener = listener.clone();
         let mut receivers = BTreeMap::from([
@@ -17521,7 +17525,7 @@ mod tests {
         }
         let listener = world.players.get_mut(&eid).ok_or("listener")?;
         for _ in 0..3 {
-            listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+            listener.sync_entities(rt, &BTreeMap::new(), &mut visibility::live(rt, dim));
             listener.outbound.clear();
         }
         assert_eq!(

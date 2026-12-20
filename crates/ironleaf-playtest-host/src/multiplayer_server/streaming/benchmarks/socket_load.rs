@@ -509,12 +509,15 @@ fn socket_benchmark_server() -> Check<()> {
                 next = now + TICK_INTERVAL;
             }
         }
-        if !peers.is_empty() {
-            world.poll_chunk_streams().inspect_err(|e| {
+        if !peers.is_empty()
+            && world.poll_stream_burst().inspect_err(|e| {
                 eprintln!("streaming at tick {} failed: {e}", world.world_tick);
-            })?;
+            })?
+        {
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_millis(1));
         }
-        thread::sleep(Duration::from_millis(1));
     }
     Err("benchmark time budget exhausted".into())
 }

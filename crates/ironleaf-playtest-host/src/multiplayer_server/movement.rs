@@ -1,5 +1,6 @@
 //! Movement baselines belong to the receiving connection. A busy client may
 //! miss an update that another client has already queued.
+use super::frame_pool::FramePool;
 use super::{
     BTreeMap, ClientboundMultiplayer as Packet, MAX_OUTBOUND_QUEUE_FRAMES, RuntimeEntitySnapshot,
     VecDeque, encode_multiplayer_frame, multiplayer_packets::pack_degrees,
@@ -7,7 +8,7 @@ use super::{
 
 const MOVEMENT_LIMIT: usize = MAX_OUTBOUND_QUEUE_FRAMES / 2;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
     pub position: [f64; 3],
     pub yaw: f32,
@@ -95,6 +96,91 @@ impl From<Pose> for Baseline {
     }
 }
 
+// One record per live non-player entity, scoped to a single dimension
+// update. Recipients can share wire bytes only from the same baseline.
+pub(super) struct TickMotion(Vec<Update>);
+
+impl TickMotion {
+    pub(super) fn new<T: Copy + Into<Pose>>(live: &BTreeMap<i32, T>) -> Self {
+        Self(
+            live.iter()
+                .map(|(&id, &e)| Update::new(id, e.into()))
+                .collect(),
+        )
+    }
+}
+
+struct Update {
+    id: i32,
+    pose: Pose,
+    encoded: Option<Encoded>,
+}
+
+struct Encoded {
+    previous: Option<Pose>,
+    frames: [Option<Vec<u8>>; 2],
+}
+
+enum Delivery {
+    Sent,
+    Unchanged,
+    Full,
+}
+
+impl Update {
+    fn new(id: i32, pose: Pose) -> Self {
+        Self {
+            id,
+            pose,
+            encoded: None,
+        }
+    }
+
+    fn enqueue(
+        &mut self,
+        previous: Option<Pose>,
+        queue: &mut VecDeque<Vec<u8>>,
+        pool: &mut FramePool,
+    ) -> Delivery {
+        if previous == Some(self.pose) {
+            return Delivery::Unchanged;
+        }
+        let encoded = match &self.encoded {
+            Some(hit) if hit.previous == previous => hit,
+            _ => {
+                let body = self.pose.body(self.id, previous);
+                let head = previous
+                    .is_none_or(|p| pack_degrees(p.head_yaw) != pack_degrees(self.pose.head_yaw))
+                    .then_some(Packet::RotateHead {
+                        entity_id: self.id,
+                        head_yaw: self.pose.head_yaw,
+                    });
+                let encode = |p: Packet| encode_multiplayer_frame(&p);
+                let (Ok(body), Ok(head)) =
+                    (body.map(encode).transpose(), head.map(encode).transpose())
+                else {
+                    return Delivery::Unchanged;
+                };
+                self.encoded.insert(Encoded {
+                    previous,
+                    frames: [body, head],
+                })
+            }
+        };
+        let count = encoded.frames.iter().flatten().count();
+        if count == 0 {
+            return Delivery::Unchanged;
+        }
+        if queue.len() + count > MOVEMENT_LIMIT {
+            return Delivery::Full;
+        }
+        for frame in encoded.frames.iter().flatten() {
+            queue.push_back(pool.copy(frame));
+        }
+        Delivery::Sent
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tracker {
     sent: BTreeMap<i32, Baseline>,
@@ -120,65 +206,64 @@ impl Tracker {
         self.sent.remove(&id);
     }
 
-    pub fn sync<T: Copy + Into<Pose>>(
+    pub(super) fn sync_tick(
         &mut self,
-        live: &BTreeMap<i32, T>,
+        motion: &mut TickMotion,
         queue: &mut VecDeque<Vec<u8>>,
+        pool: &mut FramePool,
         visible: impl Fn([f64; 3]) -> bool,
     ) {
-        self.sent.retain(|id, _| live.contains_key(id));
-        // Resume at the first skipped entity so a crowd cannot permanently
-        // starve later IDs. Preserve headroom for critical gameplay frames.
-        for (&id, &entity) in live.range(self.next..).chain(live.range(..self.next)) {
-            // All recipients share this dimension index. A missing baseline
-            // means this reader has not received the spawn yet.
-            if !self.sent.contains_key(&id) {
+        // The visibility pass retires any missing or recycled ID before
+        // motion runs. Resume at the first skipped ID after congestion.
+        let cursor = motion.0.partition_point(|u| u.id < self.next);
+        let (prefix, suffix) = motion.0.split_at_mut(cursor);
+        for update in suffix.iter_mut().chain(prefix) {
+            let Some(last) = self.sent.get_mut(&update.id) else {
+                continue;
+            };
+            if !visible(update.pose.position) && !visible(last.pose.position) {
+                last.deferred |= last.pose.position != update.pose.position;
                 continue;
             }
-            let pose = entity.into();
-            // Keep the client's last position until it or the current
-            // position is in view. A return must not replay seconds of
-            // skipped movement as a single relative walking step.
-            if !visible(pose.position)
-                && let Some(last) = self.sent.get_mut(&id)
-                && !visible(last.pose.position)
-            {
-                last.deferred |= last.pose.position != pose.position;
-                continue;
-            }
-            if !self.send(id, pose, queue) {
-                self.next = id;
-                return;
+            let previous = (!last.deferred).then_some(last.pose);
+            match update.enqueue(previous, queue, pool) {
+                Delivery::Sent => *last = update.pose.into(),
+                Delivery::Unchanged => {}
+                Delivery::Full => {
+                    self.next = update.id;
+                    return;
+                }
             }
         }
         self.next = 0;
     }
 
-    pub fn send(&mut self, entity_id: i32, pose: Pose, queue: &mut VecDeque<Vec<u8>>) -> bool {
-        let prev = self
-            .sent
-            .get(&entity_id)
-            .filter(|p| !p.deferred)
-            .map(|p| p.pose);
-        let body = pose.body(entity_id, prev);
-        let head = prev
-            .is_none_or(|p| pack_degrees(p.head_yaw) != pack_degrees(pose.head_yaw))
-            .then_some(Packet::RotateHead {
-                entity_id,
-                head_yaw: pose.head_yaw,
-            });
-        if body.is_none() && head.is_none() {
-            return true;
-        }
-        if queue.len() + usize::from(body.is_some()) + usize::from(head.is_some()) > MOVEMENT_LIMIT
-        {
-            return false;
-        }
-        let encode = |p: Packet| encode_multiplayer_frame(&p);
-        if let (Ok(body), Ok(head)) = (body.map(encode).transpose(), head.map(encode).transpose()) {
-            queue.extend(body);
-            queue.extend(head);
-            self.sent.insert(entity_id, pose.into());
+    #[cfg(test)]
+    fn sync(
+        &mut self,
+        live: &BTreeMap<i32, Pose>,
+        queue: &mut VecDeque<Vec<u8>>,
+        visible: impl Fn([f64; 3]) -> bool,
+    ) {
+        // Standalone motion tests have no visibility owner.
+        self.sent.retain(|id, _| live.contains_key(id));
+        self.sync_tick(
+            &mut TickMotion::new(live),
+            queue,
+            &mut FramePool::default(),
+            visible,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn send(&mut self, id: i32, pose: Pose, queue: &mut VecDeque<Vec<u8>>) -> bool {
+        let previous = self.sent.get(&id).filter(|p| !p.deferred).map(|p| p.pose);
+        match Update::new(id, pose).enqueue(previous, queue, &mut FramePool::default()) {
+            Delivery::Full => return false,
+            Delivery::Unchanged => {}
+            Delivery::Sent => {
+                self.sent.insert(id, pose.into());
+            }
         }
         true
     }
@@ -202,6 +287,37 @@ mod tests {
             .into_iter()
             .map(|(id, payload)| decode_clientbound(id, &payload).map_err(|e| format!("{e:?}")))
             .collect()
+    }
+
+    #[test]
+    fn shared_motion_respects_missed_packets_and_separate_baselines() -> Result<(), String> {
+        let mut first = Tracker::default();
+        first.sent.insert(1, START.into());
+        let mut second = first.clone();
+        let mut delayed = first.clone();
+        let mut pool = FramePool::default();
+        let mut pose = START;
+        pose.position[2] += 0.25;
+        let mut tick = TickMotion::new(&BTreeMap::from([(1, pose)]));
+        let mut a = VecDeque::new();
+        let mut b = VecDeque::new();
+        first.sync_tick(&mut tick, &mut a, &mut pool, |_| true);
+        second.sync_tick(&mut tick, &mut b, &mut pool, |_| true);
+        assert_eq!(a, b);
+        a.resize(MOVEMENT_LIMIT, Vec::new());
+        delayed.sync_tick(&mut tick, &mut a, &mut pool, |_| true);
+        assert_eq!(delayed.sent[&1].pose, START);
+        pose.position[2] += 0.25;
+        let mut tick = TickMotion::new(&BTreeMap::from([(1, pose)]));
+        for (tracker, expected) in [(&mut first, 1024), (&mut delayed, 2048), (&mut second, 1024)] {
+            a.clear();
+            tracker.sync_tick(&mut tick, &mut a, &mut pool, |_| true);
+            assert!(matches!(
+                packets(&mut a)?.as_slice(),
+                [Packet::MoveEntityPos { delta: [0, 0, dz], .. }] if *dz == expected
+            ));
+        }
+        Ok(())
     }
 
     #[test]

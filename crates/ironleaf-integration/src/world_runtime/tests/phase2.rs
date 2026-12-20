@@ -19,7 +19,9 @@ fn overlapping_farms_share_one_neighborhood_and_cold_timers_resume()
     for uuid in [[1; 16], [2; 16]] {
         rt.admit_or_get_player(uuid, "Test".into());
         rt.players.get_mut(&uuid).ok_or("player")?.position = [8., 135., 8.];
-        assert_eq!(rt.random_tick_chunks(dim).len(), 9);
+        let centers = rt.simulation_centers(dim);
+        assert_eq!(centers, [ChunkPos { x: 0, z: 0 }]);
+        assert_eq!(rt.random_tick_chunks(dim, &centers).len(), 9);
     }
 
     let cold = BlockPos {
