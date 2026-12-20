@@ -9125,7 +9125,7 @@ impl MultiplayerWorld {
         }
 
         // Broadcast dirty player movements/rotations to same-dimension connected players.
-        let mut updates: Vec<(i32, VanillaDimensionId, Vec<Vec<u8>>)> = Vec::new();
+        let mut updates = Vec::with_capacity(self.players.len());
         for player in self.players.values_mut() {
             if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid) {
                 player.sync_absorption(rp.absorption, false);
@@ -9138,52 +9138,46 @@ impl MultiplayerWorld {
             let dx = player.position[0] - player.last_broadcast_pos[0];
             let dy = player.position[1] - player.last_broadcast_pos[1];
             let dz = player.position[2] - player.last_broadcast_pos[2];
-            let mut frames = Vec::with_capacity(2);
-            let pushed = if let (Some(qx), Some(qy), Some(qz)) = (
+            let movement = if let (Some(qx), Some(qy), Some(qz)) = (
                 encode_delta_coordinate(dx),
                 encode_delta_coordinate(dy),
                 encode_delta_coordinate(dz),
             ) {
-                if let Ok(f) = encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
+                encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
                     entity_id: player.entity_id,
                     delta: [qx, qy, qz],
                     yaw: player.yaw,
                     pitch: player.pitch,
                     on_ground: player.grounded,
-                }) {
-                    frames.push(f);
-                    true
-                } else {
-                    false
-                }
+                })
+                .ok()
             } else {
-                false
+                None
             };
-            if !pushed
-                && let Ok(f) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                        entity_id: player.entity_id,
-                        position: player.position,
-                        yaw: player.yaw,
-                        pitch: player.pitch,
-                        on_ground: player.grounded,
-                    })
-            {
-                frames.push(f);
-            }
-            if let Ok(head) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
+            let body = movement.or_else(|| {
+                encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+                    entity_id: player.entity_id,
+                    position: player.position,
+                    yaw: player.yaw,
+                    pitch: player.pitch,
+                    on_ground: player.grounded,
+                })
+                .ok()
+            });
+            let head = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
                 entity_id: player.entity_id,
                 head_yaw: player.yaw,
-            }) {
-                frames.push(head);
-            }
+            })
+            .ok();
             player.last_broadcast_pos = player.position;
-            updates.push((player.entity_id, player.dimension, frames));
+            updates.push((player.entity_id, player.dimension, [body, head]));
         }
-        for (source_id, source_dim, frames) in updates {
-            for (&other_id, other) in &mut self.players {
-                if other_id != source_id && other.dimension == source_dim {
-                    for frame in &frames {
+        // Finish one recipient's queue before touching the next. Each sees
+        // the same ascending source IDs, with body before head as before.
+        for (&other_id, other) in &mut self.players {
+            for (source_id, source_dim, frames) in &updates {
+                if other_id != *source_id && other.dimension == *source_dim {
+                    for frame in frames.iter().flatten() {
                         other.push_broadcast(frame);
                     }
                 }

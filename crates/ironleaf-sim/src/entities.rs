@@ -3456,6 +3456,10 @@ pub(crate) struct MobExtraState {
     pub vex_owner_id: Option<i32>,
 }
 
+// Dense network IDs usually have distinct low bits within one shard. Hints
+// never own entities and are checked against the authoritative vector.
+const ID_HINTS: usize = 1024;
+
 #[derive(Debug, Clone)]
 pub struct EntityShardManager {
     pub max_minecart_speed: u16,
@@ -3469,6 +3473,7 @@ pub struct EntityShardManager {
     /// Items with additional runtime components cannot enter plain cart slots.
     pub protected_items: std::collections::HashSet<i32>,
     entities: Vec<EntityInstance>,
+    id_hints: Box<[u16; ID_HINTS]>,
     pending_loot: std::collections::VecDeque<EntityInstance>,
     reserved_loot: usize,
     next_entity_id: i32,
@@ -3494,6 +3499,7 @@ impl EntityShardManager {
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
+            id_hints: Box::new([u16::MAX; ID_HINTS]),
             pending_loot: Default::default(),
             reserved_loot: 0,
             next_entity_id: 1,
@@ -3872,11 +3878,41 @@ impl EntityShardManager {
         (id, uuid)
     }
 
+    fn insert_live(&mut self, entity: EntityInstance) {
+        let index = self.entities.len();
+        self.entities.push(entity);
+        self.remember_index(index);
+    }
+
+    fn remember_index(&mut self, index: usize) {
+        if let Some(entity) = self.entities.get(index)
+            && let Ok(slot) = u16::try_from(index)
+        {
+            self.id_hints[entity.id as usize % ID_HINTS] = slot;
+        }
+    }
+
+    #[inline]
+    fn live_index(&self, id: i32) -> Option<usize> {
+        let index = usize::from(self.id_hints[id as usize % ID_HINTS]);
+        // Collisions, external reordering and slots moved by removal must
+        // never alias another player or mob. Saturating IDs keep scan order.
+        if id != i32::MAX
+            && self
+                .entities
+                .get(index)
+                .is_some_and(|e| e.id == id && !e.removed)
+        {
+            return Some(index);
+        }
+        self.entities.iter().position(|e| e.id == id && !e.removed)
+    }
+
     pub fn spawn_player(&mut self, uuid: [u8; 16], dimension: DimensionId, pos: [f64; 3]) -> i32 {
         let id = self.next_entity_id.max(1);
         self.next_entity_id = id.saturating_add(1);
         let inst = EntityInstance::new(id, uuid, EntityTypeId::PLAYER, dimension, pos);
-        self.entities.push(inst);
+        self.insert_live(inst);
         id
     }
 
@@ -3904,7 +3940,7 @@ impl EntityShardManager {
                 self.falling_block_count += 1;
             }
         }
-        self.entities.push(inst);
+        self.insert_live(inst);
         Ok(id)
     }
 
@@ -3980,21 +4016,25 @@ impl EntityShardManager {
         let next = self.pending_loot.pop_front()?;
         let id = next.id;
         self.non_player_count += 1;
-        self.entities.push(next);
+        self.insert_live(next);
         Some(id)
     }
 
+    #[inline]
     pub fn get(&self, id: i32) -> Option<&EntityInstance> {
-        self.entities.iter().find(|e| e.id == id && !e.removed)
+        self.entities.get(self.live_index(id)?)
     }
 
+    #[inline]
     pub fn get_mut(&mut self, id: i32) -> Option<&mut EntityInstance> {
-        self.entities.iter_mut().find(|e| e.id == id && !e.removed)
+        let index = self.live_index(id)?;
+        self.entities.get_mut(index)
     }
 
     pub fn remove_entity(&mut self, id: i32) -> Option<EntityInstance> {
         let idx = self.entities.iter().position(|e| e.id == id)?;
         let removed = self.entities.swap_remove(idx);
+        self.remember_index(idx);
         if removed.type_id != EntityTypeId::PLAYER {
             self.non_player_count = self.non_player_count.saturating_sub(1);
             if removed.type_id == EntityTypeId::FALLING_BLOCK {
@@ -5367,6 +5407,7 @@ impl EntityShardManager {
         // before touching the much larger entity records. Prefix maxima
         // include wide and asymmetric hitboxes that start far to the left.
         let mut pushers = Vec::with_capacity(len);
+        let mut bodies = vec![(0., 0., false); len];
         let mut candidates: Vec<_> = self
             .entities
             .iter()
@@ -5383,6 +5424,12 @@ impl EntityShardManager {
             })
             .map(|(i, e)| {
                 let bounds = e.aabb();
+                let vehicle = !e.passenger_ids.is_empty()
+                    || matches!(
+                        e.kind,
+                        EntityKindState::Boat(_) | EntityKindState::Minecart(_)
+                    );
+                bodies[i] = (e.pos[0], e.pos[2], vehicle);
                 if e.max_health > 0.0 {
                     pushers.push((i, bounds));
                 }
@@ -5395,55 +5442,53 @@ impl EntityShardManager {
             right = right.max(bounds.max[0]);
             *end = right;
         }
-        let mut pushable_indices = Vec::new();
+        // The sweep sees neighbors in spatial order. Record one bit per
+        // intersecting entity and consume low bits first to retain vector
+        // order without sorting the same crowd once per pusher.
+        let mut contacts = vec![0_u64; len.div_ceil(64)];
         for (i, aabb_i) in pushers {
             let ent_i = &self.entities[i];
             let first = candidates.partition_point(|entry| entry.3 <= aabb_i.min[0]);
-            pushable_indices.clear();
+            let mut count = 0;
             for &(j, dim, bounds, _) in &candidates[first..] {
                 if bounds.min[0] >= aabb_i.max[0] {
                     break;
                 }
                 if i != j && dim == ent_i.dimension && bounds.intersects(&aabb_i) {
-                    pushable_indices.push(j);
+                    contacts[j / 64] |= 1 << (j % 64);
+                    count += 1;
                 }
             }
-            // Preserve the original summation order for overlapping pairs.
-            pushable_indices.sort_unstable();
             if max_entity_cramming > 0
-                && pushable_indices.len() >= max_entity_cramming
+                && count >= max_entity_cramming
                 && splitmix64_local(world_tick ^ (ent_i.id as u64)) & 3 == 0
             {
                 cram_damages.push(i);
             }
 
-            let is_vehicle_i = !ent_i.passenger_ids.is_empty()
-                || matches!(
-                    ent_i.kind,
-                    EntityKindState::Boat(_) | EntityKindState::Minecart(_)
-                );
-            for &j in &pushable_indices {
-                let ent_j = &self.entities[j];
-                let xa = ent_j.pos[0] - ent_i.pos[0];
-                let za = ent_j.pos[2] - ent_i.pos[2];
-                let mut dd = xa.abs().max(za.abs());
-                if dd >= 0.01 {
-                    dd = dd.sqrt();
-                    let pow = (1.0 / dd).min(1.0);
-                    let px = (xa / dd) * pow * 0.05;
-                    let pz = (za / dd) * pow * 0.05;
-                    if !is_vehicle_i {
-                        vel_deltas[i][0] -= px;
-                        vel_deltas[i][2] -= pz;
-                    }
-                    let is_vehicle_j = !ent_j.passenger_ids.is_empty()
-                        || matches!(
-                            ent_j.kind,
-                            EntityKindState::Boat(_) | EntityKindState::Minecart(_)
-                        );
-                    if !is_vehicle_j {
-                        vel_deltas[j][0] += px;
-                        vel_deltas[j][2] += pz;
+            let (x, z, vehicle) = bodies[i];
+            for (word, occupied) in contacts.iter_mut().enumerate() {
+                let mut bits = std::mem::take(occupied);
+                while bits != 0 {
+                    let j = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let (ox, oz, other_vehicle) = bodies[j];
+                    let xa = ox - x;
+                    let za = oz - z;
+                    let mut dd = xa.abs().max(za.abs());
+                    if dd >= 0.01 {
+                        dd = dd.sqrt();
+                        let pow = (1.0 / dd).min(1.0);
+                        let px = (xa / dd) * pow * 0.05;
+                        let pz = (za / dd) * pow * 0.05;
+                        if !vehicle {
+                            vel_deltas[i][0] -= px;
+                            vel_deltas[i][2] -= pz;
+                        }
+                        if !other_vehicle {
+                            vel_deltas[j][0] += px;
+                            vel_deltas[j][2] += pz;
+                        }
                     }
                 }
             }
@@ -6167,6 +6212,81 @@ fn step_minecart_physics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shard_index_validates_collisions_removal_and_external_reordering() -> Result<(), String> {
+        let mut shard = EntityShardManager::new();
+        let spawn = |shard: &mut EntityShardManager, label| {
+            shard.spawn_player([label; 16], DimensionId::Overworld, [0.; 3])
+        };
+        let first = spawn(&mut shard, 1);
+        let second = spawn(&mut shard, 2);
+        shard.next_entity_id = first + ID_HINTS as i32;
+        let last = spawn(&mut shard, 3);
+        assert_eq!(shard.get(first).ok_or("first")?.uuid, [1; 16]);
+        assert_eq!(shard.get(last).ok_or("last")?.uuid, [3; 16]);
+        shard.entities_mut().swap(0, 1);
+        shard.get_mut(second).ok_or("second")?.removed = true;
+        assert!(shard.get(second).is_none());
+        assert_eq!(shard.purge_removed().len(), 1);
+        assert_eq!(shard.get_mut(last).ok_or("moved")?.uuid, [3; 16]);
+        assert!(shard.get_mut(second).is_none());
+        assert_eq!(shard.get(first).ok_or("untouched")?.uuid, [1; 16]);
+        assert!(shard.get(-1).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dense_contacts_preserve_pair_order_across_words() {
+        let mut shard = EntityShardManager::new();
+        for i in 0..157 {
+            let x = f64::from(i * 17 % 71) * 0.012;
+            let z = f64::from(i * 23 % 13) * 0.008;
+            let dim = if i % 7 == 0 {
+                DimensionId::Nether
+            } else {
+                DimensionId::Overworld
+            };
+            shard.spawn_player([i as u8; 16], dim, [x, 64., z]);
+        }
+        shard.entities[9].riding_entity_id = Some(1);
+        shard.entities[0].passenger_ids.push(10);
+        shard.entities[63].removed = true;
+        let mut expected = vec![[0.0; 3]; shard.len()];
+        for (i, a) in shard.entities.iter().enumerate() {
+            for (j, b) in shard.entities.iter().enumerate() {
+                if i == j
+                    || !a.is_alive()
+                    || !b.is_alive()
+                    || a.dimension != b.dimension
+                    || a.riding_entity_id.is_some()
+                    || b.riding_entity_id.is_some()
+                    || !a.aabb().intersects(&b.aabb())
+                {
+                    continue;
+                }
+                let dx = b.pos[0] - a.pos[0];
+                let dz = b.pos[2] - a.pos[2];
+                let distance = dx.abs().max(dz.abs());
+                if distance >= 0.01 {
+                    let d = distance.sqrt();
+                    for (axis, offset) in [(0, dx), (2, dz)] {
+                        let force = (offset / d) * (1.0 / d).min(1.0) * 0.05;
+                        if a.passenger_ids.is_empty() {
+                            expected[i][axis] -= force;
+                        }
+                        if b.passenger_ids.is_empty() {
+                            expected[j][axis] += force;
+                        }
+                    }
+                }
+            }
+        }
+        shard.push_entities_and_cramming(0, 50);
+        for (entity, velocity) in shard.entities.iter().zip(expected) {
+            assert_eq!(entity.vel.map(f64::to_bits), velocity.map(f64::to_bits));
+        }
+    }
 
     #[test]
     fn collision_scan_covers_the_full_shape_registry() {

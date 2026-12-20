@@ -196,9 +196,12 @@ jobs:
             --test-threads=1 zlib::tests:: frame::tests::
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-integration -- \
             --test-threads=1 streamed_palette_ direct_full_overworld_matches_preview_then_switch \
-            loaded_vanilla_window_preserves_counts from_dimension_manager_bridges_shift
+            loaded_vanilla_window_preserves_counts from_dimension_manager_bridges_shift \
+            simulation_centers_deduplicate_only_living_players
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-sim -- \
-            --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps
+            --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps \
+            dense_contacts_preserve_pair_order shard_index_validates_collisions \
+            mutf8_metadata_variants_poses_pushing_and_boat_status
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --test-threads=1 terrain_worker:: moving_views_keep_nearby_chunks \
             forked_view_shares_hot_terrain forest_corner_survives_decoration_cache_turnover

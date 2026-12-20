@@ -8062,16 +8062,27 @@ impl WorldRuntime {
         Ok(report)
     }
 
-    fn random_tick_chunks(&self, dim: DimensionId) -> BTreeSet<ChunkPos> {
-        let ds = self.dimensions.dimension(dim);
-        let mut chunks = BTreeSet::new();
-        for player in self
+    // Environment ticks and the spawn cap both use unions of chunk
+    // windows. Deduplicate their centers before any store or light lookups.
+    fn simulation_centers(&self, dim: DimensionId) -> Vec<ChunkPos> {
+        let mut centers: Vec<_> = self
             .players
             .values()
             .filter(|p| p.dimension == dim && p.health > 0. && !p.spectator)
-        {
-            let cx = (player.position[0].floor() as i32).div_euclid(16);
-            let cz = (player.position[2].floor() as i32).div_euclid(16);
+            .map(|p| ChunkPos {
+                x: (p.position[0].floor() as i32).div_euclid(16),
+                z: (p.position[2].floor() as i32).div_euclid(16),
+            })
+            .collect();
+        centers.sort_unstable();
+        centers.dedup();
+        centers
+    }
+
+    fn random_tick_chunks(&self, dim: DimensionId, centers: &[ChunkPos]) -> BTreeSet<ChunkPos> {
+        let ds = self.dimensions.dimension(dim);
+        let mut chunks = BTreeSet::new();
+        for &ChunkPos { x: cx, z: cz } in centers {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let pos = ChunkPos {
@@ -8108,10 +8119,11 @@ impl WorldRuntime {
         // sampled exactly once. Only loaded terrain participates. The hard
         // section budget also bounds snapshot memory for large player lists.
         let geom = dim.geometry();
+        let centers = self.simulation_centers(dim);
         let mut env_snapshots = Vec::new();
         if random_tick_speed > 0 {
             let ds = self.dimensions.dimension(dim);
-            let chunks = self.random_tick_chunks(dim);
+            let chunks = self.random_tick_chunks(dim, &centers);
             let limit = MAX_RANDOM_TICKS_PER_DIM_TICK as usize / geom.section_count;
             let offset = if chunks.len() > limit {
                 world_tick as usize % chunks.len()
@@ -8632,15 +8644,6 @@ impl WorldRuntime {
                 let mut entity_ev = BufferedEntityEvents::new(dim);
                 if self.gamerules.rule_bool("spawn_mobs") {
                     let state = &*bridge.dim_state;
-                    let centers: Vec<_> = self
-                        .players
-                        .values()
-                        .filter(|p| p.dimension == dim && p.health > 0.0 && !p.spectator)
-                        .map(|p| ChunkPos {
-                            x: (p.position[0].floor() as i32) >> 4,
-                            z: (p.position[2].floor() as i32) >> 4,
-                        })
-                        .collect();
                     let chunks = state.spawning_chunks(&centers);
                     mob_behaviors::NaturalSpawner::spawn_around_players_with_rules(
                         &mut rt.entities,
@@ -21122,6 +21125,35 @@ mod tests {
             .locate_nearest_biome_or_structure(dim, BlockPos { x: 0, y: 64, z: 0 }, "plains", 5000)
             .map_err(|e| format!("{e:?}"))?;
         assert!(found_plains.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn simulation_centers_deduplicate_only_living_players() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        for i in 0..6 {
+            rt.admit_or_get_player([i; 16], format!("Player{i}"));
+            let p = rt.players.get_mut(&[i; 16]).ok_or("missing player")?;
+            p.position = [f64::from(i) - 1.0, 65., 0.5];
+            if i >= 3 {
+                p.position[2] = 32.;
+            }
+            p.health = if i == 3 { 0. } else { 20. };
+            p.spectator = i == 4;
+            if i == 5 {
+                p.dimension = DimensionId::Nether;
+            }
+        }
+        let dim = DimensionId::Overworld;
+        let centers = rt.simulation_centers(dim);
+        assert_eq!(centers, [ChunkPos { x: -1, z: 0 }, ChunkPos { x: 0, z: 0 }]);
+        let chunks = rt.random_tick_chunks(dim, &centers);
+        assert_eq!(chunks.len(), 9);
+        assert_eq!(rt.dimensions.dimension(dim).spawning_chunks(&centers), 9);
         Ok(())
     }
 
