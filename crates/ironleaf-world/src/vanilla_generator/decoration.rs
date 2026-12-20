@@ -209,10 +209,14 @@ impl CarveWorker {
             .name("ironleaf-carve".into())
             .spawn(move || {
                 while let Ok(plans) = input.recv() {
+                    #[cfg(test)]
+                    let time_helper = std::time::Instant::now();
                     let result = plans
                         .into_iter()
                         .map(|plan| Ok((plan.chunk, plan.finish()?)))
                         .collect();
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(41, time_helper);
                     if output.send(result).is_err() {
                         break;
                     }

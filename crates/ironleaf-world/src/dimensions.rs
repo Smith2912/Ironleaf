@@ -17,7 +17,8 @@ use crate::chunk_light::{ChunkLightData, ChunkLightEngine, vanilla_light_shape_p
 use crate::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 use crate::vanilla_biomes::BIOME_PLAINS;
 use crate::vanilla_generator::{
-    ChunkStatus, GeneratedChunk, GeneratorError, VanillaChunkGenerator, find_dry_spawn_column,
+    ChunkStatus, GeneratedChunk, GeneratorError, StreamedChunk, VanillaChunkGenerator,
+    find_dry_spawn_column,
 };
 use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
@@ -118,15 +119,21 @@ fn terrain_store(geometry: DimensionGeometry, capacity: usize) -> ChunkStore {
 /// Only the terrain worker pre-packs the block sections. Both paths install
 /// metadata and replay edits against the current world on the owning thread.
 struct PendingTerrain {
-    generated: GeneratedChunk,
-    staged: Option<ChunkStore>,
+    generated: StreamedChunk,
+    source: TerrainSource,
+}
+
+enum TerrainSource {
+    Staged(ChunkStore),
+    Snapshot(crate::ChunkSnapshot),
 }
 
 impl From<GeneratedChunk> for PendingTerrain {
     fn from(generated: GeneratedChunk) -> Self {
+        let (generated, snapshot) = StreamedChunk::split(generated);
         Self {
             generated,
-            staged: None,
+            source: TerrainSource::Snapshot(snapshot),
         }
     }
 }
@@ -592,16 +599,28 @@ impl DimensionState {
                 return Ok(None);
             }
             if !self.light_engine.has_chunk(pos) {
+                #[cfg(test)]
+                let time_initialize = std::time::Instant::now();
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
+                #[cfg(test)]
+                crate::vanilla_generator::record(43, time_initialize);
+                #[cfg(test)]
+                let time_seed = std::time::Instant::now();
                 self.light_engine.propagate_light_sources(
                     &self.store,
                     pos,
                     &vanilla_light_shape_props,
                 );
+                #[cfg(test)]
+                crate::vanilla_generator::record(44, time_seed);
             }
             if let Some(affected) = self.light_engine.advance_stream_light(&self.store, 8192) {
+                #[cfg(test)]
+                let time_publish = std::time::Instant::now();
                 self.publish_light(pos, affected);
+                #[cfg(test)]
+                crate::vanilla_generator::record(47, time_publish);
                 self.stream_light = None;
             }
             return Ok(None);
@@ -723,7 +742,7 @@ impl DimensionState {
 
     fn install_generated_chunk_inner(
         &mut self,
-        PendingTerrain { generated, staged }: PendingTerrain,
+        PendingTerrain { generated, source }: PendingTerrain,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {
         self.finish_stream_light();
@@ -760,8 +779,13 @@ impl DimensionState {
 
         // Preserve the ordinary validation path for synchronous loads and
         // for callers that replaced the store while the job was in flight.
-        if !staged.is_some_and(|source| self.store.adopt_staged_chunk(source, pos)) {
-            self.store.restore_chunk(&generated.snapshot)?;
+        match source {
+            TerrainSource::Snapshot(snapshot) => self.store.restore_chunk(&snapshot)?,
+            TerrainSource::Staged(staged) => {
+                if !self.store.adopt_staged_chunk(staged, pos) {
+                    self.store.restore_chunk(&generated.snapshot())?;
+                }
+            }
         }
         self.chunk_lru.retain(|&c| c != pos);
         self.chunk_lru.push_back(pos);
@@ -1389,6 +1413,79 @@ mod tests {
     use crate::vanilla_biomes::{BIOME_END_HIGHLANDS, BIOME_NETHER_WASTES};
 
     #[test]
+    #[ignore = "instrumented worker breakdown"]
+    fn profile_unexplored_workers() -> Result<(), DimensionError> {
+        let center = ChunkPos { x: 412, z: -300 };
+        let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
+        assert!(state.split_single_view(center, 12));
+        let mut chunks = Vec::new();
+        for z in center.z - 12..=center.z + 12 {
+            for x in center.x - 12..=center.x + 12 {
+                chunks.push(ChunkPos { x, z });
+            }
+        }
+        chunks.sort_unstable_by_key(|pos| {
+            let x = i64::from(pos.x) - i64::from(center.x);
+            let z = i64::from(pos.z) - i64::from(center.z);
+            let r = x.abs().max(z.abs());
+            if r <= 3 {
+                return (0, x * x + z * z, x, z);
+            }
+            let (side, along) = if z == -r {
+                (0, x)
+            } else if x == r {
+                (1, z)
+            } else if z == r {
+                (2, -x)
+            } else {
+                (3, -z)
+            };
+            ((r - 1) / 3, side, along, r)
+        });
+        let mut halves = [VecDeque::new(), VecDeque::new()];
+        let mut seen = [[false; 27]; 27];
+        for p in chunks {
+            for z in p.z - 1..=p.z + 1 {
+                for x in p.x - 1..=p.x + 1 {
+                    let col = (x - center.x + 13) as usize;
+                    let row = (z - center.z + 13) as usize;
+                    if !std::mem::replace(&mut seen[row][col], true) {
+                        halves[usize::from(x < center.x)].push_back(ChunkPos { x, z });
+                    }
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut owner = std::time::Duration::ZERO;
+        let mut done = 0;
+        while done < 729 || state.pending_stream_light().is_some() {
+            assert!(start.elapsed().as_secs() < 120);
+            let poll = std::time::Instant::now();
+            for queue in &mut halves {
+                while let Some(&pos) = queue.front() {
+                    if !state.store().is_loaded(pos) {
+                        state.request_chunk(pos)?;
+                        break;
+                    }
+                    queue.pop_front();
+                }
+            }
+            let lighting = state.pending_stream_light().is_some();
+            if state.poll_chunk()?.is_some() {
+                done += 1;
+            } else if !lighting {
+                owner += poll.elapsed();
+                std::thread::sleep(std::time::Duration::from_micros(100));
+                continue;
+            }
+            owner += poll.elapsed();
+        }
+        eprintln!("worker breakdown wall={:?} owner={owner:?}", start.elapsed());
+        crate::vanilla_generator::print_profile();
+        Ok(())
+    }
+
+    #[test]
     fn staged_columns_recheck_the_live_store_before_transfer() -> Result<(), DimensionError> {
         let at = ChunkPos { x: 0, z: 0 };
         let other = ChunkPos { x: 1, z: 0 };
@@ -1426,10 +1523,9 @@ mod tests {
         state.request_chunk(at)?;
         state.request_chunk(ChunkPos { x: 4, z: 5 })?;
         let mut pending = state.generate_now(at, ChunkStatus::Features)?;
-        let staged = pending
-            .staged
-            .as_ref()
-            .ok_or(DimensionError::TerrainWorker)?;
+        let TerrainSource::Staged(staged) = &pending.source else {
+            return Err(DimensionError::TerrainWorker);
+        };
         let blocks = Arc::clone(&staged.chunks[&at]);
         assert_eq!(staged.loaded_chunks(), 1);
         assert!(!state.store().is_loaded(at));

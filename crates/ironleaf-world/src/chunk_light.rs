@@ -3411,9 +3411,17 @@ impl ChunkLightEngine {
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
         budget: &mut PropagationBudget,
     ) {
+        #[cfg(test)]
+        let time_block = std::time::Instant::now();
         self.run_block_updates(store, props_fn, budget);
+        #[cfg(test)]
+        crate::vanilla_generator::record(46, time_block);
         if self.block.decrease_queue.is_empty() && self.block.increase_queue.is_empty() {
+            #[cfg(test)]
+            let time_sky = std::time::Instant::now();
             self.run_sky_updates(store, props_fn, budget);
+            #[cfg(test)]
+            crate::vanilla_generator::record(45, time_sky);
         }
     }
 

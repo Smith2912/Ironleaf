@@ -67,7 +67,9 @@ pub use ironleaf_model::xoroshiro;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, DimensionGeometry, WorldError};
+use ironleaf_model::{
+    BlockPos, BlockState, BlockWorld, ChunkPos, DimensionGeometry, VanillaBlockState, WorldError,
+};
 
 pub const CHUNK_WIDTH: i32 = 16;
 pub const CHUNK_SECTION_COUNT: usize = 24;
@@ -293,6 +295,36 @@ impl PalettedSection {
 
     fn get(&self, idx: usize, default_state: BlockState) -> BlockState {
         self.as_view().get_yzx(idx).unwrap_or(default_state)
+    }
+
+    /// Consume a 16-high band of a validated Y-fast generator buffer. Visit
+    /// X/Y/Z in snapshot order so palette indices and wire bytes stay stable.
+    fn from_terrain(blocks: &[VanillaBlockState], height: usize, base: usize) -> Self {
+        let first = blocks[base].0;
+        let uniform = blocks.chunks_exact(height).all(|column| {
+            column[base..base + 16]
+                .iter()
+                .fold(0_u32, |bits, s| bits | (s.0 ^ first))
+                == 0
+        });
+        if uniform {
+            return Self::SingleValue(BlockState(first));
+        }
+
+        let air = BlockState(0);
+        let mut section = Self::SingleValue(air);
+        for x in 0..16 {
+            for y in 0..16 {
+                let start = x * height + base + y;
+                for z in 0..16 {
+                    let state = BlockState(blocks[start + z * 16 * height].0);
+                    if state != air {
+                        section.insert_fresh((y << 8) | (z << 4) | x, state, air);
+                    }
+                }
+            }
+        }
+        section
     }
 
     // Strictly sorted snapshot entries visit each cell only once. In a
@@ -960,6 +992,51 @@ impl ChunkStore {
             default_state: self.default_state,
             entries: copied,
         })
+    }
+
+    /// Private path for a fresh, air-default, single-column worker store.
+    /// The generator emits one state per cell, with no redundant coordinates
+    /// or out-of-height entries. Validate the shape before indexing any band.
+    fn stage_terrain(
+        &mut self,
+        position: ChunkPos,
+        blocks: &[VanillaBlockState],
+    ) -> Result<(), SnapshotError> {
+        let height = usize::from(self.geometry.height);
+        if self.default_state != BlockState(0)
+            || self.max_chunks != 1
+            || !self.chunks.is_empty()
+            || height == 0
+            || !height.is_multiple_of(16)
+            || height / 16 != self.geometry.section_count
+            || blocks.len() != height * 256
+        {
+            return Err(SnapshotError::World(WorldError::Capacity));
+        }
+        let mut sections = Vec::with_capacity(self.geometry.section_count);
+        let mut entry_count = 0;
+        for base in (0..height).step_by(16) {
+            let section = PalettedSection::from_terrain(blocks, height, base);
+            let count = section.non_default(self.default_state);
+            entry_count += usize::from(count);
+            if entry_count > self.max_entries_per_chunk {
+                return Err(SnapshotError::World(WorldError::Capacity));
+            }
+            if count == 0 {
+                sections.push(Arc::clone(&self.empty_section));
+            } else {
+                sections.push(Arc::new(section));
+            }
+        }
+        self.chunks.insert(
+            position,
+            Arc::new(ChunkData {
+                sections,
+                extra: None,
+                entry_count,
+            }),
+        );
+        Ok(())
     }
 
     /// Move a validated column from a single-chunk staging store. Recheck

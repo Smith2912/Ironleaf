@@ -47,17 +47,25 @@ impl TerrainWorker {
                 let mut sequence = 0usize;
                 while let Ok((mut generator, pos)) = input.recv() {
                     // Lighting uses the live neighbors after installation.
+                    #[cfg(test)]
+                    let time_worker = std::time::Instant::now();
                     let result = generator
                         .generate_streamed_chunk(pos, helper.as_ref())
                         .map_err(DimensionError::from)
                         .and_then(|generated| {
+                            #[cfg(test)]
+                            let time_stage = std::time::Instant::now();
                             let mut staged = template.clone();
-                            staged.restore_chunk(&generated.snapshot)?;
+                            staged.stage_terrain(pos, &generated.blocks_y_fast)?;
+                            #[cfg(test)]
+                            crate::vanilla_generator::record(42, time_stage);
                             Ok(PendingTerrain {
                                 generated,
-                                staged: Some(staged),
+                                source: TerrainSource::Staged(staged),
                             })
                         });
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(40, time_worker);
                     if output.send((generator, result)).is_err() {
                         break;
                     }

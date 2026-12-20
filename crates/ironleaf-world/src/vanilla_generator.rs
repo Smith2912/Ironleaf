@@ -244,6 +244,61 @@ struct ProtoChunkData {
     fluid_updates: Vec<[i32; 3]>,
 }
 
+/// The terrain worker moves this dense representation straight into section
+/// packing. Only the public generation API needs an editable sparse snapshot.
+pub(crate) struct StreamedChunk {
+    pub(crate) position: ChunkPos,
+    pub(crate) geometry: DimensionGeometry,
+    pub(crate) status: ChunkStatus,
+    pub(crate) blocks_y_fast: Vec<VanillaBlockState>,
+    pub(crate) biome_sections: Vec<[i32; 64]>,
+    pub(crate) block_entities: Vec<BlockEntityRecord>,
+    pub(crate) loot_chests: Vec<PlacedLootChestMeta>,
+    pub(crate) spawners: Vec<PlacedSpawnerMeta>,
+    pub(crate) entities: Vec<PlacedEntityMeta>,
+    pub(crate) fluid_updates: Vec<[i32; 3]>,
+}
+
+impl StreamedChunk {
+    pub(crate) fn snapshot(&self) -> ChunkSnapshot {
+        build_snapshot(self.position, self.geometry, &self.blocks_y_fast)
+    }
+
+    pub(crate) fn split(generated: GeneratedChunk) -> (Self, ChunkSnapshot) {
+        let terrain = Self {
+            position: generated.position,
+            geometry: generated.geometry,
+            status: generated.status,
+            blocks_y_fast: generated.blocks_y_fast,
+            biome_sections: generated.biome_sections,
+            block_entities: generated.block_entities,
+            loot_chests: generated.loot_chests,
+            spawners: generated.spawners,
+            entities: generated.entities,
+            fluid_updates: generated.fluid_updates,
+        };
+        (terrain, generated.snapshot)
+    }
+
+    fn into_generated(self, dimension: DimensionId) -> GeneratedChunk {
+        GeneratedChunk {
+            snapshot: self.snapshot(),
+            dimension,
+            position: self.position,
+            geometry: self.geometry,
+            status: self.status,
+            blocks_y_fast: self.blocks_y_fast,
+            biome_sections: self.biome_sections,
+            block_entities: self.block_entities,
+            loot_chests: self.loot_chests,
+            spawners: self.spawners,
+            entities: self.entities,
+            fluid_updates: self.fluid_updates,
+            light: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GeneratedChunk {
     pub position: ChunkPos,
@@ -924,30 +979,7 @@ impl ProtoPlan {
 }
 
 impl VanillaChunkGenerator {
-    /// Generates a chunk up to `target_status`. Every decorated chunk
-    /// includes all nine sources, even after eviction or worker replacement.
-    pub fn generate_chunk_to_status(
-        &mut self,
-        chunk: ChunkPos,
-        target_status: ChunkStatus,
-    ) -> Result<GeneratedChunk, GeneratorError> {
-        self.generate_inner(chunk, target_status, None)
-    }
-
-    pub(crate) fn generate_streamed_chunk(
-        &mut self,
-        chunk: ChunkPos,
-        helper: Option<&CarveWorker>,
-    ) -> Result<GeneratedChunk, GeneratorError> {
-        self.generate_inner(chunk, ChunkStatus::Features, helper)
-    }
-
-    fn generate_inner(
-        &mut self,
-        chunk: ChunkPos,
-        target_status: ChunkStatus,
-        helper: Option<&CarveWorker>,
-    ) -> Result<GeneratedChunk, GeneratorError> {
+    fn validate_chunk(chunk: ChunkPos) -> Result<(), GeneratorError> {
         // Leave room for the lighting halo, feature groups, structure
         // horizon and conversion to signed block coordinates.
         if [chunk.x, chunk.z]
@@ -956,6 +988,80 @@ impl VanillaChunkGenerator {
         {
             return Err(FeatureError::InvalidChunkDimensions.into());
         }
+        Ok(())
+    }
+
+    fn composed_block_entities(
+        &self,
+        chunk: ChunkPos,
+        center_proto: &Composed,
+    ) -> Vec<BlockEntityRecord> {
+        let extra = &center_proto.extra;
+        #[cfg(test)]
+        let time_entities = std::time::Instant::now();
+        let mut block_entities = build_block_entities_for_chunk(
+            chunk,
+            self.gen_min_y,
+            self.gen_height,
+            &center_proto.blocks_y_fast,
+            &extra.loot_chests,
+            &extra.spawners,
+            &extra.structure_bes,
+        );
+        for rec in &extra.feature_block_entities {
+            if !block_entities
+                .iter()
+                .any(|existing| existing.pos == rec.pos)
+            {
+                block_entities.push(rec.clone());
+            }
+        }
+
+        #[cfg(test)]
+        crate::vanilla_generator::record(9, time_entities);
+        block_entities
+    }
+
+    pub(crate) fn generate_streamed_chunk(
+        &mut self,
+        chunk: ChunkPos,
+        helper: Option<&CarveWorker>,
+    ) -> Result<StreamedChunk, GeneratorError> {
+        Self::validate_chunk(chunk)?;
+        let center = self.compose(chunk, helper)?;
+        let block_entities = self.composed_block_entities(chunk, &center);
+        let blocks_y_fast = if self.gen_height == usize::from(self.geometry.height) {
+            center.blocks_y_fast
+        } else {
+            self.pad_to_dimension_height(&center.blocks_y_fast)
+        };
+        Ok(StreamedChunk {
+            position: chunk,
+            geometry: self.geometry,
+            status: ChunkStatus::Features,
+            blocks_y_fast,
+            biome_sections: center.biome_sections,
+            block_entities,
+            loot_chests: center.extra.loot_chests,
+            spawners: center.extra.spawners,
+            entities: center.extra.entities,
+            fluid_updates: center.extra.fluid_updates,
+        })
+    }
+
+    /// Generates a chunk up to `target_status`. Every decorated chunk
+    /// includes all nine sources, even after eviction or worker replacement.
+    pub fn generate_chunk_to_status(
+        &mut self,
+        chunk: ChunkPos,
+        target_status: ChunkStatus,
+    ) -> Result<GeneratedChunk, GeneratorError> {
+        if target_status == ChunkStatus::Features {
+            return Ok(self
+                .generate_streamed_chunk(chunk, None)?
+                .into_generated(self.dimension));
+        }
+        Self::validate_chunk(chunk)?;
         if target_status < ChunkStatus::Features {
             self.ensure_proto_carved_with_pin(chunk, None, &mut BTreeMap::new())?;
             let proto = self
@@ -981,7 +1087,6 @@ impl VanillaChunkGenerator {
             });
         }
 
-        // Streaming requests only Features and computes light separately.
         // Direct light requests use the same fully composed terrain for
         // every neighbor, independent of which chunks happen to be cached.
         let mut window = BTreeMap::new();
@@ -992,7 +1097,7 @@ impl VanillaChunkGenerator {
                     x: chunk.x + dx,
                     z: chunk.z + dz,
                 };
-                window.insert(npos, self.compose(npos, helper)?);
+                window.insert(npos, self.compose(npos, None)?);
             }
         }
 
@@ -1008,28 +1113,7 @@ impl VanillaChunkGenerator {
         let mut snapshot = build_snapshot(chunk, self.geometry, &full_blocks);
         #[cfg(test)]
         crate::vanilla_generator::record(8, time_snapshot);
-        #[cfg(test)]
-        let time_entities = std::time::Instant::now();
-        let mut block_entities = build_block_entities_for_chunk(
-            chunk,
-            self.gen_min_y,
-            self.gen_height,
-            &center_proto.blocks_y_fast,
-            &extra.loot_chests,
-            &extra.spawners,
-            &extra.structure_bes,
-        );
-        for rec in &extra.feature_block_entities {
-            if !block_entities
-                .iter()
-                .any(|existing| existing.pos == rec.pos)
-            {
-                block_entities.push(rec.clone());
-            }
-        }
-
-        #[cfg(test)]
-        crate::vanilla_generator::record(9, time_entities);
+        let block_entities = self.composed_block_entities(chunk, center_proto);
         let light = if target_status >= ChunkStatus::Light {
             let mut store = crate::ChunkStore::new_with_geometry(
                 self.geometry,
@@ -1676,8 +1760,8 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-static PROFILE: [(AtomicU64, AtomicU64); 40] =
-    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 40];
+static PROFILE: [(AtomicU64, AtomicU64); 48] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 48];
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
@@ -1688,7 +1772,7 @@ pub(crate) fn record(i: usize, start: std::time::Instant) {
 }
 
 #[cfg(test)]
-fn print_profile() {
+pub(crate) fn print_profile() {
     let labels = [
         "structure",
         "climate",
@@ -1730,6 +1814,14 @@ fn print_profile() {
         "step8",
         "step9",
         "step10",
+        "worker",
+        "helper",
+        "stage",
+        "initialize",
+        "seed",
+        "sky",
+        "block",
+        "publish",
     ];
     for ((ns, calls), label) in PROFILE.iter().zip(labels) {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;
@@ -1745,6 +1837,51 @@ mod tests {
     use crate::vanilla_features::{
         ConfiguredFeatureId, WorldGenRegion, WorldgenRandom, place_named_configured_feature,
     };
+
+    #[test]
+    fn staged_dense_sections_match_sparse_restore() -> Result<(), crate::SnapshotError> {
+        let pos = ChunkPos { x: -2, z: 5 };
+        for geometry in [DimensionGeometry::OVERWORLD, DimensionGeometry::NETHER] {
+            let height = usize::from(geometry.height);
+            let mut states = vec![BLOCK_AIR; height * 256];
+            for (column, cells) in states.chunks_exact_mut(height).enumerate() {
+                cells[16..32].fill(BLOCK_STONE);
+                for (band, colors) in [2, 15, 16, 31, 255, 256, 257].into_iter().enumerate() {
+                    for y in 0..16 {
+                        let i = column * 16 + y;
+                        if !i.is_multiple_of(7) {
+                            cells[32 + band * 16 + y] = VanillaBlockState(1 + (i % colors) as u32);
+                        }
+                    }
+                }
+            }
+            let snapshot = build_snapshot(pos, geometry, &states);
+            let mut sparse = crate::ChunkStore::new_with_geometry(
+                geometry,
+                BlockState(0),
+                1,
+                snapshot.entries.len(),
+            );
+            let mut dense = sparse.clone();
+            sparse.restore_chunk(&snapshot)?;
+            assert!(dense.stage_terrain(pos, &states[1..]).is_err());
+            assert!(!dense.is_loaded(pos));
+            dense.stage_terrain(pos, &states)?;
+            assert!(dense.stage_terrain(pos, &states).is_err());
+            assert!(sparse.chunk_section_views(pos) == dense.chunk_section_views(pos));
+            assert!(sparse.snapshot_chunk(pos) == dense.snapshot_chunk(pos));
+
+            let mut small = crate::ChunkStore::new_with_geometry(
+                geometry,
+                BlockState(0),
+                1,
+                snapshot.entries.len() - 1,
+            );
+            assert!(small.stage_terrain(pos, &states).is_err());
+            assert!(!small.is_loaded(pos));
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "release benchmark for an unexplored 25x25 view"]
