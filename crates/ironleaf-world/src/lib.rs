@@ -311,6 +311,9 @@ impl PalettedSection {
             return Self::SingleValue(BlockState(first));
         }
 
+        if let Some(section) = Self::four_bit_terrain(blocks, height, base) {
+            return section;
+        }
         let air = BlockState(0);
         let mut section = Self::SingleValue(air);
         for x in 0..16 {
@@ -325,6 +328,47 @@ impl PalettedSection {
             }
         }
         section
+    }
+
+    // Most bands fit in a four-bit palette. The output word contains
+    // one X row, so every visit inserts exactly one previously empty
+    // nibble. Cache collisions only cause a short palette lookup.
+    fn four_bit_terrain(blocks: &[VanillaBlockState], height: usize, base: usize) -> Option<Self> {
+        let mut palette = [BlockState(0); 16];
+        let mut reverse = [0_u8; 64];
+        let mut len = 1;
+        let mut data = [0_u64; 256];
+        let mut non_default = 0;
+        for x in 0..16 {
+            let shift = x * 4;
+            for y in 0..16 {
+                let start = x * height + base + y;
+                for z in 0..16 {
+                    let state = BlockState(blocks[start + z * 16 * height].0);
+                    if state.0 == 0 {
+                        continue;
+                    }
+                    let key = state.0 as usize & 63;
+                    let mut index = usize::from(reverse[key]);
+                    if palette[index] != state {
+                        index = palette[..len].iter().position(|&s| s == state).unwrap_or(len);
+                        if index == len {
+                            *palette.get_mut(len)? = state;
+                            len += 1;
+                        }
+                        reverse[key] = index as u8;
+                    }
+                    data[y * 16 + z] |= (index as u64) << shift;
+                    non_default += 1;
+                }
+            }
+        }
+        Some(Self::Indirect {
+            palette: palette[..len].to_vec(),
+            bits_per_entry: 4,
+            data: Box::new(data),
+            non_default,
+        })
     }
 
     // Strictly sorted snapshot entries visit each cell only once. In a
@@ -1218,6 +1262,25 @@ impl BlockWorld for ChunkStore {
 #[cfg(test)]
 mod restore_chunk_tests {
     use super::*;
+
+    #[test]
+    fn fresh_terrain_palette_preserves_nibbles_and_collisions() {
+        for count in [2, 15, 16, 17, 255, 257] {
+            let mut blocks = vec![VanillaBlockState(0); 256 * 32];
+            let mut expected = PalettedSection::SingleValue(BlockState(0));
+            for x in 0..16 {
+                for y in 0..16 {
+                    for z in 0..16 {
+                        let i = (y << 8) | (z << 4) | x;
+                        let id = ((i % count) as u32) * 64;
+                        blocks[(z * 16 + x) * 32 + y + 16] = VanillaBlockState(id);
+                        expected.set(i, BlockState(id), BlockState(0));
+                    }
+                }
+            }
+            assert_eq!(PalettedSection::from_terrain(&blocks, 32, 16), expected);
+        }
+    }
 
     #[test]
     fn fresh_section_matches_normal_writes_across_palette_transitions() {

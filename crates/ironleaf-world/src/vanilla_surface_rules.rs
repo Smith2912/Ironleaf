@@ -1106,9 +1106,9 @@ impl SurfaceSystem {
                 };
                 let column = x + (z << 4);
                 let ore_start = column * volume.size_y;
-                let veined = compiled_rule.ore_columns.is_none_or(|bits| {
-                    bits[column / 64] & (1_u64 << (column % 64)) != 0
-                });
+                let veined = compiled_rule
+                    .ore_columns
+                    .is_none_or(|bits| bits[column / 64] & (1_u64 << (column % 64)) != 0);
                 let mut stone_above_depth = 0_i32;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;

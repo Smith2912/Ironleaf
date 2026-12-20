@@ -4059,6 +4059,9 @@ pub struct StructurePlanner {
     pub stronghold_rings: Vec<ChunkPos>,
     starts_cache: BTreeMap<ChunkPos, Vec<StructureStart>>,
     starts_order: VecDeque<ChunkPos>,
+    // A 17×17 query usually visits empty sources. Remember negative
+    // results by full position while the normal FIFO still owns them.
+    empty_starts: Vec<Option<ChunkPos>>,
 }
 
 impl StructurePlanner {
@@ -4067,6 +4070,7 @@ impl StructurePlanner {
             dimension: self.dimension,
             seed: self.seed,
             stronghold_rings: self.stronghold_rings.clone(),
+            empty_starts: Vec::new(),
             starts_cache: BTreeMap::new(),
             starts_order: VecDeque::new(),
         }
@@ -4107,6 +4111,7 @@ impl StructurePlanner {
             dimension,
             seed,
             stronghold_rings,
+            empty_starts: Vec::new(),
             starts_cache: BTreeMap::new(),
             starts_order: VecDeque::new(),
         }
@@ -4184,6 +4189,10 @@ impl StructurePlanner {
         )
     }
 
+    fn source_slot(pos: ChunkPos) -> usize {
+        ((pos.x & 63) + 64 * (pos.z & 63)) as usize
+    }
+
     pub fn starts_at_source_chunk_with_column<FBiome, FHeight, FCol>(
         &mut self,
         source_chunk: ChunkPos,
@@ -4206,7 +4215,18 @@ impl StructurePlanner {
             while self.starts_order.len() >= MAX_STRUCTURE_STARTS_CACHE {
                 if let Some(old) = self.starts_order.pop_front() {
                     self.starts_cache.remove(&old);
+                    if let Some(slot) = self.empty_starts.get_mut(Self::source_slot(old))
+                        && *slot == Some(old)
+                    {
+                        *slot = None;
+                    }
                 }
+            }
+            if built.is_empty() {
+                if self.empty_starts.is_empty() {
+                    self.empty_starts.resize(64 * 64, None);
+                }
+                self.empty_starts[Self::source_slot(source_chunk)] = Some(source_chunk);
             }
             self.starts_cache.insert(source_chunk, built);
             self.starts_order.push_back(source_chunk);
@@ -4249,6 +4269,9 @@ impl StructurePlanner {
                     x: target_chunk.x + dx,
                     z: target_chunk.z + dz,
                 };
+                if self.empty_starts.get(Self::source_slot(src)) == Some(&Some(src)) {
+                    continue;
+                }
                 for start in self.starts_at_source_chunk_with_column(
                     src,
                     biome_fn,
@@ -5066,6 +5089,10 @@ mod tests {
             let _ = planner.starts_at_source_chunk(ChunkPos { x: i, z: 0 }, &mut b_fn, &mut h_fn);
         }
         assert!(planner.starts_cache.len() <= MAX_STRUCTURE_STARTS_CACHE);
+        assert!(planner.empty_starts.len() <= 4096);
+        for pos in planner.empty_starts.iter().flatten() {
+            assert!(planner.starts_cache.get(pos).is_some_and(Vec::is_empty));
+        }
         Ok(())
     }
 

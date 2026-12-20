@@ -480,8 +480,11 @@ impl ChunkSkyLightSources {
             return;
         };
 
-        let mut sec_buf = vec![BlockLightShapeProps::TRANSPARENT; SECTION_CELLS];
-        let mut top_states = [BlockLightShapeProps::TRANSPARENT; 256];
+        // Only the two vertical faces affect the first sky blocker.
+        // A nonzero opacity always closes the upper edge. Avoid expanding
+        // four horizontal faces and the emission level at every cell.
+        let mut sec_buf = vec![(0_u64, 0_u64); SECTION_CELLS];
+        let mut top_down = [0_u64; 256];
         let mut lowest = [self.min_y; 256];
         let mut resolved = [false; 256];
 
@@ -497,23 +500,30 @@ impl ChunkSkyLightSources {
             {
                 for col in 0..256_usize {
                     if !resolved[col] {
-                        if top_states[col].use_shape_occlusion
-                            && Self::is_edge_occluded(
-                                top_states[col],
-                                BlockLightShapeProps::TRANSPARENT,
-                            )
-                        {
+                        if top_down[col] == u64::MAX {
                             lowest[col] = sec_bottom_y + 16;
                             resolved[col] = true;
                         } else {
-                            top_states[col] = BlockLightShapeProps::TRANSPARENT;
+                            top_down[col] = 0;
                         }
                     }
                 }
                 continue;
             }
 
-            unpack_section_shape_props(&mut sec_buf, view, props_fn);
+            unpack_section_props(&mut sec_buf, view, (u64::MAX, 0), |state| {
+                let p = props_fn(state);
+                if p.opacity != 0 {
+                    (u64::MAX, 0)
+                } else if p.use_shape_occlusion {
+                    (
+                        p.face_occlusion_masks[LightDirection::Up as usize],
+                        p.face_occlusion_masks[LightDirection::Down as usize],
+                    )
+                } else {
+                    (0, 0)
+                }
+            });
             for ly in (0..16_usize).rev() {
                 let top_y = sec_bottom_y + (ly as i32) + 1;
                 let row_base = ly << 8;
@@ -521,12 +531,12 @@ impl ChunkSkyLightSources {
                     if resolved[col] {
                         continue;
                     }
-                    let bottom_state = sec_buf[row_base | col];
-                    if Self::is_edge_occluded(top_states[col], bottom_state) {
+                    let (up, down) = sec_buf[row_base | col];
+                    if face_shape_occludes(top_down[col], up) {
                         lowest[col] = top_y;
                         resolved[col] = true;
                     } else {
-                        top_states[col] = bottom_state;
+                        top_down[col] = down;
                     }
                 }
             }
@@ -534,10 +544,7 @@ impl ChunkSkyLightSources {
 
         // Check bottom-most edge (world_min_y -> world_min_y - 1 AIR).
         for col in 0..256_usize {
-            if !resolved[col]
-                && top_states[col].use_shape_occlusion
-                && Self::is_edge_occluded(top_states[col], BlockLightShapeProps::TRANSPARENT)
-            {
+            if !resolved[col] && top_down[col] == u64::MAX {
                 lowest[col] = world_min_y;
             }
         }
@@ -1224,10 +1231,11 @@ impl ShapeCodeTable {
     }
 }
 
-fn unpack_section_shape_props(
-    dst: &mut [BlockLightShapeProps],
+fn unpack_section_props<T: Copy>(
+    dst: &mut [T],
     view: ChunkSectionView<'_>,
-    props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+    opaque: T,
+    props_fn: impl Fn(BlockState) -> T,
 ) {
     match view {
         ChunkSectionView::SingleValue(state) => {
@@ -1239,7 +1247,7 @@ fn unpack_section_shape_props(
             data,
             ..
         } => {
-            let mut pal = [BlockLightShapeProps::OPAQUE; 256];
+            let mut pal = [opaque; 256];
             for (i, &state) in palette.iter().enumerate() {
                 if let Some(slot) = pal.get_mut(i) {
                     *slot = props_fn(state);
@@ -1258,13 +1266,13 @@ fn unpack_section_shape_props(
                 for _ in 0..count {
                     let pi = (w & mask) as usize;
                     w >>= bits;
-                    dst[out_idx] = pal.get(pi).copied().unwrap_or(BlockLightShapeProps::OPAQUE);
+                    dst[out_idx] = pal.get(pi).copied().unwrap_or(opaque);
                     out_idx += 1;
                 }
             }
         }
         ChunkSectionView::Direct { data, .. } => {
-            let mut last: Option<(BlockState, BlockLightShapeProps)> = None;
+            let mut last: Option<(BlockState, T)> = None;
             for (cell_idx, &state) in data.iter().enumerate() {
                 let props = match last {
                     Some((prev_state, prev_props)) if prev_state == state => prev_props,
@@ -2958,7 +2966,7 @@ impl ChunkLightEngine {
         if let Some(sections) = store.chunk_section_views(chunk) {
             let min_x = chunk.x << 4;
             let min_z = chunk.z << 4;
-            let mut sec_buf = vec![BlockLightShapeProps::TRANSPARENT; SECTION_CELLS];
+            let mut sec_buf = vec![(0_u8, false); SECTION_CELLS];
             for (sec_idx, &view) in sections.iter().enumerate() {
                 let sec_min_y = self.geometry.min_y + (sec_idx as i32) * 16;
                 // Most underground palettes contain no emitters. Check
@@ -2973,9 +2981,12 @@ impl ChunkLightEngine {
                 if dark {
                     continue;
                 }
-                unpack_section_shape_props(&mut sec_buf, view, props_fn);
-                for (cell_idx, &props) in sec_buf.iter().enumerate() {
-                    if props.emission > 0 {
+                unpack_section_props(&mut sec_buf, view, (0, true), |state| {
+                    let p = props_fn(state);
+                    (p.emission, !p.use_shape_occlusion)
+                });
+                for (cell_idx, &(emission, empty)) in sec_buf.iter().enumerate() {
+                    if emission > 0 {
                         let lx = (cell_idx & 15) as i32;
                         let lz = ((cell_idx >> 4) & 15) as i32;
                         let ly = (cell_idx >> 8) as i32;
@@ -2984,13 +2995,8 @@ impl ChunkLightEngine {
                             y: sec_min_y + ly,
                             z: min_z + lz,
                         };
-                        self.block.enqueue_increase(
-                            pos,
-                            props.emission,
-                            ALL_DIRECTIONS_MASK,
-                            !props.use_shape_occlusion,
-                            true,
-                        );
+                        self.block
+                            .enqueue_increase(pos, emission, ALL_DIRECTIONS_MASK, empty, true);
                     }
                 }
             }

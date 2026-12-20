@@ -18,7 +18,8 @@ use ironleaf_java::{
     section_wire::{
         DIRECT_BIOME_BITS, DIRECT_BLOCK_BITS, FiniteBlockCatalogue, MAXIMUM_FINITE_SECTION_BYTES,
         MAXIMUM_FINITE_STATES, SectionData, SectionError, SectionInput, SectionLimits,
-        decode_vanilla_section, encode_biome_palette, encode_section, encode_vanilla_section,
+        decode_vanilla_section, encode_biome_palette, encode_section, encode_vanilla_biomes,
+        encode_vanilla_section,
     },
 };
 use ironleaf_model::{
@@ -1175,16 +1176,13 @@ fn bits_for_wire_palette(len: usize) -> u8 {
     }
 }
 
-fn emit_wire_section(
+fn emit_block_palette(
     nonair: u16,
     fluid_count: u16,
     wire_palette: &[i32],
     indices: &[u8; 4096],
-    biomes: &[i32; 64],
     sections: &mut Vec<u8>,
-    cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
-) -> Result<(), CandidateChunkError> {
-    let start = sections.len();
+) {
     sections.extend_from_slice(&(nonair as i16).to_be_bytes());
     sections.extend_from_slice(&(fluid_count as i16).to_be_bytes());
     if wire_palette.len() == 1 {
@@ -1207,6 +1205,19 @@ fn emit_wire_section(
             sections.extend_from_slice(&word.to_be_bytes());
         }
     }
+}
+
+fn emit_wire_section(
+    nonair: u16,
+    fluid_count: u16,
+    wire_palette: &[i32],
+    indices: &[u8; 4096],
+    biomes: &[i32; 64],
+    sections: &mut Vec<u8>,
+    cached_biomes: &mut Option<([i32; 64], Vec<u8>)>,
+) -> Result<(), CandidateChunkError> {
+    let start = sections.len();
+    emit_block_palette(nonair, fluid_count, wire_palette, indices, sections);
     encode_biomes_into(biomes, sections, cached_biomes)?;
     if sections.len() - start > MAX_FINITE_SECTION_BYTES_CAPACITY {
         return Err(CandidateChunkError::OutputLimit);
@@ -1762,7 +1773,19 @@ pub fn encode_vanilla_chunk_sections(
     let mut heights = [[0_u16; 256]; 3];
     let mut detected_block_entities = Vec::new();
     let mut sections_bytes = Vec::new();
-    let mut cached_air_section: Option<([i32; 64], Vec<u8>)> = None;
+    let mut cached_biomes: Option<([i32; 64], Vec<u8>)> = None;
+    let mut append_biomes = |biomes: &[i32; 64], dst: &mut Vec<u8>| {
+        if let Some((prior, bytes)) = &cached_biomes
+            && prior == biomes
+        {
+            dst.extend_from_slice(bytes);
+        } else {
+            let bytes = encode_vanilla_biomes(biomes).map_err(CandidateChunkError::Section)?;
+            dst.extend_from_slice(&bytes);
+            cached_biomes = Some((*biomes, bytes));
+        }
+        Ok::<(), CandidateChunkError>(())
+    };
 
     for (sec_idx, (&view, biomes)) in sections.iter().zip(biome_sections.iter()).enumerate() {
         let base_y = geometry.min_y + (sec_idx as i32) * 16;
@@ -1805,30 +1828,13 @@ pub fn encode_vanilla_chunk_sections(
                         }
                     }
                 }
-                if !meta.is_nonair
-                    && !meta.is_fluid
-                    && let Some((cached_b, cached_bytes)) = &cached_air_section
-                    && cached_b == biomes
-                {
-                    sections_bytes.extend_from_slice(cached_bytes);
-                    continue;
-                }
-                let blocks = [meta.wire_id; 4096];
-                let nonair = if meta.is_nonair { 4096 } else { 0 };
-                let fluid = if meta.is_fluid { 4096 } else { 0 };
-                let encoded = encode_vanilla_section(
-                    SectionInput {
-                        blocks: &blocks,
-                        biomes,
-                    },
-                    nonair,
-                    fluid,
-                )
-                .map_err(CandidateChunkError::Section)?;
-                if !meta.is_nonair && !meta.is_fluid {
-                    cached_air_section = Some((*biomes, encoded.clone()));
-                }
-                sections_bytes.extend_from_slice(&encoded);
+                let nonair = if meta.is_nonair { 4096_u16 } else { 0 };
+                let fluid = if meta.is_fluid { 4096_u16 } else { 0 };
+                sections_bytes.extend_from_slice(&nonair.to_be_bytes());
+                sections_bytes.extend_from_slice(&fluid.to_be_bytes());
+                sections_bytes.push(0);
+                append_varint(&mut sections_bytes, meta.wire_id);
+                append_biomes(biomes, &mut sections_bytes)?;
             }
             ChunkSectionView::Indirect {
                 palette,
@@ -1853,7 +1859,13 @@ pub fn encode_vanilla_chunk_sections(
                 let bits = usize::from(bits_per_entry);
                 let lanes = 64 / bits;
                 let mask = (1_u64 << bits) - 1;
-                let mut blocks = [0_i32; 4096];
+                // Remap storage palette indices into first-occurrence
+                // wire order during the existing metadata pass. Unused
+                // entries disappear and duplicate wire IDs coalesce.
+                let mut palette_map = [u16::MAX; 256];
+                let mut ids = [0_i32; 256];
+                let mut used = 0;
+                let mut indices = [0_u8; 4096];
                 let mut nonair = 0_u16;
                 let mut fluid = 0_u16;
                 let mut cell_idx = 0_usize;
@@ -1870,7 +1882,16 @@ pub fn encode_vanilla_chunk_sections(
                             return Err(CandidateChunkError::Section(SectionError::PaletteIndex));
                         }
                         let meta = pal_meta[pi];
-                        blocks[cell_idx] = meta.wire_id;
+                        if palette_map[pi] == u16::MAX {
+                            let id = meta.wire_id;
+                            let slot = ids[..used].iter().position(|&v| v == id).unwrap_or(used);
+                            if slot == used {
+                                ids[used] = id;
+                                used += 1;
+                            }
+                            palette_map[pi] = slot as u16;
+                        }
+                        indices[cell_idx] = palette_map[pi] as u8;
                         if meta.is_fluid {
                             fluid += 1;
                         }
@@ -1904,16 +1925,11 @@ pub fn encode_vanilla_chunk_sections(
                         cell_idx += 1;
                     }
                 }
-                let encoded = encode_vanilla_section(
-                    SectionInput {
-                        blocks: &blocks,
-                        biomes,
-                    },
-                    nonair,
-                    fluid,
-                )
-                .map_err(CandidateChunkError::Section)?;
-                sections_bytes.extend_from_slice(&encoded);
+                if cell_idx != 4096 {
+                    return Err(CandidateChunkError::Section(SectionError::Count));
+                }
+                emit_block_palette(nonair, fluid, &ids[..used], &indices, &mut sections_bytes);
+                append_biomes(biomes, &mut sections_bytes)?;
             }
             ChunkSectionView::Direct { data, .. } => {
                 let mut blocks = [0_i32; 4096];
@@ -3288,6 +3304,53 @@ mod vanilla_chunk_tests {
 
     fn show<E: core::fmt::Debug>(err: E) -> String {
         format!("{err:?}")
+    }
+
+    #[test]
+    fn streamed_palette_matches_expanded_wire_bytes_and_metadata() -> Result<(), String> {
+        let pos = ChunkPos { x: 412, z: -300 };
+        let geometry = DimensionGeometry::OVERWORLD;
+        let biomes: Vec<[i32; 64]> = (0..geometry.section_count)
+            .map(|i| std::array::from_fn(|j| (j % [1, 5, 64][i % 3]) as i32))
+            .collect();
+        for bits in 1..=8 {
+            let width = 1 << bits;
+            let lanes = 64 / usize::from(bits);
+            let mut palette: Vec<_> = (0..width)
+                .map(|i| BlockState(((i * 31) % 3000) as u32))
+                .collect();
+            if width > 4 {
+                palette[2] = palette[1];
+            }
+            let mut words = vec![0_u64; 4096_usize.div_ceil(lanes)];
+            let data: [BlockState; 4096] = std::array::from_fn(|i| {
+                let index = (i * 59 + 1) % (width - usize::from(width == 32));
+                words[i / lanes] |= (index as u64) << (i % lanes * usize::from(bits));
+                palette[index]
+            });
+            let mut indirect = vec![ChunkSectionView::SingleValue(BlockState(0)); biomes.len()];
+            let mut direct = indirect.clone();
+            for index in [2, 3, 4, 5] {
+                indirect[index] = ChunkSectionView::Indirect {
+                    palette: &palette,
+                    bits_per_entry: bits,
+                    data: &words,
+                    non_default: 0,
+                };
+                direct[index] = ChunkSectionView::Direct {
+                    data: &data,
+                    non_default: 0,
+                };
+            }
+            let encode = |views: &[ChunkSectionView<'_>]| {
+                encode_vanilla_chunk_sections(pos, views, &biomes, geometry).map_err(show)
+            };
+            assert!(encode(&indirect)? == encode(&direct)?, "storage bits={bits}");
+        }
+        let invalid = vec![[67; 64]; geometry.section_count];
+        let air = vec![ChunkSectionView::SingleValue(BlockState(0)); invalid.len()];
+        assert!(encode_vanilla_chunk_sections(pos, &air, &invalid, geometry).is_err());
+        Ok(())
     }
 
     #[test]

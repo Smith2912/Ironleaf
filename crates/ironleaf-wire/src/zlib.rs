@@ -51,7 +51,24 @@ pub fn adler32(data: &[u8]) -> u32 {
     let mut s1: u32 = 1;
     let mut s2: u32 = 0;
     for chunk in data.chunks(5552) {
-        for &byte in chunk {
+        // Sixteen independent sums replace the per-byte dependency
+        // chain. The first byte contributes to all sixteen prefix sums,
+        // the last to just one. Keep the 5,552-byte u32 reduction bound.
+        let (groups, tail) = chunk.as_chunks::<16>();
+        let mut sums = [0_u32; 16];
+        let mut prefixes = [0_u32; 16];
+        for group in groups {
+            for i in 0..16 {
+                prefixes[i] += sums[i];
+                sums[i] += u32::from(group[i]);
+            }
+        }
+        s2 += groups.len() as u32 * 16 * s1;
+        for i in 0..16 {
+            s1 += sums[i];
+            s2 += 16 * prefixes[i] + (16 - i as u32) * sums[i];
+        }
+        for &byte in tail {
             s1 += u32::from(byte);
             s2 += s1;
         }
@@ -773,6 +790,23 @@ mod tests {
                     assert_eq!(prefix(&data), different);
                     data[distance + different] ^= 0x80;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn adler_lanes_match_byte_order_at_reduction_edges() {
+        for data in [
+            vec![255; 131_072],
+            (0..131_072).map(|i| (i * 47) as u8).collect(),
+        ] {
+            for len in [0, 1, 15, 16, 17, 5551, 5552, 5553, 11_104, 65_535, 131_072] {
+                let (mut a, mut b) = (1_u32, 0_u32);
+                for &v in &data[..len] {
+                    a = (a + u32::from(v)) % 65_521;
+                    b = (b + a) % 65_521;
+                }
+                assert_eq!(adler32(&data[..len]), (b << 16) | a);
             }
         }
     }
