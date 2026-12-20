@@ -24,6 +24,17 @@ impl TerrainCapacity {
         })
     }
 
+    /// Automatic frame preparation starts on hosts with at least four CPUs.
+    /// Only add a second encoder when two other CPUs still fit alongside
+    /// the terrain threads and both encoders.
+    pub fn frame_workers(&self) -> usize {
+        if self.logical_cpus < 4 {
+            return 0;
+        }
+        let terrain = self.view_workers.saturating_mul(2);
+        1 + usize::from(self.logical_cpus.saturating_sub(terrain) >= 4)
+    }
+
     fn from_limits(cpus: usize, bytes: Option<u64>) -> Self {
         let logical_cpus = cpus.clamp(1, 24);
         let gb = bytes.unwrap_or(0) / 1_000_000_000;
@@ -119,6 +130,10 @@ mod tests {
     fn terrain_budget_respects_both_container_limits() {
         let capacity = |cpus, gb: u64| TerrainCapacity::from_limits(cpus, Some(gb * 1_000_000_000));
         assert_eq!(capacity(24, 24).view_workers, 10);
+        assert_eq!(capacity(24, 24).frame_workers(), 2);
+        assert_eq!(capacity(22, 24).frame_workers(), 1);
+        assert_eq!(capacity(4, 24).frame_workers(), 1);
+        assert_eq!(capacity(2, 24).frame_workers(), 0);
         assert_eq!(capacity(24, 24).chunks_per_dimension, 4096);
         assert_eq!(capacity(4, 24).view_workers, 2);
         assert_eq!(capacity(24, 8).view_workers, 2);

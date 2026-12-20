@@ -14,6 +14,7 @@ pub(crate) struct PreparedLight {
     // Even if the allocator reuses addresses, a weak reference keeps the
     // original allocation distinct. Arc::make_mut detaches it on an edit.
     source: ChunkVersion,
+    sources: Box<ChunkSkyLightSources>,
     light: ChunkLightData,
 }
 
@@ -32,14 +33,17 @@ impl PreparedLight {
         if data.iter().any(empty) {
             return None;
         }
-        let light = ChunkLightData::compute_from_section_slice_for_sky_with_shapes(
+        let mut sources = Box::new(ChunkSkyLightSources::new(store.geometry().min_y));
+        let light = ChunkLightData::compute_sections(
             store.geometry().min_y,
             data,
             true,
             &vanilla_light_shape_props,
+            Some(&mut sources),
         );
         Some(Self {
             source: store.chunk_version(chunk)?,
+            sources,
             light,
         })
     }
@@ -95,7 +99,12 @@ impl PreparedLight {
 
         // Empty light-only layers above the highest data band still come
         // from the live neighborhood. The extra top layer is all sky.
-        engine.initialize_chunk(store, chunk, &vanilla_light_shape_props);
+        engine.initialize_with_sources(
+            store,
+            chunk,
+            &vanilla_light_shape_props,
+            Some(*self.sources),
+        );
         engine.set_light_enabled(chunk, true);
         for i in 0..self.light.layer_count() {
             let key = (chunk.x, bottom + i as i32, chunk.z);
@@ -211,6 +220,37 @@ mod tests {
         assert!(PreparedLight::compute(&store, pos).is_none());
         assert!(!engine.has_chunk(pos));
         assert!(!engine.has_light_work());
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_light_matches_open_columns_and_lower_faces() -> Result<(), WorldError> {
+        let mut store = ChunkStore::new(BlockState(0), 1, CHUNK_TOTAL_CELLS);
+        let pos = ChunkPos { x: 0, z: 0 };
+        store.load_chunk(pos)?;
+        let slab = block("oak_slab")?;
+        let stone = block("stone")?;
+        for x in 0..16 {
+            for z in 0..16 {
+                let p = BlockPos { x, y: -64, z };
+                match (x + z) % 4 {
+                    0 => continue,
+                    1 => store.set_block(p, slab)?,
+                    2 => store.set_block(p, stone)?,
+                    _ => store.set_block(BlockPos { y: -49, ..p }, stone)?,
+                };
+            }
+        }
+        let prepared = PreparedLight::compute(&store, pos).ok_or(WorldError::Unavailable)?;
+        let mut live = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        live.initialize_chunk(&store, pos, &vanilla_light_shape_props);
+        assert_eq!(Some(prepared.sources.as_ref()), live.sky_sources(pos));
+        assert_eq!(
+            prepared.sources.get_lowest_source_y(0, 0),
+            ChunkSkyLightSources::NEGATIVE_INFINITY
+        );
+        assert_eq!(prepared.sources.get_lowest_source_y(2, 0), -63);
+        assert_eq!(prepared.sources.get_lowest_source_y(3, 0), -48);
         Ok(())
     }
 

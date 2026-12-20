@@ -55,8 +55,8 @@ pub(crate) mod profile {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
-    static NS: [AtomicU64; 36] = [const { AtomicU64::new(0) }; 36];
-    static CALLS: [AtomicU64; 36] = [const { AtomicU64::new(0) }; 36];
+    static NS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
+    static CALLS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
 
     pub(crate) struct Stage(Instant, usize);
 

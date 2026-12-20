@@ -1041,6 +1041,16 @@ impl ChunkLightData {
         has_sky_light: bool,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
     ) -> Self {
+        Self::compute_sections(min_y, sections, has_sky_light, props_fn, None)
+    }
+
+    fn compute_sections(
+        min_y: i32,
+        sections: &[ChunkSectionView<'_>],
+        has_sky_light: bool,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        sources: Option<&mut ChunkSkyLightSources>,
+    ) -> Self {
         let section_count = sections.len();
         let padded_height_cells = (section_count + 2) * 16;
         let mut cell_codes = vec![0_u16; padded_height_cells * 256];
@@ -1062,6 +1072,7 @@ impl ChunkLightData {
             &cell_codes,
             &palette,
             has_emission,
+            sources,
         )
     }
 
@@ -1121,6 +1132,7 @@ impl ChunkLightData {
             &cell_codes,
             &palette,
             has_emission,
+            None,
         )
     }
 }
@@ -1467,6 +1479,7 @@ fn compute_from_cell_codes(
     cell_codes: &[u16],
     table: &ShapeCodeTable,
     has_emission: bool,
+    sources: Option<&mut ChunkSkyLightSources>,
 ) -> ChunkLightData {
     let padded_height = (section_count + 2) * 16;
     let total_cells = padded_height * 256;
@@ -1503,6 +1516,19 @@ fn compute_from_cell_codes(
             for y_off in usize::from(found)..padded_height {
                 sky[(y_off << 8) | col] = MAX_LIGHT_LEVEL;
             }
+        }
+
+        // The sky scan already found the lowest unobstructed block.
+        // Strip the lower padding. Zero denotes an unobstructed column,
+        // including the face between bedrock height and the lower layer.
+        if let Some(sources) = sources {
+            sources.lowest_source_y = lowest_sky15_y.map(|v| {
+                if v == 0 {
+                    sources.min_y
+                } else {
+                    min_y + i32::from(v) - 16
+                }
+            });
         }
 
         for z in 0..16_usize {
@@ -3090,6 +3116,16 @@ impl ChunkLightEngine {
         chunk: ChunkPos,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
     ) {
+        self.initialize_with_sources(store, chunk, props_fn, None);
+    }
+
+    fn initialize_with_sources(
+        &mut self,
+        store: &ChunkStore,
+        chunk: ChunkPos,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        prepared: Option<ChunkSkyLightSources>,
+    ) {
         let Some(sections) = store.chunk_section_views(chunk) else {
             return;
         };
@@ -3109,8 +3145,11 @@ impl ChunkLightEngine {
                 .initialize_column(chunk, self.min_section_y, &sections);
         }
         if self.has_sky_light {
-            let mut sources = ChunkSkyLightSources::new(self.geometry.min_y);
-            sources.fill_from_sections(self.geometry.min_y, &sections, props_fn);
+            let sources = prepared.unwrap_or_else(|| {
+                let mut sources = ChunkSkyLightSources::new(self.geometry.min_y);
+                sources.fill_from_sections(self.geometry.min_y, &sections, props_fn);
+                sources
+            });
             self.sky_sources.insert(chunk, sources);
         }
         self.block.storage.materialize_added_sections();

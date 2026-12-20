@@ -158,21 +158,46 @@ impl Drop for Worker {
 
 #[derive(Default)]
 pub(super) struct Frames {
-    worker: Option<Worker>,
-    disabled: bool,
+    workers: Vec<Worker>,
+    // Stop growing on a thread or channel failure. Any surviving worker
+    // can still finish jobs. The owner always has a synchronous fallback.
+    capped: bool,
     pub(super) hits: u64,
 }
 
 impl Frames {
+    fn pending(&self) -> usize {
+        self.workers.iter().map(|w| w.pending.len()).sum()
+    }
+
     fn submit(&mut self, request: Request) {
-        if self.disabled {
+        let limit = ironleaf_world::dimensions::TerrainCapacity::detect().frame_workers();
+        // The host disables automatic submission on smaller machines.
+        // An explicit preparation request can still use one encoder.
+        self.submit_with_limit(request, limit.max(1));
+    }
+
+    fn submit_with_limit(&mut self, request: Request, limit: usize) {
+        if self.pending() >= JOBS {
             return;
         }
-        if self.worker.is_none() {
-            self.worker = Worker::start();
+        // Start a second encoder only if the first has work. Count both
+        // FIFOs, including completed replies, against the same job budget.
+        if !self.capped
+            && self.workers.len() < limit.min(2)
+            && self.workers.iter().all(|w| !w.pending.is_empty())
+        {
+            match Worker::start() {
+                Some(worker) => self.workers.push(worker),
+                None => self.capped = true,
+            }
         }
-        let Some(worker) = &mut self.worker else {
-            self.disabled = true;
+        let Some((index, worker)) = self
+            .workers
+            .iter_mut()
+            .enumerate()
+            .min_by_key(|(_, w)| w.pending.len())
+        else {
             return;
         };
         let pending = Pending {
@@ -180,33 +205,39 @@ impl Frames {
             threshold: request.threshold,
             submitted: Instant::now(),
         };
-        if worker.pending.len() < JOBS
-            && let Some(tx) = &worker.input
+        if let Some(tx) = &worker.input
             && tx.try_send(request).is_ok()
         {
             worker.pending.push_back(pending);
+        } else {
+            // At most JOBS - 1 requests existed before this send.
+            // A channel of size JOBS cannot be full here.
+            self.capped = true;
+            self.workers.swap_remove(index);
         }
     }
 
     fn take(&mut self) -> Option<ResultFrame> {
-        let worker = self.worker.as_mut()?;
-        if worker.pending.is_empty() {
-            return None;
-        }
-        match worker.output.try_recv() {
-            Ok(reply) => {
-                // One FIFO worker produces one reply per request, including
-                // unsuccessful and oversized encodings.
-                worker.pending.pop_front();
-                Some(reply)
+        let mut index = 0;
+        while let Some(worker) = self.workers.get_mut(index) {
+            if worker.pending.is_empty() {
+                index += 1;
+                continue;
             }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.disabled = true;
-                self.worker = None;
-                None
+            match worker.output.try_recv() {
+                Ok(reply) => {
+                    // Each worker replies in FIFO order even on encode failure.
+                    worker.pending.pop_front();
+                    return Some(reply);
+                }
+                Err(TryRecvError::Empty) => index += 1,
+                Err(TryRecvError::Disconnected) => {
+                    self.capped = true;
+                    self.workers.swap_remove(index);
+                }
             }
         }
+        None
     }
 }
 
@@ -221,11 +252,12 @@ impl VanillaStreamingAdapter {
     /// its priority after one millisecond, even if the worker stalls.
     pub fn preparing_frame(&mut self, pos: ChunkPos, threshold: usize) -> bool {
         self.collect_prepared();
-        let Some(worker) = &self.preparation.worker else {
-            return false;
-        };
         let now = Instant::now();
-        worker.pending.iter().any(|p| p.fresh(pos, threshold, now))
+        self.preparation
+            .workers
+            .iter()
+            .flat_map(|w| &w.pending)
+            .any(|p| p.fresh(pos, threshold, now))
     }
 
     // The ready square can grow by at most nine eligible centers when
@@ -239,16 +271,13 @@ impl VanillaStreamingAdapter {
         threshold: usize,
     ) {
         self.collect_prepared();
-        if self.preparation.disabled || state.pending_stream_light().is_some() {
+        if state.pending_stream_light().is_some()
+            || (self.preparation.capped && self.preparation.workers.is_empty())
+        {
             return;
         }
         for pos in state.ready_stream_centers(finished) {
-            if self
-                .preparation
-                .worker
-                .as_ref()
-                .is_some_and(|w| w.pending.len() >= JOBS)
-            {
+            if self.preparation.pending() >= JOBS {
                 break;
             }
             self.submit_frame(state, records, pos, threshold);
@@ -300,12 +329,7 @@ mod tests {
 
     fn collect(adapter: &mut VanillaStreamingAdapter) {
         let deadline = Instant::now() + Duration::from_secs(15);
-        while adapter
-            .preparation
-            .worker
-            .as_ref()
-            .is_some_and(|w| !w.pending.is_empty())
-        {
+        while adapter.preparation.pending() != 0 {
             assert!(Instant::now() < deadline);
             adapter.collect_prepared();
             thread::yield_now();
@@ -415,15 +439,25 @@ mod tests {
         state.recompute_light_with_neighbors(neighbor);
         assert!(direct(&mut adapter, state)? != latest);
 
+        // Exercise the 24-CPU policy even on a smaller runner. Do not
+        // consume replies until both encoders share the full job budget.
+        let fill = |adapter: &mut VanillaStreamingAdapter| -> Result<(), WorldError> {
+            for _ in 0..JOBS + 4 {
+                let job = Request::capture(state, pos, 256).ok_or(WorldError::Unavailable)?;
+                adapter.preparation.submit_with_limit(job, 2);
+            }
+            let workers = &adapter.preparation.workers;
+            assert_eq!(workers.len(), 2);
+            assert!(workers.iter().all(|w| w.pending.len() == JOBS / 2));
+            Ok(())
+        };
+        let after_lamp = direct(&mut adapter, state)?;
+        adapter.invalidate_outer_chunk_cache(pos);
+        fill(&mut adapter)?;
+        collect(&mut adapter);
+        assert!(direct(&mut adapter, state)? == after_lamp);
         // In-flight work must not keep shutdown waiting on a full channel.
-        for _ in 0..JOBS + 4 {
-            let job = Request::capture(state, pos, 256).ok_or(WorldError::Unavailable)?;
-            adapter.preparation.submit(job);
-        }
-        assert_eq!(
-            adapter.preparation.worker.as_ref().map(|w| w.pending.len()),
-            Some(JOBS)
-        );
+        fill(&mut adapter)?;
         Ok(())
     }
 }

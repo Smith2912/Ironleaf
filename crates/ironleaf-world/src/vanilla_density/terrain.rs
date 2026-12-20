@@ -319,90 +319,14 @@ impl CompiledDensityArena {
             });
         }
         #[cfg(test)]
-        {
-            use crate::vanilla_generator::profile::Stage;
-            let mut rows = out.to_vec();
-            let mut spans = out.to_vec();
-            let mut closed = out.to_vec();
-            let original = Stage::start(25);
-            Self::cave_columns(&corners, levels, out);
-            drop(original);
-            let time = Stage::start(33);
-            Self::cave_rows(&corners, levels, &mut rows);
-            drop(time);
-            let time = Stage::start(34);
-            Self::cave_spans(&corners, levels, &mut spans);
-            drop(time);
-            let time = Stage::start(35);
-            Self::cave_closed(&corners, levels, &mut closed);
-            drop(time);
-            for candidate in [rows, spans, closed] {
-                assert!(
-                    candidate
-                        .iter()
-                        .zip(out.iter())
-                        .all(|(a, b)| a.to_bits() == b.to_bits())
-                );
-            }
-        }
-        #[cfg(not(test))]
+        let _cave_time = crate::vanilla_generator::profile::Stage::start(25);
         Self::cave_columns(&corners, levels, out);
     }
 
     fn cave_columns(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
-        // Four adjacent columns share both Z interpolations. Advance all
-        // four in lockstep, preserving the additive rounding of every Y.
-        let columns = out.as_chunks_mut::<384>().0;
-        for (i, group) in columns.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let offset = (i % 4 + i / 16 * 5) * levels;
-            let az = (i / 4 % 4) as f32 * 0.25;
-            let plane = |y: usize| -> [[f32; 4]; 4] {
-                corners.each_ref().map(|field| {
-                    let a = offset + y;
-                    let near = mth_lerp(az, field[a], field[a + 5 * levels]);
-                    let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
-                    std::array::from_fn(|x| mth_lerp(x as f32 * 0.25, near, far))
-                })
-            };
-            let mut low = plane(0);
-            for y in 0..levels - 1 {
-                let high = plane(y + 1);
-                let mut step = [[0.0; 4]; 4];
-                let mut v = low;
-                for f in 0..4 {
-                    for x in 0..4 {
-                        step[f][x] = (high[f][x] - low[f][x]) * 0.125;
-                        v[f][x] += step[f][x] * 0.0;
-                    }
-                }
-                let [a, b, c, d] = group
-                    .each_mut()
-                    .map(|col| &mut col.as_chunks_mut::<8>().0[y]);
-                for ((a, b), (c, d)) in a.iter_mut().zip(b).zip(c.iter_mut().zip(d)) {
-                    for (x, slot) in [a, b, c, d].into_iter().enumerate() {
-                        let base = Self::eval_unary(UnaryOp::Squeeze, *slot);
-                        let cave = if (-1_000_000.0..0.0).contains(&v[0][x]) {
-                            64.0
-                        } else {
-                            v[1][x] + v[2][x].abs().max(v[3][x].abs()) * 1.5
-                        };
-                        *slot = if cave < base { cave } else { base };
-                    }
-                    for f in 0..4 {
-                        for x in 0..4 {
-                            v[f][x] += step[f][x];
-                        }
-                    }
-                }
-                low = high;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn cave_rows(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
-        // Four adjacent columns share both Z interpolations. Advance all
-        // four in lockstep, preserving the additive rounding of every Y.
+        // Interpolate four adjacent columns together, preserving every
+        // repeated Y addition. Keep just one 4×8 tile of cave limits
+        // before combining with the contiguous vertical density spans.
         let columns = out.as_chunks_mut::<384>().0;
         for (i, group) in columns.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let offset = (i % 4 + i / 16 * 5) * levels;
@@ -445,104 +369,6 @@ impl CompiledDensityArena {
                     for (slot, row) in span.iter_mut().zip(caves.iter()) {
                         let base = Self::eval_unary(UnaryOp::Squeeze, *slot);
                         *slot = if row[x] < base { row[x] } else { base };
-                    }
-                }
-                low = high;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn cave_spans(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
-        // Four adjacent columns share both Z interpolations. Advance all
-        // four in lockstep, preserving the additive rounding of every Y.
-        let columns = out.as_chunks_mut::<384>().0;
-        for (i, group) in columns.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let offset = (i % 4 + i / 16 * 5) * levels;
-            let az = (i / 4 % 4) as f32 * 0.25;
-            let plane = |y: usize| -> [[f32; 4]; 4] {
-                corners.each_ref().map(|field| {
-                    let a = offset + y;
-                    let near = mth_lerp(az, field[a], field[a + 5 * levels]);
-                    let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
-                    std::array::from_fn(|x| mth_lerp(x as f32 * 0.25, near, far))
-                })
-            };
-            let mut low = plane(0);
-            for y in 0..levels - 1 {
-                let high = plane(y + 1);
-                for (x, column) in group.iter_mut().enumerate() {
-                    let span = &mut column.as_chunks_mut::<8>().0[y];
-                    let values = |f: usize| -> [f32; 8] {
-                        let step = (high[f][x] - low[f][x]) * 0.125;
-                        let mut v = low[f][x] + step * 0.0;
-                        std::array::from_fn(|_| {
-                            let sample = v;
-                            v += step;
-                            sample
-                        })
-                    };
-                    let gate = values(0);
-                    let thickness = values(1);
-                    let a = values(2);
-                    let b = values(3);
-                    for k in 0..8 {
-                        let base = Self::eval_unary(UnaryOp::Squeeze, span[k]);
-                        let cave = thickness[k] + a[k].abs().max(b[k].abs()) * 1.5;
-                        let closed = (-1_000_000.0..0.0).contains(&gate[k]);
-                        span[k] = if !closed && cave < base { cave } else { base };
-                    }
-                }
-                low = high;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn cave_closed(corners: &[[f32; 25 * LEVELS]; 4], levels: usize, out: &mut [f32]) {
-        // Four adjacent columns share both Z interpolations. Advance all
-        // four in lockstep, preserving the additive rounding of every Y.
-        let columns = out.as_chunks_mut::<384>().0;
-        for (i, group) in columns.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let offset = (i % 4 + i / 16 * 5) * levels;
-            let az = (i / 4 % 4) as f32 * 0.25;
-            let plane = |y: usize| -> [[f32; 4]; 4] {
-                corners.each_ref().map(|field| {
-                    let a = offset + y;
-                    let near = mth_lerp(az, field[a], field[a + 5 * levels]);
-                    let far = mth_lerp(az, field[a + levels], field[a + 6 * levels]);
-                    std::array::from_fn(|x| mth_lerp(x as f32 * 0.25, near, far))
-                })
-            };
-            let mut low = plane(0);
-            for y in 0..levels - 1 {
-                let high = plane(y + 1);
-                for (x, column) in group.iter_mut().enumerate() {
-                    let span = &mut column.as_chunks_mut::<8>().0[y];
-                    let values = |f: usize| -> [f32; 8] {
-                        let step = (high[f][x] - low[f][x]) * 0.125;
-                        let mut v = low[f][x] + step * 0.0;
-                        std::array::from_fn(|_| {
-                            let sample = v;
-                            v += step;
-                            sample
-                        })
-                    };
-                    let gate = values(0);
-                    if gate.iter().all(|g| (-1_000_000.0..0.0).contains(g)) {
-                        for slot in span {
-                            *slot = Self::eval_unary(UnaryOp::Squeeze, *slot);
-                        }
-                        continue;
-                    }
-                    let thickness = values(1);
-                    let a = values(2);
-                    let b = values(3);
-                    for k in 0..8 {
-                        let base = Self::eval_unary(UnaryOp::Squeeze, span[k]);
-                        let cave = thickness[k] + a[k].abs().max(b[k].abs()) * 1.5;
-                        let closed = (-1_000_000.0..0.0).contains(&gate[k]);
-                        span[k] = if !closed && cave < base { cave } else { base };
                     }
                 }
                 low = high;

@@ -853,11 +853,12 @@ impl MultiplayerWorldCoordinator {
         let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
         if !legacy_editors {
             eprintln!(
-                "Ironleaf capacity logical_cpus={} memory_bytes={:?} terrain_workers={} chunks_per_dimension={}",
+                "Ironleaf capacity logical_cpus={} memory_bytes={:?} terrain_workers={} chunks_per_dimension={} frame_workers={}",
                 capacity.logical_cpus,
                 capacity.memory_bytes,
                 capacity.view_workers,
-                capacity.chunks_per_dimension
+                capacity.chunks_per_dimension,
+                capacity.frame_workers()
             );
         }
         let rt_cfg = WorldRuntimeConfig {

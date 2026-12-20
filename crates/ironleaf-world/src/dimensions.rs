@@ -1824,6 +1824,11 @@ mod tests {
             reference.run_light_updates(&store, vanilla_light_shape_props);
         }
         for &pos in order {
+            assert_eq!(
+                reference.sky_sources(pos),
+                state.light_engine.sky_sources(pos),
+                "sky sources {pos:?}"
+            );
             let expected = reference.export_chunk_light(pos);
             assert!(expected.is_some());
             assert!(

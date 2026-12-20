@@ -585,7 +585,7 @@ impl MultiplayerWorld {
         let state = rt.dimensions.dimension(dim);
         if let Some(finished) = pending
             && dim == VanillaDimensionId::Overworld
-            && ironleaf_world::dimensions::TerrainCapacity::detect().logical_cpus >= 4
+            && ironleaf_world::dimensions::TerrainCapacity::detect().frame_workers() > 0
             && state.pending_stream_light().is_none()
             && let Some(adapter) = &mut rt.overworld.adapter
         {
