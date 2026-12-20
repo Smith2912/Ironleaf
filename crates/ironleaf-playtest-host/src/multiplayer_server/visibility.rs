@@ -493,10 +493,8 @@ mod tests {
                             entity.is_some_and(|e| e.1 == *uuid && visible(e.2))
                         }
                     });
-                    let exits: Vec<_> = view
-                        .ids()
-                        .filter(|id| !retained.contains_key(id))
-                        .collect();
+                    let exits: Vec<_> =
+                        view.ids().filter(|id| !retained.contains_key(id)).collect();
                     let enters: Vec<_> = live
                         .iter()
                         .filter(|e| !retained.contains_key(&e.0) && visible(e.2))
