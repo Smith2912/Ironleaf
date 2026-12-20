@@ -545,8 +545,9 @@ impl VanillaChunkGenerator {
         if dimension == DimensionId::Overworld {
             surface_system.prepare_overworld(router.arena(), &mut rs)?;
         }
+        let router = Arc::new(router);
         let structure_planner =
-            StructurePlanner::new(dimension, seed, Some((&biome_source, &router)));
+            StructurePlanner::for_generator(dimension, seed, &biome_source, &router);
         let ns = preset.noise_settings();
 
         Ok(Self {
@@ -558,7 +559,7 @@ impl VanillaChunkGenerator {
             gen_height: ns.height.max(1) as usize,
             sea_level,
             surface_rule,
-            router: Arc::new(router),
+            router,
             biome_source,
             surface_system: Arc::new(surface_system),
             structure_planner,
@@ -660,7 +661,18 @@ impl VanillaChunkGenerator {
 
     #[inline]
     pub fn structure_planner(&self) -> &StructurePlanner {
-        &self.structure_planner
+        self.structure_planner.complete()
+    }
+
+    /// Test a single placement without materializing distant ring positions.
+    pub fn is_placement_chunk_for_set(&self, set: usize, chunk: ChunkPos) -> bool {
+        self.structure_planner.is_placement_chunk_for_set(set, chunk)
+    }
+
+    /// Nearest stronghold by horizontal block distance. The anchor is
+    /// measured from the chunk origin on both axes (eye 8, locate 4).
+    pub fn nearest_stronghold(&self, origin: [i32; 2], anchor: i32) -> Option<ChunkPos> {
+        self.structure_planner.nearest_stronghold(origin, anchor)
     }
 
     #[inline]

@@ -4140,6 +4140,9 @@ pub struct StructurePlanner {
     pub dimension: DimensionId,
     pub seed: i64,
     pub stronghold_rings: Vec<ChunkPos>,
+    // Only used inside the chunk generator. The public accessor returns
+    // a complete ordered ring list for callers that request all positions.
+    deferred: Option<std::sync::Arc<rings::Deferred>>,
     starts_cache: BTreeMap<ChunkPos, Vec<StructureStart>>,
     starts_order: VecDeque<ChunkPos>,
     // A 17×17 query usually visits empty sources. Remember negative
@@ -4150,12 +4153,8 @@ pub struct StructurePlanner {
 impl StructurePlanner {
     pub(crate) fn without_cache(&self) -> Self {
         Self {
-            dimension: self.dimension,
-            seed: self.seed,
-            stronghold_rings: self.stronghold_rings.clone(),
-            empty_starts: Vec::new(),
-            starts_cache: BTreeMap::new(),
-            starts_order: VecDeque::new(),
+            deferred: self.deferred.clone(),
+            ..Self::with_rings(self.dimension, self.seed, self.stronghold_rings.clone())
         }
     }
 
@@ -4190,10 +4189,15 @@ impl StructurePlanner {
         } else {
             Vec::new()
         };
+        Self::with_rings(dimension, seed, stronghold_rings)
+    }
+
+    fn with_rings(dimension: DimensionId, seed: i64, stronghold_rings: Vec<ChunkPos>) -> Self {
         Self {
             dimension,
             seed,
             stronghold_rings,
+            deferred: None,
             empty_starts: Vec::new(),
             starts_cache: BTreeMap::new(),
             starts_order: VecDeque::new(),
@@ -4205,7 +4209,10 @@ impl StructurePlanner {
             return false;
         };
         match ss.placement {
-            StaticPlacement::ConcentricRings { .. } => self.stronghold_rings.contains(&chunk),
+            StaticPlacement::ConcentricRings { .. } => self.deferred.as_ref().map_or_else(
+                || self.stronghold_rings.contains(&chunk),
+                |rings| rings.contains(chunk),
+            ),
             StaticPlacement::RandomSpread {
                 spacing,
                 separation,

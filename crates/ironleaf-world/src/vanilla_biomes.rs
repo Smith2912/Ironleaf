@@ -1044,6 +1044,24 @@ impl<T: Copy> ClimateRTree<T> {
         }
     }
 
+    // Strictly worse subtrees cannot contain another minimum. Equal
+    // distances must include every leaf, even with identical biome IDs.
+    pub(crate) fn unique(&self, nearest: ClimateMatch) -> bool {
+        self.only_match(self.root, &nearest)
+    }
+
+    fn only_match(&self, i: usize, nearest: &ClimateMatch) -> bool {
+        if i == nearest.leaf || self.nodes[i].distance(&nearest.target) > nearest.cost {
+            return true;
+        }
+        match &self.nodes[i] {
+            RTreeNode::Leaf { .. } => false,
+            RTreeNode::SubTree { children, .. } => {
+                children.iter().all(|&child| self.only_match(child, nearest))
+            }
+        }
+    }
+
     pub fn search(&self, target: ClimateTargetPoint, last_leaf: &mut Option<usize>) -> T {
         let target_arr = target.to_parameter_array();
         let best_idx = self.search_node(self.root, &target_arr, *last_leaf);
@@ -1543,11 +1561,10 @@ impl<T: Copy> ClimateParameterList<T> {
         self.index.nearest(point)
     }
 
-    pub(crate) fn index(&self) -> &ClimateRTree<T> {
+    pub(crate) fn index(&self) -> &Arc<ClimateRTree<T>> {
         &self.index
     }
 
-    #[cfg(test)]
     pub(crate) fn last_leaf(&self) -> Option<usize> {
         *self.last_leaf.borrow()
     }

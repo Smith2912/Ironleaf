@@ -3474,18 +3474,11 @@ impl WorldRuntime {
             .dimensions
             .dimension(dim)
             .generator()
-            .structure_planner()
-            .stronghold_rings
-            .iter()
+            .nearest_stronghold([pos[0] as i32, pos[2] as i32], 8)
             .map(|c| BlockPos {
                 x: c.x * 16 + 8,
                 y: 32,
                 z: c.z * 16 + 8,
-            })
-            .min_by_key(|b| {
-                let dx = i64::from(b.x) - pos[0] as i64;
-                let dz = i64::from(b.z) - pos[2] as i64;
-                dx * dx + dz * dz
             })
         else {
             return false;
@@ -14459,20 +14452,16 @@ impl WorldRuntime {
         }
 
         if let Some(struct_id) = structure_from_name(bare) {
-            let planner = generator.structure_planner();
             if bare.ends_with("stronghold") && dim == DimensionId::Overworld {
-                let mut best: Option<(i64, BlockPos)> = None;
-                for &cp in &planner.stronghold_rings {
-                    let bx = cp.x * 16 + 4;
-                    let bz = cp.z * 16 + 4;
-                    let d2 = i64::from(bx - origin.x).pow(2) + i64::from(bz - origin.z).pow(2);
-                    if d2 <= i64::from(radius) * i64::from(radius)
-                        && best.is_none_or(|(bd2, _)| d2 < bd2)
-                    {
-                        best = Some((d2, BlockPos { x: bx, y: 0, z: bz }));
-                    }
-                }
-                return Ok(best.map(|(_, bp)| bp));
+                let Some(cp) = generator.nearest_stronghold([origin.x, origin.z], 4) else {
+                    return Ok(None);
+                };
+                let bx = cp.x * 16 + 4;
+                let bz = cp.z * 16 + 4;
+                let dx = i128::from(bx) - i128::from(origin.x);
+                let dz = i128::from(bz) - i128::from(origin.z);
+                let within = dx * dx + dz * dz <= i128::from(radius).pow(2);
+                return Ok(within.then_some(BlockPos { x: bx, y: 0, z: bz }));
             }
             let st_meta = &STRUCTURES[usize::from(struct_id.0)];
             let origin_cx = origin.x.div_euclid(16);
@@ -14505,7 +14494,7 @@ impl WorldRuntime {
                                 let probe_cx = (gx0 + gdx) * spacing;
                                 let probe_cz = (gz0 + gdz) * spacing;
                                 let cand = random_spread_chunk(
-                                    planner.seed,
+                                    generator.seed(),
                                     spacing,
                                     separation,
                                     spread_type,
@@ -14513,7 +14502,7 @@ impl WorldRuntime {
                                     probe_cx,
                                     probe_cz,
                                 );
-                                if !planner.is_placement_chunk_for_set(set_idx, cand) {
+                                if !generator.is_placement_chunk_for_set(set_idx, cand) {
                                     continue;
                                 }
                                 let bx = cand.x * 16 + 8;

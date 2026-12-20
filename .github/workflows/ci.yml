@@ -92,6 +92,7 @@ jobs:
             --config profile.release.codegen-units=16)
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --test-threads=1 --nocapture prepared_strongholds_preserve_positions \
+            stronghold_climate_suffix_replays_ties \
             concentric_rings_and_random_spread_placements_are_deterministic \
             terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
             fresh_section_matches_normal_writes random_state_instantiates_overworld \
@@ -155,7 +156,7 @@ jobs:
             cave_columns_keep_all_interpolated_bits \
             prepared_light_ sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 83 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 84 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
@@ -179,14 +180,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-          ref: c5ee88609d0b24cf039e80cd0560c5c2d92d022e
+          ref: 97e1b26eb4a8e0f62c881ffabc72f44d8d30a169
           path: control
-      - name: Compare the previous movement queue on this same runner
+      - name: Compare eager and deferred stronghold searches on this runner
         shell: bash
         working-directory: control
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = c5ee88609d0b24cf039e80cd0560c5c2d92d022e
+          test "$(git rev-parse HEAD)" = 97e1b26eb4a8e0f62c881ffabc72f44d8d30a169
           docker build -f tools/performance/Dockerfile -t ironleaf-before .
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --memory 13g --pids-limit 512 \
