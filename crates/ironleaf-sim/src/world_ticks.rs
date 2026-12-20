@@ -1504,9 +1504,26 @@ impl RandomTickEngine {
 
     #[inline]
     pub fn should_random_tick(state: VanillaBlockState) -> bool {
-        if is_randomly_ticking(state) {
-            return true;
-        }
+        // Block names, tags and copper families are fixed by the registry.
+        // Resolve them once per block, retaining state-specific flags. The
+        // immutable table has exactly one byte per valid state (35,723).
+        static ACTIVE: std::sync::OnceLock<Box<[bool]>> = std::sync::OnceLock::new();
+        let flags = ACTIVE.get_or_init(|| {
+            let mut flags = vec![false; ironleaf_model::MAX_VANILLA_BLOCK_STATE as usize + 1];
+            for block in &ironleaf_model::blocks::BLOCKS {
+                let always = Self::ticks_by_block(block.default_state);
+                let start = block.state_start as usize;
+                let end = start + usize::from(block.state_count);
+                for (slot, id) in flags[start..end].iter_mut().zip(start..) {
+                    *slot = always || is_randomly_ticking(VanillaBlockState(id as u32));
+                }
+            }
+            flags.into_boxed_slice()
+        });
+        flags.get(state.0 as usize).copied().unwrap_or(false)
+    }
+
+    fn ticks_by_block(state: VanillaBlockState) -> bool {
         let Some(name) = block_name(state) else {
             return false;
         };
@@ -3729,6 +3746,18 @@ mod tests {
                 .any(|ev| ev.pos.x == 9 && ev.fall_damage > 0.0)
         );
         Ok(())
+    }
+
+    #[test]
+    fn random_tick_lookup_matches_every_state_and_tag() {
+        for id in (0..=ironleaf_model::MAX_VANILLA_BLOCK_STATE + 1).chain([u32::MAX]) {
+            let state = VanillaBlockState(id);
+            assert_eq!(
+                RandomTickEngine::should_random_tick(state),
+                is_randomly_ticking(state) || RandomTickEngine::ticks_by_block(state),
+                "state {id}"
+            );
+        }
     }
 
     #[test]

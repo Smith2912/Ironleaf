@@ -9,6 +9,7 @@ use ironleaf_sim::entities::EntityInstance;
 // tick. The references prevent reusing wire bytes after a world mutation.
 pub(super) struct Live<'a> {
     entities: BTreeMap<i32, &'a EntityInstance>,
+    presence: Vec<(i32, [u8; 16], ChunkPos)>,
     motion: movement::TickMotion,
     has_riders: bool,
 }
@@ -24,8 +25,13 @@ pub(super) fn live(rt: &WorldRuntime, dim: VanillaDimensionId) -> Live<'_> {
         .collect();
     let motion = movement::TickMotion::new(&entities);
     let has_riders = entities.values().any(|e| !e.passenger_ids.is_empty());
+    let presence = entities
+        .iter()
+        .map(|(&id, e)| (id, e.uuid, chunk(e.pos)))
+        .collect();
     Live {
         entities,
+        presence,
         motion,
         has_riders,
     }
@@ -63,6 +69,44 @@ pub(super) struct View {
 }
 
 impl View {
+    // Both lists use ascending wire IDs. Merge them once, retiring
+    // replaced UUIDs before any new spawns. An absent dying entity stays
+    // visible until its deadline unless another entity reuses that ID.
+    fn changes(
+        &self,
+        live: &[(i32, [u8; 16], ChunkPos)],
+        tick: u64,
+        visible: impl Fn(ChunkPos) -> bool,
+    ) -> (Vec<i32>, Vec<i32>) {
+        let mut known = self.known.iter().peekable();
+        let mut exits = Vec::new();
+        let mut arrivals = Vec::new();
+        let expired = |id: &i32| self.dying.get(id).is_none_or(|&until| tick >= until);
+        for &(id, uuid, pos) in live {
+            while let Some((&old, _)) = known.next_if(|entry| *entry.0 < id) {
+                if expired(&old) {
+                    exits.push(old);
+                }
+            }
+            let inside = visible(pos);
+            if let Some((_, previous)) = known.next_if(|entry| *entry.0 == id) {
+                if inside && *previous == uuid && !self.dying(id) {
+                    continue;
+                }
+                exits.push(id);
+            }
+            if inside {
+                arrivals.push(id);
+            }
+        }
+        for (&old, _) in known {
+            if expired(&old) {
+                exits.push(old);
+            }
+        }
+        (exits, arrivals)
+    }
+
     pub(super) fn ids(&self) -> impl Iterator<Item = i32> + '_ {
         self.known.keys().copied()
     }
@@ -115,6 +159,20 @@ pub(super) fn chunk([x, _, z]: [f64; 3]) -> ChunkPos {
         x: (x.floor() as i32).div_euclid(16),
         z: (z.floor() as i32).div_euclid(16),
     }
+}
+
+// A full square permits two integer differences per membership check.
+// Prove both cardinality and containment with the actual sent set. A
+// partially drained queue or an old center always has an exact fallback.
+fn full_square(sent: &BTreeSet<ChunkPos>, center: ChunkPos) -> Option<u32> {
+    let width = sent.len().isqrt();
+    if width.is_multiple_of(2) || width * width != sent.len() || width > 25 {
+        return None;
+    }
+    let r = (width / 2) as u32;
+    sent.iter()
+        .all(|p| p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= r)
+        .then_some(r)
 }
 
 impl PlayerSessionState {
@@ -247,42 +305,31 @@ impl PlayerSessionState {
             return;
         }
         let entities = &live.entities;
-        let exits = self
-            .view
-            .known
-            .iter()
-            .filter(|(id, uuid)| {
-                // A recycled ID must leave before the replacement spawns.
-                if let Some(until) = self.view.dying.get(id) {
-                    return rt.world_tick >= *until || entities.contains_key(id);
-                }
-                entities
-                    .get(id)
-                    .is_none_or(|e| e.uuid != **uuid || !self.received_terrain(e.pos))
-            })
-            .map(|(&id, _)| id)
-            .collect();
+        let center = self.center_chunk;
+        let radius = if live.presence.len() >= 32 && self.pending_chunks.is_empty() {
+            full_square(&self.sent_chunks, center)
+        } else {
+            None
+        };
+        let (exits, arrivals) = self.view.changes(&live.presence, rt.world_tick, |pos| {
+            if let Some(r) = radius {
+                pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) <= r
+            } else {
+                self.sent_chunks.contains(&pos)
+            }
+        });
         if !self.forget_entities(exits) {
             return;
         }
-
         let mut budget = Budget::new(self);
-        // After successful removals, every known non-dying entity has a
-        // matching UUID and terrain in this view. Equal counts then imply
-        // there are no pending spawns.
-        if self.view.known.len() != entities.len() || !self.view.dying.is_empty() {
-            for (&id, entity) in entities {
-                if self.view.knows(id) || !self.received_terrain(entity.pos) {
-                    continue;
-                }
-                if self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
-                    break;
-                }
-                if let Some(snapshot) = rt.entity_snapshot(self.dimension, id)
-                    && !self.enter(&snapshot, &mut budget)
-                {
-                    break;
-                }
+        for id in arrivals {
+            if self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
+                break;
+            }
+            if let Some(snapshot) = rt.entity_snapshot(self.dimension, id)
+                && !self.enter(&snapshot, &mut budget)
+            {
+                break;
             }
         }
 
@@ -383,6 +430,81 @@ impl MultiplayerWorld {
             .filter(|p| p.dimension == dim && p.view.knows(vehicle))
         {
             p.vehicle_links(vehicle, passengers, &wire, &mut Budget::new(p), true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_requires_the_entire_square_at_the_current_center() {
+        let center = ChunkPos { x: -31, z: -38 };
+        let mut sent = BTreeSet::new();
+        assert_eq!(full_square(&sent, center), None);
+        for r in 0..=12 {
+            for x in center.x - r..=center.x + r {
+                for z in center.z - r..=center.z + r {
+                    sent.insert(ChunkPos { x, z });
+                }
+            }
+            assert_eq!(full_square(&sent, center), Some(r as u32));
+            let shifted = ChunkPos {
+                x: center.x + 1,
+                ..center
+            };
+            assert_eq!(full_square(&sent, shifted), None);
+        }
+        sent.remove(&center);
+        assert_eq!(full_square(&sent, center), None);
+        sent.insert(ChunkPos { x: 1, z: -38 });
+        assert_eq!(full_square(&sent, center), None);
+    }
+
+    #[test]
+    fn visibility_merge_matches_individual_id_and_terrain_lookups() {
+        let visible = |p: ChunkPos| p.x >= 0;
+        for seen in 0..64 {
+            let mut view = View::default();
+            for id in 0..6 {
+                if seen & (1 << id) != 0 {
+                    view.known.insert(id, [id as u8; 16]);
+                    if id % 3 == 0 {
+                        view.dying.insert(id, 20);
+                    }
+                }
+            }
+            for mask in 0..64 {
+                let live: Vec<_> = (0..6)
+                    .filter(|&id| mask & (1 << id) != 0)
+                    .map(|id| {
+                        let uuid = if id == 4 { [17; 16] } else { [id as u8; 16] };
+                        (id, uuid, ChunkPos { x: id - 2, z: 0 })
+                    })
+                    .collect();
+                for tick in [19, 20] {
+                    let mut retained = view.known.clone();
+                    retained.retain(|&id, uuid| {
+                        let entity = live.iter().find(|e| e.0 == id);
+                        if let Some(until) = view.dying.get(&id) {
+                            tick < *until && entity.is_none()
+                        } else {
+                            entity.is_some_and(|e| e.1 == *uuid && visible(e.2))
+                        }
+                    });
+                    let exits: Vec<_> = view
+                        .ids()
+                        .filter(|id| !retained.contains_key(id))
+                        .collect();
+                    let enters: Vec<_> = live
+                        .iter()
+                        .filter(|e| !retained.contains_key(&e.0) && visible(e.2))
+                        .map(|e| e.0)
+                        .collect();
+                    assert_eq!(view.changes(&live, tick, visible), (exits, enters));
+                }
+            }
         }
     }
 }

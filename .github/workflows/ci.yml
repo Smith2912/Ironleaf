@@ -204,12 +204,13 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-sim -- \
             --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps \
             dense_contacts_preserve_pair_order shard_index_validates_collisions \
+            random_tick_lookup_matches_every_state random_ticks_cover_crops \
             mutf8_metadata_variants_poses_pushing_and_boat_status
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --test-threads=1 terrain_worker:: moving_views_keep_nearby_chunks \
             forked_view_shares_hot_terrain forest_corner_survives_decoration_cache_turnover
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
-            --test-threads=1 phase7:: frame_pool:: movement::tests:: \
+            --test-threads=1 phase7:: frame_pool:: movement::tests:: visibility::tests:: \
             slowest_tick_keeps_its_own_breakdown chunk_flow_obeys stream_burst_stops_on_wait \
             simulation_budget_tracks_membership_without_changing_view_radius \
             mob_sun_death wave4_sharded_mobs_packets \
