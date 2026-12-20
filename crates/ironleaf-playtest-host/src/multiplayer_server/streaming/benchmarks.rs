@@ -122,7 +122,12 @@ fn stream_unexplored_view() -> Result<(), String> {
     world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
     world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
     let center = ChunkPos { x: 412, z: -300 };
-    let store = world.coordinator.runtime().dimensions.dimension(dim).store();
+    let store = world
+        .coordinator
+        .runtime()
+        .dimensions
+        .dimension(dim)
+        .store();
     for z in center.z - 13..=center.z + 13 {
         for x in center.x - 13..=center.x + 13 {
             assert!(!store.is_loaded(ChunkPos { x, z }));

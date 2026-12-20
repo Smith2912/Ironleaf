@@ -1,6 +1,9 @@
 //! MC 26.3 (`70d65961`) compiled `DensityFunction` AST, arena, optimizer,
 //! and evaluator supporting all 33 op types and all 55 named `density_function` graphs.
 
+mod terrain;
+pub(crate) use terrain::TerrainEdges;
+
 use std::collections::BTreeMap;
 
 use crate::vanilla_noise_defs::{
@@ -4337,6 +4340,20 @@ impl CompiledDensityArena {
         };
         let mut cell_buf = ctx.acquire_buffer(cell_vol.size());
         self.eval_volume(ctx, input, cell_vol, &mut cell_buf);
+        if cell_size_xz == 4
+            && cell_size_y == 8
+            && volume.size_x == 16
+            && volume.size_z == 16
+            && volume.size_y != 0
+            && volume.size_y.is_multiple_of(8)
+            && volume.min_x == cell_vol.min_x
+            && volume.min_y == cell_vol.min_y
+            && volume.min_z == cell_vol.min_z
+        {
+            terrain::interpolate(&cell_buf, volume.size_y, out);
+            ctx.release_buffer(cell_buf);
+            return;
+        }
 
         for cz in 0..count_z {
             let ncz = (cz + 1).min(cell_vol.size_z - 1);

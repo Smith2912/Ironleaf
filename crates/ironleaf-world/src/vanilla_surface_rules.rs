@@ -851,6 +851,7 @@ impl SurfaceSystem {
             volume,
             self.preliminary_surface_graph,
         )?;
+        let underground = compiled_rule.underground();
 
         for x in 0..16_usize {
             for z in 0..16_usize {
@@ -882,6 +883,12 @@ impl SurfaceSystem {
 
                 ctx.update_xz(block_x, block_z, grad_x, grad_z);
 
+                let surface_min = if underground.is_some() {
+                    ctx.min_surface_level(arena, sampler_ctx)
+                } else {
+                    min_y
+                };
+                let ore_start = (x + (z << 4)) * volume.size_y;
                 let mut stone_above_depth = 0_i32;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
@@ -919,7 +926,19 @@ impl SurfaceSystem {
                         let stone_depth_below = y - next_ceiling_stone_y + 1;
                         ctx.update_y(stone_above_depth, stone_depth_below, water_height, y);
                         let biome = biome_at(block_x, y, block_z);
-                        if let Some(new_state) =
+                        if y < surface_min
+                            && y_off < volume.size_y
+                            && let Some(deep) = &underground
+                            && y >= deep.floor_end
+                            && (y <= deep.solid_end || y >= deep.blend_end)
+                            && deep.copper[ore_start + y_off] <= 0.0
+                            && deep.iron[ore_start + y_off] <= 0.0
+                            && !deep.exceptions.contains(&biome)
+                        {
+                            if y <= deep.solid_end {
+                                blocks_y_fast[col_base + y_off] = deep.solid;
+                            }
+                        } else if let Some(new_state) =
                             compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
                         {
                             blocks_y_fast[col_base + y_off] = new_state;
@@ -1263,6 +1282,82 @@ pub struct CompiledMaterialRule {
     conds: Vec<CompiledCond>,
     rules: Vec<CompiledRule>,
     root: usize,
+}
+
+// A compiled Overworld sequence can often settle a deep block without
+// descending the rule tree. Recognize the guards from the compiled rules,
+// so a changed rule shape automatically falls back to full evaluation.
+struct Underground<'a> {
+    floor_end: i32,
+    copper: &'a [f32],
+    iron: &'a [f32],
+    exceptions: &'a [BiomeId],
+    solid_end: i32,
+    solid: VanillaBlockState,
+    blend_end: i32,
+}
+
+impl CompiledMaterialRule {
+    fn underground(&self) -> Option<Underground<'_>> {
+        let sequence = |i: usize| match &self.rules[i] {
+            CompiledRule::Sequence(children) => Some(children.as_slice()),
+            _ => None,
+        };
+        let condition = |i: usize| match &self.rules[i] {
+            CompiledRule::Condition { if_true, then_run } => {
+                Some((&self.conds[*if_true], *then_run))
+            }
+            _ => None,
+        };
+        let ore = |i: usize| match &self.rules[i] {
+            CompiledRule::OreVein { density_buf, .. } => Some(density_buf.as_slice()),
+            _ => None,
+        };
+        let &[floor, copper, iron, surface, deep] = sequence(self.root)? else {
+            return None;
+        };
+        let (
+            CompiledCond::VerticalGradient {
+                false_at_and_above, ..
+            },
+            _,
+        ) = condition(floor)?
+        else {
+            return None;
+        };
+        if !matches!(condition(surface)?.0, CompiledCond::AbovePreliminarySurface) {
+            return None;
+        }
+        let &[bands, stone] = sequence(deep)? else {
+            return None;
+        };
+        let (CompiledCond::Biome(exceptions), _) = condition(bands)? else {
+            return None;
+        };
+        let (
+            CompiledCond::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above: blend_end,
+                ..
+            },
+            block,
+        ) = condition(stone)?
+        else {
+            return None;
+        };
+        let CompiledRule::Block(solid) = self.rules[block] else {
+            return None;
+        };
+        Some(Underground {
+            floor_end: *false_at_and_above,
+            copper: ore(copper)?,
+            iron: ore(iron)?,
+            exceptions,
+            solid_end: *true_at_and_below,
+            solid,
+            blend_end: *blend_end,
+        })
+    }
 }
 
 impl CompiledMaterialRule {
@@ -3516,7 +3611,7 @@ mod tests {
                 NamedMaterialRuleId::from_name(rule_id.name()),
                 Some(rule_id)
             );
-            let _compiled = CompiledMaterialRule::compile_named(
+            let compiled = CompiledMaterialRule::compile_named(
                 rule_id,
                 &sys,
                 &mut rs,
@@ -3525,6 +3620,9 @@ mod tests {
                 SurfaceGenerationContext::OVERWORLD,
                 vol,
             )?;
+            if rule_id == NamedMaterialRuleId::Overworld {
+                assert!(compiled.underground().is_some());
+            }
         }
         for &cond_id in &NamedMaterialConditionId::ALL {
             assert_eq!(

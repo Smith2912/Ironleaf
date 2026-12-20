@@ -207,6 +207,7 @@ pub struct VanillaNoiseRouter {
     pub chunk_surface_level: CompiledDensityRef,
     pub final_density: CompiledDensityRef,
     arena: CompiledDensityArena,
+    edges: crate::vanilla_density::TerrainEdges,
     aquifer_random: VanillaPositionalFactory,
     random_state: VanillaRandomState,
 }
@@ -367,6 +368,7 @@ impl VanillaNoiseRouter {
             chunk_surface_level,
             final_density,
             arena,
+            edges: crate::vanilla_density::TerrainEdges::default(),
             aquifer_random,
             random_state,
         })
@@ -1357,6 +1359,65 @@ impl NoiseChunk {
             .unwrap_or(self.default_block)
     }
 
+    /// Only the generator may skip air above the last possible solid.
+    /// Public compute and fill_slice always expose the entire density field.
+    pub(crate) fn compute_terrain(
+        &mut self,
+        router: &VanillaNoiseRouter,
+        ctx: &mut SamplerContext<'_>,
+        out_blocks: &mut [VanillaBlockState],
+    ) -> Result<Vec<[i32; 3]>, DensityError> {
+        let Aquifer::NoiseBased(aq) = &self.aquifer else {
+            return self.compute(router, ctx, out_blocks);
+        };
+        if router.settings.preset != NoiseSettingsPreset::Overworld
+            || out_blocks.len() != self.volume.size()
+        {
+            return self.compute(router, ctx, out_blocks);
+        }
+        let air_from = aq
+            .skip_sampling_above_y
+            .saturating_add(1)
+            .max(aq.global_fluid_picker.sea_status.fluid_level);
+        let Some(height) = router.arena.terrain_density(
+            ctx,
+            router.final_density,
+            self.volume,
+            &router.edges,
+            air_from,
+            &mut self.density_buffer,
+        ) else {
+            return self.compute(router, ctx, out_blocks);
+        };
+        let mut updates = Vec::new();
+        for (column, (dest, densities)) in out_blocks
+            .chunks_exact_mut(384)
+            .zip(self.density_buffer.chunks_exact(384))
+            .enumerate()
+        {
+            let x = self.volume.block_x(column % 16);
+            let z = self.volume.block_z(column / 16);
+            dest[height..].fill(BLOCK_AIR);
+            for i in (0..height).rev() {
+                let density = f64::from(densities[i]);
+                if density > 0.0 {
+                    dest[i] = self.default_block;
+                    continue;
+                }
+                let y = self.volume.block_y(i);
+                let state = self
+                    .aquifer
+                    .compute_substance(&router.arena, ctx, x, y, z, density)
+                    .unwrap_or(self.default_block);
+                dest[i] = state;
+                if self.aquifer.should_schedule_fluid_update() && blocks::has_fluid_flag(state) {
+                    updates.push([x, y, z]);
+                }
+            }
+        }
+        Ok(updates)
+    }
+
     /// Fills `out_blocks` in Y-fast `DensityVolume` order (`iy + (ix + iz * size_x) * size_y`)
     /// iterating top-to-bottom per column matching `NoiseBasedChunkGenerator.doFill`, and
     /// returns coordinates requiring scheduled fluid ticks.
@@ -1485,6 +1546,64 @@ mod tests {
         let end = VanillaFluidPicker::new(0, BLOCK_AIR);
         assert_eq!(end.compute_fluid(0, 0, 0).at(0), BLOCK_AIR);
         assert_eq!(end.compute_fluid(0, 64, 0).at(64), BLOCK_AIR);
+    }
+
+    #[test]
+    fn terrain_edges_and_sky_match_full_volume() -> Result<(), DensityError> {
+        for seed in [0, -789] {
+            let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, seed)?;
+            // Surround a chunk, wrap the cache slots, then revisit it.
+            for (x, z) in [
+                (-2, -1),
+                (0, -1),
+                (-1, 0),
+                (-1, -2),
+                (-1, -1),
+                (31, 31),
+                (-1, -1),
+            ] {
+                let mut ctx = SamplerContext::cached();
+                let mut actual = router.create_chunk_noise_chunk(&mut ctx, x, z)?;
+                let mut full =
+                    router.create_chunk_noise_chunk(&mut SamplerContext::cached(), x, z)?;
+                let mut a = vec![BLOCK_STONE; actual.volume.size()];
+                let mut b = a.clone();
+                let ticks = actual.compute_terrain(&router, &mut ctx, &mut a)?;
+                let expected = full.compute(&router, &mut SamplerContext::cached(), &mut b)?;
+                assert_eq!(ticks, expected);
+                assert!(a == b, "seed={seed} chunk={x},{z}");
+                // A seventeenth X column forces general interpolation.
+                let wider = DensityVolume {
+                    size_x: 17,
+                    ..actual.volume
+                };
+                let mut reference = vec![0.0; wider.size()];
+                router.sample_final_density_volume(
+                    &mut SamplerContext::cached(),
+                    wider,
+                    &mut reference,
+                )?;
+                let height = router
+                    .arena
+                    .terrain_density(
+                        &mut SamplerContext::cached(),
+                        router.final_density,
+                        actual.volume,
+                        &router.edges,
+                        120,
+                        &mut actual.density_buffer,
+                    )
+                    .ok_or(DensityError::BufferSizeMismatch)?;
+                for col in 0..256 {
+                    let start = wider.index_unchecked(col % 16, 0, col / 16);
+                    let original = &reference[start..start + 384];
+                    let fast = &actual.density_buffer[col * 384..][..height];
+                    assert_eq!(&original[..height], fast);
+                    assert!(original[height..].iter().all(|&v| v <= 0.0));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

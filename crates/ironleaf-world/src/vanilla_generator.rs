@@ -808,7 +808,8 @@ impl ProtoPlan {
         let mut noise_ctx = SamplerContext::with_hook(true, &beardifier);
         let mut noise_chunk = router.create_chunk_noise_chunk(&mut noise_ctx, chunk.x, chunk.z)?;
         let mut blocks_y_fast = vec![BLOCK_AIR; 16 * 16 * self.gen_height];
-        let mut fluid_updates = noise_chunk.compute(router, &mut noise_ctx, &mut blocks_y_fast)?;
+        let mut fluid_updates =
+            noise_chunk.compute_terrain(router, &mut noise_ctx, &mut blocks_y_fast)?;
 
         // 4. Surface
         let mut rs = router.random_state().clone();
