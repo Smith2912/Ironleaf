@@ -157,29 +157,6 @@ fn distance_index(distance: usize) -> usize {
     2 * exponent + ((offset >> (exponent - 1)) & 1)
 }
 
-#[inline]
-fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
-    let len_idx = usize::from(LENGTH_INDEX[length]);
-    write_fixed_litlen(writer, 257 + len_idx as u16);
-    let len_extra = LENGTH_EXTRA[len_idx];
-    if len_extra > 0 {
-        writer.write_bits(
-            (length - usize::from(LENGTH_BASE[len_idx])) as u32,
-            len_extra,
-        );
-    }
-
-    let dist_idx = distance_index(distance);
-    writer.write_huffman(dist_idx as u16, 5);
-    let dist_extra = DIST_EXTRA[dist_idx];
-    if dist_extra > 0 {
-        writer.write_bits(
-            (distance - usize::from(DIST_BASE[dist_idx])) as u32,
-            dist_extra,
-        );
-    }
-}
-
 // Each match fits in 31 bits including the 13 possible distance extras.
 // Keep the encoder's first-covering length choice, including length 258.
 const LENGTH_WORD: [(u32, u8); MAX_MATCH + 1] = {
@@ -202,7 +179,7 @@ const LENGTH_WORD: [(u32, u8); MAX_MATCH + 1] = {
 };
 
 #[inline]
-fn write_packed_match(writer: &mut BitWriter, length: usize, distance: usize) {
+fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
     let (len, width) = LENGTH_WORD[length];
     let i = distance_index(distance);
     let code = (i as u32).reverse_bits() >> 27;
@@ -233,37 +210,11 @@ fn matching_prefix(a: &[u8], b: &[u8]) -> usize {
             .count()
 }
 
-trait History: Copy {
-    const EMPTY: Self;
-    fn store(pos: usize, previous: u32) -> Self;
-    fn previous(self, pos: usize) -> u32;
-}
-
-impl History for u32 {
-    const EMPTY: Self = NONE;
-    fn store(_: usize, previous: u32) -> Self {
-        previous
-    }
-    fn previous(self, _: usize) -> u32 {
-        self
-    }
-}
-
-impl History for u16 {
-    const EMPTY: Self = 0;
-    fn store(pos: usize, previous: u32) -> Self {
-        (pos as u32).wrapping_sub(previous).min(u32::from(u16::MAX)) as u16
-    }
-    fn previous(self, pos: usize) -> u32 {
-        (pos as u32).wrapping_sub(u32::from(self))
-    }
-}
-
 #[inline]
-fn insert_pos<H: History>(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [H]) {
+fn insert_pos(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [u32]) {
     if pos + 2 < input.len() {
         let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
-        prev[pos & WINDOW_MASK] = H::store(pos, head[h]);
+        prev[pos & WINDOW_MASK] = head[h];
         head[h] = pos as u32;
     }
 }
@@ -308,24 +259,6 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
-    compress_trial::<0, u32>(input)
-}
-
-#[doc(hidden)]
-pub fn compare_chunk_compression(input: &[u8], mode: usize) -> Result<Vec<u8>, WireError> {
-    match mode {
-        1 => compress_trial::<1, u32>(input),
-        2 => compress_trial::<2, u32>(input),
-        3 => compress_trial::<3, u32>(input),
-        4 => compress_trial::<0, u16>(input),
-        5 => compress_trial::<1, u16>(input),
-        6 => compress_trial::<2, u16>(input),
-        7 => compress_trial::<3, u16>(input),
-        _ => compress_zlib(input),
-    }
-}
-
-fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, WireError> {
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -350,7 +283,7 @@ fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, W
         let mut prev = Vec::new();
         prev.try_reserve_exact(prev_len)
             .map_err(|_| WireError::AllocationFailed)?;
-        prev.resize(prev_len, H::EMPTY);
+        prev.resize(prev_len, NONE);
 
         let mut pos = 0_usize;
         while pos < input.len() {
@@ -361,7 +294,7 @@ fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, W
             }
             let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
             let mut cand = head[h];
-            prev[pos & WINDOW_MASK] = H::store(pos, cand);
+            prev[pos & WINDOW_MASK] = cand;
             head[h] = pos as u32;
 
             let max_len = (input.len() - pos).min(MAX_MATCH);
@@ -379,7 +312,10 @@ fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, W
                 // A full match ends the search immediately, so best_len is
                 // strictly inside both slices whenever the loop continues.
                 let source = &input[cand_usize..cand_usize + max_len];
-                let possible = if MODE & 2 != 0 && best_len >= 3 {
+                // Only a strictly longer match can beat the current one.
+                // Reject candidates with a differing four-byte suffix before
+                // walking a long repeated prefix.
+                let possible = if best_len >= 3 {
                     let start = best_len - 3;
                     source[start..=best_len] == target[start..=best_len]
                 } else {
@@ -400,16 +336,12 @@ fn compress_trial<const MODE: u8, H: History>(input: &[u8]) -> Result<Vec<u8>, W
                 if dist == WINDOW_SIZE {
                     break;
                 }
-                cand = prev[cand_usize & WINDOW_MASK].previous(cand_usize);
+                cand = prev[cand_usize & WINDOW_MASK];
                 steps += 1;
             }
 
             if best_len >= MIN_MATCH {
-                if MODE & 1 != 0 {
-                    write_packed_match(&mut writer, best_len, best_dist);
-                } else {
-                    write_fixed_match(&mut writer, best_len, best_dist);
-                }
+                write_fixed_match(&mut writer, best_len, best_dist);
                 if best_len <= 16 {
                     for k in (pos + 1)..(pos + best_len) {
                         insert_pos(k, input, &mut head, &mut prev);
@@ -860,6 +792,32 @@ mod tests {
                 first_code(dist, &DIST_BASE, &DIST_EXTRA)
             );
         }
+    }
+
+    #[test]
+    fn packed_matches_emit_identical_bits_at_every_alignment() -> Result<(), WireError> {
+        let mut packed = BitWriter::try_with_capacity(8)?;
+        let mut reference = BitWriter::try_with_capacity(8)?;
+        for distance in 1..=WINDOW_SIZE {
+            let length = MIN_MATCH + (distance - 1) % (MAX_MATCH + 1 - MIN_MATCH);
+            for writer in [&mut packed, &mut reference] {
+                writer.out.clear();
+                writer.bit_buf = 0;
+                writer.bit_count = 0;
+                writer.write_bits(0x55, ((distance / 256) % 8) as u8);
+            }
+            write_fixed_match(&mut packed, length, distance);
+            let i = usize::from(LENGTH_INDEX[length]);
+            write_fixed_litlen(&mut reference, 257 + i as u16);
+            reference.write_bits((length - usize::from(LENGTH_BASE[i])) as u32, LENGTH_EXTRA[i]);
+            let j = distance_index(distance);
+            reference.write_huffman(j as u16, 5);
+            reference.write_bits((distance - usize::from(DIST_BASE[j])) as u32, DIST_EXTRA[j]);
+            assert_eq!(packed.out, reference.out);
+            assert_eq!(packed.bit_count, reference.bit_count);
+            assert_eq!(packed.bit_buf, reference.bit_buf);
+        }
+        Ok(())
     }
 
     #[test]

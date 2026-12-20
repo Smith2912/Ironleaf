@@ -345,18 +345,18 @@ impl CompiledDensityArena {
                         v[f][x] += step[f][x] * 0.0;
                     }
                 }
-                let cells = group
+                let [a, b, c, d] = group
                     .each_mut()
                     .map(|col| &mut col.as_chunks_mut::<8>().0[y]);
-                for dy in 0..8 {
-                    for x in 0..4 {
-                        let base = Self::eval_unary(UnaryOp::Squeeze, cells[x][dy]);
+                for ((a, b), (c, d)) in a.iter_mut().zip(b).zip(c.iter_mut().zip(d)) {
+                    for (x, slot) in [a, b, c, d].into_iter().enumerate() {
+                        let base = Self::eval_unary(UnaryOp::Squeeze, *slot);
                         let cave = if (-1_000_000.0..0.0).contains(&v[0][x]) {
                             64.0
                         } else {
                             v[1][x] + v[2][x].abs().max(v[3][x].abs()) * 1.5
                         };
-                        cells[x][dy] = if cave < base { cave } else { base };
+                        *slot = if cave < base { cave } else { base };
                     }
                     for f in 0..4 {
                         for x in 0..4 {

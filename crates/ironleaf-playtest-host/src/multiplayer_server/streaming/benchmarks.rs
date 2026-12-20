@@ -121,6 +121,11 @@ fn stream_unexplored_view() -> Result<(), String> {
     world.handle_accept_teleportation(id, 1, None);
     world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
     world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+    world.streams.test_margin = std::env::var("IRONLEAF_TEST_MARGIN")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| (1500..=3000).contains(n))
+        .map(Duration::from_micros);
     let center = ChunkPos { x: 412, z: -300 };
     let store = world
         .coordinator
@@ -235,43 +240,6 @@ fn stream_unexplored_view() -> Result<(), String> {
             }
         }
     }
-    // Experiment after the timed transfer. Replay a bounded set of
-    // real chunk packets through the codec and verify every round trip.
-    let limits = FrameLimits {
-        maximum_body_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
-        maximum_length_prefix_bytes: 5,
-    };
-    let mut times = [Duration::ZERO; 8];
-    let mut bytes = [0_usize; 8];
-    let mut total = 0;
-    for z in center.z - 12..=center.z + 12 {
-        for x in center.x - 12..=center.x + 12 {
-            let frame = world.stage_chunk_frame_in_dim(dim, ChunkPos { x, z })?;
-            let packet =
-                ironleaf_wire::frame::decode_compressed(&frame, COMPRESSION_THRESHOLD, limits)
-                    .map_err(|e| format!("{e:?}"))?
-                    .ok_or("missing packet")?;
-            let (id, n) = encode_varint(packet.id);
-            let mut raw = id[..n].to_vec();
-            raw.extend_from_slice(&packet.payload);
-            total += raw.len();
-            let reference =
-                ironleaf_wire::zlib::compress_zlib(&raw).map_err(|e| format!("{e:?}"))?;
-            let decoded = ironleaf_wire::zlib::decompress_zlib(&reference, raw.len())
-                .map_err(|e| format!("{e:?}"))?;
-            assert!(decoded == raw);
-            for i in 0..times.len() {
-                let mode = (i + total) % times.len();
-                let started = Instant::now();
-                let data = ironleaf_wire::zlib::compare_chunk_compression(&raw, mode)
-                    .map_err(|e| format!("{e:?}"))?;
-                times[mode] += started.elapsed();
-                bytes[mode] += data.len();
-                assert!(data == reference);
-            }
-        }
-    }
-    eprintln!("compression raw={total} wall={times:?} size={bytes:?}");
     Ok(())
 }
 

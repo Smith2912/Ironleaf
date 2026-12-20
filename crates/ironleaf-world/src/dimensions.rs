@@ -1504,18 +1504,12 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
-        use std::sync::atomic::Ordering;
-        let mut reference = None;
-        for columns in [false, true, true, false] {
-            crate::vanilla_features::PROFILE_COLUMNS.store(columns, Ordering::Relaxed);
-            let digest = profile_batch(columns)?;
-            assert_eq!(*reference.get_or_insert(digest), digest);
-        }
-        crate::vanilla_features::PROFILE_COLUMNS.store(true, Ordering::Relaxed);
+        let expected = profile_batch()?;
+        assert_eq!(profile_batch()?, expected);
         Ok(())
     }
 
-    fn profile_batch(columns: bool) -> Result<u64, DimensionError> {
+    fn profile_batch() -> Result<u64, DimensionError> {
         use std::hash::{DefaultHasher, Hasher};
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
@@ -1582,10 +1576,7 @@ mod tests {
             }
             owner += poll.elapsed();
         }
-        eprintln!(
-            "worker breakdown wall={:?} owner={owner:?} columns={columns}",
-            start.elapsed()
-        );
+        eprintln!("worker breakdown wall={:?} owner={owner:?}", start.elapsed());
         crate::vanilla_generator::print_profile();
         let mut hash = DefaultHasher::new();
         assert_eq!(state.biome_grids.len(), 729);

@@ -987,30 +987,6 @@ impl AquiferBand {
             aq.band_sites[slot].insert(prepared)
         };
         self.sites = plan.sites;
-        #[cfg(test)]
-        let compare =
-            crate::vanilla_features::PROFILE_COLUMNS.load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(test)]
-        let best = if !compare {
-            let mut best = [[i16::MAX; 12]; 4];
-            for (&[sx, sz], vertical) in plan.xz.iter().zip(&plan.vertical) {
-                let dx = sx - x;
-                let dz = sz - z;
-                let horizontal = ((dx * dx + dz * dz) * 16) as i16;
-                // Rank all twelve levels at once. Keep the levels adjacent
-                // in each min/max step so independent comparisons vectorize.
-                let mut keys = vertical.map(|dy| horizontal + dy);
-                for row in &mut best {
-                    let prior = *row;
-                    *row = std::array::from_fn(|i| prior[i].min(keys[i]));
-                    keys = std::array::from_fn(|i| prior[i].max(keys[i]));
-                }
-            }
-            best
-        } else {
-            plan.closest(x, z)
-        };
-        #[cfg(not(test))]
         let best = plan.closest(x, z);
         #[cfg(test)]
         crate::vanilla_generator::record(76, time_band);

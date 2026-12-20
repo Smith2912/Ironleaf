@@ -157,6 +157,8 @@ pub(super) struct StreamState {
     phases: [Duration; 4],
     #[cfg(test)]
     encoded_bytes: usize,
+    #[cfg(test)]
+    test_margin: Option<Duration>,
     pending_respawns: VecDeque<i32>,
     pub respawns: usize,
     pub cold_respawns: usize,
@@ -510,6 +512,9 @@ impl MultiplayerWorld {
     pub(super) fn poll_chunk_streams(&mut self) -> Result<(), &'static str> {
         let start = Instant::now();
         let mut extra_polls = 8;
+        let margin = Duration::from_millis(3);
+        #[cfg(test)]
+        let margin = self.streams.test_margin.unwrap_or(margin);
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
@@ -537,7 +542,7 @@ impl MultiplayerWorld {
                     // Spend one of the existing extra polls before sending so
                     // a fresh install need not stall every ready frame.
                     let rt = self.coordinator.runtime_mut();
-                    if start.elapsed() + Duration::from_millis(3) < STREAM_SLICE
+                    if start.elapsed() + margin < STREAM_SLICE
                         && rt
                             .dimensions
                             .dimension(dim)
@@ -621,7 +626,7 @@ impl MultiplayerWorld {
         for _ in 0..extra_polls {
             let mut progressed = false;
             for dim in DIMENSIONS {
-                if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
+                if start.elapsed() + margin >= STREAM_SLICE {
                     break;
                 }
                 let split = dim == VanillaDimensionId::Overworld
