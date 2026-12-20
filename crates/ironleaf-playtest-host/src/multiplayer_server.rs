@@ -7,6 +7,7 @@
 mod appearance;
 mod chat;
 mod commands;
+mod frame_pool;
 mod maps;
 mod mining;
 mod mob_sounds;
@@ -543,6 +544,7 @@ pub(crate) struct PlayerSessionState {
     view: visibility::View,
     sound_limits: mob_sounds::Limits,
     pub outbound: VecDeque<Vec<u8>>,
+    frames: frame_pool::FramePool,
 }
 
 impl PlayerSessionState {
@@ -587,6 +589,14 @@ impl PlayerSessionState {
     }
     fn push_frame(&mut self, frame: Vec<u8>) {
         self.outbound.push_back(frame);
+    }
+
+    fn push_broadcast(&mut self, bytes: &[u8]) {
+        self.outbound.push_back(self.frames.copy(bytes));
+    }
+
+    fn take_play_batch(&mut self) -> Option<Vec<u8>> {
+        self.frames.take_batch(&mut self.outbound)
     }
 
     fn current_chunk(&self) -> ChunkPos {
@@ -1271,6 +1281,7 @@ impl MultiplayerWorld {
             view: visibility::View::default(),
             sound_limits: Default::default(),
             outbound: VecDeque::new(),
+            frames: frame_pool::FramePool::default(),
         };
 
         let initial_frames = self.build_initial_join_frames(&mut player, teleport_id)?;
@@ -4959,7 +4970,7 @@ impl MultiplayerWorld {
         };
         for (&other_id, other) in &mut self.players {
             if other_id != entity_id && other.dimension == dim {
-                other.push_frame(frame.clone());
+                other.push_broadcast(&frame);
             }
         }
     }
@@ -9173,7 +9184,7 @@ impl MultiplayerWorld {
             for (&other_id, other) in &mut self.players {
                 if other_id != source_id && other.dimension == source_dim {
                     for frame in &frames {
-                        other.push_frame(frame.clone());
+                        other.push_broadcast(frame);
                     }
                 }
             }
@@ -10467,6 +10478,7 @@ fn sort_chunks_for_streaming(chunks: &mut [ChunkPos], center: ChunkPos) {
 
 #[cfg(feature = "railway-playtest")]
 mod runtime_server {
+    use super::frame_pool::SEGMENT;
     use super::*;
     use crate::{
         handshake_pump::{HandshakePump, Progress as HandshakeProgress},
@@ -10494,7 +10506,6 @@ mod runtime_server {
         time::Instant,
     };
 
-    const SEGMENT: usize = 4096;
     const MAX_INBOUND_ACCUM: usize = 256 * 1024;
     const AUTH_WINDOW: Duration = Duration::from_secs(10);
     const CONFIG_WINDOW: Duration = Duration::from_secs(30);
@@ -10546,20 +10557,6 @@ mod runtime_server {
         }
     }
 
-    /// Combine already framed packets without waiting for more. The pump
-    /// handles larger chunk frames in segments and retains partial writes.
-    fn take_play_batch(queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
-        let mut batch = queue.pop_front()?;
-        while let Some(next) = queue.front() {
-            if batch.len() + next.len() > SEGMENT {
-                break;
-            }
-            batch.extend_from_slice(next);
-            queue.pop_front();
-        }
-        Some(batch)
-    }
-
     #[test]
     fn movement_batches_preserve_frame_order_and_large_packets() -> Result<(), String> {
         let mut queue = VecDeque::new();
@@ -10577,18 +10574,19 @@ mod runtime_server {
         queue.push_back(large.clone());
         queue.push_back(vec![1, 2]);
         let mut received = Vec::new();
+        let mut pool = frame_pool::FramePool::default();
         let mut batches = 0;
         while received.len() < expected.len() {
-            let bytes = take_play_batch(&mut queue).ok_or("missing batch")?;
+            let bytes = pool.take_batch(&mut queue).ok_or("missing batch")?;
             assert!(bytes.len() <= SEGMENT);
             received.extend(bytes);
             batches += 1;
         }
         assert!(batches <= 2);
         assert_eq!(received, expected);
-        assert_eq!(take_play_batch(&mut queue), Some(large));
-        assert_eq!(take_play_batch(&mut queue), Some(vec![1, 2]));
-        assert_eq!(take_play_batch(&mut queue), None);
+        assert_eq!(pool.take_batch(&mut queue), Some(large));
+        assert_eq!(pool.take_batch(&mut queue), Some(vec![1, 2]));
+        assert_eq!(pool.take_batch(&mut queue), None);
         Ok(())
     }
 
@@ -11105,7 +11103,7 @@ mod runtime_server {
                 .poll_flush(&mut session, || {
                     let mut w = world.borrow_mut();
                     let p = w.players.get_mut(&entity_id)?;
-                    take_play_batch(&mut p.outbound)
+                    p.take_play_batch()
                 })
                 .map_err(|_| "play write failed")?
             {
@@ -11165,7 +11163,7 @@ mod runtime_server {
                     let _ = pump.poll_flush(&mut session, || {
                         let mut w = world.borrow_mut();
                         let p = w.players.get_mut(&entity_id)?;
-                        take_play_batch(&mut p.outbound)
+                        p.take_play_batch()
                     });
                     let done = pump.is_drained()
                         && world

@@ -178,6 +178,15 @@ impl Peer {
     fn admit(mut tcp: TcpStream, world: &mut MultiplayerWorld, distant: bool) -> Check<Self> {
         let index = login_peer(&mut tcp)?;
         tcp.set_nonblocking(true)?;
+        // The specified 0.1-block circles stack every body at the same
+        // point. Only the isolated load world raises the damage threshold
+        // before the 25th body reaches a center. Keep the push solver on.
+        let centers = if distant { 8 } else { 1 };
+        if world.players.len() == 24 * centers {
+            let rt = world.coordinator.runtime_mut();
+            assert_eq!(rt.rule_i32("max_entity_cramming"), 24);
+            rt.set_gamerule("max_entity_cramming", "256")?;
+        }
         if world.players.len() < world.max_players {
             world.can_admit_player(&[index; 16])?;
         }
@@ -231,7 +240,11 @@ impl Peer {
         self.input.drain(..used);
         let p = world.players.get_mut(&self.id).ok_or("missing client")?;
         if p.pending_disconnect || p.dead {
-            return Err(format!("player {} disconnected or died", self.id).into());
+            return Err(format!(
+                "player {} disconnected={} dead={} health={}",
+                self.id, p.pending_disconnect, p.dead, p.health
+            )
+            .into());
         }
         if p.outbound.len() > MAX_OUTBOUND_QUEUE_FRAMES {
             return Err(format!("player {} outbound backlog {}", self.id, p.outbound.len()).into());
@@ -239,7 +252,7 @@ impl Peer {
         if self.output.len() == self.offset && !p.outbound.is_empty() {
             self.output.clear();
             self.offset = 0;
-            while let Some(frame) = p.outbound.pop_front() {
+            while let Some(frame) = p.take_play_batch() {
                 self.output.extend_from_slice(&frame);
                 if self.output.len() >= 64 * 1024 {
                     break;
@@ -291,7 +304,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         );
     }
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} corrections={} chunks={} resident={} entities={} light_pending={}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -308,6 +321,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         world.streams.generated,
         state.store().loaded_chunks(),
         rt.dim_runtime(DIM).entities.entities().len(),
+        rt.rule_i32("max_entity_cramming"),
         u8::from(state.pending_stream_light().is_some()),
     );
 }

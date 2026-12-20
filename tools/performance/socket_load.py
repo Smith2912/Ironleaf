@@ -247,6 +247,7 @@ def steady(server, count, mode, cpus):
         all_swinging=sample["swing_hz"] >= 19.5,
         stable=sample["new_chunks"] == sample["new_corrections"] == sample["light_pending"] == 0,
         complete=sample["ticks"] == 100 and sample["sim"] == 8,
+        cramming=sample["max_cramming"] == (256 if count > 24 * sample["regions"] else 24),
         regions=sample["regions"] == (8 if mode == "regions" else 1),
         cadence=sample["tps"] >= 19.5,
     )
@@ -262,7 +263,7 @@ def tier(binary, cores, cpus, mode, maximum):
     clients = []
     count = passed = 0
     try:
-        for count in (50, 64, 100, 150, 200, 250):
+        for count in (20, 50, 64, 100, 150, 200, 250):
             if count > maximum:
                 break
             start = NOW()
@@ -314,20 +315,21 @@ def main():
     tiers = [(2, "shared")]
     if args.full:
         tiers += [(8, "shared"), (16, "regions")]
-    elif args.verify_regions:
+    if args.verify_regions:
         tiers.append((2, "regions"))
     for cpus, mode in tiers:
         if cpus >= len(cores):
             emit("skipped", cpus=cpus, mode=mode, reason="insufficient CPUs")
             continue
         try:
-            if not tier(binary, cores, cpus, mode, 250 if args.full else 50):
+            maximum = 250 if args.full and (mode == "shared" or cpus == 16) else 64
+            if tier(binary, cores, cpus, mode, maximum) < 64:
                 failures.append((cpus, mode))
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             emit("failed", cpus=cpus, mode=mode, error=str(error)[:500])
             failures.append((cpus, mode))
     if failures:
-        raise SystemExit(f"no complete step for {failures}")
+        raise SystemExit(f"incomplete cold view or load below 64 for {failures}")
 
 
 if __name__ == "__main__":
