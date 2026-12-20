@@ -121,9 +121,10 @@ jobs:
             carved_cells_match_general_substance \
             carved_spans_match_individual_bits \
             interior_light_neighbors_match \
+            fluid_site_rejects_stale_surface \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 37 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 38 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"

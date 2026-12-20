@@ -54,7 +54,7 @@ use decoration::{Composed, DecorationCache};
 /// store only deltas, which must be replayed after composing terrain.
 pub const DECORATION_VERSION: &[u8; 4] = b"ILG1";
 
-pub(crate) const MAX_STREAM_BATCH: usize = 8;
+pub(crate) const MAX_STREAM_BATCH: usize = 12;
 const MAX_PROTO_CACHE_CHUNKS: usize = 128;
 // A radius-12 view plus lighting and decoration needs up to 31x31
 // chunks. Keep a small uncompressed working set of carved terrain.

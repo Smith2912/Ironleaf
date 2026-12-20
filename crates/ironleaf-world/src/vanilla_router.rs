@@ -698,12 +698,31 @@ impl DisabledAquifer {
 
 #[derive(Debug, Default)]
 struct AquiferSurfaces {
+    fluids: [std::sync::Mutex<Vec<Option<FluidSample>>>; 16],
     points: std::sync::Mutex<Vec<Option<SurfacePoint>>>,
     tiles: std::sync::Mutex<Vec<Option<SurfaceTile>>>,
 }
 
 // Keep the 4×4 quart tiles sampled in volume mode separate from the
 // scalar samples. The two evaluation paths may round differently.
+// A site is shared by several chunk-local grids. Quantized surface
+// samples can differ at their edges, so key on both inputs reaching the
+// final fluid rules. A miss or contended shard always samples normally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FluidInputs {
+    site: [i32; 3],
+    global: FluidStatus,
+    lowest: i32,
+    center_wet: bool,
+    fields: AquiferConfig,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FluidSample {
+    inputs: FluidInputs,
+    result: FluidStatus,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct SurfaceTile {
     x: i32,
@@ -713,6 +732,26 @@ struct SurfaceTile {
 }
 
 impl AquiferSurfaces {
+    fn fluid(&self, inputs: FluidInputs, sample: impl FnOnce() -> FluidStatus) -> FluidStatus {
+        let [x, y, z] = inputs.site;
+        let slot = (((x >> 4) & 31) + 32 * ((z >> 4) & 31)) as usize;
+        let shard = &self.fluids[(y.div_euclid(12) & 15) as usize];
+        if let Ok(entries) = shard.try_lock()
+            && let Some(Some(entry)) = entries.get(slot)
+            && entry.inputs == inputs
+        {
+            return entry.result;
+        }
+        let result = sample();
+        if let Ok(mut entries) = shard.try_lock() {
+            if entries.is_empty() {
+                entries.resize(32 * 32, None);
+            }
+            entries[slot] = Some(FluidSample { inputs, result });
+        }
+        result
+    }
+
     fn tile(
         &self,
         arena: &CompiledDensityArena,
@@ -939,9 +978,9 @@ pub struct NoiseBasedAquifer {
     config: AquiferConfig,
     positional_random: VanillaPositionalFactory,
     global_fluid_picker: VanillaFluidPicker,
-    aquifer_cache: Vec<Option<FluidStatus>>,
+    aquifer_cache: Box<[Option<FluidStatus>]>,
     terrain_cells: Vec<Option<AquiferCell>>,
-    aquifer_location_cache: Vec<Option<[i32; 3]>>,
+    aquifer_location_cache: Box<[Option<[i32; 3]>]>,
     should_schedule_fluid_update: bool,
     skip_sampling_above_y: i32,
     min_grid_x: i32,
@@ -1025,9 +1064,9 @@ impl NoiseBasedAquifer {
             config,
             positional_random,
             global_fluid_picker,
-            aquifer_cache: vec![None; total_grid_size],
+            aquifer_cache: vec![None; total_grid_size].into_boxed_slice(),
             terrain_cells: Vec::new(),
-            aquifer_location_cache: vec![None; total_grid_size],
+            aquifer_location_cache: vec![None; total_grid_size].into_boxed_slice(),
             should_schedule_fluid_update: false,
             skip_sampling_above_y: i32::MAX,
             min_grid_x,
@@ -1548,21 +1587,35 @@ impl NoiseBasedAquifer {
             }
         }
 
-        let fluid_surface_level = self.compute_surface_level(
-            arena,
-            ctx,
-            x,
-            y,
-            z,
-            global_fluid,
-            lowest_preliminary_surface,
-            center_under_global_fluid,
-        );
-        let fluid_type =
-            self.compute_fluid_type(arena, ctx, x, y, z, global_fluid, fluid_surface_level);
-        FluidStatus {
-            fluid_level: fluid_surface_level,
-            fluid_type,
+        let mut sample = || {
+            let fluid_surface_level = self.compute_surface_level(
+                arena,
+                ctx,
+                x,
+                y,
+                z,
+                global_fluid,
+                lowest_preliminary_surface,
+                center_under_global_fluid,
+            );
+            let fluid_type =
+                self.compute_fluid_type(arena, ctx, x, y, z, global_fluid, fluid_surface_level);
+            FluidStatus {
+                fluid_level: fluid_surface_level,
+                fluid_type,
+            }
+        };
+        if let Some(shared) = &self.shared_surfaces {
+            let inputs = FluidInputs {
+                site: [x, y, z],
+                global: global_fluid,
+                lowest: lowest_preliminary_surface,
+                center_wet: center_under_global_fluid,
+                fields: self.config,
+            };
+            shared.fluid(inputs, sample)
+        } else {
+            sample()
         }
     }
 
@@ -2010,6 +2063,35 @@ mod tests {
                 assert_eq!(v.to_bits(), reference[idx].to_bits());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn fluid_site_rejects_stale_surface_and_coordinate_hits() -> Result<(), DensityError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 24)?;
+        let cache = AquiferSurfaces::default();
+        let mut inputs = FluidInputs {
+            site: [-7, 24, 59],
+            global: router.global_fluid_picker().sea_status,
+            lowest: 41,
+            center_wet: false,
+            fields: router.settings.aquifers.ok_or(DensityError::InvalidRoot)?,
+        };
+        let water = inputs.global;
+        let dry = FluidStatus {
+            fluid_level: WAY_BELOW_MIN_Y,
+            fluid_type: BLOCK_AIR,
+        };
+        assert_eq!(cache.fluid(inputs, || water), water);
+        assert_eq!(cache.fluid(inputs, || dry), water);
+        inputs.lowest += 1;
+        assert_eq!(cache.fluid(inputs, || dry), dry);
+        inputs.center_wet = true;
+        assert_eq!(cache.fluid(inputs, || water), water);
+        inputs.site[0] += 512;
+        assert_eq!(cache.fluid(inputs, || dry), dry);
+        inputs.site[1] -= 192;
+        assert_eq!(cache.fluid(inputs, || water), water);
         Ok(())
     }
 

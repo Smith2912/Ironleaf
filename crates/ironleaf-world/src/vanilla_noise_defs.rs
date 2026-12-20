@@ -341,6 +341,7 @@ pub enum VanillaRandom {
 }
 
 impl VanillaRandom {
+    #[inline]
     pub fn from_seed(seed: i64, legacy: bool) -> Self {
         if legacy {
             Self::Legacy(LegacyRandomSource::new(seed))
@@ -349,6 +350,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_int_bound(&mut self, bound: i32) -> Result<i32, NoiseBuildError> {
         match self {
             Self::Xoroshiro(rng) => rng
@@ -359,6 +361,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_long(&mut self) -> i64 {
         match self {
             Self::Xoroshiro(rng) => rng.next_long(),
@@ -366,6 +369,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_float(&mut self) -> f32 {
         match self {
             Self::Xoroshiro(rng) => rng.next_float(),
@@ -373,6 +377,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_double(&mut self) -> f64 {
         match self {
             Self::Xoroshiro(rng) => rng.next_double(),
@@ -415,6 +420,7 @@ pub enum VanillaPositionalFactory {
 }
 
 impl VanillaPositionalFactory {
+    #[inline]
     pub fn at(&self, x: i32, y: i32, z: i32) -> VanillaRandom {
         match self {
             Self::Xoroshiro(f) => VanillaRandom::Xoroshiro(f.at(x, y, z)),

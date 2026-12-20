@@ -239,6 +239,9 @@ fn run_one(work: &Work) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Prepared {
+    // A worker consumes one immutable queue front-to-back. Once the
+    // whole queue is covered there is no need to re-walk its halos.
+    through: Option<ChunkPos>,
     jobs: BTreeMap<ChunkPos, (Arc<Work>, mpsc::Receiver<Finished>)>,
 }
 
@@ -332,7 +335,8 @@ impl VanillaChunkGenerator {
         helper: &CarveWorker,
         prepared: &mut Prepared,
     ) -> Result<(), GeneratorError> {
-        if prepared.jobs.len() == MAX_PLANS {
+        let last = tail.back().copied().unwrap_or(chunk);
+        if prepared.through == Some(last) || prepared.jobs.len() == MAX_PLANS {
             return Ok(());
         }
         let mut seen = BTreeSet::new();
@@ -384,12 +388,16 @@ impl VanillaChunkGenerator {
                 }
             }
             let remaining = MAX_PLANS - prepared.jobs.len();
+            let complete = !replay && missing.len() <= remaining;
             for pos in missing.into_iter().take(remaining) {
                 match self.plan_proto(pos) {
                     Ok(plan) => prepared.submit(plan, helper),
                     Err(e) if center == chunk => return Err(e),
                     Err(_) => return Ok(()),
                 }
+            }
+            if complete && center == last {
+                prepared.through = Some(last);
             }
             if replay || prepared.jobs.len() == MAX_PLANS {
                 break;

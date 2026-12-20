@@ -5,6 +5,7 @@
 use crate::xoroshiro::Xoroshiro128PlusPlus;
 
 /// A signed coordinate word; X multiplication wraps before its widening.
+#[inline]
 pub fn coordinate_seed(x: i32, y: i32, z: i32) -> i64 {
     let x_contribution = i64::from(x.wrapping_mul(3_129_871));
     let z_contribution = i64::from(z).wrapping_mul(116_129_781);
@@ -37,6 +38,7 @@ impl PositionalXoroshiro {
     }
 
     /// Derive a direct child; coordinate mixing changes only the low word.
+    #[inline]
     pub fn at(&self, x: i32, y: i32, z: i32) -> Xoroshiro128PlusPlus {
         let [low, high] = self.words;
         Xoroshiro128PlusPlus::from_state(low ^ (coordinate_seed(x, y, z) as u64), high)

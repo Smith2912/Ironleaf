@@ -14,11 +14,18 @@ struct Strip {
 }
 
 // A router belongs to one seed. Each slot holds one row or column of
-// coarse samples, about 2 MiB in total. No locks during noise evaluation.
+// coarse samples, about 2 MiB per field (10 MiB at full allocation).
+// No locks during noise evaluation.
 #[derive(Default)]
-pub(crate) struct TerrainEdges(Mutex<Vec<Option<Strip>>>);
+pub(crate) struct TerrainEdges {
+    terrain: CornerCache,
+    caves: [CornerCache; 4],
+}
 
-impl TerrainEdges {
+#[derive(Default)]
+struct CornerCache(Mutex<Vec<Option<Strip>>>);
+
+impl CornerCache {
     fn slot((x, z, row): (i32, i32, bool)) -> usize {
         2 * ((x & 31) + 32 * (z & 31)) as usize + usize::from(row)
     }
@@ -256,22 +263,16 @@ impl CompiledDensityArena {
         &self,
         ctx: &mut SamplerContext<'_>,
         fields: [usize; 4],
+        edges: &TerrainEdges,
         volume: DensityVolume,
         out: &mut [f32],
     ) {
         let levels = volume.size_y / 8 + 1;
-        let grid = DensityVolume {
-            size_x: 5,
-            size_y: levels,
-            size_z: 5,
-            step_x: 4,
-            step_y: 8,
-            step_z: 4,
-            ..volume
-        };
         let mut corners = [[0.0; 25 * LEVELS]; 4];
-        for (field, values) in fields.into_iter().zip(&mut corners) {
-            self.eval_volume(ctx, field, grid, &mut values[..grid.size()]);
+        for ((field, values), cache) in fields.into_iter().zip(&mut corners).zip(&edges.caves) {
+            cache.corners(volume, levels, values, |grid, dest| {
+                self.eval_volume(ctx, field, grid, dest);
+            });
         }
         for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
             let (x, z) = (index % 16, index / 16);
@@ -477,9 +478,11 @@ impl CompiledDensityArena {
             .unwrap_or(LEVELS);
         let limit = (levels - 1) * 8;
         let mut corners = [0.0; 25 * LEVELS];
-        edges.corners(volume, levels, &mut corners, |grid, buf| {
-            self.eval_volume(ctx, input, grid, buf);
-        });
+        edges
+            .terrain
+            .corners(volume, levels, &mut corners, |grid, buf| {
+                self.eval_volume(ctx, input, grid, buf);
+            });
         #[cfg(test)]
         crate::vanilla_generator::record(21, time_coarse);
         #[cfg(test)]
@@ -500,7 +503,7 @@ impl CompiledDensityArena {
         #[cfg(test)]
         let time_caves = std::time::Instant::now();
         if let Some(fields) = self.cave_fields(right) {
-            self.apply_caves(ctx, fields, lower, out);
+            self.apply_caves(ctx, fields, edges, lower, out);
         } else {
             let mut caves = ctx.acquire_buffer(lower.size());
             self.eval_volume(ctx, right, lower, &mut caves);
