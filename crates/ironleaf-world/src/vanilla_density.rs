@@ -3571,7 +3571,8 @@ impl CompiledDensityArena {
                 // In the aligned Overworld grid, the underground branch often
                 // has no consumers above sea level. Preserve the grid origin
                 // and step so each remaining sample has identical coordinates.
-                if volume.step_y == 8
+                if ctx.enable_caches
+                    && volume.step_y == 8
                     && volume.size_y == 49
                     && volume.min_y == -64
                     && volume.step_x == 4
@@ -3716,6 +3717,15 @@ impl CompiledDensityArena {
                     let xz_s = xz_scale * layer.frequency;
                     let y_s = y_scale * layer.frequency;
                     let amp = layer.amplitude;
+                    let mut levels = [None; 49];
+                    let reuse = (2..=levels.len()).contains(&volume.size_y)
+                        && (volume.size_x > 1 || volume.size_z > 1);
+                    if reuse {
+                        for (i, slot) in levels[..volume.size_y].iter_mut().enumerate() {
+                            let by = f64::from(volume.block_y(i)) * y_s;
+                            *slot = layer.noise.prepare_y(by).ok();
+                        }
+                    }
                     let mut idx = 0_usize;
                     for iz in 0..volume.size_z {
                         let bz = f64::from(volume.block_z(iz)) * xz_s;
@@ -3725,6 +3735,15 @@ impl CompiledDensityArena {
                                 idx += volume.size_y;
                                 continue;
                             };
+                            if reuse {
+                                for &level in &levels[..volume.size_y] {
+                                    let s =
+                                        level.map_or(0.0, |y| layer.noise.volume_prepared(&xz, y));
+                                    out[idx] += amp * s;
+                                    idx += 1;
+                                }
+                                continue;
+                            }
                             for iy in 0..volume.size_y {
                                 let by = f64::from(volume.block_y(iy)) * y_s;
                                 let s = layer.noise.volume_point_with_xz(&xz, by).unwrap_or(0.0);

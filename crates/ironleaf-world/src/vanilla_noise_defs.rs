@@ -1728,6 +1728,83 @@ impl BlendedNoiseSampler {
         }
     }
 
+    // The coarse terrain grid is at most 5 x 49 x 5. Process one
+    // octave at a time so a single row of prepared heights serves all
+    // columns. Keep each sample's octave order and exact mix arithmetic.
+    fn terrain_grid(&self, out: &mut [f32], size: [usize; 3], origin: [i32; 3], step: [i32; 3]) {
+        let [sx, sy, sz] = size;
+        let [x, y, z] = origin;
+        let [dx, dy, dz] = step;
+        let mut choices = [0.0_f32; 5 * 49 * 5];
+        let mut high = [0.0_f32; 5 * 49 * 5];
+        let accumulate = |layers: &[SmearedNoiseLayer],
+                          scale: f64,
+                          vertical: f64,
+                          dst: &mut [f32],
+                          skip: Option<(&[f32], f32)>| {
+            for layer in layers {
+                let mut levels = [None; 49];
+                for (i, slot) in levels[..sy].iter_mut().enumerate() {
+                    let by = f64::from(y + i as i32 * dy);
+                    let ny = by * vertical * layer.frequency;
+                    *slot = layer.noise.prepare_smeared_y(ny, layer.fudge_y_scale).ok();
+                }
+                for iz in 0..sz {
+                    let nz = f64::from(z + iz as i32 * dz) * scale * layer.frequency;
+                    for ix in 0..sx {
+                        let nx = f64::from(x + ix as i32 * dx) * scale * layer.frequency;
+                        let Ok(xz) = layer.noise.prepare_xz(nx, nz) else {
+                            continue;
+                        };
+                        let base = (iz * sx + ix) * sy;
+                        for (i, level) in levels[..sy].iter().enumerate() {
+                            if skip.is_some_and(|(mask, val)| mask[base + i] == val) {
+                                continue;
+                            }
+                            if let Some(level) = level {
+                                let value = layer.noise.volume_prepared(&xz, *level);
+                                dst[base + i] += layer.amplitude * value;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let choices = &mut choices[..out.len()];
+        accumulate(
+            &self.main,
+            self.xz_main_multiplier,
+            self.y_main_multiplier,
+            choices,
+            None,
+        );
+        for mix in choices.iter_mut() {
+            *mix = (*mix + 0.5).clamp(0.0, 1.0);
+        }
+        out.fill(0.0);
+        accumulate(
+            &self.min_limit,
+            self.xz_multiplier,
+            self.y_multiplier,
+            out,
+            Some((choices, 1.0)),
+        );
+        accumulate(
+            &self.max_limit,
+            self.xz_multiplier,
+            self.y_multiplier,
+            &mut high,
+            Some((choices, 0.0)),
+        );
+        for ((slot, &mix), &upper) in out.iter_mut().zip(choices.iter()).zip(&high) {
+            if mix == 1.0 {
+                *slot = upper;
+            } else if mix != 0.0 {
+                *slot += mix * (upper - *slot);
+            }
+        }
+    }
+
     /// Evaluates on a volume using `sample_smeared_volume` matching `SmearedPerlinNoise::addToVolume`.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_volume_into(
@@ -1743,6 +1820,20 @@ impl BlendedNoiseSampler {
         step_y: i32,
         step_z: i32,
     ) {
+        if (1..=5).contains(&size_x)
+            && (1..=5).contains(&size_z)
+            && (2..=49).contains(&size_y)
+            && size_x * size_z > 1
+            && out.len() == size_x * size_z * size_y
+        {
+            self.terrain_grid(
+                out,
+                [size_x, size_y, size_z],
+                [min_x, min_y, min_z],
+                [step_x, step_y, step_z],
+            );
+            return;
+        }
         let mut idx = 0_usize;
         for iz in 0..size_z {
             let bz = f64::from(min_z + (iz as i32) * step_z);
@@ -2003,6 +2094,13 @@ mod tests {
         for (x, z) in [(0, 0), (-17, 57), (28_999_996, -29_000_000)] {
             let mut out = [0.0; 49];
             blended.sample_volume_into(&mut out, 1, 49, 1, x, -64, z, 4, 8, 4);
+            for height in [2, 17, 49] {
+                let mut grid = vec![0.0; 5 * height * 5];
+                blended.sample_volume_into(&mut grid, 5, height, 5, x - 8, -64, z - 8, 4, 8, 4);
+                for (i, &expected) in out[..height].iter().enumerate() {
+                    assert_eq!(grid[12 * height + i].to_bits(), expected.to_bits());
+                }
+            }
             for (i, actual) in out.iter().enumerate() {
                 let y = (i as i32 * 8) - 64;
                 let point = |layers: &[SmearedNoiseLayer], sx: f64, sy: f64| {

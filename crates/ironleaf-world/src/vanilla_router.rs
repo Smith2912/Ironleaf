@@ -1574,14 +1574,15 @@ mod tests {
                 let expected = full.compute(&router, &mut SamplerContext::cached(), &mut b)?;
                 assert_eq!(ticks, expected);
                 assert!(a == b, "seed={seed} chunk={x},{z}");
-                // A seventeenth X column forces general interpolation.
+                // The extra X column forces general interpolation.
+                // Disable cached branch trimming for the reference.
                 let wider = DensityVolume {
                     size_x: 17,
                     ..actual.volume
                 };
                 let mut reference = vec![0.0; wider.size()];
                 router.sample_final_density_volume(
-                    &mut SamplerContext::cached(),
+                    &mut SamplerContext::uncached(),
                     wider,
                     &mut reference,
                 )?;

@@ -486,6 +486,10 @@ impl ChunkSkyLightSources {
         let mut resolved = [false; 256];
 
         for sec_idx in (0..=top_sec_idx).rev() {
+            // Deeper sections cannot change an already occluded column.
+            if resolved.iter().all(|&done| done) {
+                break;
+            }
             let sec_bottom_y = world_min_y + (sec_idx as i32) * 16;
             let view = sections[sec_idx];
             if let ChunkSectionView::SingleValue(s) = view
@@ -2873,11 +2877,17 @@ impl ChunkLightEngine {
             let mut sec_buf = vec![BlockLightShapeProps::TRANSPARENT; SECTION_CELLS];
             for (sec_idx, &view) in sections.iter().enumerate() {
                 let sec_min_y = self.geometry.min_y + (sec_idx as i32) * 16;
-                if let ChunkSectionView::SingleValue(s) = view {
-                    let props = props_fn(s);
-                    if props.emission == 0 {
-                        continue;
+                // Most underground palettes contain no emitters. Check
+                // their few entries before expanding all 4096 cells.
+                let dark = match view {
+                    ChunkSectionView::SingleValue(s) => props_fn(s).emission == 0,
+                    ChunkSectionView::Indirect { palette, .. } => {
+                        palette.iter().all(|&s| props_fn(s).emission == 0)
                     }
+                    ChunkSectionView::Direct { .. } => false,
+                };
+                if dark {
+                    continue;
                 }
                 unpack_section_shape_props(&mut sec_buf, view, props_fn);
                 for (cell_idx, &props) in sec_buf.iter().enumerate() {

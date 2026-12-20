@@ -2,7 +2,7 @@
 //! `MaterialRuleContext`, all 5 `material_rule` types, all 11 `material_condition` types,
 //! and all 42 named surface rules + 8 named material conditions.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use ironleaf_model::{BiomeId, ChunkPos, VanillaBlockState, blocks};
 
@@ -1268,7 +1268,7 @@ enum CompiledRule {
         density_ref: CompiledDensityRef,
         density_buf: Vec<f32>,
         richness_ref: CompiledDensityRef,
-        richness_buf: Vec<f32>,
+        richness_buf: Arc<Vec<f32>>,
         filler_gap_ref: CompiledDensityRef,
         volume: DensityVolume,
         random_factory: VanillaPositionalFactory,
@@ -1649,6 +1649,34 @@ struct RuleCompiler<'a, 'b> {
 }
 
 impl RuleCompiler<'_, '_> {
+    fn ore_richness(
+        &mut self,
+        field: CompiledDensityRef,
+        density: &[f32],
+    ) -> Result<Arc<Vec<f32>>, SurfaceRuleError> {
+        // The material evaluator rejects these cells before reading
+        // richness. Outside this volume it samples both fields directly.
+        if density.iter().all(|&d| d <= 0.0) {
+            return Ok(Arc::default());
+        }
+        // Copper and iron use the same field in a single compiler volume.
+        for rule in &self.rules {
+            if let CompiledRule::OreVein {
+                richness_ref,
+                richness_buf,
+                ..
+            } = rule
+                && *richness_ref == field
+                && !richness_buf.is_empty()
+            {
+                return Ok(Arc::clone(richness_buf));
+            }
+        }
+        let mut values = vec![0.0; self.expected_volume.size()];
+        self.arena.sample_volume_into(self.sampler_ctx, field, self.expected_volume, &mut values)?;
+        Ok(Arc::new(values))
+    }
+
     fn compile_named_cond(
         &mut self,
         id: NamedMaterialConditionId,
@@ -1766,19 +1794,13 @@ impl RuleCompiler<'_, '_> {
                 let richness_ref = self.arena.compile_named(richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(filler_gap, self.random_state)?;
                 let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
-                let mut richness_buf = vec![0.0_f32; self.expected_volume.size()];
                 self.arena.sample_volume_into(
                     self.sampler_ctx,
                     density_ref,
                     self.expected_volume,
                     &mut density_buf,
                 )?;
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    richness_ref,
-                    self.expected_volume,
-                    &mut richness_buf,
-                )?;
+                let richness_buf = self.ore_richness(richness_ref, &density_buf)?;
                 CompiledRule::OreVein {
                     ore_block: ore_st,
                     raw_ore_block: raw_st,
@@ -1901,19 +1923,13 @@ impl RuleCompiler<'_, '_> {
                 let richness_ref = self.arena.compile_named(*richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(*filler_gap, self.random_state)?;
                 let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
-                let mut richness_buf = vec![0.0_f32; self.expected_volume.size()];
                 self.arena.sample_volume_into(
                     self.sampler_ctx,
                     density_ref,
                     self.expected_volume,
                     &mut density_buf,
                 )?;
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    richness_ref,
-                    self.expected_volume,
-                    &mut richness_buf,
-                )?;
+                let richness_buf = self.ore_richness(richness_ref, &density_buf)?;
                 CompiledRule::OreVein {
                     ore_block: *ore_block,
                     raw_ore_block: *raw_ore_block,

@@ -74,6 +74,13 @@ pub(crate) struct PreparedPerlinXz {
     az: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PreparedPerlinY {
+    cell: i32,
+    fraction: f32,
+    fade: f32,
+}
+
 impl PerlinNoise {
     /// Precompute all X/Z invariants for a vertical `(x, z)` column.
     pub(crate) fn prepare_xz(&self, x: f64, z: f64) -> Result<PreparedPerlinXz, NoiseError> {
@@ -117,6 +124,15 @@ impl PerlinNoise {
         scale: f64,
         volume: bool,
     ) -> Result<f32, SmearError> {
+        let y = self.prepare_smeared_y(y, scale)?;
+        Ok(self.sample_cell_prepared(xz, y.cell, y.fraction, y.fade, volume))
+    }
+
+    pub(crate) fn prepare_smeared_y(
+        &self,
+        y: f64,
+        scale: f64,
+    ) -> Result<PreparedPerlinY, SmearError> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(SmearError::InvalidScale);
         }
@@ -137,7 +153,11 @@ impl PerlinNoise {
         }
         let fudge = f64::from(floor as i32) * scale;
         let fy = (rel_y - fudge) as f32;
-        Ok(self.sample_cell_prepared(xz, cell_y, fy, rel_y as f32, volume))
+        Ok(PreparedPerlinY {
+            cell: cell_y,
+            fraction: fy,
+            fade: smooth(rel_y as f32),
+        })
     }
 
     #[inline]
@@ -146,11 +166,25 @@ impl PerlinNoise {
         xz: &PreparedPerlinXz,
         y: f64,
     ) -> Result<f32, NoiseError> {
+        Ok(self.volume_prepared(xz, self.prepare_y(y)?))
+    }
+
+    #[inline]
+    pub(crate) fn volume_prepared(&self, xz: &PreparedPerlinXz, y: PreparedPerlinY) -> f32 {
+        self.sample_cell_prepared(xz, y.cell, y.fraction, y.fade, true)
+    }
+
+    #[inline]
+    pub(crate) fn prepare_y(&self, y: f64) -> Result<PreparedPerlinY, NoiseError> {
         admit([0.0, y, 0.0])?;
         let shifted = normal_wrap(y) + self.offsets[1];
         let floor = shifted.floor();
         let fy = (shifted - floor) as f32;
-        Ok(self.sample_cell_prepared(xz, floor as i32, fy, fy, true))
+        Ok(PreparedPerlinY {
+            cell: floor as i32,
+            fraction: fy,
+            fade: smooth(fy),
+        })
     }
 
     /// Normal, debug-disabled scalar 3D path. Fractions are cast separately to
@@ -186,7 +220,7 @@ impl PerlinNoise {
             ax: smooth(fraction[0]),
             az: smooth(fraction[2]),
         };
-        self.sample_cell_prepared(&xz, cell[1], fraction[1], original_y, volume)
+        self.sample_cell_prepared(&xz, cell[1], fraction[1], smooth(original_y), volume)
     }
 
     #[inline]
@@ -195,7 +229,7 @@ impl PerlinNoise {
         xz: &PreparedPerlinXz,
         cell_y: i32,
         fy: f32,
-        original_y: f32,
+        ay: f32,
         volume: bool,
     ) -> f32 {
         let py00 = i32::from(self.permute(xz.px0 + cell_y));
@@ -244,7 +278,6 @@ impl PerlinNoise {
         }
 
         let ax = xz.ax;
-        let ay = smooth(original_y);
         let az = xz.az;
         let near0 = blend(ax, corner_values[0], corner_values[1]);
         let far0 = blend(ax, corner_values[2], corner_values[3]);

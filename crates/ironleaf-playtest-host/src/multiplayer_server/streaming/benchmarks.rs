@@ -195,10 +195,13 @@ fn stream_unexplored_view() -> Result<(), String> {
     assert!(generated >= 729);
     let state = world.coordinator.runtime().dimensions.dimension(dim);
     assert!(state.pending_stream_light().is_none());
-    for z in center.z - 12..=center.z + 12 {
-        for x in center.x - 12..=center.x + 12 {
-            assert!(viewer.sent_chunks.contains(&ChunkPos { x, z }));
-            assert!(state.store().is_loaded(ChunkPos { x, z }));
+    for z in center.z - 13..=center.z + 13 {
+        for x in center.x - 13..=center.x + 13 {
+            let pos = ChunkPos { x, z };
+            assert!(state.store().is_loaded(pos));
+            if x.abs_diff(center.x).max(z.abs_diff(center.z)) <= 12 {
+                assert!(viewer.sent_chunks.contains(&pos));
+            }
         }
     }
     Ok(())

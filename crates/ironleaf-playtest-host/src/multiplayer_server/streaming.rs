@@ -515,6 +515,14 @@ impl MultiplayerWorld {
                 .map_err(|_| "terrain generation or installation failed")?
             {
                 self.streams.generated += 1;
+                // Refill the freed worker before encoding packets. The
+                // runtime has already replayed edits on this installation.
+                if dim == VanillaDimensionId::Overworld
+                    && self.streams.halves.iter().any(|queue| !queue.is_empty())
+                    && start.elapsed() < STREAM_SLICE
+                {
+                    self.prepare_simulation(dim)?;
+                }
             }
             // A slice of lighting can use this poll even if no generation
             // result arrived. Resume with the next dimension next time.
@@ -572,19 +580,21 @@ impl MultiplayerWorld {
         // poll above. Spend spare time advancing already-installed terrain
         // instead of waiting through another scheduler sleep for each slice.
         // One slice checks its 2 ms deadline every 256 propagation steps.
-        for dim in DIMENSIONS {
-            if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
-                break;
-            }
-            let rt = self.coordinator.runtime_mut();
-            if rt
-                .dimensions
-                .dimension(dim)
-                .pending_stream_light()
-                .is_some()
-            {
-                rt.poll_streamed_chunk(dim)
-                    .map_err(|_| "stream lighting failed")?;
+        for _ in 0..2 {
+            for dim in DIMENSIONS {
+                if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {
+                    break;
+                }
+                let rt = self.coordinator.runtime_mut();
+                if rt
+                    .dimensions
+                    .dimension(dim)
+                    .pending_stream_light()
+                    .is_some()
+                {
+                    rt.poll_streamed_chunk(dim)
+                        .map_err(|_| "stream lighting failed")?;
+                }
             }
         }
         self.streams.max_slice = self.streams.max_slice.max(start.elapsed());
