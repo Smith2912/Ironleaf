@@ -3,6 +3,7 @@
 //! `OverworldBiomeBuilder`, Nether multi-noise, and End ring biome source.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use ironleaf_model::{BIOME_COUNT, BiomeId};
 
@@ -1397,14 +1398,30 @@ pub(crate) struct ClimateMatch {
     cost: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ClimateParameterList<T> {
-    values: Vec<(ClimateParameterPoint, T)>,
-    index: ClimateRTree<T>,
-    depth_masks: Vec<u8>,
+    values: Arc<[(ClimateParameterPoint, T)]>,
+    index: Arc<ClimateRTree<T>>,
+    depth_masks: Arc<[u8]>,
     columns: RefCell<Vec<Option<ColumnPlan>>>,
     bounds: Cell<[Option<usize>; MAX_DEPTH_GROUPS]>,
     last_leaf: RefCell<Option<usize>>,
+}
+
+// A new worker inherits the previous leaf for exact tie breaking. The
+// immutable tree and its depth groups are shared. Column plans are only
+// an acceleration structure and can start empty on each fork.
+impl<T> Clone for ClimateParameterList<T> {
+    fn clone(&self) -> Self {
+        Self {
+            values: Arc::clone(&self.values),
+            index: Arc::clone(&self.index),
+            depth_masks: Arc::clone(&self.depth_masks),
+            columns: RefCell::new(Vec::new()),
+            bounds: self.bounds.clone(),
+            last_leaf: self.last_leaf.clone(),
+        }
+    }
 }
 
 impl<T: Copy> ClimateParameterList<T> {
@@ -1418,11 +1435,11 @@ impl<T: Copy> ClimateParameterList<T> {
     ) -> Result<Self, ClimateError> {
         let index = ClimateRTree::build(&values, children_per_node)?;
         Ok(Self {
-            values,
-            depth_masks: Self::depth_masks(&index),
+            values: values.into(),
+            depth_masks: Self::depth_masks(&index).into(),
             columns: RefCell::new(Vec::new()),
             bounds: Cell::new([None; MAX_DEPTH_GROUPS]),
-            index,
+            index: Arc::new(index),
             last_leaf: RefCell::new(None),
         })
     }
@@ -3217,6 +3234,31 @@ mod tests {
                 assert_eq!(list.resolve(nearest), expected);
                 assert_eq!(*list.last_leaf.borrow(), last);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn climate_forks_share_only_immutable_search_data() -> Result<(), ClimateError> {
+        let list = OverworldBiomeBuilder::new().build_parameter_list()?;
+        let point = |t, c| ClimateTargetPoint::from_floats(t, 0.0, c, 0.2, 0.5, 0.0);
+        let first = point(-0.9, -0.9);
+        list.column(first).find_value(first);
+        let fork = list.clone();
+        assert!(Arc::ptr_eq(&list.values, &fork.values));
+        assert!(Arc::ptr_eq(&list.index, &fork.index));
+        assert!(Arc::ptr_eq(&list.depth_masks, &fork.depth_masks));
+        assert!(!list.columns.borrow().is_empty());
+        assert!(fork.columns.borrow().is_empty());
+        let initial = list.last_leaf();
+        assert!(initial.is_some());
+        assert_eq!(fork.last_leaf(), initial);
+        let mut last = initial;
+        for target in [point(0.9, 0.9), point(0.0, 0.3), first] {
+            let expected = list.index.search(target, &mut last);
+            assert_eq!(fork.column(target).find_value(target), expected);
+            assert_eq!(fork.last_leaf(), last);
+            assert_eq!(list.last_leaf(), initial);
         }
         Ok(())
     }

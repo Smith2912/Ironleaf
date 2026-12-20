@@ -242,6 +242,48 @@ fn stream_unexplored_view() -> Result<(), String> {
             }
         }
     }
+    // Compare only after the normal measured view has completed.
+    if std::env::var_os("IRONLEAF_COMPARE_CODEC").is_some() {
+        let mut corpus = Vec::with_capacity(625);
+        for z in center.z - 12..=center.z + 12 {
+            for x in center.x - 12..=center.x + 12 {
+                let frame = world.stage_chunk_frame_in_dim(dim, ChunkPos { x, z })?;
+                let packet = ironleaf_wire::frame::decode_compressed(
+                    &frame,
+                    COMPRESSION_THRESHOLD,
+                    wire_frame_limits(),
+                )
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("truncated chunk")?;
+                assert_eq!(
+                    packet.id,
+                    multiplayer_packets::CLIENTBOUND_LEVEL_CHUNK_WITH_LIGHT_ID
+                );
+                assert!(packet.payload.len() < 128 * 1024);
+                let (prefix, len) = encode_varint(packet.id);
+                let mut body = Vec::with_capacity(len + packet.payload.len());
+                body.extend_from_slice(&prefix[..len]);
+                body.extend_from_slice(&packet.payload);
+                corpus.push(body);
+            }
+        }
+        use ironleaf_wire::zlib::{compress_bounded, decompress_zlib};
+        for limit in [32, 16, 8, 4, 2, 2, 4, 8, 16, 32] {
+            let start = Instant::now();
+            let packets: Vec<_> = corpus
+                .iter()
+                .map(|body| compress_bounded(body, limit))
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("{e:?}"))?;
+            let wall = start.elapsed();
+            let bytes: usize = packets.iter().map(Vec::len).sum();
+            eprintln!("codec limit={limit} bytes={bytes} elapsed={wall:?}");
+            for (packet, source) in packets.iter().zip(&corpus) {
+                let check = decompress_zlib(packet, source.len()).map_err(|e| format!("{e:?}"))?;
+                assert!(check == *source);
+            }
+        }
+    }
     Ok(())
 }
 

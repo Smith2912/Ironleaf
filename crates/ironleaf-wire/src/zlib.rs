@@ -259,6 +259,14 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress_bounded(input, MAX_CHAIN)
+}
+
+/// Compare bounded searches on the same uncompressed packet bodies.
+/// The encoder's existing search and allocation limits always apply.
+#[doc(hidden)]
+pub fn compress_bounded(input: &[u8], limit: usize) -> Result<Vec<u8>, WireError> {
+    let limit = limit.clamp(1, MAX_CHAIN);
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -303,7 +311,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
             let mut best_dist = 0_usize;
             let mut steps = 0_usize;
 
-            while cand != NONE && steps < MAX_CHAIN {
+            while cand != NONE && steps < limit {
                 let cand_usize = cand as usize;
                 let dist = pos - cand_usize;
                 if dist == 0 || dist > WINDOW_SIZE {

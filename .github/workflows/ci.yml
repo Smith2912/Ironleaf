@@ -87,6 +87,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
           LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
+          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
@@ -129,7 +130,7 @@ jobs:
             aligned_window_ \
             mixed_axes_match_individual_volume \
             ore_centers_keep_half_integer composed_flora_keeps_supported \
-            column_bounds_never_change_the_winning_leaf \
+            column_bounds_never_change_the_winning_leaf climate_forks_share_only_immutable \
             grouped_vertical_samples \
             geode_planes_preserve_scalar_dot_order \
             delayed_cuts_cover_all_corner_masks \
@@ -155,10 +156,13 @@ jobs:
             cave_columns_keep_all_interpolated_bits \
             prepared_light_ sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 82 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 83 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --ignored --test-threads=1 --nocapture measure_gradient_grid
 
   loopback:
     name: Isolated TCP and cold terrain (release)
@@ -191,6 +195,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
           LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
+          export RUSTFLAGS="-Ctarget-cpu=x86-64-v3"
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
@@ -217,6 +222,7 @@ jobs:
             wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush | tee "$RUNNER_TEMP/arrival.log"
           grep -Fq 'simulation_budget_tracks_membership_without_changing_view_radius ... ok' "$RUNNER_TEMP/arrival.log"
           grep -Fq 'wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush ... ok' "$RUNNER_TEMP/arrival.log"
+          export IRONLEAF_COMPARE_CODEC=1
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
             --ignored --test-threads=1 --nocapture simulation_separate_views \
             simulation_overlap_views sprint_two_clients stream_full_cold_view stream_warm_view \

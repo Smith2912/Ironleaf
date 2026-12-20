@@ -301,7 +301,17 @@ impl PerlinNoise {
         volume: bool,
     ) -> f32 {
         let hashes = self.corner_gradients(xz, cell_y);
+        Self::from_gradients(xz, hashes, fy, ay, volume)
+    }
 
+    #[inline]
+    fn from_gradients(
+        xz: &PreparedPerlinXz,
+        hashes: [u32; 8],
+        fy: f32,
+        ay: f32,
+        volume: bool,
+    ) -> f32 {
         let fx0 = xz.fx;
         let fx1 = fx0 - 1.0_f32;
         let fy0 = fy;
@@ -332,19 +342,52 @@ impl PerlinNoise {
     }
 
     #[inline]
-    fn corner_gradients(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [u32; 8] {
+    fn z_indices(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [i32; 4] {
         let py00 = i32::from(self.permute(xz.px0 + cell_y));
         let py10 = i32::from(self.permute(xz.px1 + cell_y));
         let cy1 = cell_y.wrapping_add(1);
         let py01 = i32::from(self.permute(xz.px0 + cy1));
         let py11 = i32::from(self.permute(xz.px1 + cy1));
 
+        [py00, py10, py01, py11].map(|py| py + xz.cell_z)
+    }
+
+    #[inline]
+    fn corner_gradients(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [u32; 8] {
         // Keep one shared 64-byte table. Native cave owners embed many
         // samplers, so a separate gradient table per permutation would
         // exceed their fixed memory budget. Wrap both Z corners normally.
-        let [a, b, c, d] = [py00, py10, py01, py11].map(|py| py + xz.cell_z);
+        let [a, b, c, d] = self.z_indices(xz, cell_y);
         [a, b, c, d, a + 1, b + 1, c + 1, d + 1]
             .map(|z| GRAD_BITS[usize::from(self.permute(z) & 15)])
+    }
+
+    // Expand only on the stack of a dense grid call. One shared
+    // boundary element permits contiguous Z pairs through index 255
+    // without adding a table to any persistent Perlin sampler.
+    fn grid_gradients(&self) -> [u32; 257] {
+        let mut gradients = [0; 257];
+        for (dst, &byte) in gradients.iter_mut().zip(&self.permutation) {
+            *dst = GRAD_BITS[usize::from(byte & 15)];
+        }
+        gradients[256] = gradients[0];
+        gradients
+    }
+
+    #[inline]
+    fn grid_point(&self, xz: &PreparedPerlinXz, y: PreparedPerlinY, table: &[u32; 257]) -> f32 {
+        let [a, b, c, d] = self.z_indices(xz, y.cell).map(|i| (i & 255) as usize);
+        let hashes = [
+            table[a],
+            table[b],
+            table[c],
+            table[d],
+            table[a + 1],
+            table[b + 1],
+            table[c + 1],
+            table[d + 1],
+        ];
+        Self::from_gradients(xz, hashes, y.fraction, y.fade, true)
     }
 
     #[inline]
@@ -431,6 +474,70 @@ impl PerlinNoise {
     // for a 5x5 lattice and combine the two halves in registers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_terrain_grid(
+        &self,
+        shape: [usize; 2],
+        horizontal: impl Fn(usize, usize) -> [f64; 2],
+        levels: &[Option<PreparedPerlinY>],
+        amplitude: f32,
+        low_frequency: bool,
+        dst: &mut [f32],
+        skip: Option<(&[f32], f32)>,
+    ) {
+        let [width, depth] = shape;
+        debug_assert!((1..=5).contains(&width) && (1..=5).contains(&depth));
+        let axes: [_; 5] = std::array::from_fn(|i| {
+            let [x, z] = horizontal(i.min(width - 1), i.min(depth - 1));
+            self.prepare_xz(x, z).ok()
+        });
+        let height = levels.len();
+        let table = (!low_frequency && width * depth * height >= 96).then(|| self.grid_gradients());
+        let runs = if low_frequency {
+            VerticalRuns::new(levels)
+        } else {
+            None
+        };
+        for (iz, &zs) in axes[..depth].iter().enumerate() {
+            for (ix, &xs) in axes[..width].iter().enumerate() {
+                let base = (iz * width + ix) * height;
+                let skip = skip.map(|(mask, v)| (&mask[base..base + height], v));
+                let xz = match (xs, zs) {
+                    (Some(x), Some(z)) => x.with_z(&z),
+                    _ => {
+                        let [x, z] = horizontal(ix, iz);
+                        let Ok(pair) = self.prepare_xz(x, z) else {
+                            continue;
+                        };
+                        pair
+                    }
+                };
+                let column = &mut dst[base..base + height];
+                if let Some(runs) = &runs {
+                    self.add_runs(&xz, runs, amplitude, column, skip);
+                    continue;
+                }
+                if low_frequency {
+                    self.add_column(&xz, levels, amplitude, column, skip);
+                    continue;
+                }
+                for (i, (slot, &level)) in column.iter_mut().zip(levels).enumerate() {
+                    if skip.is_some_and(|(mask, v)| mask[i] == v) {
+                        continue;
+                    }
+                    if let Some(y) = level {
+                        let value = match &table {
+                            Some(t) => self.grid_point(&xz, y, t),
+                            None => self.volume_prepared(&xz, y),
+                        };
+                        *slot += amplitude * value;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn reference_grid(
         &self,
         shape: [usize; 2],
         horizontal: impl Fn(usize, usize) -> [f64; 2],
@@ -741,12 +848,52 @@ mod tests {
             }
         }
         assert_eq!(std::mem::size_of::<PerlinNoise>(), 256 + 3 * 8);
+        let expanded = noise.grid_gradients();
         for i in 0..=256 {
             let bits = GRAD_BITS[usize::from(noise.permute(i) & 15)];
+            assert_eq!(expanded[i as usize], bits);
             assert_eq!(
                 gradient(bits).map(f32::to_bits),
                 GRAD_TABLE[(p(i) & 15) as usize].map(f32::to_bits)
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "compare dense grid lookups with identical samples"]
+    fn measure_gradient_grid() -> Result<(), NoiseError> {
+        use std::hint::black_box;
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(53));
+        let noise = PerlinNoise::from_parts(permutation, [29.0, 91.125, 4.5])?;
+        let levels: [Option<PreparedPerlinY>; 25] =
+            std::array::from_fn(|i| noise.prepare_y(-264.125 + i as f64 * 18.201).ok());
+        let mask: [f32; 625] = std::array::from_fn(|i| f32::from((i % 7) as u16));
+        let measure = |table: bool| {
+            let timer = std::time::Instant::now();
+            let mut dst = [-0.125; 625];
+            for i in 0..16000 {
+                let origin = f64::from(black_box(i) - 8000) * 19.321;
+                let step =
+                    |x: usize, z: usize| [origin + x as f64 * 21.17, origin + z as f64 * 21.17];
+                let n = 3 + i as usize % 3;
+                let s = [n, 4];
+                let skip = (i % 2 == 0).then_some((&mask[..], 1.0));
+                if table {
+                    noise.add_terrain_grid(s, step, &levels, -2.0, false, &mut dst, skip);
+                } else {
+                    noise.reference_grid(s, step, &levels, -2.0, false, &mut dst, skip);
+                }
+            }
+            eprintln!(
+                "dense gradients expanded={table} elapsed={:?}",
+                timer.elapsed()
+            );
+            black_box(dst.map(f32::to_bits))
+        };
+        let expected = measure(false);
+        for table in [true, true, false, false, true] {
+            assert!(measure(table) == expected);
         }
         Ok(())
     }
