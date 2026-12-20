@@ -23,9 +23,8 @@ impl PreparedLight {
             return None;
         }
         let sections = store.chunk_section_views(chunk)?;
-        let empty = |s: &ChunkSectionView<'_>| {
-            matches!(s, ChunkSectionView::SingleValue(b) if b.0 == 0)
-        };
+        let empty =
+            |s: &ChunkSectionView<'_>| matches!(s, ChunkSectionView::SingleValue(b) if b.0 == 0);
         let last = sections.iter().rposition(|s| !empty(s))?;
         let data = &sections[..=last];
         // A region with holes in its light storage needs the sparse sky
@@ -73,8 +72,10 @@ impl PreparedLight {
         let bottom = storage.min_light_section_y;
         let top = bottom + self.light.layer_count() as i32;
         let gap = |p: ChunkPos, from| {
-            (from..storage.sky_top_section(p))
-                .any(|sy| !storage.layers.contains_key(&(p.x, sy, p.z)))
+            let Some(&limit) = storage.top_sections.get(&p) else {
+                return false;
+            };
+            (from..limit).any(|sy| !storage.layers.contains_key(&(p.x, sy, p.z)))
         };
         if gap(chunk, top) {
             return false;
@@ -270,7 +271,7 @@ mod tests {
             }
             live.load_chunk(&store, pos, vanilla_light_shape_props);
             let light = PreparedLight::compute(&store, pos).ok_or(WorldError::Unavailable)?;
-            assert!(light.install(&mut staged, &store, pos));
+            assert!(light.install(&mut staged, &store, pos), "{pos:?}");
             assert!((0..8192).any(|_| staged.advance_stream_light(&store, 63).is_some()));
             check(&live, &staged);
         }

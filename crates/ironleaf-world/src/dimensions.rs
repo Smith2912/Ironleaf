@@ -991,9 +991,7 @@ impl DimensionState {
     fn install_generated_chunk_inner(
         &mut self,
         PendingTerrain {
-            generated,
-            source,
-            ..
+            generated, source, ..
         }: PendingTerrain,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {

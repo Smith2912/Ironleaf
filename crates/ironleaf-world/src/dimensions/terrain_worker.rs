@@ -108,7 +108,8 @@ impl TerrainWorker {
                             .and_then(|generated| {
                                 let mut terrain =
                                     PendingTerrain::stage(generated, template.clone())?;
-                                if overworld && workers > 2
+                                if overworld
+                                    && workers > 2
                                     && let TerrainSource::Staged(store) = &terrain.source
                                 {
                                     terrain.light = PreparedLight::compute(store, pos);
