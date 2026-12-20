@@ -269,6 +269,10 @@ impl Peer {
             }
         }
         self.input.drain(..used);
+        self.flush(world)
+    }
+
+    fn flush(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
         let p = world.players.get_mut(&self.id).ok_or("missing client")?;
         if p.pending_disconnect || p.dead {
             return Err(format!(
@@ -327,7 +331,16 @@ impl Peer {
     }
 }
 
+// Linux exports cumulative on-CPU and runnable-queue nanoseconds. Some
+// containers disable the counters. Never substitute wall time for CPU.
+fn scheduler_sample() -> Option<(u64, u64)> {
+    let data = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut fields = data.split_whitespace();
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
 struct TickClock {
+    scheduler: Option<(u64, u64)>,
     next: Instant,
     previous: Option<Instant>,
     ticks: VecDeque<(Duration, Duration)>,
@@ -349,32 +362,59 @@ impl TickClock {
         self.peaks.fill(Duration::ZERO);
     }
 
-    fn run_due(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
+    fn run_due(&mut self, world: &mut MultiplayerWorld, peers: &mut [Peer]) -> Check<()> {
         let now = Instant::now();
         if now < self.next || world.players.is_empty() {
             return Ok(());
         }
+        let scheduler = scheduler_sample();
+        let simulation = Instant::now();
         world.step_world_tick().inspect_err(|e| {
             eprintln!("tick {} failed: {e}", world.world_tick);
         })?;
-        let work = now.elapsed();
+        let work = simulation.elapsed();
         self.peaks[0] = self.peaks[0].max(work);
         if let Some(prev) = self.previous {
             let gap = now - prev;
             self.count += 1;
             self.total += gap;
             self.worst = self.worst.max(gap);
-            self.slow += u64::from(gap >= 2 * TICK_INTERVAL);
+            if gap >= 2 * TICK_INTERVAL {
+                self.slow += 1;
+                if self.slow <= 32 {
+                    let delta = self.scheduler.zip(scheduler).map(|((a, b), (c, d))| {
+                        (
+                            Duration::from_nanos(c.saturating_sub(a)),
+                            Duration::from_nanos(d.saturating_sub(b)),
+                        )
+                    });
+                    println!(
+                        "STALL clients={} gap={gap:?} cpu_and_runqueue={delta:?}",
+                        peers.len()
+                    );
+                }
+            }
             if self.ticks.len() == 100 {
                 self.ticks.pop_front();
             }
             self.ticks.push_back((work, gap));
         }
+        self.scheduler = scheduler;
         self.previous = Some(now);
         self.next += TICK_INTERVAL;
         if self.next <= now {
             self.next = now + TICK_INTERVAL;
         }
+        // A tick can interrupt a socket sweep. Drain busy writers now,
+        // before another wave of input can stack two ticks of broadcasts
+        // on one writable peer. Never discard frames or block on a write.
+        let io = Instant::now();
+        for peer in peers {
+            if world.players[&peer.id].outbound.len() >= MAX_OUTBOUND_QUEUE_FRAMES / 3 {
+                peer.flush(world)?;
+            }
+        }
+        self.peaks[2] = self.peaks[2].max(io.elapsed());
         Ok(())
     }
 }
@@ -532,6 +572,7 @@ fn socket_benchmark_server() -> Check<()> {
     let mut peers = Vec::<Peer>::new();
     let start = Instant::now();
     let mut clock = TickClock {
+        scheduler: None,
         next: start,
         previous: None,
         ticks: VecDeque::with_capacity(100),
@@ -575,7 +616,7 @@ fn socket_benchmark_server() -> Check<()> {
             Err(mpsc::TryRecvError::Empty) => {}
             _ => return Err("lost benchmark controller".into()),
         }
-        clock.run_due(&mut world)?;
+        clock.run_due(&mut world, &mut peers)?;
         if pending < 16 {
             match listener.accept() {
                 Ok((_, _)) if !probed => probed = true,
@@ -622,10 +663,10 @@ fn socket_benchmark_server() -> Check<()> {
         clock.peaks[1] = clock.peaks[1].max(admission.elapsed());
         // Return to the timer between bounded I/O batches. Continue the
         // sweep at the next peer even when a tick becomes due mid-pass.
-        for batch in peers.chunks_mut(16) {
-            clock.run_due(&mut world)?;
+        for first in (0..peers.len()).step_by(16) {
+            clock.run_due(&mut world, &mut peers)?;
             let io = Instant::now();
-            for peer in batch {
+            for peer in peers.iter_mut().skip(first).take(16) {
                 peer.pump(&mut world).inspect_err(|e| {
                     eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
                 })?;
@@ -650,7 +691,7 @@ fn socket_benchmark_server() -> Check<()> {
                 arrival = None;
             }
         }
-        clock.run_due(&mut world)?;
+        clock.run_due(&mut world, &mut peers)?;
         let stream = Instant::now();
         let retry = !peers.is_empty()
             && world.poll_stream_burst().inspect_err(|e| {

@@ -199,8 +199,8 @@ pub(super) struct StreamState {
     last_player: Option<i32>,
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
-    // Only for a single large Overworld view. At most 27² unique positions,
-    // including the light border. Each worker owns its outstanding jobs.
+    // Planned Overworld views share per-worker queues. Each square has
+    // at most 27² positions and the combined halos must fit in memory.
     queues: Vec<VecDeque<ChunkPos>>,
     idle_view: VecDeque<ChunkPos>,
     #[cfg(test)]
@@ -747,6 +747,16 @@ impl MultiplayerWorld {
         let budget = p
             .chunk_flow
             .allowance(self.streaming_radius >= 8, p.outbound.is_empty());
+        // During prefetch, the worker queues already cover the outstanding
+        // terrain. Avoid probing up to 16 overlapping light neighborhoods
+        // per blocked socket on every pass. An unplanned view still needs
+        // demand requests while it waits for an acknowledgement.
+        if budget == 0
+            && dim == VanillaDimensionId::Overworld
+            && self.streams.queues.iter().any(|queue| !queue.is_empty())
+        {
+            return Ok(0);
+        }
         let limit = p.chunk_flow.limit().min(p.pending_chunks.len());
         let mut bytes = 0;
         let mut blocked = false;
