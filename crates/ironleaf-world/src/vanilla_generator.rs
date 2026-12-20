@@ -817,10 +817,14 @@ impl VanillaChunkGenerator {
                 let points = self.climate.padded(router, chunk)?;
                 #[cfg(test)]
                 crate::vanilla_generator::record(2, time_climategrid);
+                #[cfg(test)]
+                let time_init_climate = std::time::Instant::now();
                 let columns: Vec<_> = points
                     .iter()
                     .map(|col| params.column(ClimateTargetPoint::from_array(col.0)))
                     .collect();
+                #[cfg(test)]
+                crate::vanilla_generator::record(61, time_init_climate);
                 Some((columns, points))
             }
             _ => None,
@@ -840,6 +844,8 @@ impl VanillaChunkGenerator {
                 )
             }
         };
+        #[cfg(test)]
+        let time_set_biomes = std::time::Instant::now();
         let mut padded_biomes = vec![BIOME_PLAINS; 6 * 6 * q_height];
         for pz in 0..6_usize {
             for px in 0..6_usize {
@@ -871,6 +877,8 @@ impl VanillaChunkGenerator {
                 }
             }
         }
+        #[cfg(test)]
+        crate::vanilla_generator::record(62, time_set_biomes);
         drop(grid);
         let surf_qy = quart_from_block(
             self.sea_level
@@ -974,6 +982,8 @@ impl ProtoPlan {
             .overlap
             .slot(self.chunk)
             .filter(|_| !beardifier.has_beardifier());
+        #[cfg(test)]
+        let time_all_cells = std::time::Instant::now();
         let (blocks_y_fast, fluid_updates) = match slot.and_then(|i| self.overlap.load(i, &self)) {
             Some(cells) => cells,
             None => {
@@ -994,6 +1004,8 @@ impl ProtoPlan {
         // Record a conservative upper bound once, before any of the
         // nine decoration windows read this chunk. Use complete groups
         // of 16 so empty sky tests are contiguous comparisons.
+        #[cfg(test)]
+        crate::vanilla_generator::record(63, time_all_cells);
         let mut occupied = self.gen_height;
         while occupied >= 16
             && blocks_y_fast
@@ -1932,8 +1944,8 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-static PROFILE: [(AtomicU64, AtomicU64); 56] =
-    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 56];
+static PROFILE: [(AtomicU64, AtomicU64); 66] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 66];
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
@@ -2002,6 +2014,16 @@ pub(crate) fn print_profile() {
         "spheres",
         "inside",
         "place_vein",
+        "slow_axis",
+        "fast_axis",
+        "replay",
+        "probe_halo",
+        "patch",
+        "init_climate",
+        "set_biomes",
+        "all_cells",
+        "reuse_window",
+        "aux_plan",
     ];
     for ((ns, calls), label) in PROFILE.iter().zip(labels) {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;

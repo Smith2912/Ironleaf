@@ -74,6 +74,18 @@ pub(crate) struct PreparedPerlinXz {
     az: f32,
 }
 
+impl PreparedPerlinXz {
+    #[inline]
+    pub(crate) fn with_z(self, z: &Self) -> Self {
+        Self {
+            cell_z: z.cell_z,
+            fz: z.fz,
+            az: z.az,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedPerlinY {
     cell: i32,
@@ -323,6 +335,61 @@ impl PerlinNoise {
         }
     }
 
+    // Each X/Z pair is separable. Build at most five axis transforms
+    // for a 5x5 lattice and combine the two halves in registers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_terrain_grid(
+        &self,
+        shape: [usize; 2],
+        horizontal: impl Fn(usize, usize) -> [f64; 2],
+        levels: &[Option<PreparedPerlinY>],
+        amplitude: f32,
+        low_frequency: bool,
+        dst: &mut [f32],
+        skip: Option<(&[f32], f32)>,
+    ) {
+        #[cfg(test)]
+        let time_axis = std::time::Instant::now();
+        let [width, depth] = shape;
+        debug_assert!((1..=5).contains(&width) && (1..=5).contains(&depth));
+        let axes: [_; 5] = std::array::from_fn(|i| {
+            let [x, z] = horizontal(i.min(width - 1), i.min(depth - 1));
+            self.prepare_xz(x, z).ok()
+        });
+        let height = levels.len();
+        for (iz, &zs) in axes[..depth].iter().enumerate() {
+            for (ix, &xs) in axes[..width].iter().enumerate() {
+                let base = (iz * width + ix) * height;
+                let skip = skip.map(|(mask, v)| (&mask[base..base + height], v));
+                let xz = match (xs, zs) {
+                    (Some(x), Some(z)) => x.with_z(&z),
+                    _ => {
+                        let [x, z] = horizontal(ix, iz);
+                        let Ok(pair) = self.prepare_xz(x, z) else {
+                            continue;
+                        };
+                        pair
+                    }
+                };
+                let column = &mut dst[base..base + height];
+                if low_frequency {
+                    self.add_column(&xz, levels, amplitude, column, skip);
+                    continue;
+                }
+                for (i, (slot, &level)) in column.iter_mut().zip(levels).enumerate() {
+                    if skip.is_some_and(|(mask, v)| mask[i] == v) {
+                        continue;
+                    }
+                    if let Some(y) = level {
+                        *slot += amplitude * self.volume_prepared(&xz, y);
+                    }
+                }
+            }
+        }
+        #[cfg(test)]
+        crate::vanilla_generator::record(if low_frequency { 56 } else { 57 }, time_axis);
+    }
+
     // For an X/Z patch the two axis transforms are independent. All
     // points in one lattice cell also share their corner gradients. Keep
     // the scalar sample's (X + Y) + Z dot order, including at cell edges.
@@ -345,18 +412,12 @@ impl PerlinNoise {
         for (row, z_axis) in output.chunks_exact_mut(16).zip(axes) {
             let mut start = 0;
             for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
-                let mut point = PreparedPerlinXz {
-                    cell_z: z_axis.cell_z,
-                    fz: z_axis.fz,
-                    az: z_axis.az,
-                    ..run[0]
-                };
+                let mut point = run[0].with_z(&z_axis);
                 let gradients = self
                     .corner_hashes(&point, y.cell)
                     .map(|index| GRAD_TABLE[usize::from(index & 15)]);
-                let dy: [f32; 8] = std::array::from_fn(|j| {
-                    gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32)
-                });
+                let dy: [f32; 8] =
+                    std::array::from_fn(|j| gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32));
                 let dz: [f32; 8] =
                     std::array::from_fn(|j| gradients[j][2] * (z_axis.fz - (j >> 2) as f32));
                 for (dst, axis) in row[start..].iter_mut().zip(run) {
@@ -517,6 +578,49 @@ impl PerlinNoise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_axes_match_individual_volume_samples() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(53));
+        let noise = PerlinNoise::from_parts(permutation, [29.0, 91.125, 4.5])?;
+        let levels: [Option<PreparedPerlinY>; 25] =
+            std::array::from_fn(|i| noise.prepare_y(-2.0 + i as f64 * 0.201).ok());
+        for width in 1..=5 {
+            for depth in 1..=5 {
+                let len = width * depth * levels.len();
+                let mask: Vec<f32> = (0..len).map(|i| (i % 5) as f32).collect();
+                let coords = |x: usize, z: usize| {
+                    let a = if x == 2 { f64::INFINITY } else { 0.25 };
+                    [-145.75 + x as f64 * a, 219.125 + z as f64 * 2.75]
+                };
+                for low in [false, true] {
+                    let mut actual = vec![-0.125; len];
+                    let mut expected = actual.clone();
+                    noise.add_terrain_grid(
+                        [width, depth],
+                        coords,
+                        &levels,
+                        -2.0,
+                        low,
+                        &mut actual,
+                        Some((&mask, 1.0)),
+                    );
+                    for (i, dst) in expected.iter_mut().enumerate() {
+                        let col = i / levels.len();
+                        let [x, z] = coords(col % width, col / width);
+                        if mask[i] != 1.0
+                            && let Ok(xz) = noise.prepare_xz(x, z)
+                            && let Some(y) = levels[i % levels.len()]
+                        {
+                            *dst += -2.0 * noise.volume_prepared(&xz, y);
+                        }
+                    }
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn surface_patches_preserve_scalar_dot_order() -> Result<(), NoiseError> {

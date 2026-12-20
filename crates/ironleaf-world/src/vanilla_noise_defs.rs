@@ -1755,35 +1755,20 @@ impl BlendedNoiseSampler {
                     let ny = by * vertical * layer.frequency;
                     *slot = layer.noise.prepare_smeared_y(ny, layer.fudge_y_scale).ok();
                 }
-                for iz in 0..sz {
-                    let nz = f64::from(z + iz as i32 * dz) * scale * layer.frequency;
-                    for ix in 0..sx {
-                        let nx = f64::from(x + ix as i32 * dx) * scale * layer.frequency;
-                        let Ok(xz) = layer.noise.prepare_xz(nx, nz) else {
-                            continue;
-                        };
-                        let base = (iz * sx + ix) * sy;
-                        if (f64::from(dy) * vertical * layer.frequency).abs() < 0.5 {
-                            layer.noise.add_column(
-                                &xz,
-                                &levels[..sy],
-                                layer.amplitude,
-                                &mut dst[base..base + sy],
-                                skip.map(|(mask, val)| (&mask[base..base + sy], val)),
-                            );
-                            continue;
-                        }
-                        for (i, level) in levels[..sy].iter().enumerate() {
-                            if skip.is_some_and(|(mask, val)| mask[base + i] == val) {
-                                continue;
-                            }
-                            if let Some(level) = level {
-                                let value = layer.noise.volume_prepared(&xz, *level);
-                                dst[base + i] += layer.amplitude * value;
-                            }
-                        }
-                    }
-                }
+                layer.noise.add_terrain_grid(
+                    [sx, sz],
+                    |ix, iz| {
+                        [
+                            f64::from(x + ix as i32 * dx) * scale * layer.frequency,
+                            f64::from(z + iz as i32 * dz) * scale * layer.frequency,
+                        ]
+                    },
+                    &levels[..sy],
+                    layer.amplitude,
+                    (f64::from(dy) * vertical * layer.frequency).abs() < 0.5,
+                    dst,
+                    skip,
+                );
             }
         };
         let choices = &mut choices[..out.len()];

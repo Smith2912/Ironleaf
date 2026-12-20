@@ -376,6 +376,8 @@ impl VanillaChunkGenerator {
             if Self::validate_chunk(center).is_err() {
                 break;
             }
+            #[cfg(test)]
+            let time_probe_halo = std::time::Instant::now();
             let mut missing = Vec::new();
             let mut visit = |pos| {
                 if !self.proto_cache.contains_key(&pos)
@@ -418,14 +420,20 @@ impl VanillaChunkGenerator {
                     }
                 }
             }
+            #[cfg(test)]
+            crate::vanilla_generator::record(59, time_probe_halo);
             let remaining = MAX_PLANS - prepared.jobs.len();
             let complete = !replay && missing.len() <= remaining;
             for pos in missing.into_iter().take(remaining) {
+                #[cfg(test)]
+                let time_aux_plan = std::time::Instant::now();
                 match self.plan_proto(pos) {
                     Ok(plan) => prepared.submit(plan, helper),
                     Err(e) if center == chunk => return Err(e),
                     Err(_) => return Ok(()),
                 }
+                #[cfg(test)]
+                crate::vanilla_generator::record(65, time_aux_plan);
             }
             if complete && center == last {
                 prepared.through = Some(last);
@@ -517,6 +525,8 @@ impl VanillaChunkGenerator {
                     let time_window = std::time::Instant::now();
                     let base = Arc::downgrade(proto);
                     if window.inputs[slot].ptr_eq(&base) {
+                        #[cfg(test)]
+                        crate::vanilla_generator::record(64, time_window);
                         occupied = occupied.max(window.occupied);
                     } else {
                         window.load(slot, proto, self.gen_height);
@@ -550,7 +560,14 @@ impl VanillaChunkGenerator {
                 Some(owned) => owned.structure_starts.take(),
                 None => p.structure_starts.clone(),
             })
-            .unwrap_or_else(|| self.structure_starts(target));
+            .unwrap_or_else(|| {
+                #[cfg(test)]
+                let time_replay = std::time::Instant::now();
+                let starts = self.structure_starts(target);
+                #[cfg(test)]
+                crate::vanilla_generator::record(58, time_replay);
+                starts
+            });
         if let Some(center) = self.proto_cache.get(&target) {
             window.inputs[4] = Arc::downgrade(center);
         }

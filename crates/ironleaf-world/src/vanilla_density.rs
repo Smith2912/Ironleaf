@@ -3756,6 +3756,23 @@ impl CompiledDensityArena {
                             let by = f64::from(volume.block_y(i)) * y_s;
                             *slot = layer.noise.prepare_y(by).ok();
                         }
+                        if (1..=5).contains(&volume.size_x) && (1..=5).contains(&volume.size_z) {
+                            layer.noise.add_terrain_grid(
+                                [volume.size_x, volume.size_z],
+                                |ix, iz| {
+                                    [
+                                        f64::from(volume.block_x(ix)) * xz_s,
+                                        f64::from(volume.block_z(iz)) * xz_s,
+                                    ]
+                                },
+                                &levels[..volume.size_y],
+                                amp,
+                                (f64::from(volume.step_y) * y_s).abs() < 0.5,
+                                out,
+                                None,
+                            );
+                            continue;
+                        }
                     }
                     let mut idx = 0_usize;
                     for iz in 0..volume.size_z {

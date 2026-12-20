@@ -1083,7 +1083,11 @@ impl SurfaceSystem {
 
         #[cfg(test)]
         let time_apply = std::time::Instant::now();
+        #[cfg(test)]
+        let time_patch = std::time::Instant::now();
         let patch = prepared.and_then(|_| self.surface_patch(chunk_min_x, chunk_min_z));
+        #[cfg(test)]
+        crate::vanilla_generator::record(60, time_patch);
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -1528,7 +1532,13 @@ impl<'a> MaterialRuleContext<'a> {
         surface_gradient_x: i32,
         surface_gradient_z: i32,
     ) {
-        self.update_xz_sample(block_x, block_z, surface_gradient_x, surface_gradient_z, None);
+        self.update_xz_sample(
+            block_x,
+            block_z,
+            surface_gradient_x,
+            surface_gradient_z,
+            None,
+        );
     }
 
     fn update_xz_sample(
@@ -1547,7 +1557,9 @@ impl<'a> MaterialRuleContext<'a> {
         self.surface_gradient_z = surface_gradient_z;
         self.surface_sample = sample;
         self.surface_depth = match sample {
-            Some(value) => self.system.depth_from_noise(block_x, block_z, f64::from(value)),
+            Some(value) => self
+                .system
+                .depth_from_noise(block_x, block_z, f64::from(value)),
             None => self.system.get_surface_depth(block_x, block_z),
         };
     }
