@@ -509,7 +509,12 @@ impl PerlinNoise {
         output: &mut [f32; 256],
     ) -> Result<(), NoiseError> {
         let rows = output.as_chunks_mut::<16>().0;
-        self.add_block_planes([x, 0, z], frequency, amplitude, rows.as_chunks_mut::<16>().0)
+        self.add_block_planes(
+            [x, 0, z],
+            frequency,
+            amplitude,
+            rows.as_chunks_mut::<16>().0,
+        )
     }
 
     /// Contiguous X rows in Z order, one square plane per Y level.

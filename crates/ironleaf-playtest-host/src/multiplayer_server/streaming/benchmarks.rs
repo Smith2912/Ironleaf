@@ -235,6 +235,40 @@ fn stream_unexplored_view() -> Result<(), String> {
             }
         }
     }
+    // Experiment after the timed transfer. Replay a bounded set of
+    // real chunk packets through the codec and verify every round trip.
+    let limits = FrameLimits {
+        maximum_body_bytes: MAXIMUM_VANILLA_CHUNK_BYTES,
+        maximum_length_prefix_bytes: 5,
+    };
+    let mut times = [Duration::ZERO; 7];
+    let mut bytes = [0_usize; 7];
+    let mut total = 0;
+    for z in (center.z - 12..=center.z + 12).step_by(2) {
+        for x in (center.x - 12..=center.x + 12).step_by(2) {
+            let frame = world.stage_chunk_frame_in_dim(dim, ChunkPos { x, z })?;
+            let packet =
+                ironleaf_wire::frame::decode_compressed(&frame, COMPRESSION_THRESHOLD, limits)
+                    .map_err(|e| format!("{e:?}"))?
+                    .ok_or("missing packet")?;
+            let (id, n) = encode_varint(packet.id);
+            let mut raw = id[..n].to_vec();
+            raw.extend_from_slice(&packet.payload);
+            total += raw.len();
+            for i in 0..times.len() {
+                let mode = (i + total) % times.len();
+                let started = Instant::now();
+                let data = ironleaf_wire::zlib::compare_chunk_compression(&raw, mode)
+                    .map_err(|e| format!("{e:?}"))?;
+                times[mode] += started.elapsed();
+                bytes[mode] += data.len();
+                let decoded = ironleaf_wire::zlib::decompress_zlib(&data, raw.len())
+                    .map_err(|e| format!("{e:?}"))?;
+                assert!(decoded == raw);
+            }
+        }
+    }
+    eprintln!("compression raw={total} wall={times:?} size={bytes:?}");
     Ok(())
 }
 

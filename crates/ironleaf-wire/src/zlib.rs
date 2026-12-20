@@ -79,7 +79,11 @@ pub fn adler32(data: &[u8]) -> u32 {
 }
 
 #[inline]
-fn hash3(b0: u8, b1: u8, b2: u8) -> usize {
+fn hash3<const MIXED: bool>(b0: u8, b1: u8, b2: u8) -> usize {
+    if MIXED {
+        let v = u32::from_le_bytes([b0, b1, b2, 0]);
+        return (v.wrapping_mul(0x9e37_79b1) >> 17) as usize;
+    }
     let v = (u32::from(b0) << 10) ^ (u32::from(b1) << 5) ^ u32::from(b2);
     (v as usize) & HASH_MASK
 }
@@ -199,9 +203,9 @@ fn matching_prefix(a: &[u8], b: &[u8]) -> usize {
 }
 
 #[inline]
-fn insert_pos(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [u32]) {
+fn insert_pos<const MIXED: bool>(pos: usize, input: &[u8], head: &mut [u32], prev: &mut [u32]) {
     if pos + 2 < input.len() {
-        let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
+        let h = hash3::<MIXED>(input[pos], input[pos + 1], input[pos + 2]);
         prev[pos & WINDOW_MASK] = head[h];
         head[h] = pos as u32;
     }
@@ -247,6 +251,25 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress_with::<false, MAX_CHAIN, MAX_MATCH>(input)
+}
+
+#[doc(hidden)]
+pub fn compare_chunk_compression(input: &[u8], mode: usize) -> Result<Vec<u8>, WireError> {
+    match mode {
+        1 => compress_with::<true, 32, 258>(input),
+        2 => compress_with::<true, 32, 64>(input),
+        3 => compress_with::<true, 16, 48>(input),
+        4 => compress_with::<true, 8, 32>(input),
+        5 => compress_with::<true, 4, 24>(input),
+        6 => compress_with::<false, 8, 32>(input),
+        _ => compress_zlib(input),
+    }
+}
+
+fn compress_with<const MIXED: bool, const CHAIN: usize, const NICE: usize>(
+    input: &[u8],
+) -> Result<Vec<u8>, WireError> {
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -280,7 +303,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 pos += 1;
                 continue;
             }
-            let h = hash3(input[pos], input[pos + 1], input[pos + 2]);
+            let h = hash3::<MIXED>(input[pos], input[pos + 1], input[pos + 2]);
             let mut cand = head[h];
             prev[pos & WINDOW_MASK] = cand;
             head[h] = pos as u32;
@@ -291,7 +314,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
             let mut best_dist = 0_usize;
             let mut steps = 0_usize;
 
-            while cand != NONE && steps < MAX_CHAIN {
+            while cand != NONE && steps < CHAIN {
                 let cand_usize = cand as usize;
                 let dist = pos - cand_usize;
                 if dist == 0 || dist > WINDOW_SIZE {
@@ -305,7 +328,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                     if m >= MIN_MATCH && m > best_len {
                         best_len = m;
                         best_dist = dist;
-                        if best_len == max_len {
+                        if best_len == max_len || best_len >= NICE {
                             break;
                         }
                     }
@@ -323,13 +346,13 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 write_fixed_match(&mut writer, best_len, best_dist);
                 if best_len <= 16 {
                     for k in (pos + 1)..(pos + best_len) {
-                        insert_pos(k, input, &mut head, &mut prev);
+                        insert_pos::<MIXED>(k, input, &mut head, &mut prev);
                     }
                 } else {
-                    insert_pos(pos + 1, input, &mut head, &mut prev);
+                    insert_pos::<MIXED>(pos + 1, input, &mut head, &mut prev);
                     if best_len >= 3 {
-                        insert_pos(pos + best_len - 2, input, &mut head, &mut prev);
-                        insert_pos(pos + best_len - 1, input, &mut head, &mut prev);
+                        insert_pos::<MIXED>(pos + best_len - 2, input, &mut head, &mut prev);
+                        insert_pos::<MIXED>(pos + best_len - 1, input, &mut head, &mut prev);
                     }
                 }
                 pos += best_len;

@@ -1195,6 +1195,17 @@ fn emit_block_palette(
         for &id in wire_palette {
             append_varint(sections, id);
         }
+        if bits == 4 {
+            sections.reserve(2048);
+            for row in indices.as_chunks::<16>().0 {
+                let bytes: [u8; 8] = std::array::from_fn(|i| {
+                    let lane = 14 - 2 * i;
+                    row[lane] | (row[lane + 1] << 4)
+                });
+                sections.extend_from_slice(&bytes);
+            }
+            return;
+        }
         let bits_usize = usize::from(bits);
         let lanes = 64 / bits_usize;
         for chunk in indices.chunks(lanes) {
@@ -1868,10 +1879,50 @@ pub fn encode_vanilla_chunk_sections(
                 let mut indices = [0_u8; 4096];
                 let mut nonair = 0_u16;
                 let mut fluid = 0_u16;
+                let mut remap = |pi: usize| {
+                    if palette_map[pi] == u16::MAX {
+                        let id = pal_meta[pi].wire_id;
+                        let slot = ids[..used].iter().position(|&v| v == id).unwrap_or(used);
+                        if slot == used {
+                            ids[used] = id;
+                            used += 1;
+                        }
+                        palette_map[pi] = slot as u16;
+                    }
+                    palette_map[pi] as u8
+                };
                 let mut cell_idx = 0_usize;
                 for &word in data {
                     if cell_idx >= 4096 {
                         break;
+                    }
+                    // A four-bit word spans one X row at a fixed Y
+                    // and Z. Handle a uniform row with one palette lookup.
+                    // Block entities must still be collected per position.
+                    if bits == 4 && word == (word & 15) * 0x1111_1111_1111_1111 {
+                        let pi = (word & 15) as usize;
+                        if pi >= palette.len() {
+                            return Err(CandidateChunkError::Section(SectionError::PaletteIndex));
+                        }
+                        let meta = pal_meta[pi];
+                        if meta.be_type.is_none() {
+                            indices[cell_idx..cell_idx + 16].fill(remap(pi));
+                            fluid += 16 * u16::from(meta.is_fluid);
+                            if meta.is_nonair {
+                                nonair += 16;
+                                let height = (sec_idx * 16 + (cell_idx >> 8) + 1) as u16;
+                                let col = cell_idx & 255;
+                                let n = 1 + usize::from(meta.is_motion)
+                                    + usize::from(meta.is_no_leaves);
+                                for map in &mut heights[..n] {
+                                    for h in &mut map[col..col + 16] {
+                                        *h = (*h).max(height);
+                                    }
+                                }
+                            }
+                            cell_idx += 16;
+                            continue;
+                        }
                     }
                     let mut w = word;
                     let count = (4096 - cell_idx).min(lanes);
@@ -1882,16 +1933,7 @@ pub fn encode_vanilla_chunk_sections(
                             return Err(CandidateChunkError::Section(SectionError::PaletteIndex));
                         }
                         let meta = pal_meta[pi];
-                        if palette_map[pi] == u16::MAX {
-                            let id = meta.wire_id;
-                            let slot = ids[..used].iter().position(|&v| v == id).unwrap_or(used);
-                            if slot == used {
-                                ids[used] = id;
-                                used += 1;
-                            }
-                            palette_map[pi] = slot as u16;
-                        }
-                        indices[cell_idx] = palette_map[pi] as u8;
+                        indices[cell_idx] = remap(pi);
                         if meta.is_fluid {
                             fluid += 1;
                         }
@@ -3304,6 +3346,61 @@ mod vanilla_chunk_tests {
 
     fn show<E: core::fmt::Debug>(err: E) -> String {
         format!("{err:?}")
+    }
+
+    #[test]
+    fn streamed_palette_uniform_rows_match_direct_and_check_bounds() -> Result<(), String> {
+        let pos = ChunkPos { x: -120, z: 411 };
+        let geometry = DimensionGeometry::OVERWORLD;
+        let biomes = vec![[0; 64]; geometry.section_count];
+        let mut palette = Vec::new();
+        for name in [
+            "air",
+            "water",
+            "stone",
+            "short_grass",
+            "oak_leaves",
+            "chest",
+            "water",
+        ] {
+            let state = default_state_by_name(name).ok_or(name)?;
+            palette.push(BlockState(state.0));
+        }
+        let mut words = [0_u64; 256];
+        let data: [BlockState; 4096] = std::array::from_fn(|i| {
+            let row = i / 16;
+            let key = if row % 7 == 0 { i } else { row };
+            let index = key % palette.len();
+            words[row] |= (index as u64) << (4 * (i % 16));
+            palette[index]
+        });
+        let mut views = vec![ChunkSectionView::SingleValue(BlockState(0)); biomes.len()];
+        views[3] = ChunkSectionView::Direct {
+            data: &data,
+            non_default: 0,
+        };
+        let encode = |views: &[ChunkSectionView<'_>]| {
+            encode_vanilla_chunk_sections(pos, views, &biomes, geometry)
+        };
+        let direct = encode(&views).map_err(show)?;
+        views[3] = ChunkSectionView::Indirect {
+            palette: &palette,
+            bits_per_entry: 4,
+            data: &words,
+            non_default: 0,
+        };
+        assert!(encode(&views).map_err(show)? == direct);
+        views[3] = ChunkSectionView::Indirect {
+            palette: &palette,
+            bits_per_entry: 4,
+            data: &[u64::MAX; 256],
+            non_default: 0,
+        };
+        assert!(matches!(
+            encode(&views),
+            Err(CandidateChunkError::Section(SectionError::PaletteIndex))
+        ));
+        Ok(())
     }
 
     #[test]

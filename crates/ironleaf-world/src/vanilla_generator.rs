@@ -2014,7 +2014,7 @@ pub(crate) fn print_profile() {
         "publish",
         "fluid",
         "scalar_surface",
-        "upper",
+        "ice",
         "lower",
         "probe",
         "spheres",

@@ -156,7 +156,7 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-wire -- \
             --test-threads=1 zlib::tests:: frame::tests::
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-integration -- \
-            --test-threads=1 streamed_palette_matches_expanded_wire_bytes_and_metadata
+            --test-threads=1 streamed_palette_
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-sim -- \
             --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \

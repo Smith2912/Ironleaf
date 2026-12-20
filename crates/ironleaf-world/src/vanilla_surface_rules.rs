@@ -747,9 +747,9 @@ impl SurfaceSystem {
         self.depth_from_noise(block_x, block_z, noise_val)
     }
 
-    fn surface_patch(&self, x: i32, z: i32) -> Option<[f32; 256]> {
+    fn surface_patch(noise: &NormalNoiseSampler, x: i32, z: i32) -> Option<[f32; 256]> {
         let mut patch = [0.0; 256];
-        for layer in self.surface_noise.layers() {
+        for layer in noise.layers() {
             layer
                 .noise
                 .add_surface_patch(x, z, layer.frequency, layer.amplitude, &mut patch)
@@ -862,14 +862,16 @@ impl SurfaceSystem {
         block_x: i32,
         block_z: i32,
         surface_height: i32,
+        surface_sample: Option<f32>,
     ) {
-        let s_val = f64::from(self.iceberg_surface_noise.sample(
-            f64::from(block_x),
-            0.0,
-            f64::from(block_z),
-        ))
-        .abs()
-            * 8.25;
+        let surface = surface_sample.unwrap_or_else(|| {
+            self.iceberg_surface_noise
+                .sample(f64::from(block_x), 0.0, f64::from(block_z))
+        });
+        let s_val = f64::from(surface).abs() * 8.25;
+        if s_val <= 1.8 {
+            return;
+        }
         let p_val = f64::from(
             self.iceberg_pillar_noise.sample(
                 f64::from(block_x) * 1.28,
@@ -1085,7 +1087,10 @@ impl SurfaceSystem {
         let time_apply = std::time::Instant::now();
         #[cfg(test)]
         let time_patch = std::time::Instant::now();
-        let patch = prepared.and_then(|_| self.surface_patch(chunk_min_x, chunk_min_z));
+        let patch = prepared.and_then(|_| {
+            Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z)
+        });
+        let mut ice_patch = None;
         #[cfg(test)]
         crate::vanilla_generator::record(60, time_patch);
         for x in 0..16_usize {
@@ -1171,7 +1176,9 @@ impl SurfaceSystem {
                             while look >= look_min {
                                 let lo = (look - min_y) as usize;
                                 let s = blocks_y_fast[col_base + lo];
-                                if blocks::is_air(s) || blocks::fluid_at(s).is_some() {
+                                if s != crate::vanilla_router::BLOCK_STONE
+                                    && (blocks::is_air(s) || blocks::fluid_at(s).is_some())
+                                {
                                     next_ceiling_stone_y = look + 1;
                                     break;
                                 }
@@ -1192,6 +1199,18 @@ impl SurfaceSystem {
                             && (!veined || !deep.has_ore(ore_start + y_off))
                         {
                             if floor_only && stone_above_depth > depth_limit {
+                                // The ceiling scan already proved this span
+                                // contains no gap. Carry its depth through
+                                // any water below it. Stop before ore and
+                                // gradient rules could matter again.
+                                if !veined {
+                                    let last = next_ceiling_stone_y
+                                        .max(bottom)
+                                        .max(deep.floor_end)
+                                        .max(deep.blend_end);
+                                    stone_above_depth += y - last;
+                                    y = last;
+                                }
                                 None
                             } else {
                                 let biome = biome_at(block_x, y, block_z);
@@ -1291,6 +1310,20 @@ impl SurfaceSystem {
                 #[cfg(test)]
                 crate::vanilla_generator::record(66, time_deep);
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
+                    #[cfg(test)]
+                    let time_ice = std::time::Instant::now();
+                    let sample = prepared.and_then(|_| {
+                        ice_patch
+                            .get_or_insert_with(|| {
+                                Self::surface_patch(
+                                    &self.iceberg_surface_noise,
+                                    chunk_min_x,
+                                    chunk_min_z,
+                                )
+                            })
+                            .as_ref()
+                            .map(|p| p[column])
+                    });
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(
                         min_surf,
@@ -1302,7 +1335,10 @@ impl SurfaceSystem {
                         block_x,
                         block_z,
                         starting_height,
+                        sample,
                     );
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(50, time_ice);
                 }
             }
         }
