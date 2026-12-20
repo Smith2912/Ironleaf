@@ -3747,6 +3747,51 @@ fn visit_ore_cells(
         if r < 0.0 {
             continue;
         }
+        // A sphere with radius at most one can reach only the two
+        // block centers bracketing its center on each axis. Test those
+        // eight points directly, retaining X, Y, Z order and the same
+        // divisions as the full walk. A point exactly on a face is out.
+        if r <= 1.0 && !grouped {
+            let pair = |s: f64| {
+                let k = s.floor() as i32;
+                let lo = k - i32::from(s < f64::from(k) + 0.5);
+                let square = |b| {
+                    let d = (f64::from(b) + 0.5 - s) / r;
+                    d * d
+                };
+                (lo, [square(lo), square(lo + 1)])
+            };
+            let (x, xs) = pair(sx);
+            let (y, ys) = pair(sy);
+            let (z, zs) = pair(sz);
+            let shift = z - z_start;
+            if shift >= 0
+                && shift + 1 < width
+                && x >= x_start
+                && x + 1 < x_start + width
+                && y >= y_start
+                && y + 1 < y_start + height
+                && y >= world_y.start
+                && y + 1 < world_y.end
+            {
+                let first = (x - x_start + (y - y_start) * width) as usize;
+                for (dx, x2) in xs.into_iter().enumerate() {
+                    for (dy, y2) in ys.into_iter().enumerate() {
+                        let xy = x2 + y2;
+                        let hits = u32::from(xy + zs[0] < 1.0) | (u32::from(xy + zs[1] < 1.0) << 1);
+                        let row = &mut tested[first + dx + dy * width as usize];
+                        let mut bits = (hits << shift) & !*row;
+                        *row |= bits;
+                        while bits != 0 {
+                            let bz = z_start + bits.trailing_zeros() as i32;
+                            bits &= bits - 1;
+                            visit(x + dx as i32, y + dy as i32, bz);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
         // Only centers at k + 0.5 can be inside. Keep both endpoints
         // inclusive even when rounding lands on a half-integer. The
         // normalized distance test below still decides membership.
@@ -3924,6 +3969,21 @@ fn visit_ore_cells_general(
     }
 }
 
+// Each bounded vein uses the same sequence of interpolation fractions
+// and radius weights for its size. No random values enter this table.
+fn ore_step(i: i32, size: i32) -> (f64, f64) {
+    let step = i as f32 / size as f32;
+    let weight = (std::f32::consts::PI * step).sin() + 1.0;
+    (f64::from(step), f64::from(weight))
+}
+
+fn vein_profile(size: i32) -> Option<&'static [(f64, f64)]> {
+    type Steps = OnceLock<Box<[(f64, f64)]>>;
+    static PROFILES: [Steps; 64] = [const { OnceLock::new() }; 64];
+    let slot = PROFILES.get(usize::try_from(size).ok()?.checked_sub(1)?)?;
+    Some(slot.get_or_init(|| (0..size).map(|i| ore_step(i, size)).collect()))
+}
+
 struct OreSettings {
     size: i32,
     discard_air: f32,
@@ -4004,14 +4064,15 @@ fn place_ore<R: WorldGenRegion + ?Sized>(
         return false;
     }
 
+    let steps = vein_profile(size);
     let mut spheres = Vec::with_capacity(size as usize);
     for i in 0..size {
-        let step = (i as f32) / (size as f32);
-        let sx = x0 + (x1 - x0) * f64::from(step);
-        let sy = y0 + (y1 - y0) * f64::from(step);
-        let sz = z0 + (z1 - z0) * f64::from(step);
+        let (step, weight) = steps.map_or_else(|| ore_step(i, size), |s| s[i as usize]);
+        let sx = x0 + (x1 - x0) * step;
+        let sy = y0 + (y1 - y0) * step;
+        let sz = z0 + (z1 - z0) * step;
         let rnd = rng.next_double() * f64::from(size) / 16.0;
-        let r = (f64::from((std::f32::consts::PI * step).sin() + 1.0) * rnd + 1.0) / 2.0;
+        let r = (weight * rnd + 1.0) / 2.0;
         spheres.push((sx, sy, sz, r));
     }
 
@@ -9321,7 +9382,15 @@ mod tests {
     #[test]
     fn ore_span_visits_match_scalar_order_at_every_size() {
         let mut random = WorldgenRandom::new_xoroshiro(6521);
+        assert!(vein_profile(0).is_none() && vein_profile(65).is_none());
         for size in 1..=64 {
+            let steps = vein_profile(size).unwrap_or_default();
+            assert_eq!(steps.len(), size as usize);
+            for i in 0..size {
+                let step = i as f32 / size as f32;
+                let weight = (std::f32::consts::PI * step).sin() + 1.0;
+                assert_eq!(steps[i as usize], (f64::from(step), f64::from(weight)));
+            }
             let spread = f64::from(size) / 8.0;
             let radius = f64::from(size) / 16.0 + 0.5;
             let h = radius.ceil() as i32;

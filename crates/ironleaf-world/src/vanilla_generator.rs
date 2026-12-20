@@ -1015,6 +1015,10 @@ struct ProtoPlan {
 
 impl ProtoPlan {
     fn finish(self) -> Result<ProtoChunkData, GeneratorError> {
+        self.finish_with_packing(false)
+    }
+
+    fn finish_with_packing(self, pack: bool) -> Result<ProtoChunkData, GeneratorError> {
         let beardifier = Beardifier::for_chunk(self.chunk, &self.structure_starts);
         let slot = self
             .overlap
@@ -1030,16 +1034,18 @@ impl ProtoPlan {
             }
             None => {
                 let (blocks, updates) = self.compute_cells(&beardifier)?;
-                if let Some(slot) = slot {
+                if pack || slot.is_some() {
                     let runs = PackedProtos::encode(&blocks);
-                    self.overlap.store(
-                        slot,
-                        self.chunk,
-                        self.padded_biomes,
-                        self.mask,
-                        &runs,
-                        &updates,
-                    );
+                    if let Some(slot) = slot {
+                        self.overlap.store(
+                            slot,
+                            self.chunk,
+                            self.padded_biomes,
+                            self.mask,
+                            &runs,
+                            &updates,
+                        );
+                    }
                     packed = (runs.len() <= MAX_HOT_RUNS).then_some(runs);
                 }
                 (blocks, updates)

@@ -540,6 +540,7 @@ pub struct StagedChunkRegion {
     height: usize,
     sea_level: i32,
     chunks: [Vec<VanillaBlockState>; 9],
+    recording: bool,
     write_mask: [Vec<u64>; 9],
     biomes: [BiomeId; 9],
     biomes_quart: [Option<Vec<BiomeId>>; 9],
@@ -586,6 +587,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes: [fill_biome; 9],
+            recording: false,
             write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
@@ -623,6 +625,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes,
+            recording: false,
             write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
@@ -697,7 +700,12 @@ impl StagedChunkRegion {
     /// Track final values for explicit writes, including a structure clearing
     /// already empty space. One bit per cell, only during terrain decoration.
     pub(crate) fn record_writes(&mut self) {
-        self.write_mask = std::array::from_fn(|slot| vec![0; self.chunks[slot].len().div_ceil(64)]);
+        // A source usually edits only part of its 3×3 window. An
+        // untouched slot needs neither storage nor a scan at export.
+        self.recording = true;
+        for mask in &mut self.write_mask {
+            mask.clear();
+        }
     }
 
     pub(crate) fn recorded_blocks(&self, slot: usize) -> Box<[(u32, VanillaBlockState)]> {
@@ -725,7 +733,11 @@ impl StagedChunkRegion {
         // A mutable slice may change any cell. Every chunk has 256
         // columns, so the final mask word is always complete.
         self.occupied = self.height;
-        self.write_mask[slot].fill(u64::MAX);
+        if self.recording {
+            let mask = &mut self.write_mask[slot];
+            mask.resize(self.chunks[slot].len().div_ceil(64), u64::MAX);
+            mask.fill(u64::MAX);
+        }
         self.ocean_floor[slot * 256..(slot + 1) * 256].fill_with(OnceLock::new);
         Some(&mut self.chunks[slot])
     }
@@ -821,8 +833,12 @@ impl WorldGenRegion for StagedChunkRegion {
             }
         }
         self.chunks[slot][idx] = state;
-        if let Some(word) = self.write_mask[slot].get_mut(idx / 64) {
-            *word |= 1u64 << (idx % 64);
+        if self.recording {
+            let mask = &mut self.write_mask[slot];
+            if mask.is_empty() {
+                mask.resize(self.chunks[slot].len().div_ceil(64), 0);
+            }
+            mask[idx / 64] |= 1u64 << (idx % 64);
         }
         true
     }

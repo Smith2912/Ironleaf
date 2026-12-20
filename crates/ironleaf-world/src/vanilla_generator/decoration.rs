@@ -264,13 +264,7 @@ fn run_one(work: &Work) -> bool {
         return false;
     };
     // The lock is released before touching noise, caves or surfaces.
-    let _ = reply.send(plan.finish().map(|mut proto| {
-        if proto.packed.is_none() {
-            let packed = PackedProtos::encode(&proto.blocks_y_fast);
-            proto.packed = (packed.len() <= MAX_HOT_RUNS).then_some(packed);
-        }
-        proto
-    }));
+    let _ = reply.send(plan.finish_with_packing(true));
     true
 }
 
@@ -933,6 +927,15 @@ mod tests {
         assert_eq!(&*region.recorded_blocks(0), &[(256 * 384 - 1, BLOCK_AIR)]);
         assert!(region.recorded_blocks(4).is_empty());
         assert_eq!(&*region.recorded_blocks(8), &[(0, BLOCK_END_STONE)]);
+        region.record_writes();
+        assert!(region.recorded_blocks(8).is_empty());
+        let cells = region
+            .chunk_blocks_mut(0, 0)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        cells[17] = BLOCK_STONE;
+        let writes = region.recorded_blocks(4);
+        assert_eq!(writes.len(), 256 * 384);
+        assert_eq!(writes[17], (17, BLOCK_STONE));
         Ok(())
     }
 

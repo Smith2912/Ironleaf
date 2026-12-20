@@ -109,7 +109,7 @@ impl TerrainWorker {
                                 let mut terrain =
                                     PendingTerrain::stage(generated, template.clone())?;
                                 if overworld
-                                    && workers > 2
+                                    && (workers > 2 || cores >= 4)
                                     && let TerrainSource::Staged(store) = &terrain.source
                                 {
                                     #[cfg(test)]
