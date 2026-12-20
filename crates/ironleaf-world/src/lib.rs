@@ -295,6 +295,29 @@ impl PalettedSection {
         self.as_view().get_yzx(idx).unwrap_or(default_state)
     }
 
+    // Strictly sorted snapshot entries visit each cell only once. In a
+    // fresh four-bit section the unwritten nibble is zero. Leave initial
+    // allocation, palette growth and wider sections to the ordinary setter.
+    #[inline]
+    fn insert_fresh(&mut self, idx: usize, state: BlockState, default_state: BlockState) {
+        if let Self::Indirect {
+            palette,
+            bits_per_entry: 4,
+            data,
+            non_default,
+        } = self
+            && palette.first() == Some(&default_state)
+            && let Some(pi) = palette.iter().position(|&s| s == state)
+        {
+            let shift = (idx & 15) * 4;
+            debug_assert_eq!((data[idx >> 4] >> shift) & 15, 0);
+            data[idx >> 4] |= (pi as u64) << shift;
+            *non_default += 1;
+            return;
+        }
+        self.set(idx, state, default_state);
+    }
+
     fn set(&mut self, idx: usize, state: BlockState, default_state: BlockState) -> BlockState {
         match self {
             Self::SingleValue(prev_ref) => {
@@ -995,8 +1018,10 @@ impl ChunkStore {
             }
             if let Some((sec_idx, ly)) = self.geometry.section_coords(position.y) {
                 let cell_idx = section_cell_index(position.x, ly, position.z);
-                let prev = sections[sec_idx].set(cell_idx, state, self.default_state);
-                if !is_sorted && prev != self.default_state {
+                let section = &mut sections[sec_idx];
+                if is_sorted {
+                    section.insert_fresh(cell_idx, state, self.default_state);
+                } else if section.set(cell_idx, state, self.default_state) != self.default_state {
                     return Err(SnapshotError::DuplicateEntry { position });
                 }
             } else {
@@ -1116,6 +1141,22 @@ impl BlockWorld for ChunkStore {
 #[cfg(test)]
 mod restore_chunk_tests {
     use super::*;
+
+    #[test]
+    fn fresh_section_matches_normal_writes_across_palette_transitions() {
+        let empty = BlockState(17);
+        for kinds in [1, 15, 16, 255, 256] {
+            let mut bulk = PalettedSection::SingleValue(empty);
+            let mut normal = bulk.clone();
+            for i in 0..SECTION_CELLS {
+                let idx = (i * 257) % SECTION_CELLS;
+                let state = BlockState(18 + (i % kinds) as u32);
+                bulk.insert_fresh(idx, state, empty);
+                normal.set(idx, state, empty);
+            }
+            assert_eq!(bulk, normal);
+        }
+    }
 
     #[test]
     fn sorted_bulk_and_unsorted_restore_match_reads_and_error_precedence() {

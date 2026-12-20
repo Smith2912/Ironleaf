@@ -128,6 +128,22 @@ jobs:
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
 
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 9321797c29bf0b7a2a7ccd0e27f7d766bd4f7ea1
+          path: terrain-control
+          persist-credentials: false
+      - name: Run the pre-optimization control on this runner
+        working-directory: terrain-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.99.0 test --locked --jobs 2 --release --lib \
+            --config profile.release.lto=false --config profile.release.codegen-units=16 \
+            -p ironleaf-playtest-host -- --ignored --test-threads=1 --nocapture \
+            stream_full_cold_view stream_unexplored_view | tee "$RUNNER_TEMP/control.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/control.log"
+
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04

@@ -3568,6 +3568,49 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, when_in, volume, out);
                 let mut in_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, input, volume, &mut in_buf);
+                // In the aligned Overworld grid, the underground branch often
+                // has no consumers above sea level. Preserve the grid origin
+                // and step so each remaining sample has identical coordinates.
+                if volume.step_y == 8
+                    && volume.size_y == 49
+                    && volume.min_y == -64
+                    && volume.step_x == 4
+                    && volume.step_z == 4
+                    && !ctx.hook.has_blender()
+                    && !ctx.hook.has_beardifier()
+                    && !matches!(self.ops[when_out], CompiledOp::Constant(_))
+                {
+                    let outside = |&v: &f32| v < min_inc || v >= max_exc;
+                    let height = in_buf
+                        .chunks_exact(volume.size_y)
+                        .filter_map(|col| col.iter().rposition(outside))
+                        .max()
+                        .map_or(0, |y| (y + 1).max(2));
+                    if height < volume.size_y {
+                        if height > 0 {
+                            let lower = DensityVolume {
+                                size_y: height,
+                                ..volume
+                            };
+                            let mut buf = ctx.acquire_buffer(lower.size());
+                            self.eval_volume(ctx, when_out, lower, &mut buf);
+                            for ((dst, src), mask) in out
+                                .chunks_exact_mut(volume.size_y)
+                                .zip(buf.chunks_exact(height))
+                                .zip(in_buf.chunks_exact(volume.size_y))
+                            {
+                                for ((slot, &v), test) in dst.iter_mut().zip(src).zip(mask) {
+                                    if outside(test) {
+                                        *slot = v;
+                                    }
+                                }
+                            }
+                            ctx.release_buffer(buf);
+                        }
+                        ctx.release_buffer(in_buf);
+                        return;
+                    }
+                }
                 let mut out_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, when_out, volume, &mut out_buf);
                 for ((slot, &v), &wo) in out.iter_mut().zip(&in_buf).zip(&out_buf) {
@@ -4027,6 +4070,25 @@ impl CompiledDensityArena {
                     && ctx.cache_cells[cache_id].buffer.len() == out.len()
                 {
                     out.copy_from_slice(&ctx.cache_cells[cache_id].buffer);
+                    return;
+                }
+                // Reuse the already sampled columns inside a shorter branch.
+                let cached = &ctx.cache_cells[cache_id];
+                if let Some(full) = cached.volume
+                    && volume.size_y >= 2
+                    && full.size_y > volume.size_y
+                    && (DensityVolume {
+                        size_y: full.size_y,
+                        ..volume
+                    }) == full
+                    && cached.buffer.len() == full.size()
+                {
+                    for (dst, src) in out
+                        .chunks_exact_mut(volume.size_y)
+                        .zip(cached.buffer.chunks_exact(full.size_y))
+                    {
+                        dst.copy_from_slice(&src[..volume.size_y]);
+                    }
                     return;
                 }
                 let mut buf = std::mem::take(&mut ctx.cache_cells[cache_id].buffer);

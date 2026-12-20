@@ -48,7 +48,7 @@ impl TerrainEdges {
                 if let Some(Some(edge)) = slots.get(Self::slot(key))
                     && edge.key == key
                 {
-                    for (i, src) in edge.values.chunks_exact(LEVELS).enumerate() {
+                    for (i, src) in edge.values.as_chunks::<LEVELS>().0.iter().enumerate() {
                         let start = column(side, i) * LEVELS;
                         values[start..start + LEVELS].copy_from_slice(src);
                     }
@@ -83,7 +83,7 @@ impl TerrainEdges {
             for (side, key) in keys.into_iter().enumerate() {
                 if !hit[side] {
                     let mut data = [0.0; STRIP];
-                    for (i, dest) in data.chunks_exact_mut(LEVELS).enumerate() {
+                    for (i, dest) in data.as_chunks_mut::<LEVELS>().0.iter_mut().enumerate() {
                         let start = column(side, i) * LEVELS;
                         dest.copy_from_slice(&values[start..start + LEVELS]);
                     }
@@ -108,7 +108,7 @@ pub(super) fn interpolate(columns: &[f32], height: usize, out: &mut [f32]) {
         let (a, b, c, d) = (corner(0), corner(1), corner(5), corner(6));
         let plane = |i: usize| mth_lerp(ax, mth_lerp(az, a[i], c[i]), mth_lerp(az, b[i], d[i]));
         let mut lower = plane(0);
-        for (y, cell) in col.chunks_exact_mut(8).enumerate() {
+        for (y, cell) in col.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             let upper = plane(y + 1);
             let step = (upper - lower) * 0.125;
             let mut val = lower + step * 0.0;
@@ -186,7 +186,12 @@ impl CompiledDensityArena {
         };
         let mut caves = ctx.acquire_buffer(lower.size());
         self.eval_volume(ctx, right, lower, &mut caves);
-        for (base, cave) in out.chunks_exact_mut(384).zip(caves.chunks_exact(height)) {
+        for (base, cave) in out
+            .as_chunks_mut::<384>()
+            .0
+            .iter_mut()
+            .zip(caves.chunks_exact(height))
+        {
             for (v, &r) in base.iter_mut().zip(cave) {
                 let l = Self::eval_unary(UnaryOp::Squeeze, *v);
                 *v = if r < l { r } else { l };

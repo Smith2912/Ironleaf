@@ -1391,8 +1391,10 @@ impl NoiseChunk {
         };
         let mut updates = Vec::new();
         for (column, (dest, densities)) in out_blocks
-            .chunks_exact_mut(384)
-            .zip(self.density_buffer.chunks_exact(384))
+            .as_chunks_mut::<384>()
+            .0
+            .iter_mut()
+            .zip(self.density_buffer.as_chunks::<384>().0)
             .enumerate()
         {
             let x = self.volume.block_x(column % 16);
