@@ -1,6 +1,8 @@
 //! Opt-in wall-clock tests. Run in release mode, with one test thread.
 use super::*;
 
+mod socket_load;
+
 #[test]
 #[ignore = "one idle warm-up, then two 25x25 joins with 75 ms acknowledgement delay"]
 fn stream_warm_view() -> Result<(), String> {

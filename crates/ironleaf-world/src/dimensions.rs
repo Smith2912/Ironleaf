@@ -607,7 +607,11 @@ impl DimensionState {
         self.terrain_worker
             .as_ref()
             .is_some_and(|w| w.contains(pos))
-            || self.additional.iter().flatten().any(|d| d.worker.contains(pos))
+            || self
+                .additional
+                .iter()
+                .flatten()
+                .any(|d| d.worker.contains(pos))
     }
 
     fn in_split_view(&self, pos: ChunkPos) -> bool {

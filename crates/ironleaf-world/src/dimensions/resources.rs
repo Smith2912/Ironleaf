@@ -86,7 +86,10 @@ fn memory_limit() -> Option<u64> {
         let root = Path::new(root);
         let relative = Path::new(path.trim_start_matches('/'));
         let mut dir = root.to_owned();
-        if relative.components().all(|c| matches!(c, Component::Normal(_))) {
+        if relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        {
             dir.push(relative);
         }
         for parent in dir.ancestors().take_while(|p| p.starts_with(root)) {
@@ -122,6 +125,9 @@ mod tests {
         assert_eq!(capacity(16, 16).view_workers, 6);
         assert_eq!(capacity(64, 96).view_workers, MAX_VIEW_WORKERS);
         let fallback = TerrainCapacity::from_limits(24, None);
-        assert_eq!((fallback.view_workers, fallback.chunks_per_dimension), (2, 1024));
+        assert_eq!(
+            (fallback.view_workers, fallback.chunks_per_dimension),
+            (2, 1024)
+        );
     }
 }
