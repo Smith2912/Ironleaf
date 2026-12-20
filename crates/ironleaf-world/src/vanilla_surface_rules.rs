@@ -865,14 +865,14 @@ impl SurfaceSystem {
         );
         #[cfg(test)]
         let time_compile = std::time::Instant::now();
-        let compiled_rule = CompiledMaterialRule::compile_named(
+        let compiled_rule = CompiledMaterialRule::compile_volume(
             rule_id,
-            self,
             random_state,
             arena,
             sampler_ctx,
             gen_ctx,
             volume,
+            possible_biomes.is_some(),
         )?;
         #[cfg(test)]
         crate::vanilla_generator::record(25, time_compile);
@@ -1473,15 +1473,62 @@ impl CompiledMaterialRule {
         gen_ctx: SurfaceGenerationContext,
         expected_volume: DensityVolume,
     ) -> Result<Self, SurfaceRuleError> {
+        Self::compile_volume(
+            id,
+            random_state,
+            arena,
+            sampler_ctx,
+            gen_ctx,
+            expected_volume,
+            false,
+        )
+    }
+
+    fn compile_volume(
+        id: NamedMaterialRuleId,
+        random_state: &mut VanillaRandomState,
+        arena: &CompiledDensityArena,
+        sampler_ctx: &mut SamplerContext<'_>,
+        gen_ctx: SurfaceGenerationContext,
+        expected_volume: DensityVolume,
+        generated: bool,
+    ) -> Result<Self, SurfaceRuleError> {
         let mut compiler = RuleCompiler {
             random_state,
             arena: arena.clone(),
             sampler_ctx,
             gen_ctx,
             expected_volume,
+            veins: None,
             conds: Vec::new(),
             rules: Vec::new(),
         };
+        if generated
+            && id == NamedMaterialRuleId::Overworld
+            && (1..=385).contains(&expected_volume.size_y)
+            && expected_volume
+                == DensityVolume::block_grid(
+                    16,
+                    expected_volume.size_y,
+                    16,
+                    expected_volume.min_x,
+                    -64,
+                    expected_volume.min_z,
+                )
+            && expected_volume.min_x & 15 == 0
+            && expected_volume.min_z & 15 == 0
+        {
+            #[cfg(test)]
+            let time_veins = std::time::Instant::now();
+            compiler.veins = Some(VeinFields::sample(
+                &mut compiler.arena,
+                compiler.random_state,
+                compiler.sampler_ctx,
+                expected_volume,
+            )?);
+            #[cfg(test)]
+            crate::vanilla_generator::record(28, time_veins);
+        }
         let root = compiler.compile_named_rule(id)?;
         Ok(Self {
             arena: compiler.arena,
@@ -1505,6 +1552,7 @@ impl CompiledMaterialRule {
             sampler_ctx,
             gen_ctx,
             expected_volume,
+            veins: None,
             conds: Vec::new(),
             rules: Vec::new(),
         };
@@ -1741,7 +1789,85 @@ impl CompiledMaterialRule {
     }
 }
 
+/// Fuse the two named vein graphs on aligned Overworld blocks. Their
+/// vertical windows are disjoint, and both use the same toggle, mask and
+/// richness inputs. Keep the ordinary graph evaluator for arbitrary volumes.
+struct VeinFields {
+    copper: Option<Vec<f32>>,
+    iron: Option<Vec<f32>>,
+    richness: Arc<Vec<f32>>,
+}
+
+impl VeinFields {
+    fn sample(
+        arena: &mut CompiledDensityArena,
+        state: &mut VanillaRandomState,
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+    ) -> Result<Self, SurfaceRuleError> {
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, state)?;
+        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, state)?;
+        // Y=49 is the last possible copper cell. Keep the original lower
+        // plane so interpolation still performs the same repeated additions.
+        let lower = DensityVolume {
+            size_y: volume.size_y.min(114),
+            ..volume
+        };
+        let mut values = vec![0.0; lower.size()];
+        arena.sample_volume_into(ctx, toggle, lower, &mut values)?;
+        let mut copper = vec![-1.0; volume.size()];
+        let mut iron = vec![-1.0; volume.size()];
+        let mut richness = Vec::new();
+        if values.iter().any(|v| !(-0.4..0.4).contains(v)) {
+            let mut masks = vec![0.0; lower.size()];
+            arena.sample_volume_into(ctx, mask, lower, &mut masks)?;
+            for (column, (t, m)) in values
+                .chunks_exact(lower.size_y)
+                .zip(masks.chunks_exact(lower.size_y))
+                .enumerate()
+            {
+                for (i, (&v, &gate)) in t.iter().zip(m).enumerate() {
+                    if !(0.0..1_000_000.0).contains(&gate) {
+                        continue;
+                    }
+                    let y = lower.block_y(i);
+                    let (out, strength, edge) = match y {
+                        -60..=-9 => (&mut iron, -v, (y + 60).min(-8 - y)),
+                        0..=49 => (&mut copper, v, y.min(50 - y)),
+                        _ => continue,
+                    };
+                    // Preserve the graph's f32 rounding and sign at zero.
+                    let fade = edge.min(20) as f32 * 0.01 - 0.2;
+                    if (0.0..1_000_000.0).contains(&((strength - 0.4) + fade)) {
+                        let idx = column * volume.size_y + i;
+                        out[idx] = 0.7;
+                        if richness.is_empty() {
+                            richness.resize(volume.size(), 0.0);
+                        }
+                        richness[idx] = v.abs().clamp(0.4, 0.6) - 0.3;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            copper: Some(copper),
+            iron: Some(iron),
+            richness: Arc::new(richness),
+        })
+    }
+
+    fn take(&mut self, density: DensityGraphId) -> Option<(Vec<f32>, Arc<Vec<f32>>)> {
+        let values = match density {
+            DensityGraphId::OverworldOreVeinCopperDensity => self.copper.take()?,
+            DensityGraphId::OverworldOreVeinIronDensity => self.iron.take()?,
+            _ => return None,
+        };
+        Some((values, Arc::clone(&self.richness)))
+    }
+}
+
 struct RuleCompiler<'a, 'b> {
+    veins: Option<VeinFields>,
     random_state: &'a mut VanillaRandomState,
     arena: CompiledDensityArena,
     sampler_ctx: &'a mut SamplerContext<'b>,
@@ -1901,18 +2027,28 @@ impl RuleCompiler<'_, '_> {
                 let density_ref = self.arena.compile_named(density, self.random_state)?;
                 let richness_ref = self.arena.compile_named(richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(filler_gap, self.random_state)?;
-                let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
-                #[cfg(test)]
-                let time_ore = std::time::Instant::now();
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    density_ref,
-                    self.expected_volume,
-                    &mut density_buf,
-                )?;
-                #[cfg(test)]
-                crate::vanilla_generator::record(28, time_ore);
-                let richness_buf = self.ore_richness(richness_ref, &density_buf)?;
+                let fields = self
+                    .veins
+                    .as_mut()
+                    .filter(|_| richness == DensityGraphId::OverworldOreVeinRichness)
+                    .and_then(|fields| fields.take(density));
+                let (density_buf, richness_buf) = if let Some(fields) = fields {
+                    fields
+                } else {
+                    let mut buf = vec![0.0_f32; self.expected_volume.size()];
+                    #[cfg(test)]
+                    let time_ore = std::time::Instant::now();
+                    self.arena.sample_volume_into(
+                        self.sampler_ctx,
+                        density_ref,
+                        self.expected_volume,
+                        &mut buf,
+                    )?;
+                    #[cfg(test)]
+                    crate::vanilla_generator::record(28, time_ore);
+                    let richness = self.ore_richness(richness_ref, &buf)?;
+                    (buf, richness)
+                };
                 CompiledRule::OreVein {
                     ore_block: ore_st,
                     raw_ore_block: raw_st,
@@ -3764,6 +3900,49 @@ mod tests {
         let terracotta = blocks::default_state_by_name("terracotta");
         assert!(sys.clay_bands().iter().any(|&b| Some(b) == terracotta));
         assert!(sys.clay_bands().iter().any(|&b| Some(b) != terracotta));
+        Ok(())
+    }
+
+    #[test]
+    fn fused_veins_match_named_density_and_richness() -> Result<(), SurfaceRuleError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 0)?;
+        let mut state = router.random_state().clone();
+        let mut arena = router.arena().clone();
+        let mut ctx = SamplerContext::cached();
+        let richness = arena.compile_named(DensityGraphId::OverworldOreVeinRichness, &mut state)?;
+        let mut hits = [0; 2];
+        for i in 0..160 {
+            let x = (i * 59 - 703) * 16;
+            let z = (211 - i * 137) * 16;
+            let height = if i < 16 { 100 + i as usize } else { 146 };
+            let vol = DensityVolume::block_grid(16, height, 16, x, -64, z);
+            let mut fields = VeinFields::sample(&mut arena, &mut state, &mut ctx, vol)?;
+            let mut expected_richness = vec![0.0; vol.size()];
+            arena.sample_volume_into(&mut ctx, richness, vol, &mut expected_richness)?;
+            for (index, graph) in [
+                DensityGraphId::OverworldOreVeinCopperDensity,
+                DensityGraphId::OverworldOreVeinIronDensity,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let field = arena.compile_named(graph, &mut state)?;
+                let mut expected = vec![0.0; vol.size()];
+                arena.sample_volume_into(&mut ctx, field, vol, &mut expected)?;
+                let (density, values) = fields.take(graph).ok_or(DensityError::InvalidRoot)?;
+                assert!(density == expected, "graph={graph:?} chunk={x},{z}");
+                for (cell, &v) in expected.iter().enumerate() {
+                    if v > 0.0 {
+                        assert_eq!(values[cell], expected_richness[cell]);
+                        hits[index] += 1;
+                    }
+                }
+            }
+            if i >= 16 && hits.into_iter().all(|n| n > 0) {
+                break;
+            }
+        }
+        assert!(hits.into_iter().all(|n| n > 0), "hits={hits:?}");
         Ok(())
     }
 

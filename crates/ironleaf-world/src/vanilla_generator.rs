@@ -775,8 +775,8 @@ impl VanillaChunkGenerator {
                 self.carver_climate.resize(64 * 64, None);
             }
             let mask = self.carvers.mask(self.seed, carv_ctx, chunk, |src_chunk| {
-                let (VanillaBiomeSource::Overworld(params)
-                | VanillaBiomeSource::Nether(params)) = biome_source
+                let (VanillaBiomeSource::Overworld(params) | VanillaBiomeSource::Nether(params)) =
+                    biome_source
                 else {
                     return &[];
                 };

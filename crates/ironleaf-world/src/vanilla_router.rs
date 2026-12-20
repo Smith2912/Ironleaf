@@ -2,6 +2,7 @@
 //! `NoiseSettingsPreset`, `FluidPicker`, and `NoiseBasedAquifer`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ironleaf_model::VanillaBlockState;
 use ironleaf_model::blocks;
@@ -208,6 +209,7 @@ pub struct VanillaNoiseRouter {
     pub final_density: CompiledDensityRef,
     arena: CompiledDensityArena,
     edges: crate::vanilla_density::TerrainEdges,
+    surfaces: Arc<AquiferSurfaces>,
     aquifer_random: VanillaPositionalFactory,
     random_state: VanillaRandomState,
 }
@@ -369,6 +371,7 @@ impl VanillaNoiseRouter {
             final_density,
             arena,
             edges: crate::vanilla_density::TerrainEdges::default(),
+            surfaces: Arc::default(),
             aquifer_random,
             random_state,
         })
@@ -635,6 +638,114 @@ impl DisabledAquifer {
     }
 }
 
+// The 13 preliminary-surface probes in a fluid decision extend several
+// chunks beyond its own surface volume. Reuse *scalar* samples only, without
+// mixing their rounding with the separately evaluated 11×11 volume.
+#[derive(Debug, Default)]
+struct AquiferSurfaces(std::sync::Mutex<Vec<Option<SurfacePoint>>>);
+
+#[derive(Debug, Clone, Copy)]
+struct SurfacePoint {
+    x: i32,
+    z: i32,
+    field: CompiledDensityRef,
+    value: i32,
+}
+
+impl AquiferSurfaces {
+    fn level(
+        &self,
+        x: i32,
+        z: i32,
+        field: CompiledDensityRef,
+        sample: impl FnOnce() -> i32,
+    ) -> i32 {
+        let slot = (((x >> 2) & 127) + 128 * ((z >> 2) & 127)) as usize;
+        if let Ok(entries) = self.0.try_lock()
+            && let Some(Some(point)) = entries.get(slot)
+            && point.x == x
+            && point.z == z
+            && point.field == field
+        {
+            return point.value;
+        }
+        let value = sample();
+        if let Ok(mut entries) = self.0.try_lock() {
+            if entries.is_empty() {
+                entries.resize(128 * 128, None);
+            }
+            entries[slot] = Some(SurfacePoint { x, z, field, value });
+        }
+        value
+    }
+}
+
+/// Adjacent blocks in one 12-high cell share the same 12 sites. Rank all
+/// heights together with integer min/max, keeping the four closest sites.
+/// The low four bits order equal distances last-visited first, matching
+/// the scalar >= comparisons. |dx|,|dz| <= 20 and |dy| <= 22, so a key is
+/// at most (20² + 20² + 22²) * 16 + 11 = 20555, even at negative heights.
+struct AquiferBand {
+    bottom: i32,
+    sites: [usize; 12],
+    keys: [[i16; 12]; 4],
+}
+
+impl AquiferBand {
+    fn new() -> Self {
+        Self {
+            bottom: i32::MAX,
+            sites: [0; 12],
+            keys: [[i16::MAX; 12]; 4],
+        }
+    }
+
+    fn fill(&mut self, aq: &mut NoiseBasedAquifer, x: i32, y: i32, z: i32) {
+        let cx = NoiseBasedAquifer::grid_x(x + NoiseBasedAquifer::SAMPLE_OFFSET_X);
+        let cy = NoiseBasedAquifer::grid_y(y + NoiseBasedAquifer::SAMPLE_OFFSET_Y);
+        let cz = NoiseBasedAquifer::grid_z(z + NoiseBasedAquifer::SAMPLE_OFFSET_Z);
+        self.bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
+        let mut best = [[i16::MAX; 12]; 4];
+        let mut order = 12;
+        for gx in cx..=cx + 1 {
+            for gy in cy - 1..=cy + 1 {
+                for gz in cz..=cz + 1 {
+                    order -= 1;
+                    let idx = aq.grid_index(gx, gy, gz);
+                    self.sites[order] = idx;
+                    let [sx, sy, sz] = aq.location(idx, gx, gy, gz);
+                    let dx = sx - x;
+                    let dz = sz - z;
+                    let horizontal = (dx * dx + dz * dz) as i16;
+                    let start = (sy - self.bottom) as i16;
+                    for i in 0..12 {
+                        let dy = start - i as i16;
+                        let mut key = (horizontal + dy * dy) * 16 + order as i16;
+                        for row in &mut best {
+                            let prev = row[i];
+                            row[i] = prev.min(key);
+                            key = prev.max(key);
+                        }
+                    }
+                }
+            }
+        }
+        self.keys = best;
+    }
+
+    #[inline]
+    fn nearest(&mut self, aq: &mut NoiseBasedAquifer, x: i32, y: i32, z: i32) -> [(i32, usize); 4] {
+        if y < self.bottom || y - self.bottom >= 12 {
+            self.fill(aq, x, y, z);
+        }
+        let offset = (y - self.bottom) as usize;
+        std::array::from_fn(|i| {
+            let key = self.keys[i][offset];
+            (i32::from(key >> 4), self.sites[(key & 15) as usize])
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NoiseBasedAquifer {
     config: AquiferConfig,
@@ -650,6 +761,7 @@ pub struct NoiseBasedAquifer {
     grid_size_x: i32,
     grid_size_z: i32,
     surface_level_cache: HashMap<(i32, i32), i32>,
+    shared_surfaces: Option<Arc<AquiferSurfaces>>,
 }
 
 impl NoiseBasedAquifer {
@@ -714,6 +826,7 @@ impl NoiseBasedAquifer {
             grid_size_x,
             grid_size_z,
             surface_level_cache: HashMap::new(),
+            shared_surfaces: None,
         };
 
         let max_surface = this.max_surface_level(
@@ -826,13 +939,19 @@ impl NoiseBasedAquifer {
         if let Some(&cached) = self.surface_level_cache.get(&(qx, qz)) {
             return cached;
         }
-        #[cfg(test)]
-        let time_scalar_surface = std::time::Instant::now();
-        let val = arena
-            .sample_value(ctx, self.config.surface_level, qx, 0, qz)
-            .floor() as i32;
-        #[cfg(test)]
-        crate::vanilla_generator::record(49, time_scalar_surface);
+        let field = self.config.surface_level;
+        let mut sample = || {
+            #[cfg(test)]
+            let time_scalar_surface = std::time::Instant::now();
+            let val = arena.sample_value(ctx, field, qx, 0, qz).floor() as i32;
+            #[cfg(test)]
+            crate::vanilla_generator::record(49, time_scalar_surface);
+            val
+        };
+        let val = match &self.shared_surfaces {
+            Some(shared) => shared.level(qx, qz, field, sample),
+            None => sample(),
+        };
         self.surface_level_cache.insert((qx, qz), val);
         val
     }
@@ -842,31 +961,26 @@ impl NoiseBasedAquifer {
         self.should_schedule_fluid_update
     }
 
-    pub fn compute_substance(
-        &mut self,
-        arena: &CompiledDensityArena,
-        ctx: &mut SamplerContext<'_>,
-        block_x: i32,
-        block_y: i32,
-        block_z: i32,
-        density: f64,
-    ) -> Option<VanillaBlockState> {
-        if density > 0.0 {
-            self.should_schedule_fluid_update = false;
-            return None;
+    #[inline]
+    fn location(&mut self, index: usize, gx: i32, gy: i32, gz: i32) -> [i32; 3] {
+        if let Some(existing) = self.aquifer_location_cache[index] {
+            existing
+        } else {
+            let mut rng = self.positional_random.at(gx, gy, gz);
+            let ox = rng.next_int_bound(Self::X_RANGE).unwrap_or(0);
+            let oy = rng.next_int_bound(Self::Y_RANGE).unwrap_or(0);
+            let oz = rng.next_int_bound(Self::Z_RANGE).unwrap_or(0);
+            let computed = [
+                Self::from_grid_x(gx, ox),
+                Self::from_grid_y(gy, oy),
+                Self::from_grid_z(gz, oz),
+            ];
+            self.aquifer_location_cache[index] = Some(computed);
+            computed
         }
-        let global_fluid = self
-            .global_fluid_picker
-            .compute_fluid(block_x, block_y, block_z);
-        if block_y > self.skip_sampling_above_y {
-            self.should_schedule_fluid_update = false;
-            return Some(global_fluid.at(block_y));
-        }
-        if global_fluid.at(block_y) == BLOCK_LAVA {
-            self.should_schedule_fluid_update = false;
-            return Some(BLOCK_LAVA);
-        }
+    }
 
+    fn nearest(&mut self, block_x: i32, block_y: i32, block_z: i32) -> [(i32, usize); 4] {
         let x_anchor = Self::grid_x(block_x + Self::SAMPLE_OFFSET_X);
         let y_anchor = Self::grid_y(block_y + Self::SAMPLE_OFFSET_Y);
         let z_anchor = Self::grid_z(block_z + Self::SAMPLE_OFFSET_Z);
@@ -887,22 +1001,7 @@ impl NoiseBasedAquifer {
                     let gy = y_anchor + y1;
                     let gz = z_anchor + z1;
                     let index = self.grid_index(gx, gy, gz);
-                    let loc = if let Some(existing) = self.aquifer_location_cache[index] {
-                        existing
-                    } else {
-                        let mut rng = self.positional_random.at(gx, gy, gz);
-                        let ox = rng.next_int_bound(Self::X_RANGE).unwrap_or(0);
-                        let oy = rng.next_int_bound(Self::Y_RANGE).unwrap_or(0);
-                        let oz = rng.next_int_bound(Self::Z_RANGE).unwrap_or(0);
-                        let computed = [
-                            Self::from_grid_x(gx, ox),
-                            Self::from_grid_y(gy, oy),
-                            Self::from_grid_z(gz, oz),
-                        ];
-                        self.aquifer_location_cache[index] = Some(computed);
-                        computed
-                    };
-
+                    let loc = self.location(index, gx, gy, gz);
                     let dx = loc[0] - block_x;
                     let dy = loc[1] - block_y;
                     let dz = loc[2] - block_z;
@@ -937,6 +1036,49 @@ impl NoiseBasedAquifer {
             }
         }
 
+        [(d2_1, idx1), (d2_2, idx2), (d2_3, idx3), (d2_4, idx4)]
+    }
+
+    pub fn compute_substance(
+        &mut self,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        block_x: i32,
+        block_y: i32,
+        block_z: i32,
+        density: f64,
+    ) -> Option<VanillaBlockState> {
+        self.substance(arena, ctx, [block_x, block_y, block_z], density, None)
+    }
+
+    fn substance(
+        &mut self,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        [block_x, block_y, block_z]: [i32; 3],
+        density: f64,
+        band: Option<&mut AquiferBand>,
+    ) -> Option<VanillaBlockState> {
+        if density > 0.0 {
+            self.should_schedule_fluid_update = false;
+            return None;
+        }
+        let global_fluid = self
+            .global_fluid_picker
+            .compute_fluid(block_x, block_y, block_z);
+        if block_y > self.skip_sampling_above_y {
+            self.should_schedule_fluid_update = false;
+            return Some(global_fluid.at(block_y));
+        }
+        if global_fluid.at(block_y) == BLOCK_LAVA {
+            self.should_schedule_fluid_update = false;
+            return Some(BLOCK_LAVA);
+        }
+
+        let [(d2_1, idx1), (d2_2, idx2), (d2_3, idx3), (d2_4, idx4)] = match band {
+            Some(band) => band.nearest(self, block_x, block_y, block_z),
+            None => self.nearest(block_x, block_y, block_z),
+        };
         let closest1 = self.get_aquifer_status(arena, ctx, idx1);
         let similarity12 = Self::similarity(d2_1, d2_2);
         let fluid_state = closest1.at(block_y);
@@ -1375,7 +1517,7 @@ impl NoiseChunk {
         ctx: &mut SamplerContext<'_>,
         out_blocks: &mut [VanillaBlockState],
     ) -> Result<Vec<[i32; 3]>, DensityError> {
-        let Aquifer::NoiseBased(aq) = &self.aquifer else {
+        let Aquifer::NoiseBased(aq) = &mut self.aquifer else {
             return self.compute(router, ctx, out_blocks);
         };
         if router.settings.preset != NoiseSettingsPreset::Overworld
@@ -1397,6 +1539,9 @@ impl NoiseChunk {
         ) else {
             return self.compute(router, ctx, out_blocks);
         };
+        // Only this private path, after terrain_density has excluded all
+        // structure and blend hooks, can share a router's scalar samples.
+        aq.shared_surfaces = Some(Arc::clone(&router.surfaces));
         #[cfg(test)]
         let time_aquifer = std::time::Instant::now();
         let mut updates = Vec::new();
@@ -1410,6 +1555,7 @@ impl NoiseChunk {
             let x = self.volume.block_x(column % 16);
             let z = self.volume.block_z(column / 16);
             dest[height..].fill(BLOCK_AIR);
+            let mut band = AquiferBand::new();
             for i in (0..height).rev() {
                 let density = f64::from(densities[i]);
                 if density > 0.0 {
@@ -1417,12 +1563,11 @@ impl NoiseChunk {
                     continue;
                 }
                 let y = self.volume.block_y(i);
-                let state = self
-                    .aquifer
-                    .compute_substance(&router.arena, ctx, x, y, z, density)
+                let state = aq
+                    .substance(&router.arena, ctx, [x, y, z], density, Some(&mut band))
                     .unwrap_or(self.default_block);
                 dest[i] = state;
-                if self.aquifer.should_schedule_fluid_update() && blocks::has_fluid_flag(state) {
+                if aq.should_schedule_fluid_update() && blocks::has_fluid_flag(state) {
                     updates.push([x, y, z]);
                 }
             }
@@ -1583,6 +1728,27 @@ mod tests {
             for (i, v) in fast.iter().enumerate() {
                 let idx = i + i / (16 * height) * height;
                 assert_eq!(v.to_bits(), reference[idx].to_bits());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aquifer_bands_match_scalar_nearest_sites() -> Result<(), DensityError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 891)?;
+        let mut context = SamplerContext::cached();
+        for (cx, cz) in [(-2, -1), (0, 0), (151, -84)] {
+            let mut chunk = router.create_chunk_noise_chunk(&mut context, cx, cz)?;
+            let Aquifer::NoiseBased(aq) = chunk.aquifer_mut() else {
+                return Err(DensityError::InvalidRoot);
+            };
+            for x in cx * 16..cx * 16 + 16 {
+                for z in cz * 16..cz * 16 + 16 {
+                    let mut band = AquiferBand::new();
+                    for y in (-64..=319).rev() {
+                        assert_eq!(band.nearest(aq, x, y, z), aq.nearest(x, y, z));
+                    }
+                }
             }
         }
         Ok(())

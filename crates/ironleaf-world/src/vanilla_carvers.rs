@@ -812,9 +812,11 @@ impl CarveTarget<'_> {
                 for cx in range(x, source.x) {
                     for cz in range(z, source.z) {
                         let chunk = ChunkPos { x: cx, z: cz };
-                        if trail.iter().rev().any(|s| {
-                            !can_reach(chunk, s.x, s.z, 0, s.remaining, s.thickness)
-                        }) {
+                        if trail
+                            .iter()
+                            .rev()
+                            .any(|s| !can_reach(chunk, s.x, s.z, 0, s.remaining, s.thickness))
+                        {
                             continue;
                         }
                         let mask = masks
