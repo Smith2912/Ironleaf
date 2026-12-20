@@ -809,7 +809,10 @@ mod tests {
             write_fixed_match(&mut packed, length, distance);
             let i = usize::from(LENGTH_INDEX[length]);
             write_fixed_litlen(&mut reference, 257 + i as u16);
-            reference.write_bits((length - usize::from(LENGTH_BASE[i])) as u32, LENGTH_EXTRA[i]);
+            reference.write_bits(
+                (length - usize::from(LENGTH_BASE[i])) as u32,
+                LENGTH_EXTRA[i],
+            );
             let j = distance_index(distance);
             reference.write_huffman(j as u16, 5);
             reference.write_bits((distance - usize::from(DIST_BASE[j])) as u32, DIST_EXTRA[j]);

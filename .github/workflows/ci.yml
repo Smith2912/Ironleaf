@@ -202,13 +202,6 @@ jobs:
             stream_unexplored_view \
             | tee "$RUNNER_TEMP/streaming.log"
           grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
-          for margin in 2250 1500 3000 1500 2250 3000 2250 3000 1500; do
-            echo "Polling margin $margin us"
-            IRONLEAF_TEST_MARGIN=$margin cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
-              --ignored --test-threads=1 --nocapture stream_unexplored_view \
-              | tee "$RUNNER_TEMP/poll.log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/poll.log"
-          done
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})

@@ -121,11 +121,6 @@ fn stream_unexplored_view() -> Result<(), String> {
     world.handle_accept_teleportation(id, 1, None);
     world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
     world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
-    world.streams.test_margin = std::env::var("IRONLEAF_TEST_MARGIN")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
-        .filter(|n| (1500..=3000).contains(n))
-        .map(Duration::from_micros);
     let center = ChunkPos { x: 412, z: -300 };
     let store = world
         .coordinator

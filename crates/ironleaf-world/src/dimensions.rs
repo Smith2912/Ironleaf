@@ -540,9 +540,19 @@ impl DimensionState {
         {
             return false;
         }
-        self.generator.share_view_border(center.x);
+        self.generator.share_view_border(center.x | 1);
         self.split_at = Some((center, radius + 1));
         true
+    }
+
+    /// Split between the two columns of a 2×2 decoration group. Each
+    /// half needs one extra feature source across the seam. An even
+    /// boundary would also pull in two additional groups' outer columns.
+    /// The odd boundary is within one column of the center for either
+    /// sign and never changes the requested halo or network order.
+    pub fn in_western_half(&self, pos: ChunkPos) -> bool {
+        self.split_at
+            .is_some_and(|(center, _)| pos.x < (center.x | 1))
     }
 
     fn terrain_pending(&self, pos: ChunkPos) -> bool {
@@ -570,10 +580,10 @@ impl DimensionState {
         let Some(&pos) = queue.front() else {
             return Ok(());
         };
-        let Some((center, _)) = self.split_at else {
+        if self.split_at.is_none() {
             return self.request_chunk(pos);
-        };
-        let west = pos.x < center.x;
+        }
+        let west = self.in_western_half(pos);
         let worker = if west {
             self.distant.as_ref().map(|d| &d.worker)
         } else {
@@ -599,7 +609,7 @@ impl DimensionState {
         }
         let mut tail = VecDeque::new();
         for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(skip) {
-            if (next.x < center.x) != west || !self.in_split_view(next) {
+            if self.in_western_half(next) != west || !self.in_split_view(next) {
                 break;
             }
             if next != pos
@@ -645,7 +655,7 @@ impl DimensionState {
                 generator: self.generator.fork_view(),
             }));
         }
-        if self.split_at.is_some_and(|(center, _)| pos.x < center.x)
+        if self.in_western_half(pos)
             || self.primary_view.is_some_and(|(center, halo)| {
                 pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
             })
@@ -1546,7 +1556,8 @@ mod tests {
                     let col = (x - center.x + 13) as usize;
                     let row = (z - center.z + 13) as usize;
                     if !std::mem::replace(&mut seen[row][col], true) {
-                        halves[usize::from(x < center.x)].push_back(ChunkPos { x, z });
+                        let pos = ChunkPos { x, z };
+                        halves[usize::from(state.in_western_half(pos))].push_back(pos);
                     }
                 }
             }
@@ -1576,7 +1587,10 @@ mod tests {
             }
             owner += poll.elapsed();
         }
-        eprintln!("worker breakdown wall={:?} owner={owner:?}", start.elapsed());
+        eprintln!(
+            "worker breakdown wall={:?} owner={owner:?}",
+            start.elapsed()
+        );
         crate::vanilla_generator::print_profile();
         let mut hash = DefaultHasher::new();
         assert_eq!(state.biome_grids.len(), 729);

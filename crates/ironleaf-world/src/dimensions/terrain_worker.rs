@@ -379,9 +379,32 @@ mod tests {
     }
 
     #[test]
+    fn split_tracks_source_pairs_on_both_sides_of_zero() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
+        for x in -3..=3 {
+            for radius in 8..=12 {
+                let center = ChunkPos { x, z: 3 };
+                assert!(state.split_single_view(center, radius));
+                let halo = radius as i32 + 1;
+                let mut counts = [0; 2];
+                for dx in -halo..=halo {
+                    let pos = ChunkPos { x: x + dx, z: 3 };
+                    let west = state.in_western_half(pos);
+                    counts[usize::from(west)] += 1;
+                    assert_eq!(west, pos.x <= (x & !1));
+                    assert!(state.in_split_view(pos));
+                }
+                counts.sort_unstable();
+                assert_eq!(counts, [halo, halo + 1]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn single_view_uses_both_slots_and_resets_on_overlap() -> Result<(), DimensionError> {
-        let center = ChunkPos { x: -16, z: 1 };
-        let west = ChunkPos { x: -17, z: 1 };
+        let center = ChunkPos { x: -15, z: 1 };
+        let west = ChunkPos { x: -16, z: 1 };
         let mut small = DimensionState::new(DimensionId::Overworld, 7, 512)?;
         assert!(!small.split_single_view(center, 12));
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
@@ -408,7 +431,7 @@ mod tests {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 1024)?;
         let queue: VecDeque<_> = (0..MAX_BATCH as i32 + 2)
             .map(|i| ChunkPos {
-                x: i % 12,
+                x: 1 + i % 12,
                 z: -3 + i / 12,
             })
             .collect();
