@@ -195,7 +195,6 @@ fn stream_burst_stops_on_wait_or_budget() {
 #[derive(Default)]
 pub(super) struct StreamState {
     pub timing: TickTiming,
-    pub next_tick: Option<Instant>,
     burst: StreamBurst,
     last_player: Option<i32>,
     next_dimension: usize,
@@ -605,18 +604,6 @@ impl MultiplayerWorld {
     /// Return true when the listener should yield and retry without
     /// waiting for its timer. Errors and stalled polls reset the burst.
     pub(super) fn poll_stream_burst(&mut self) -> Result<bool, &'static str> {
-        // Avoid starting another 5 ms slice just before a scheduled tick.
-        // A stale deadline must never stop a standalone streaming caller.
-        if self.players.len() > 1
-            && let Some(remaining) = self
-                .streams
-                .next_tick
-                .and_then(|at| at.checked_duration_since(Instant::now()))
-            && remaining < STREAM_SLICE
-        {
-            self.streams.burst = StreamBurst::default();
-            return Ok(false);
-        }
         let before = (self.streams.generated, self.streams.sent);
         let start = Instant::now();
         let result = self.poll_chunk_streams();

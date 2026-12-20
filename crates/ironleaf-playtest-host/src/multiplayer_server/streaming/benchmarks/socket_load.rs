@@ -167,7 +167,6 @@ struct Peer {
     tcp: TcpStream,
     id: i32,
     input: Vec<u8>,
-    resume_input: bool,
     output: Vec<u8>,
     offset: usize,
     moves: u64,
@@ -228,7 +227,6 @@ impl Peer {
             tcp,
             id,
             input: Vec::with_capacity(1024),
-            resume_input: false,
             output: Vec::new(),
             offset: 0,
             moves: 0,
@@ -241,20 +239,16 @@ impl Peer {
     }
 
     fn pump(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
-        if !self.resume_input {
-            let mut bytes = [0; 4096];
-            match self.tcp.read(&mut bytes) {
-                Ok(0) => return Err("client disconnected".into()),
-                Ok(n) => self.input.extend_from_slice(&bytes[..n]),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
-            if self.input.len() > 16 * 1024 {
-                return Err("client input backlog".into());
-            }
+        let mut bytes = [0; 4096];
+        match self.tcp.read(&mut bytes) {
+            Ok(0) => return Err("client disconnected".into()),
+            Ok(n) => self.input.extend_from_slice(&bytes[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e.into()),
         }
-        self.resume_input = false;
-        let mut turn = InputTurn::default();
+        if self.input.len() > 16 * 1024 {
+            return Err("client input backlog".into());
+        }
         let mut used = 0;
         while used < self.input.len() {
             let Some(p) = decode_compressed(&self.input[used..], COMPRESSION_THRESHOLD, SMALL)
@@ -272,10 +266,6 @@ impl Peer {
                 }
                 multiplayer_packets::SERVERBOUND_SWING_ID => self.swings += 1,
                 _ => {}
-            }
-            if turn.finished(p.id) {
-                self.resume_input = used < self.input.len();
-                break;
             }
         }
         self.input.drain(..used);
@@ -415,7 +405,6 @@ impl TickClock {
         if self.next <= now {
             self.next = now + TICK_INTERVAL;
         }
-        world.streams.next_tick = Some(self.next);
         // A tick can interrupt a socket sweep. Drain busy writers now,
         // before another wave of input can stack two ticks of broadcasts
         // on one writable peer. Never discard frames or block on a write.

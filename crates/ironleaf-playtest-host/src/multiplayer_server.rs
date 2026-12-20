@@ -130,35 +130,6 @@ pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
 pub(crate) const KEEPALIVE_TIMEOUT_DURATION: Duration = Duration::from_secs(15);
 pub(crate) const STREAMING_BATCH_CHUNKS: usize = 16;
 pub(crate) const MAX_OUTBOUND_QUEUE_FRAMES: usize = 1024;
-
-// A single buffered read can contain many ticks of input after a pause.
-// Give the other sockets a write opportunity between broadcast waves.
-#[cfg(any(test, feature = "railway-playtest"))]
-#[derive(Default)]
-struct InputTurn(usize);
-
-#[cfg(any(test, feature = "railway-playtest"))]
-impl InputTurn {
-    fn finished(&mut self, packet_id: i32) -> bool {
-        self.0 += 1;
-        self.0 >= 64 || packet_id == multiplayer_packets::SERVERBOUND_SWING_ID
-    }
-}
-
-#[test]
-fn input_turn_yields_after_one_broadcast_or_64_frames() {
-    let movement = multiplayer_packets::SERVERBOUND_MOVE_PLAYER_POS_ROT_ID;
-    let swing = multiplayer_packets::SERVERBOUND_SWING_ID;
-    let mut turn = InputTurn::default();
-    assert!(!turn.finished(movement));
-    assert!(turn.finished(swing));
-    let mut turn = InputTurn::default();
-    for _ in 0..63 {
-        assert!(!turn.finished(movement));
-    }
-    assert!(turn.finished(movement));
-}
-
 #[cfg(test)]
 pub(crate) const INITIAL_PLAYER_HEALTH: f32 = 20.0;
 
@@ -11176,8 +11147,10 @@ mod runtime_server {
             // Bound uninterrupted work on the same executor as the 50 ms
             // world timer. Retain the unconsumed suffix in wire order.
             let mut consumed_bytes = 0;
-            let mut turn = InputTurn::default();
-            while consumed_bytes < inbound.len() {
+            for index in 0..64 {
+                if consumed_bytes == inbound.len() {
+                    break;
+                }
                 match decode_compressed(
                     &inbound[consumed_bytes..],
                     COMPRESSION_THRESHOLD,
@@ -11188,15 +11161,12 @@ mod runtime_server {
                         let packet_id = frame.id;
                         let payload = frame.payload.into_owned();
                         consumed_bytes += consumed;
+                        resume_input = index == 63 && consumed_bytes < inbound.len();
                         let _ = session.action();
                         world
                             .borrow_mut()
                             .handle_client_packet(entity_id, packet_id, &payload);
                         progressed = true;
-                        if turn.finished(packet_id) {
-                            resume_input = consumed_bytes < inbound.len();
-                            break;
-                        }
                     }
                     Ok(None) => break,
                     Err(_) => return Err("play compressed frame invalid"),
@@ -11539,14 +11509,13 @@ mod runtime_server {
             let mut first_sample = true;
             let mut saves = SaveMonitor::default();
             loop {
-                let scheduled = interval.tick().await.into_std();
+                interval.tick().await;
                 let start = Instant::now();
                 let gap = start.duration_since(previous);
                 max_gap = max_gap.max(gap);
                 previous = start;
                 {
                     let mut w = tick_world.borrow_mut();
-                    w.streams.next_tick = Some(scheduled + TICK_INTERVAL);
                     if !w.players.is_empty() {
                         active_time += gap;
                     }
