@@ -4950,13 +4950,16 @@ impl MultiplayerWorld {
     }
 
     fn handle_pvp_swing(&mut self, entity_id: i32) {
-        let Some(dim) = self.players.get(&entity_id).map(|p| p.dimension) else {
+        let Some(source) = self.players.get(&entity_id) else {
             return;
         };
+        let dim = source.dimension;
+        let origin = source.current_chunk();
         let animation = self
+            .coordinator
+            .runtime()
             .players
-            .get(&entity_id)
-            .and_then(|p| self.coordinator.runtime().players.get(&p.uuid))
+            .get(&source.uuid)
             .and_then(|rp| rp.held_item())
             .and_then(|stack| {
                 let java = stack.to_java_stack();
@@ -4980,7 +4983,10 @@ impl MultiplayerWorld {
             return;
         };
         for (&other_id, other) in &mut self.players {
-            if other_id != entity_id && other.dimension == dim {
+            if other_id != entity_id
+                && other.dimension == dim
+                && frame_pool::near(origin, other.current_chunk(), self.streaming_radius)
+            {
                 other.push_broadcast(&frame);
             }
         }
@@ -6992,7 +6998,9 @@ impl MultiplayerWorld {
         player.last_air_ticks = 300;
         player.grounded = true;
         player.position = spawn_pos;
-        player.last_broadcast_pos = spawn_pos;
+        if old_dim != respawn_dim {
+            player.last_broadcast_pos = spawn_pos;
+        }
         player.yaw = 0.0;
         player.pitch = 0.0;
         player.dirty_motion = true;
@@ -9157,67 +9165,18 @@ impl MultiplayerWorld {
             self.streams.timing.sync_parts[3] += stage.elapsed();
             stage = Instant::now();
         }
-        // Keep wire order and build one set of segments per dimension.
-        let mut updates = BTreeMap::<_, frame_pool::PlayerMoves>::new();
         for player in self.players.values_mut() {
             if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid) {
                 player.sync_absorption(rp.absorption, false);
             }
-            if !player.dirty_motion || player.dead {
-                player.dirty_motion = false;
-                continue;
-            }
-            player.dirty_motion = false;
-            let dx = player.position[0] - player.last_broadcast_pos[0];
-            let dy = player.position[1] - player.last_broadcast_pos[1];
-            let dz = player.position[2] - player.last_broadcast_pos[2];
-            let movement = if let (Some(qx), Some(qy), Some(qz)) = (
-                encode_delta_coordinate(dx),
-                encode_delta_coordinate(dy),
-                encode_delta_coordinate(dz),
-            ) {
-                encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
-                    entity_id: player.entity_id,
-                    delta: [qx, qy, qz],
-                    yaw: player.yaw,
-                    pitch: player.pitch,
-                    on_ground: player.grounded,
-                })
-                .ok()
-            } else {
-                None
-            };
-            let body = movement.or_else(|| {
-                encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                    entity_id: player.entity_id,
-                    position: player.position,
-                    yaw: player.yaw,
-                    pitch: player.pitch,
-                    on_ground: player.grounded,
-                })
-                .ok()
-            });
-            let head = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-                entity_id: player.entity_id,
-                head_yaw: player.yaw,
-            })
-            .ok();
-            player.last_broadcast_pos = player.position;
-            updates
-                .entry(player.dimension)
-                .or_default()
-                .append(player.entity_id, [body, head]);
         }
+        let updates = frame_pool::motion_groups(&self.players, self.streaming_radius);
         #[cfg(test)]
         {
             self.streams.timing.sync_parts[4] += stage.elapsed();
             stage = Instant::now();
         }
-        for (&id, player) in &mut self.players {
-            if let Some(moves) = updates.get(&player.dimension) {
-                moves.enqueue(id, &mut player.outbound);
-            }
-        }
+        updates.deliver(&mut self.players);
 
         #[cfg(test)]
         {
@@ -11119,6 +11078,7 @@ mod runtime_server {
 
         // Shared persistent Play loop until client disconnects or server deadline elapses.
         let mut last_activity = Instant::now();
+        let mut resume_input = false;
         loop {
             if Instant::now() >= whole_deadline {
                 if let Ok(df) = encode_multiplayer_frame(&ClientboundMultiplayer::Disconnect {
@@ -11170,24 +11130,38 @@ mod runtime_server {
                 return Ok(());
             }
 
-            match read_more_plaintext(&mut session, &mut inbound) {
-                Ok(true) => progressed = true,
-                Ok(false) => {}
-                Err(AdmissionError::SocketEof) => {
-                    lease.retire();
-                    println!("Ironleaf multiplayer client disconnected.");
-                    return Ok(());
+            if !resume_input {
+                match read_more_plaintext(&mut session, &mut inbound) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(AdmissionError::SocketEof) => {
+                        lease.retire();
+                        println!("Ironleaf multiplayer client disconnected.");
+                        return Ok(());
+                    }
+                    Err(_) => return Err("play read failed"),
                 }
-                Err(_) => return Err("play read failed"),
             }
+            resume_input = false;
 
-            while !inbound.is_empty() {
-                match decode_compressed(&inbound, COMPRESSION_THRESHOLD, wire_frame_limits()) {
+            // Bound uninterrupted work on the same executor as the 50 ms
+            // world timer. Retain the unconsumed suffix in wire order.
+            let mut consumed_bytes = 0;
+            for index in 0..64 {
+                if consumed_bytes == inbound.len() {
+                    break;
+                }
+                match decode_compressed(
+                    &inbound[consumed_bytes..],
+                    COMPRESSION_THRESHOLD,
+                    wire_frame_limits(),
+                ) {
                     Ok(Some(frame)) => {
                         let consumed = frame.consumed;
                         let packet_id = frame.id;
                         let payload = frame.payload.into_owned();
-                        inbound.drain(..consumed);
+                        consumed_bytes += consumed;
+                        resume_input = index == 63 && consumed_bytes < inbound.len();
                         let _ = session.action();
                         world
                             .borrow_mut()
@@ -11198,6 +11172,7 @@ mod runtime_server {
                     Err(_) => return Err("play compressed frame invalid"),
                 }
             }
+            inbound.drain(..consumed_bytes);
 
             if world
                 .borrow()

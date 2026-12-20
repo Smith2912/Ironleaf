@@ -327,7 +327,56 @@ impl Peer {
     }
 }
 
-fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, Duration)>) {
+struct TickClock {
+    next: Instant,
+    previous: Option<Instant>,
+    ticks: VecDeque<(Duration, Duration)>,
+    total: Duration,
+    count: u64,
+    worst: Duration,
+    slow: u64,
+}
+
+impl TickClock {
+    fn reset_sample(&mut self) {
+        self.ticks.clear();
+        self.total = Duration::ZERO;
+        self.count = 0;
+        self.worst = Duration::ZERO;
+        self.slow = 0;
+    }
+
+    fn run_due(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
+        let now = Instant::now();
+        if now < self.next || world.players.is_empty() {
+            return Ok(());
+        }
+        world.step_world_tick().inspect_err(|e| {
+            eprintln!("tick {} failed: {e}", world.world_tick);
+        })?;
+        let work = now.elapsed();
+        if let Some(prev) = self.previous {
+            let gap = now - prev;
+            self.count += 1;
+            self.total += gap;
+            self.worst = self.worst.max(gap);
+            self.slow += u64::from(gap >= 2 * TICK_INTERVAL);
+            if self.ticks.len() == 100 {
+                self.ticks.pop_front();
+            }
+            self.ticks.push_back((work, gap));
+        }
+        self.previous = Some(now);
+        self.next += TICK_INTERVAL;
+        if self.next <= now {
+            self.next = now + TICK_INTERVAL;
+        }
+        Ok(())
+    }
+}
+
+fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
+    let ticks = &clock.ticks;
     let mut times: Vec<_> = ticks.iter().map(|(d, _)| d.as_secs_f64() * 1e3).collect();
     times.sort_by(f64::total_cmp);
     let n = times.len();
@@ -368,7 +417,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -378,6 +427,10 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         percentile(99),
         percentile(100),
         n as f64 / elapsed.max(1e-6),
+        clock.count,
+        clock.count as f64 / clock.total.as_secs_f64().max(1e-6),
+        clock.worst.as_secs_f64() * 1e3,
+        clock.slow,
         peers.iter().map(|p| p.moves).sum::<u64>(),
         peers.iter().map(|p| p.moves).min().unwrap_or(0),
         peers.iter().map(|p| p.swings).sum::<u64>(),
@@ -472,10 +525,16 @@ fn socket_benchmark_server() -> Check<()> {
     let mut arrival = None;
     let mut probed = false;
     let mut peers = Vec::<Peer>::new();
-    let mut ticks = VecDeque::with_capacity(100);
     let start = Instant::now();
-    let mut next = start;
-    let mut previous = start;
+    let mut clock = TickClock {
+        next: start,
+        previous: None,
+        ticks: VecDeque::with_capacity(100),
+        total: Duration::ZERO,
+        count: 0,
+        worst: Duration::ZERO,
+        slow: 0,
+    };
     while start.elapsed() < Duration::from_secs(900) {
         match rx.try_recv() {
             Ok(cmd) if cmd == "stop" => {
@@ -491,8 +550,12 @@ fn socket_benchmark_server() -> Check<()> {
                 world.coordinator.shutdown().map_err(diagnostic)?;
                 return Ok(());
             }
+            Ok(cmd) if cmd == "ramp" => {
+                clock.reset_sample();
+                println!("PERF ramp");
+            }
             Ok(cmd) if cmd == "begin" => {
-                ticks.clear();
+                clock.reset_sample();
                 world.streams.timing = Default::default();
                 for peer in &mut peers {
                     peer.moves = 0;
@@ -501,10 +564,11 @@ fn socket_benchmark_server() -> Check<()> {
                 }
                 println!("PERF begin");
             }
-            Ok(cmd) if cmd == "sample" => report(&world, &peers, &ticks),
+            Ok(cmd) if cmd == "sample" => report(&world, &peers, &clock),
             Err(mpsc::TryRecvError::Empty) => {}
             _ => return Err("lost benchmark controller".into()),
         }
+        clock.run_due(&mut world)?;
         if pending < 16 {
             match listener.accept() {
                 Ok((_, _)) if !probed => probed = true,
@@ -537,10 +601,15 @@ fn socket_benchmark_server() -> Check<()> {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => return Err("login thread stopped".into()),
         }
-        for peer in &mut peers {
-            peer.pump(&mut world).inspect_err(|e| {
-                eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
-            })?;
+        // Return to the timer between bounded I/O batches. Continue the
+        // sweep at the next peer even when a tick becomes due mid-pass.
+        for batch in peers.chunks_mut(16) {
+            clock.run_due(&mut world)?;
+            for peer in batch {
+                peer.pump(&mut world).inspect_err(|e| {
+                    eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
+                })?;
+            }
         }
         if let Some((t0, before)) = arrival {
             let p = &world.players[&peers[0].id];
@@ -560,21 +629,7 @@ fn socket_benchmark_server() -> Check<()> {
                 arrival = None;
             }
         }
-        let now = Instant::now();
-        if now >= next && !peers.is_empty() {
-            world.step_world_tick().inspect_err(|e| {
-                eprintln!("tick {} failed: {e}", world.world_tick);
-            })?;
-            if ticks.len() == 100 {
-                ticks.pop_front();
-            }
-            ticks.push_back((now.elapsed(), now - previous));
-            previous = now;
-            next += TICK_INTERVAL;
-            if next <= now {
-                next = now + TICK_INTERVAL;
-            }
-        }
+        clock.run_due(&mut world)?;
         if !peers.is_empty()
             && world.poll_stream_burst().inspect_err(|e| {
                 eprintln!("streaming at tick {} failed: {e}", world.world_tick);
@@ -582,7 +637,12 @@ fn socket_benchmark_server() -> Check<()> {
         {
             thread::yield_now();
         } else {
-            thread::sleep(Duration::from_millis(1));
+            let pause = Duration::from_millis(1);
+            if peers.is_empty() {
+                thread::sleep(pause);
+            } else {
+                thread::sleep(pause.min(clock.next.saturating_duration_since(Instant::now())));
+            }
         }
     }
     Err("benchmark time budget exhausted".into())

@@ -1,6 +1,9 @@
 //! Preserve whole wire frames when grouping a tick's player updates.
 //! The queue counts packets and bytes independently of its write segments.
-use super::{MAX_OUTBOUND_QUEUE_FRAMES, VecDeque};
+use super::{
+    BTreeMap, ChunkPos, ClientboundMultiplayer, MAX_OUTBOUND_QUEUE_FRAMES, PlayerSessionState,
+    VanillaDimensionId, VecDeque, encode_delta_coordinate, encode_multiplayer_frame, visibility,
+};
 
 pub(super) const SEGMENT: usize = 4096;
 
@@ -128,7 +131,7 @@ pub(super) struct PlayerMoves(Vec<MotionGroup>);
 impl PlayerMoves {
     // Called once per dirty player in the BTreeMap's entity order. An
     // update has at most a position and a head packet. Keep them together.
-    pub(super) fn append(&mut self, id: i32, frames: [Option<Vec<u8>>; 2]) {
+    fn append(&mut self, id: i32, frames: &[Option<Vec<u8>>; 2]) {
         let size = frames.iter().flatten().map(Vec::len).sum::<usize>();
         if size == 0 {
             return;
@@ -142,8 +145,8 @@ impl PlayerMoves {
         let count = frames.iter().flatten().count();
         group.sources.push((id, group.bytes.len(), count));
         group.frames += count;
-        for frame in frames.into_iter().flatten() {
-            group.bytes.extend_from_slice(&frame);
+        for frame in frames.iter().flatten() {
+            group.bytes.extend_from_slice(frame);
         }
     }
 
@@ -163,6 +166,119 @@ impl PlayerMoves {
             }
         }
     }
+}
+
+// Keep one chunk of overlap outside the largest terrain window.
+pub(super) fn near(a: ChunkPos, b: ChunkPos, radius: i32) -> bool {
+    let limit = radius.max(0) as u32 + 1;
+    a.x.abs_diff(b.x).max(a.z.abs_diff(b.z)) <= limit
+}
+
+type View = (VanillaDimensionId, ChunkPos, ChunkPos);
+type Players = BTreeMap<i32, PlayerSessionState>;
+
+fn view(player: &PlayerSessionState) -> View {
+    (
+        player.dimension,
+        visibility::chunk(player.last_broadcast_pos),
+        player.current_chunk(),
+    )
+}
+
+#[derive(Default)]
+pub(super) struct MotionGroups(BTreeMap<View, PlayerMoves>);
+
+impl MotionGroups {
+    pub(super) fn deliver(self, players: &mut Players) {
+        for (&id, player) in players {
+            if let Some(moves) = self.0.get(&view(player)) {
+                moves.enqueue(id, &mut player.outbound);
+            }
+            if player.dirty_motion && !player.dead {
+                player.last_broadcast_pos = player.position;
+            }
+            player.dirty_motion = false;
+        }
+    }
+}
+
+// All viewers with the same transition share one ordered packet stream.
+// A source crossing a chunk resets even remote replicas so a stale position
+// can never appear in a later view. A viewer entering range also needs an
+// absolute baseline for stationary sources whose earlier deltas it missed.
+pub(super) fn motion_groups(players: &Players, radius: i32) -> MotionGroups {
+    let mut groups = MotionGroups::default();
+    if !players.values().any(|p| p.dirty_motion && !p.dead) {
+        return groups;
+    }
+    let mut changed = false;
+    for player in players.values() {
+        let key = view(player);
+        changed |= key.1 != key.2;
+        groups.0.entry(key).or_default();
+    }
+    for player in players.values() {
+        let dirty = player.dirty_motion;
+        if player.dead || (!dirty && !changed) {
+            continue;
+        }
+        let (dim, old, current) = view(player);
+        let crossed = dirty && old != current;
+        let dx = player.position[0] - player.last_broadcast_pos[0];
+        let dy = player.position[1] - player.last_broadcast_pos[1];
+        let dz = player.position[2] - player.last_broadcast_pos[2];
+        let movement = if dirty
+            && !crossed
+            && let (Some(qx), Some(qy), Some(qz)) = (
+                encode_delta_coordinate(dx),
+                encode_delta_coordinate(dy),
+                encode_delta_coordinate(dz),
+            ) {
+            encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
+                entity_id: player.entity_id,
+                delta: [qx, qy, qz],
+                yaw: player.yaw,
+                pitch: player.pitch,
+                on_ground: player.grounded,
+            })
+            .ok()
+        } else {
+            None
+        };
+        let absolute = || {
+            encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+                entity_id: player.entity_id,
+                position: player.position,
+                yaw: player.yaw,
+                pitch: player.pitch,
+                on_ground: player.grounded,
+            })
+            .ok()
+        };
+        let head = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
+            entity_id: player.entity_id,
+            head_yaw: player.yaw,
+        })
+        .ok();
+        let relative = [movement, head.clone()];
+        let mut reset = None;
+        for (&(dimension, before, after), moves) in &mut groups.0 {
+            if dimension != dim || (!crossed && !near(current, after, radius)) {
+                continue;
+            }
+            let entered = before != after && !near(current, before, radius);
+            if !dirty && !entered {
+                continue;
+            }
+            let frames = if entered || relative[0].is_none() {
+                reset.get_or_insert_with(|| [absolute(), head.clone()])
+            } else {
+                &relative
+            };
+            moves.append(player.entity_id, frames);
+        }
+    }
+    groups
 }
 
 // Relative motion, head rotation and swing frames fit in 32 bytes.
@@ -218,6 +334,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_motion_resumes_with_an_absolute_position() -> Result<(), String> {
+        use super::super::{MultiplayerWorld, YardPolicy, tests::test_config};
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 2)?;
+        let a = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        let b = world.admit_player([2; 16], "Bob".into(), Vec::new())?;
+        for (&id, p) in &mut world.players {
+            p.outbound.clear();
+            p.position = [if id == a { 0.5 } else { 64.0 }, 80., 0.5];
+            p.last_broadcast_pos = p.position;
+        }
+        let move_x = |players: &mut Players, id, x| -> Result<(), String> {
+            let p = players.get_mut(&id).ok_or("missing peer")?;
+            p.position[0] = x;
+            p.dirty_motion = true;
+            motion_groups(players, 2).deliver(players);
+            Ok(())
+        };
+        move_x(&mut world.players, a, 1.)?;
+        world.handle_pvp_swing(a);
+        assert!(world.players[&b].outbound.is_empty());
+        // The observer enters the overlap. Alice did not move this tick.
+        move_x(&mut world.players, b, 63.75)?;
+        let alice = &world.players[&a];
+        let absolute = encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
+            entity_id: a,
+            position: alice.position,
+            yaw: alice.yaw,
+            pitch: alice.pitch,
+            on_ground: alice.grounded,
+        })?;
+        let queue = &mut world.players.get_mut(&b).ok_or("missing Bob")?.outbound;
+        assert_eq!(queue.len(), 2);
+        assert!(queue.front().is_some_and(|f| f.starts_with(&absolute)));
+        queue.clear();
+        move_x(&mut world.players, a, 1.25)?;
+        world.handle_pvp_swing(a);
+        assert_eq!(world.players[&b].outbound.len(), 3);
+        move_x(&mut world.players, a, -0.25)?;
+        assert_eq!(world.players[&b].outbound.len(), 5);
+        move_x(&mut world.players, a, -0.5)?;
+        assert_eq!(world.players[&b].outbound.len(), 5);
+        Ok(())
+    }
+
+    #[test]
     fn reuses_only_completed_small_frames_and_bounds_retention() {
         let mut pool = FramePool::default();
         let mut queue = PlayQueue::default();
@@ -256,7 +419,7 @@ mod tests {
                 Some(vec![id as u8; 30]),
                 (id % 3 != 0).then_some(vec![id as u8; 5]),
             ];
-            movements.append(id, frames.clone());
+            movements.append(id, &frames);
             reference.push((id, frames));
         }
         // Include the first and last source, a stationary observer,
@@ -316,7 +479,7 @@ mod tests {
             if id != 128 {
                 singles.extend([body.clone(), head.clone()]);
             }
-            moves.append(id, [Some(body), Some(head)]);
+            moves.append(id, &[Some(body), Some(head)]);
         }
         let mut grouped = PlayQueue::default();
         moves.enqueue(128, &mut grouped);
@@ -333,8 +496,8 @@ mod tests {
     #[test]
     fn a_full_queue_never_accepts_part_of_a_group_or_later_deltas() {
         let mut moves = PlayerMoves::default();
-        moves.append(1, [Some(vec![1]), Some(vec![2])]);
-        moves.append(2, [None, Some(vec![3])]);
+        moves.append(1, &[Some(vec![1]), Some(vec![2])]);
+        moves.append(2, &[None, Some(vec![3])]);
         let mut queue = PlayQueue::default();
         queue.resize(MAX_OUTBOUND_QUEUE_FRAMES - 2, vec![0]);
         let mut exact = queue.clone();

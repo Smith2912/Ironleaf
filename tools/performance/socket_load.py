@@ -218,7 +218,7 @@ def cold_views(binary, cores, repeats):
          tcp_ms=statistics.median(delivered))
 
 
-def steady(server, count, mode, cpus):
+def steady(server, count, mode, cpus, window):
     deadline = NOW() + 120
     while True:
         initial = server.sample()
@@ -227,6 +227,9 @@ def steady(server, count, mode, cpus):
         if NOW() > deadline:
             raise RuntimeError(f"incomplete server views {initial}")
         time.sleep(0.1)
+    if window == 1:
+        emit("ramp", cpus=cpus, mode=mode, clients=count, max_gap_ms=initial["window_gap_ms"],
+             gaps_100ms=initial["gaps_100ms"], ticks=initial["window_ticks"])
     start = NOW()
     server.command("begin")
     time.sleep(5)
@@ -253,8 +256,11 @@ def steady(server, count, mode, cpus):
         regions=sample["regions"] == (8 if mode == "regions" else 1),
         cadence=sample["tps"] >= 19.5,
     )
+    if mode == "regions" and cpus == 16:
+        checks.update(full_window=sample["window_tps"] >= 19.9 and sample["window_ticks"] >= 159,
+                      no_stalls=sample["gaps_100ms"] == 0)
     failed = [name for name, ok in checks.items() if not ok]
-    emit("step", **sample, failed=failed)
+    emit("step", **sample, window=window, failed=failed)
     return not failed
 
 
@@ -268,6 +274,7 @@ def tier(binary, cores, cpus, mode, maximum):
         for count in (20, 50, 64, 100, 150, 200, 250):
             if count > maximum:
                 break
+            server.command("ramp")
             start = NOW()
             client = Child(binary, "clients", client_cores, mode, port=port,
                            first=passed + 1, count=count - passed)
@@ -281,7 +288,8 @@ def tier(binary, cores, cpus, mode, maximum):
             if seen != set(range(passed + 1, count + 1)):
                 raise RuntimeError("incomplete client roster")
             emit("joined", clients=count, seconds=round(NOW() - start, 4), cpus=cpus, mode=mode)
-            if not steady(server, count, mode, cpus):
+            windows = 3 if mode == "regions" and count == 250 else 1
+            if not all(steady(server, count, mode, cpus, i + 1) for i in range(windows)):
                 break
             passed = count
         elapsed = shutdown(server)
@@ -325,14 +333,15 @@ def main():
             continue
         try:
             maximum = 250 if args.full and (mode == "shared" or cpus == 16) else 64
-            if tier(binary, cores, cpus, mode, maximum) < 64:
+            required = 250 if mode == "regions" and cpus == 16 else 64
+            if tier(binary, cores, cpus, mode, maximum) < required:
                 failures.append((cpus, mode))
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             emit("failed", cpus=cpus, mode=mode, error=str(error)[:500])
             failures.append((cpus, mode))
     emit("complete", full=args.full, failures=failures)
     if failures:
-        raise SystemExit(f"incomplete cold view or load below 64 for {failures}")
+        raise SystemExit(f"incomplete cold view or load target for {failures}")
 
 
 if __name__ == "__main__":
