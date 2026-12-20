@@ -296,25 +296,60 @@ fn crop_ticks_follow_players_and_stop_after_departure() -> Result<(), String> {
 
 #[test]
 fn simulation_budget_tracks_membership_without_changing_view_radius() -> Result<(), String> {
-    let mut w =
-        MultiplayerWorld::open_test_with_radius(&test_config()?, YardPolicy::Material64, 64, 12)?;
+    // Each full simulation square uses 441 chunks, with 75 in reserve.
+    // Exercise the first actual reduction for this container's budget.
+    let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
+    let (threshold, reduced, at_cap) = match capacity.chunks_per_dimension {
+        1024 => (3_u8, 8, 1),
+        2048 => (5, 9, 2),
+        3072 => (7, 9, 2),
+        4096 => (10, 9, 3),
+        n => return Err(format!("unexpected chunk budget {n}")),
+    };
+    let mut cfg = test_config()?;
+    for i in 4..=threshold {
+        let part = format!("{i:02x}").repeat(2);
+        let uuid = format!("{part}{part}-{part}-{part}-{part}-{part}{part}{part}");
+        cfg = cfg
+            .with_allowed_uuids_csv(&uuid)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    let mut w = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 64, 12)?;
     let a = join(&mut w, PLAYER, "Walker")?;
-    let _b = join(&mut w, [2; 16], "Builder")?;
     let _ = frames(&mut w, a)?;
-    let c = join(&mut w, [3; 16], "Guest")?;
-    assert!(
-        frames(&mut w, a)?.contains(&ClientboundMultiplayer::SetSimulationDistance {
-            simulation_distance: 8
-        })
-    );
-    w.remove_player(c);
-    assert!(
-        frames(&mut w, a)?.contains(&ClientboundMultiplayer::SetSimulationDistance {
-            simulation_distance: 10
-        })
-    );
+    let mut others = Vec::new();
+    for i in 2..=threshold {
+        others.push(join(&mut w, [i; 16], &format!("Guest{i}"))?);
+    }
+    let center = w.players[&a].center_chunk;
+    for p in w.players.values() {
+        assert_eq!(p.center_chunk, center);
+        assert_eq!(p.simulation_distance, 10);
+    }
+    let updates = |w: &mut MultiplayerWorld| -> Result<Vec<i32>, String> {
+        Ok(frames(w, a)?
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ClientboundMultiplayer::SetSimulationDistance {
+                    simulation_distance,
+                } => Some(simulation_distance),
+                _ => None,
+            })
+            .collect())
+    };
+    assert!(updates(&mut w)?.is_empty());
+    for (index, &id) in others.iter().enumerate() {
+        let x = 512.0 * (index + 1) as f64 + 8.5;
+        w.teleport_player_to(id, DIM, x, 135., 8.5, 0., 0.);
+        send_accept_tp(&mut w, id)?;
+    }
+    assert_eq!(updates(&mut w)?, [reduced]);
+    assert!(w.players.values().all(|p| p.simulation_distance == reduced));
+    w.remove_player(others.pop().ok_or("missing distant player")?);
+    assert_eq!(updates(&mut w)?, [10]);
+    assert!(w.players.values().all(|p| p.simulation_distance == 10));
     let ds = w.coordinator.runtime().dimensions.dimension(DIM);
-    assert_eq!(ds.simulation_radius(64, 12), 1);
+    assert_eq!(ds.simulation_radius(64, 12), at_cap);
     assert_eq!(w.streaming_radius, 12);
     let far = BlockPos {
         x: 8192,

@@ -427,6 +427,25 @@ mod tests {
     }
 
     #[test]
+    fn simulation_radius_handles_every_memory_tier() -> Result<(), DimensionError> {
+        let mut state = DimensionState::new(DimensionId::End, 7, 1024)?;
+        for (budget, viewers, reduced, at_cap) in [
+            (1024, 3, 8, 1),
+            (2048, 5, 9, 2),
+            (3072, 7, 9, 2),
+            (4096, 10, 9, 3),
+        ] {
+            state.max_chunks = budget;
+            assert_eq!(state.simulation_radius(viewers - 1, 12), 10);
+            assert_eq!(state.simulation_radius(viewers, 12), reduced);
+            assert_eq!(state.simulation_radius(64, 12), at_cap);
+            assert_eq!(state.simulation_radius(1, 8), 8);
+            assert_eq!(state.simulation_radius(1, 0), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn disjoint_batches_respect_memory_and_share_workers_evenly() -> Result<(), DimensionError> {
         let mut state = DimensionState::new(DimensionId::Overworld, 7, 4096)?;
         let all: Vec<_> = (-4..4).map(|i| ChunkPos { x: 32 * i, z: -3 }).collect();
