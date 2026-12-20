@@ -906,6 +906,8 @@ impl SurfaceSystem {
                 let block_x = chunk_min_x + (x as i32);
                 let block_z = chunk_min_z + (z as i32);
                 let col_base = (x + (z << 4)) * height;
+                #[cfg(test)]
+                let time_upper = std::time::Instant::now();
                 let starting_height = heights[x + (z << 4)];
                 let surface_biome = biome_at(block_x, starting_height, block_z);
 
@@ -1000,6 +1002,10 @@ impl SurfaceSystem {
                     y -= 1;
                 }
 
+                #[cfg(test)]
+                crate::vanilla_generator::record(50, time_upper);
+                #[cfg(test)]
+                let time_lower = std::time::Instant::now();
                 if let Some(deep) = simple
                     && y >= min_y
                 {
@@ -1037,6 +1043,8 @@ impl SurfaceSystem {
                     }
                 }
 
+                #[cfg(test)]
+                crate::vanilla_generator::record(51, time_lower);
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
                     let min_surf = ctx.min_surface_level(arena, sampler_ctx);
                     self.frozen_ocean_extension(

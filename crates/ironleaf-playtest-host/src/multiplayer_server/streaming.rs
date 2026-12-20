@@ -601,7 +601,11 @@ impl MultiplayerWorld {
                 let split = dim == VanillaDimensionId::Overworld
                     && self.streams.halves.iter().any(|queue| !queue.is_empty());
                 let rt = self.coordinator.runtime_mut();
-                let lighting = rt.dimensions.dimension(dim).pending_stream_light().is_some();
+                let lighting = rt
+                    .dimensions
+                    .dimension(dim)
+                    .pending_stream_light()
+                    .is_some();
                 if !lighting && !split {
                     continue;
                 }

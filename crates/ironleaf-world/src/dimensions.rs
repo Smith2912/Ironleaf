@@ -545,7 +545,9 @@ impl DimensionState {
     }
 
     fn terrain_pending(&self, pos: ChunkPos) -> bool {
-        self.terrain_worker.as_ref().is_some_and(|w| w.contains(pos))
+        self.terrain_worker
+            .as_ref()
+            .is_some_and(|w| w.contains(pos))
             || self
                 .distant
                 .as_ref()

@@ -826,9 +826,13 @@ impl NoiseBasedAquifer {
         if let Some(&cached) = self.surface_level_cache.get(&(qx, qz)) {
             return cached;
         }
+        #[cfg(test)]
+        let time_scalar_surface = std::time::Instant::now();
         let val = arena
             .sample_value(ctx, self.config.surface_level, qx, 0, qz)
             .floor() as i32;
+        #[cfg(test)]
+        crate::vanilla_generator::record(49, time_scalar_surface);
         self.surface_level_cache.insert((qx, qz), val);
         val
     }
@@ -1105,7 +1109,11 @@ impl NoiseBasedAquifer {
             return status;
         }
         let loc = self.aquifer_location_cache[index].unwrap_or([0, 0, 0]);
+        #[cfg(test)]
+        let time_fluid = std::time::Instant::now();
         let status = self.compute_fluid(arena, ctx, loc[0], loc[1], loc[2]);
+        #[cfg(test)]
+        crate::vanilla_generator::record(48, time_fluid);
         self.aquifer_cache[index] = Some(status);
         status
     }

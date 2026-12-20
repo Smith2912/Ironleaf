@@ -18,12 +18,11 @@ use crate::chunk_light::{BlockLightProps, ChunkLightData, vanilla_light_shape_pr
 use crate::vanilla_biomes::{
     BIOME_COLD_OCEAN, BIOME_DEEP_COLD_OCEAN, BIOME_DEEP_FROZEN_OCEAN, BIOME_DEEP_LUKEWARM_OCEAN,
     BIOME_DEEP_OCEAN, BIOME_FROZEN_OCEAN, BIOME_FROZEN_RIVER, BIOME_LUKEWARM_OCEAN, BIOME_OCEAN,
-    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, BiomeManager, ClimateTargetPoint,
+    BIOME_PLAINS, BIOME_RIVER, BIOME_WARM_OCEAN, BiomeManager, ClimateMatch, ClimateTargetPoint,
     VanillaBiomeSource,
 };
 use crate::vanilla_carvers::{
-    CarvingContext, CarvingMask, apply_carving_mask_with_gradient, biome_carvers,
-    populate_carving_mask,
+    CarvingCache, CarvingContext, CarvingMask, apply_carving_mask_with_gradient, biome_carvers,
 };
 use crate::vanilla_density::{DensityError, DensityGraphId, DensityVolume, SamplerContext};
 use crate::vanilla_features::{
@@ -337,9 +336,10 @@ pub struct VanillaChunkGenerator {
     surface_system: Arc<SurfaceSystem>,
     structure_planner: StructurePlanner,
     feature_eval: FeatureEvalContext,
-    // Adjacent 17x17 carver windows overlap. Cache the six climate inputs,
-    // never the selected leaf (equal-distance ties depend on lookup order).
-    carver_climate: Vec<Option<(ChunkPos, ClimateTargetPoint)>>,
+    // Adjacent 17x17 windows reuse stateless climate matches. Resolve
+    // ties against the previous leaf in the original source order.
+    carver_climate: Vec<Option<(ChunkPos, ClimateMatch)>>,
+    carvers: CarvingCache,
     proto_cache: BTreeMap<ChunkPos, Arc<ProtoChunkData>>,
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
@@ -444,6 +444,7 @@ impl VanillaChunkGenerator {
             structure_planner,
             feature_eval: FeatureEvalContext::new(),
             carver_climate: Vec::new(),
+            carvers: CarvingCache::default(),
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
@@ -469,6 +470,7 @@ impl VanillaChunkGenerator {
             structure_planner: self.structure_planner.without_cache(),
             feature_eval: FeatureEvalContext::new(),
             carver_climate: Vec::new(),
+            carvers: CarvingCache::default(),
             proto_cache: BTreeMap::new(),
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
@@ -768,42 +770,34 @@ impl VanillaChunkGenerator {
             } else {
                 CarvingContext::NETHER
             };
-            let (mask_min_y, mask_max_y) = carv_ctx.default_mask_bounds(7);
-            let mut mask = CarvingMask::new(mask_min_y, mask_max_y);
             let mut carv_sctx = SamplerContext::cached();
             if self.carver_climate.is_empty() {
                 self.carver_climate.resize(64 * 64, None);
             }
-            populate_carving_mask(
-                self.seed,
-                carv_ctx,
-                chunk,
-                |src_chunk| {
-                    let (VanillaBiomeSource::Overworld(params)
-                    | VanillaBiomeSource::Nether(params)) = biome_source
-                    else {
-                        return &[];
-                    };
-                    let slot = (src_chunk.x & 63) + (src_chunk.z & 63) * 64;
-                    let entry = &mut self.carver_climate[slot as usize];
-                    let point = match *entry {
-                        Some((pos, point)) if pos == src_chunk => point,
-                        _ => {
-                            let values = router.sample_climate_at_quart(
-                                &mut carv_sctx,
-                                src_chunk.x << 2,
-                                0,
-                                src_chunk.z << 2,
-                            );
-                            let point = ClimateTargetPoint::from_array(values);
-                            *entry = Some((src_chunk, point));
-                            point
-                        }
-                    };
-                    biome_carvers(params.find_value(point))
-                },
-                &mut mask,
-            );
+            let mask = self.carvers.mask(self.seed, carv_ctx, chunk, |src_chunk| {
+                let (VanillaBiomeSource::Overworld(params)
+                | VanillaBiomeSource::Nether(params)) = biome_source
+                else {
+                    return &[];
+                };
+                let slot = (src_chunk.x & 63) + (src_chunk.z & 63) * 64;
+                let entry = &mut self.carver_climate[slot as usize];
+                let point = match *entry {
+                    Some((pos, point)) if pos == src_chunk => point,
+                    _ => {
+                        let values = router.sample_climate_at_quart(
+                            &mut carv_sctx,
+                            src_chunk.x << 2,
+                            0,
+                            src_chunk.z << 2,
+                        );
+                        let point = params.nearest(ClimateTargetPoint::from_array(values));
+                        *entry = Some((src_chunk, point));
+                        point
+                    }
+                };
+                biome_carvers(params.resolve(point))
+            });
             Some(mask)
         } else {
             None
@@ -1760,8 +1754,8 @@ pub fn find_dry_spawn_column(seed: i64) -> BlockPos {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
-static PROFILE: [(AtomicU64, AtomicU64); 48] =
-    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 48];
+static PROFILE: [(AtomicU64, AtomicU64); 52] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 52];
 
 #[cfg(test)]
 pub(crate) fn record(i: usize, start: std::time::Instant) {
@@ -1822,6 +1816,10 @@ pub(crate) fn print_profile() {
         "sky",
         "block",
         "publish",
+        "fluid",
+        "scalar_surface",
+        "upper",
+        "lower",
     ];
     for ((ns, calls), label) in PROFILE.iter().zip(labels) {
         let ms = ns.swap(0, Ordering::Relaxed) / 1_000_000;

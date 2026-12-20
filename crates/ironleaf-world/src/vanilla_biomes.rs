@@ -1353,6 +1353,15 @@ impl<T: Copy> ClimateColumn<'_, T> {
     }
 }
 
+/// Stateless nearest leaf for a point belonging to this generator's
+/// immutable climate tree. Resolve equal-distance ties at each use.
+#[derive(Clone, Copy)]
+pub(crate) struct ClimateMatch {
+    target: [i64; CLIMATE_PARAMETER_COUNT],
+    leaf: usize,
+    cost: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ClimateParameterList<T> {
     values: Vec<(ClimateParameterPoint, T)>,
@@ -1432,6 +1441,33 @@ impl<T: Copy> ClimateParameterList<T> {
     pub fn find_value(&self, target: ClimateTargetPoint) -> T {
         let mut guard = self.last_leaf.borrow_mut();
         self.index.search(target, &mut guard)
+    }
+
+    pub(crate) fn nearest(&self, point: ClimateTargetPoint) -> ClimateMatch {
+        let target = point.to_parameter_array();
+        let leaf = self.index.search_node(self.index.root, &target, None);
+        ClimateMatch {
+            target,
+            leaf,
+            cost: self.index.nodes[leaf].distance(&target),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn resolve(&self, nearest: ClimateMatch) -> T {
+        let nodes = &self.index.nodes;
+        let mut last = self.last_leaf.borrow_mut();
+        // A strict improvement replaces the previous leaf. All other
+        // candidates follow the same subtree order as a search from None.
+        let leaf = match *last {
+            Some(i) if nodes[i].distance(&nearest.target) <= nearest.cost => i,
+            _ => nearest.leaf,
+        };
+        *last = Some(leaf);
+        match nodes[leaf] {
+            RTreeNode::Leaf { value, .. } => value,
+            RTreeNode::SubTree { .. } => self.index.first_leaf_value(),
+        }
     }
 
     #[inline]
@@ -3082,6 +3118,7 @@ mod tests {
             point(0.75, 0.6),
         ];
         let columns = bases.map(|base| list.column(base));
+        let cached = bases.map(|base| list.nearest(base));
         for depth in (-40..=160).chain((-40..=160).rev()) {
             for (mut target, column) in bases.into_iter().zip(&columns) {
                 target.depth = depth * 100;
@@ -3090,6 +3127,11 @@ mod tests {
                 }
                 let expected = list.index.search(target, &mut last);
                 assert_eq!(column.find_value(target), expected);
+                assert_eq!(*list.last_leaf.borrow(), last);
+            }
+            for (point, nearest) in bases.into_iter().zip(cached).rev() {
+                let expected = list.index.search(point, &mut last);
+                assert_eq!(list.resolve(nearest), expected);
                 assert_eq!(*list.last_leaf.borrow(), last);
             }
         }
