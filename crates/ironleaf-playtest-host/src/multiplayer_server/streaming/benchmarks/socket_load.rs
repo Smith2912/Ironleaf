@@ -348,11 +348,14 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], ticks: &VecDeque<(Duration, 
         );
     }
     let timing = &world.streams.timing;
+    let [events, entities, audio, vitals, encode, fanout] = timing
+        .sync_parts
+        .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     let [setup, simulate, sync] = timing
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),

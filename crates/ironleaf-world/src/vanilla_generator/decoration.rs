@@ -76,6 +76,35 @@ pub(super) struct DecorationCache {
     bytes: usize,
 }
 
+// At most one entry per shared column (34 × 34). Weak identities
+// cannot keep block buffers or feature writes alive after eviction.
+// Each source sees nine exact inputs and up to three prior writes.
+pub(super) struct Shared {
+    versions: [Weak<overlap::Column>; 9],
+    previous: Box<[Weak<Decoration>]>,
+    result: Weak<Decoration>,
+}
+
+impl Shared {
+    fn matching(
+        &self,
+        versions: &[Weak<overlap::Column>; 9],
+        earlier: &[Arc<Decoration>],
+    ) -> Option<Arc<Decoration>> {
+        if self.previous.len() != earlier.len()
+            || !self.versions.iter().zip(versions).all(|(a, b)| a.ptr_eq(b))
+            || !self
+                .previous
+                .iter()
+                .zip(earlier)
+                .all(|(a, b)| a.ptr_eq(&Arc::downgrade(b)))
+        {
+            return None;
+        }
+        self.result.upgrade()
+    }
+}
+
 struct Decoration {
     source: ChunkPos,
     fragments: [Fragment; 9],
@@ -142,8 +171,11 @@ impl Decoration {
 
 impl DecorationCache {
     fn remember(&mut self, source: Decoration) -> Arc<Decoration> {
-        let n = source.bytes();
-        let entry = Arc::new(source);
+        self.insert(Arc::new(source))
+    }
+
+    fn insert(&mut self, entry: Arc<Decoration>) -> Arc<Decoration> {
+        let n = entry.bytes();
         // Keep even a very large source complete for its caller. The cache
         // is optional and does not set a limit on the generated terrain.
         if n <= MAX_BYTES {
@@ -505,6 +537,7 @@ impl VanillaChunkGenerator {
     ) -> Result<Arc<Decoration>, GeneratorError> {
         let mut window = std::mem::take(&mut self.window);
         window.align(target, earlier);
+        let mut versions = [const { Weak::new() }; 9];
         let mut window_biomes = [BIOME_PLAINS; 9];
         let mut occupied = 0;
         let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
@@ -517,6 +550,7 @@ impl VanillaChunkGenerator {
                 self.ensure_proto_carved_with_pin(npos, Some(target), prepared)?;
                 let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
                 if let Some(proto) = self.proto_cache.get(&npos) {
+                    versions[slot] = proto.shared.clone();
                     let base = Arc::downgrade(proto);
                     if window.inputs[slot].ptr_eq(&base) {
                         occupied = occupied.max(window.occupied);
@@ -554,6 +588,22 @@ impl VanillaChunkGenerator {
             .unwrap_or_else(|| self.structure_starts(target));
         if let Some(center) = self.proto_cache.get(&target) {
             window.inputs[4] = Arc::downgrade(center);
+        }
+
+        // Always replay planning and restore starts before checking the
+        // cache. Both operations may change the previous climate leaf.
+        let shared = versions[4].upgrade().filter(|_| {
+            center_starts.is_empty() && versions.iter().all(|v| v.strong_count() > 0)
+        });
+        if let Some(column) = &shared
+            && let Some(entry) = column.decoration.get()
+            && let Some(hit) = entry.matching(&versions, earlier)
+        {
+            // No feature writes were made here. The scratch window has
+            // no applied history, forcing a fresh load on the next use.
+            window.occupied = occupied;
+            self.window = window;
+            return Ok(self.decorations.insert(hit));
         }
 
         let mut region = StagedChunkRegion::from_chunks(
@@ -713,6 +763,13 @@ impl VanillaChunkGenerator {
 
         (window.chunks, window.occupied) = region.into_blocks();
         let output = self.decorations.remember(writes);
+        if let Some(column) = shared {
+            let _ = column.decoration.set(Shared {
+                versions,
+                previous: earlier.iter().map(Arc::downgrade).collect(),
+                result: Arc::downgrade(&output),
+            });
+        }
         window.applied.extend(earlier.iter().map(Arc::downgrade));
         window.applied.push(Arc::downgrade(&output));
         self.window = window;
@@ -878,6 +935,59 @@ mod tests {
                 assert_eq!(seen, sources(at).map(|(_, p)| p).collect());
             }
         }
+    }
+
+    #[test]
+    fn aligned_window_reuses_only_the_same_carved_sources() -> Result<(), GeneratorError> {
+        let mut a = VanillaChunkGenerator::new(DimensionId::Overworld, 0)?;
+        a.share_view_grid();
+        let mut b = a.without_cache();
+        let first = ChunkPos { x: 412, z: -301 };
+        // Exclude structures and caves so every test input fits the
+        // bounded table, independently of changes to placement.
+        for z in first.z - 1..=first.z + 2 {
+            for x in first.x - 1..=first.x + 2 {
+                let p = ChunkPos { x, z };
+                for generator in [&mut a, &mut b] {
+                    let mut plan = generator.plan_proto(p)?;
+                    plan.structure_starts.clear();
+                    plan.mask = None;
+                    let data = plan.finish()?;
+                    assert!(data.shared.strong_count() > 0, "{p:?}");
+                    generator.insert_proto_cache(p, data, None);
+                }
+            }
+        }
+        let mut altered = b.fork_view();
+        let mut different = b.fork_view();
+        let corner = ChunkPos {
+            x: first.x - 1,
+            z: first.z - 1,
+        };
+        let proto = altered
+            .proto_cache
+            .get_mut(&corner)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        Arc::make_mut(proto).shared = Weak::new();
+        let mut history = Vec::new();
+        let mut seen = Vec::new();
+        for p in source_group(first) {
+            let left = a.evaluate_source(p, &history, &mut Prepared::default())?;
+            let right = b.evaluate_source(p, &seen, &mut Prepared::default())?;
+            assert!(Arc::ptr_eq(&left, &right));
+            history.push(left);
+            seen.push(right);
+        }
+        let other = altered.evaluate_source(first, &[], &mut Prepared::default())?;
+        assert!(!Arc::ptr_eq(&other, &history[0]));
+        let second = source_group(first)[1];
+        let result = different.evaluate_source(second, &[other], &mut Prepared::default())?;
+        assert!(!Arc::ptr_eq(&result, &history[1]));
+        for (one, two) in result.fragments.iter().zip(&history[1].fragments) {
+            assert!(one.blocks == two.blocks);
+            assert_eq!(one.extra.fluid_updates, two.extra.fluid_updates);
+        }
+        Ok(())
     }
 
     #[test]

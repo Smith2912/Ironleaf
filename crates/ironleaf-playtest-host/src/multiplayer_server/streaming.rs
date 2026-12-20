@@ -116,6 +116,8 @@ pub(super) struct TickTiming {
     #[cfg(test)]
     pub totals: [Duration; 3],
     #[cfg(test)]
+    pub sync_parts: [Duration; 6],
+    #[cfg(test)]
     pub samples: u64,
 }
 
@@ -763,6 +765,12 @@ impl MultiplayerWorld {
             }
             if budget == 0 {
                 continue;
+            }
+            if dim == VanillaDimensionId::Overworld
+                && let Some(adapter) = &mut self.coordinator.runtime_mut().overworld.adapter
+                && adapter.preparing_frame(pos, COMPRESSION_THRESHOLD)
+            {
+                break;
             }
             #[cfg(test)]
             let encode = Instant::now();

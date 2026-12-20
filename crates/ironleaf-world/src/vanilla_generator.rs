@@ -173,6 +173,7 @@ impl PackedProtos {
             }
             Err(shared) => (
                 ProtoChunkData {
+                    shared: shared.shared.clone(),
                     blocks_y_fast: Vec::new(),
                     packed: None,
                     structure_starts: None,
@@ -320,6 +321,7 @@ impl std::error::Error for GeneratorError {}
 
 #[derive(Debug, Clone)]
 struct ProtoChunkData {
+    shared: std::sync::Weak<overlap::Column>,
     blocks_y_fast: Vec<VanillaBlockState>,
     packed: Option<PackedRuns>,
     occupied: usize,
@@ -1027,8 +1029,10 @@ impl ProtoPlan {
         // A shared hit already carries the packed representation needed
         // at eviction. On a miss encode it once for both caches.
         let mut packed = None;
+        let mut shared = std::sync::Weak::new();
         let (blocks_y_fast, fluid_updates) = match slot.and_then(|i| self.overlap.load(i, &self)) {
-            Some((cells, runs)) => {
+            Some((cells, runs, version)) => {
+                shared = version;
                 packed = Some(runs);
                 cells
             }
@@ -1037,9 +1041,9 @@ impl ProtoPlan {
                 if pack || slot.is_some() {
                     let runs = PackedProtos::encode(&blocks);
                     if let Some(slot) = slot {
-                        self.overlap.store(
+                        shared = self.overlap.store(
                             slot,
-                            self.chunk,
+                            (self.chunk, self.surface_biome),
                             self.padded_biomes,
                             self.mask,
                             &runs,
@@ -1063,6 +1067,7 @@ impl ProtoPlan {
             occupied -= 16;
         }
         Ok(ProtoChunkData {
+            shared,
             blocks_y_fast,
             packed,
             occupied,
@@ -2153,7 +2158,7 @@ mod tests {
         let original = a.finish()?;
         let mut b = west.plan_proto(center)?;
         b.structure_starts.clear();
-        let ((blocks, ticks), runs) = cache
+        let ((blocks, ticks), runs, _) = cache
             .load(slot, &b)
             .ok_or(FeatureError::EmptyChunkStorage)?;
         assert!(blocks == original.blocks_y_fast);
@@ -2166,6 +2171,10 @@ mod tests {
         b.padded_biomes[0] = BIOME_THE_END;
         assert!(cache.load(slot, &b).is_none());
         b.padded_biomes[0] = biome;
+        let surface = b.surface_biome;
+        b.surface_biome = BIOME_THE_END;
+        assert!(cache.load(slot, &b).is_none());
+        b.surface_biome = surface;
         b.mask = None;
         assert!(cache.load(slot, &b).is_none());
 
@@ -2177,7 +2186,7 @@ mod tests {
         input.structure_starts.clear();
         let other = west.plan_proto(far)?;
         let expected = input.finish()?;
-        let ((blocks, ticks), packed) = cache
+        let ((blocks, ticks), packed, _) = cache
             .load(slot, &other)
             .ok_or(FeatureError::EmptyChunkStorage)?;
         assert!(blocks == expected.blocks_y_fast);

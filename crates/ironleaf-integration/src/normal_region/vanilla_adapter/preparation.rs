@@ -3,8 +3,10 @@
 use super::*;
 use ironleaf_world::ChunkStore;
 use ironleaf_world::dimensions::VanillaBiomeGrid;
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const JOBS: usize = 16;
 
@@ -98,11 +100,25 @@ fn no_records(
         && !records.range(first..=last).any(|(p, _)| p.z >> 4 == pos.z)
 }
 
+struct Pending {
+    pos: ChunkPos,
+    threshold: usize,
+    submitted: Instant,
+}
+
+impl Pending {
+    fn fresh(&self, pos: ChunkPos, threshold: usize, now: Instant) -> bool {
+        self.pos == pos
+            && self.threshold == threshold
+            && now.duration_since(self.submitted) < Duration::from_millis(1)
+    }
+}
+
 struct Worker {
     input: Option<SyncSender<Request>>,
     output: Receiver<ResultFrame>,
     thread: Option<thread::JoinHandle<()>>,
-    pending: usize,
+    pending: VecDeque<Pending>,
 }
 
 impl Worker {
@@ -126,7 +142,7 @@ impl Worker {
             input: Some(input),
             output,
             thread: Some(thread),
-            pending: 0,
+            pending: VecDeque::with_capacity(JOBS),
         })
     }
 }
@@ -159,22 +175,29 @@ impl Frames {
             self.disabled = true;
             return;
         };
-        if worker.pending < JOBS
+        let pending = Pending {
+            pos: request.pos,
+            threshold: request.threshold,
+            submitted: Instant::now(),
+        };
+        if worker.pending.len() < JOBS
             && let Some(tx) = &worker.input
             && tx.try_send(request).is_ok()
         {
-            worker.pending += 1;
+            worker.pending.push_back(pending);
         }
     }
 
     fn take(&mut self) -> Option<ResultFrame> {
         let worker = self.worker.as_mut()?;
-        if worker.pending == 0 {
+        if worker.pending.is_empty() {
             return None;
         }
         match worker.output.try_recv() {
             Ok(reply) => {
-                worker.pending -= 1;
+                // One FIFO worker produces one reply per request, including
+                // unsuccessful and oversized encodings.
+                worker.pending.pop_front();
                 Some(reply)
             }
             Err(TryRecvError::Empty) => None,
@@ -191,6 +214,18 @@ impl VanillaStreamingAdapter {
     /// Includes repeated sends for viewers of the same immutable column.
     pub fn prepared_frame_hits(&self) -> u64 {
         self.preparation.hits
+    }
+
+    /// Offer a just-submitted packet a chance to finish. Callers keep
+    /// servicing other clients, lighting and terrain. A delayed job loses
+    /// its priority after one millisecond, even if the worker stalls.
+    pub fn preparing_frame(&mut self, pos: ChunkPos, threshold: usize) -> bool {
+        self.collect_prepared();
+        let Some(worker) = &self.preparation.worker else {
+            return false;
+        };
+        let now = Instant::now();
+        worker.pending.iter().any(|p| p.fresh(pos, threshold, now))
     }
 
     // The ready square can grow by at most nine eligible centers when
@@ -212,7 +247,7 @@ impl VanillaStreamingAdapter {
                 .preparation
                 .worker
                 .as_ref()
-                .is_some_and(|w| w.pending >= JOBS)
+                .is_some_and(|w| w.pending.len() >= JOBS)
             {
                 break;
             }
@@ -262,7 +297,6 @@ impl VanillaStreamingAdapter {
 mod tests {
     use super::*;
     use ironleaf_model::{BlockEntityTypeId, blocks};
-    use std::time::{Duration, Instant};
 
     fn collect(adapter: &mut VanillaStreamingAdapter) {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -270,12 +304,27 @@ mod tests {
             .preparation
             .worker
             .as_ref()
-            .is_some_and(|w| w.pending > 0)
+            .is_some_and(|w| !w.pending.is_empty())
         {
             assert!(Instant::now() < deadline);
             adapter.collect_prepared();
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn prepared_wire_priority_expires_even_without_a_reply() {
+        let pos = ChunkPos { x: -4, z: 3 };
+        let start = Instant::now();
+        let job = Pending {
+            pos,
+            threshold: 256,
+            submitted: start,
+        };
+        assert!(job.fresh(pos, 256, start));
+        assert!(!job.fresh(pos, 128, start));
+        assert!(!job.fresh(ChunkPos { x: 4, z: 3 }, 256, start));
+        assert!(!job.fresh(pos, 256, start + Duration::from_millis(1)));
     }
 
     #[test]
@@ -372,7 +421,7 @@ mod tests {
             adapter.preparation.submit(job);
         }
         assert_eq!(
-            adapter.preparation.worker.as_ref().map(|w| w.pending),
+            adapter.preparation.worker.as_ref().map(|w| w.pending.len()),
             Some(JOBS)
         );
         Ok(())

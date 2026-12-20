@@ -8937,6 +8937,8 @@ impl MultiplayerWorld {
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
         let syncing = Instant::now();
+        #[cfg(test)]
+        let mut stage = syncing;
         let runtime = self.coordinator.runtime();
         for p in self.players.values_mut() {
             if let Some(rider) = runtime.players.get(&p.uuid)
@@ -8986,12 +8988,27 @@ impl MultiplayerWorld {
             self.emit_combat_event(event);
         }
         self.sync_open_machines_and_active_actions();
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[0] += stage.elapsed();
+            stage = Instant::now();
+        }
         handled_runtime_uuids.extend(self.sync_runtime_entities_and_player_damage());
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[1] += stage.elapsed();
+            stage = Instant::now();
+        }
         self.streams.mob_sounds += self.mob_audio.tick(
             self.coordinator.runtime(),
             &mut self.players,
             self.world_tick,
         );
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[2] += stage.elapsed();
+            stage = Instant::now();
+        }
         let invalid_container_uuids = self.coordinator.runtime_mut().validate_open_containers();
         for inv_uuid in invalid_container_uuids {
             if let Some(&eid) = self.uuid_to_entity.get(&inv_uuid)
@@ -9124,6 +9141,11 @@ impl MultiplayerWorld {
             }
         }
 
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[3] += stage.elapsed();
+            stage = Instant::now();
+        }
         // Broadcast dirty player movements/rotations to same-dimension connected players.
         let mut updates = Vec::with_capacity(self.players.len());
         for player in self.players.values_mut() {
@@ -9172,6 +9194,11 @@ impl MultiplayerWorld {
             player.last_broadcast_pos = player.position;
             updates.push((player.entity_id, player.dimension, [body, head]));
         }
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[4] += stage.elapsed();
+            stage = Instant::now();
+        }
         // Finish one recipient's queue before touching the next. Each sees
         // the same ascending source IDs, with body before head as before.
         for (&other_id, other) in &mut self.players {
@@ -9184,6 +9211,10 @@ impl MultiplayerWorld {
             }
         }
 
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[5] += stage.elapsed();
+        }
         // Broadcast SetTime every 20 ticks (1s), enforce 15s KeepAlive timeout, and send KeepAlive every 200 ticks (10s).
         if self.world_tick.is_multiple_of(TIME_SYNC_INTERVAL_TICKS)
             && let Ok(time_frame) = self.encode_set_time_frame()

@@ -13,7 +13,9 @@ const SLOTS: usize = WIDTH * WIDTH;
 const GRID: i32 = i32::MIN;
 const UPDATE_LIMIT: usize = 512;
 
-struct Column {
+pub(super) struct Column {
+    pub(super) decoration: std::sync::OnceLock<decoration::Shared>,
+    surface: BiomeId,
     pos: ChunkPos,
     biomes: Vec<BiomeId>,
     mask: Option<CarvingMask>,
@@ -62,12 +64,17 @@ impl Overlap {
             .then(|| (dx + HALF_WIDTH) as usize * 32 + (pos.z & 31) as usize)
     }
 
-    pub(super) fn load(&self, slot: usize, plan: &ProtoPlan) -> Option<(TerrainCells, PackedRuns)> {
+    pub(super) fn load(
+        &self,
+        slot: usize,
+        plan: &ProtoPlan,
+    ) -> Option<(TerrainCells, PackedRuns, std::sync::Weak<Column>)> {
         let cached = {
             let slots = self.slots.try_lock().ok()?;
             Arc::clone(slots.get(slot)?.as_ref()?)
         };
         if cached.pos != plan.chunk
+            || cached.surface != plan.surface_biome
             || cached.biomes != plan.padded_biomes
             || cached.mask != plan.mask
         {
@@ -77,7 +84,11 @@ impl Overlap {
         for &(state, len) in &cached.runs {
             blocks.resize(blocks.len() + len as usize, state);
         }
-        Some(((blocks, cached.updates.to_vec()), cached.runs.clone()))
+        Some((
+            (blocks, cached.updates.to_vec()),
+            cached.runs.clone(),
+            Arc::downgrade(&cached),
+        ))
     }
 
     // At most 1156 entries, each with 4096 runs, 512 scheduled updates,
@@ -86,17 +97,19 @@ impl Overlap {
     pub(super) fn store(
         &self,
         slot: usize,
-        pos: ChunkPos,
+        key: (ChunkPos, BiomeId),
         biomes: Vec<BiomeId>,
         mask: Option<CarvingMask>,
         runs: &[(VanillaBlockState, u32)],
         updates: &[[i32; 3]],
-    ) {
+    ) -> std::sync::Weak<Column> {
         if updates.len() > UPDATE_LIMIT || runs.len() > MAX_HOT_RUNS {
-            return;
+            return std::sync::Weak::new();
         }
         let column = Arc::new(Column {
-            pos,
+            decoration: Default::default(),
+            surface: key.1,
+            pos: key.0,
             biomes,
             mask,
             runs: runs.into(),
@@ -106,7 +119,10 @@ impl Overlap {
             if slots.is_empty() {
                 slots.resize_with(SLOTS, || None);
             }
+            let version = Arc::downgrade(&column);
             slots[slot] = Some(column);
+            return version;
         }
+        std::sync::Weak::new()
     }
 }
