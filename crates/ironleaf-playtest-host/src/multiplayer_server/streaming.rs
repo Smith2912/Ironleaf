@@ -538,7 +538,11 @@ impl MultiplayerWorld {
                     // a fresh install need not stall every ready frame.
                     let rt = self.coordinator.runtime_mut();
                     if start.elapsed() + Duration::from_millis(3) < STREAM_SLICE
-                        && rt.dimensions.dimension(dim).pending_stream_light().is_some()
+                        && rt
+                            .dimensions
+                            .dimension(dim)
+                            .pending_stream_light()
+                            .is_some()
                     {
                         #[cfg(test)]
                         let lighting = Instant::now();

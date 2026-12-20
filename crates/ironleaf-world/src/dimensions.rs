@@ -655,6 +655,10 @@ impl DimensionState {
     /// replays saved edits immediately on Some, before light seeding and
     /// before any reader can observe the new terrain.
     pub fn poll_chunk(&mut self) -> Result<Option<ChunkPos>, DimensionError> {
+        self.poll_chunk_inner(true)
+    }
+
+    fn poll_chunk_inner(&mut self, sweep: bool) -> Result<Option<ChunkPos>, DimensionError> {
         if let Some(pos) = self.stream_light {
             if !self.store.is_loaded(pos) {
                 self.stream_light = None;
@@ -674,6 +678,9 @@ impl DimensionState {
                     pos,
                     &vanilla_light_shape_props,
                 );
+                if sweep {
+                    self.light_engine.seed_stream_sky(&self.store, pos);
+                }
                 #[cfg(test)]
                 crate::vanilla_generator::record(44, time_seed);
             }
@@ -1481,6 +1488,21 @@ mod tests {
     #[test]
     #[ignore = "instrumented worker breakdown"]
     fn profile_unexplored_workers() -> Result<(), DimensionError> {
+        for (sweep, verify) in [
+            (true, false),
+            (false, false),
+            (false, false),
+            (true, false),
+            (true, true),
+        ] {
+            profile_stream(sweep, verify)?;
+        }
+        Ok(())
+    }
+
+    fn profile_stream(sweep: bool, verify: bool) -> Result<(), DimensionError> {
+        let mut reference =
+            verify.then(|| ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true));
         let center = ChunkPos { x: 412, z: -300 };
         let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
         assert!(state.split_single_view(center, 12));
@@ -1537,8 +1559,11 @@ mod tests {
                 }
             }
             let lighting = state.pending_stream_light().is_some();
-            if state.poll_chunk()?.is_some() {
+            if let Some(pos) = state.poll_chunk_inner(sweep)? {
                 done += 1;
+                if let Some(reference) = &mut reference {
+                    reference.load_chunk(&state.store, pos, vanilla_light_shape_props);
+                }
             } else if !lighting {
                 owner += poll.elapsed();
                 std::thread::sleep(std::time::Duration::from_micros(100));
@@ -1546,8 +1571,20 @@ mod tests {
             }
             owner += poll.elapsed();
         }
+        if let Some(original) = reference {
+            for z in center.z - 13..=center.z + 13 {
+                for x in center.x - 13..=center.x + 13 {
+                    let pos = ChunkPos { x, z };
+                    assert!(
+                        original.export_chunk_light(pos)
+                            == state.light_engine.export_chunk_light(pos),
+                        "light mismatch {x} {z}"
+                    );
+                }
+            }
+        }
         eprintln!(
-            "worker breakdown wall={:?} owner={owner:?}",
+            "worker breakdown wall={:?} owner={owner:?} sweep={sweep} verify={verify}",
             start.elapsed()
         );
         crate::vanilla_generator::print_profile();

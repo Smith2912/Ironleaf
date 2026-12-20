@@ -3322,6 +3322,115 @@ impl ChunkLightEngine {
         self.seed_neighbor_borders_into(chunk);
     }
 
+    // Settle the straight, unobstructed part of each skylight path before
+    // running the queue. Only used for a fresh, isolated stream install.
+    // The 14x14 interior cannot jump a section horizontally. Keep the
+    // entire perimeter on the normal path for cross-chunk gap handling.
+    pub(crate) fn seed_stream_sky(&mut self, store: &ChunkStore, chunk: ChunkPos) {
+        let (Some(sky), Some(sources)) = (&mut self.sky, self.sky_sources.get(&chunk)) else {
+            return;
+        };
+        if !sky.decrease_queue.is_empty()
+            || !sky.block_nodes_to_check.is_empty()
+            || !sky.storage.to_remove.is_empty()
+            || !sky.storage.to_add.is_empty()
+        {
+            return;
+        }
+
+        let mut blocks = PropagationBlocks::new(store);
+        let mut depths = [0_u8; 256];
+        let heights = &sources.lowest_source_y;
+        let source = |i: usize| BlockPos {
+            x: (chunk.x << 4) + (i & 15) as i32,
+            y: heights[i],
+            z: (chunk.z << 4) + (i >> 4) as i32,
+        };
+        for z in 1..15 {
+            for x in 1..15 {
+                let i = x + 16 * z;
+                let pos = source(i);
+                if pos.y <= self.geometry.min_y
+                    || sky.storage.get_stored_level(pos) != MAX_LIGHT_LEVEL
+                    || blocks
+                        .props(pos, &vanilla_light_shape_props)
+                        .use_shape_occlusion
+                {
+                    continue;
+                }
+                // At most fourteen steps. Stop at the first shape, extra
+                // attenuation, missing section or existing stronger path.
+                for d in 1..MAX_LIGHT_LEVEL {
+                    let to = BlockPos {
+                        y: pos.y - i32::from(d),
+                        ..pos
+                    };
+                    let props = blocks.props(to, &vanilla_light_shape_props);
+                    if props.opacity > 1 || props.use_shape_occlusion {
+                        break;
+                    }
+                    let Some(layer) = sky.storage.layers.get_mut(&section_key_for_block(to)) else {
+                        break;
+                    };
+                    let y = (to.y & 15) as usize;
+                    let level = MAX_LIGHT_LEVEL - d;
+                    if layer.get(x, y, z) >= level {
+                        break;
+                    }
+                    layer.set(x, y, z, level);
+                    depths[i] = d;
+                }
+            }
+        }
+
+        for (i, &depth) in depths.iter().enumerate() {
+            if depth == 0 {
+                continue;
+            }
+            sky.storage.affected_columns.mark(chunk.x, chunk.z);
+            let pos = source(i);
+            // If the adjacent source starts at most one block higher,
+            // its path already supplies at least level-1 down to its
+            // last lit cell. Only queue faces below that common prefix.
+            let through = |other: usize| {
+                let delta = pos.y - heights[other];
+                if delta < -1 {
+                    0
+                } else {
+                    (delta + i32::from(depths[other])).clamp(0, 14) as u8
+                }
+            };
+            let n = through(i - 16);
+            let s = through(i + 16);
+            let w = through(i - 1);
+            let e = through(i + 1);
+            let first = depth.min(n.min(s).min(w).min(e) + 1);
+            for d in first..=depth.min(MAX_LIGHT_LEVEL - 2) {
+                let mut mask = 0;
+                if d == depth {
+                    mask |= LightDirection::Down.bit();
+                }
+                if d > n {
+                    mask |= LightDirection::North.bit();
+                }
+                if d > s {
+                    mask |= LightDirection::South.bit();
+                }
+                if d > w {
+                    mask |= LightDirection::West.bit();
+                }
+                if d > e {
+                    mask |= LightDirection::East.bit();
+                }
+                let at = BlockPos {
+                    y: pos.y - i32::from(d),
+                    ..pos
+                };
+                sky.enqueue_increase(at, MAX_LIGHT_LEVEL - d, mask, true, false);
+            }
+        }
+    }
+
     fn seed_neighbor_borders_into(&mut self, chunk: ChunkPos) {
         let borders = [
             (
@@ -4854,6 +4963,75 @@ mod tests {
                 for (i, (a, b)) in fresh.iter().zip(&alternate).enumerate() {
                     assert!(a == b, "{order:?} at Y {y}, light differed in chunk {i}");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_sky_columns_match_queue_across_water_shelves_and_edits()
+    -> Result<(), ironleaf_model::WorldError> {
+        let mut store = ChunkStore::new(AIR, 4, 98_304);
+        let mut full = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        let mut sliced = full.clone();
+        let block = |name| {
+            ironleaf_model::blocks::default_state_by_name(name)
+                .map(|s| BlockState(s.0))
+                .ok_or(ironleaf_model::WorldError::Unavailable)
+        };
+        let water = block("water")?;
+        let slab = block("oak_slab")?;
+        let leaves = block("oak_leaves")?;
+        let chunks = [
+            ChunkPos { x: -1, z: -1 },
+            ChunkPos { x: 0, z: -1 },
+            ChunkPos { x: -1, z: 0 },
+            ChunkPos { x: 0, z: 0 },
+        ];
+        for (k, &chunk) in chunks.iter().enumerate() {
+            store.load_chunk(chunk)?;
+            for dz in 0..16 {
+                for dx in 0..16 {
+                    let x = chunk.x * 16 + dx;
+                    let z = chunk.z * 16 + dz;
+                    let top = if k == 0 { 63 } else { 60 + (dx * dz) % 7 };
+                    let floor = 40 + (dx * 13 + dz * 5) % 21;
+                    store.set_block(BlockPos { x, y: floor, z }, STONE)?;
+                    if k != 3 || dx < 10 {
+                        for y in floor + 1..=top {
+                            store.set_block(BlockPos { x, y, z }, water)?;
+                        }
+                    }
+                    if k == 2 && dx % 4 == 0 {
+                        let state = if dz % 2 == 0 { slab } else { leaves };
+                        store.set_block(BlockPos { x, y: 68, z }, state)?;
+                    }
+                }
+            }
+            full.load_chunk(&store, chunk, vanilla_light_shape_props);
+            sliced.initialize_chunk(&store, chunk, &vanilla_light_shape_props);
+            sliced.propagate_light_sources(&store, chunk, &vanilla_light_shape_props);
+            sliced.seed_stream_sky(&store, chunk);
+            if k == 0 {
+                assert_eq!(sliced.sky_light(BlockPos { x: -8, y: 63, z: -8 }), 14);
+            }
+            assert!((0..8192).any(|_| sliced.advance_stream_light(&store, 73).is_some()));
+            for &visible in &chunks[..=k] {
+                assert_eq!(
+                    full.export_chunk_light(visible),
+                    sliced.export_chunk_light(visible)
+                );
+            }
+        }
+        let pos = BlockPos { x: -1, y: 63, z: -1 };
+        for state in [STONE, AIR, water] {
+            store.set_block(pos, state)?;
+            for engine in [&mut full, &mut sliced] {
+                engine.on_block_changed(&store, pos, vanilla_light_shape_props);
+                engine.run_light_updates(&store, vanilla_light_shape_props);
+            }
+            for chunk in chunks {
+                assert_eq!(full.export_chunk_light(chunk), sliced.export_chunk_light(chunk));
             }
         }
         Ok(())
