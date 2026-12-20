@@ -81,9 +81,13 @@ impl PackedProtos {
         // Y is the fast axis, so even a dense chunk has long runs of air,
         // rock and water. Structure starts can be reproduced by the bounded
         // planner if that source ever needs to be decorated again.
+        // The same known air suffix occurs 256 times. Omit it and
+        // terminate runs on column boundaries for direct restoration.
+        let height = data.blocks_y_fast.len() / 256;
         let columns: Box<[_]> = data
             .blocks_y_fast
-            .chunk_by(|a, b| a == b)
+            .chunks_exact(height)
+            .flat_map(|column| column[..data.occupied].chunk_by(|a, b| a == b))
             .map(|run| (run[0], run.len() as u32))
             .collect();
         // Neither packer needs to copy a shared 384 KiB block buffer.
@@ -128,11 +132,19 @@ impl PackedProtos {
         let time_unpack = std::time::Instant::now();
         self.order.retain(|&p| p != pos);
         self.runs -= columns.len();
-        let mut blocks = Vec::with_capacity(256 * height);
+        let mut blocks = vec![BLOCK_AIR; 256 * height];
+        let mut index = 0;
+        let mut end = metadata.occupied;
         for &(state, len) in &columns {
-            blocks.resize(blocks.len() + len as usize, state);
+            let next = index + len as usize;
+            blocks[index..next].fill(state);
+            index = next;
+            if index == end {
+                index += height - metadata.occupied;
+                end += height;
+            }
         }
-        debug_assert_eq!(blocks.len(), 256 * height);
+        debug_assert!(metadata.occupied == 0 || index == blocks.len());
         metadata.blocks_y_fast = blocks;
         #[cfg(test)]
         crate::vanilla_generator::record(11, time_unpack);
@@ -351,6 +363,7 @@ pub struct VanillaChunkGenerator {
     proto_order: VecDeque<ChunkPos>,
     packed: PackedProtos,
     decorations: DecorationCache,
+    window: decoration::Window,
 }
 
 /// The density evaluator can reuse horizontal samples down each column.
@@ -461,6 +474,7 @@ impl VanillaChunkGenerator {
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
             decorations: DecorationCache::default(),
+            window: decoration::Window::default(),
         })
     }
 
@@ -488,6 +502,7 @@ impl VanillaChunkGenerator {
             proto_order: VecDeque::new(),
             packed: PackedProtos::default(),
             decorations: DecorationCache::default(),
+            window: decoration::Window::default(),
         }
     }
 

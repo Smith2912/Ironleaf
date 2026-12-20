@@ -1268,12 +1268,15 @@ impl<T: Copy> ClimateRTree<T> {
 const DEPTH_AXIS: usize = 4;
 const MAX_DEPTH_GROUPS: usize = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct ColumnCandidate {
     cost: i64,
     order: usize,
     leaf: usize,
+    depth: ClimateParameter,
 }
+
+type ColumnPlan = (ClimateTargetPoint, [ColumnCandidate; MAX_DEPTH_GROUPS]);
 
 pub(crate) struct ClimateColumn<'a, T> {
     list: &'a ClimateParameterList<T>,
@@ -1300,6 +1303,7 @@ impl<T: Copy> ClimateColumn<'_, T> {
                         cost,
                         order: *order,
                         leaf: idx,
+                        depth: node.space()[DEPTH_AXIS],
                     };
                     *order += 1;
                 }
@@ -1332,19 +1336,25 @@ impl<T: Copy> ClimateColumn<'_, T> {
         let mut last = self.list.last_leaf.borrow_mut();
         // Equal distances keep the previous leaf even if it was not the
         // first minimum in its group. Preserve the exact lookup sequence.
-        let target = point.to_parameter_array();
-        let mut score = last.map_or(i64::MAX, |i| nodes[i].distance(&target));
+        let mut score = i64::MAX;
+        let mut winner = None;
         for candidate in &self.best {
             if candidate.cost >= score {
                 continue;
             }
-            let depth = nodes[candidate.leaf].space()[DEPTH_AXIS];
-            let d = depth.distance(point.depth);
+            let d = candidate.depth.distance(point.depth);
             let total = candidate.cost + d * d;
             if total < score {
                 score = total;
-                *last = Some(candidate.leaf);
+                winner = Some(candidate.leaf);
             }
+        }
+        // The previous leaf is usually still the winner. Only compare all
+        // seven axes when a different candidate might displace it.
+        if *last != winner
+            && last.is_none_or(|i| nodes[i].distance(&point.to_parameter_array()) > score)
+        {
+            *last = winner;
         }
         match last.and_then(|i| nodes.get(i)) {
             Some(RTreeNode::Leaf { value, .. }) => *value,
@@ -1367,6 +1377,7 @@ pub struct ClimateParameterList<T> {
     values: Vec<(ClimateParameterPoint, T)>,
     index: ClimateRTree<T>,
     depth_masks: Vec<u8>,
+    columns: RefCell<Vec<Option<ColumnPlan>>>,
     last_leaf: RefCell<Option<usize>>,
 }
 
@@ -1383,6 +1394,7 @@ impl<T: Copy> ClimateParameterList<T> {
         Ok(Self {
             values,
             depth_masks: Self::depth_masks(&index),
+            columns: RefCell::new(Vec::new()),
             index,
             last_leaf: RefCell::new(None),
         })
@@ -1416,6 +1428,29 @@ impl<T: Copy> ClimateParameterList<T> {
     }
 
     pub(crate) fn column(&self, base: ClimateTargetPoint) -> ClimateColumn<'_, T> {
+        // Adjacent 6×6 quart grids overlap. Cache only the ordered
+        // candidates, never the resolved biome or previous leaf. The
+        // immutable parameter tree owns at most 4096 such plans.
+        let key = ClimateTargetPoint { depth: 0, ..base };
+        let slot = (base.temperature
+            ^ base.humidity.wrapping_mul(17)
+            ^ base.continentalness.wrapping_mul(61)
+            ^ base.erosion.wrapping_mul(103)
+            ^ base.weirdness.wrapping_mul(241)) as usize
+            & 4095;
+        let mut cache = self.columns.borrow_mut();
+        if cache.is_empty() {
+            cache.resize(4096, None);
+        }
+        if let Some((point, best)) = cache[slot]
+            && point == key
+        {
+            return ClimateColumn {
+                list: self,
+                base,
+                best,
+            };
+        }
         let mut column = ClimateColumn {
             list: self,
             base,
@@ -1423,11 +1458,13 @@ impl<T: Copy> ClimateParameterList<T> {
                 cost: i64::MAX,
                 order: usize::MAX,
                 leaf: 0,
+                depth: ClimateParameter::new(0, 0),
             }; MAX_DEPTH_GROUPS],
         };
         if !self.depth_masks.is_empty() {
             column.visit(self.index.root, &base.to_parameter_array(), &mut 0);
             column.best.sort_unstable_by_key(|c| c.order);
+            cache[slot] = Some((key, column.best));
         }
         column
     }
@@ -3117,7 +3154,8 @@ mod tests {
             point(0.35, 0.1),
             point(0.75, 0.6),
         ];
-        let columns = bases.map(|base| list.column(base));
+        let _initial = bases.map(|base| list.column(base));
+        let columns = bases.map(|base| list.column(ClimateTargetPoint { depth: 0, ..base }));
         let cached = bases.map(|base| list.nearest(base));
         for depth in (-40..=160).chain((-40..=160).rev()) {
             for (mut target, column) in bases.into_iter().zip(&columns) {

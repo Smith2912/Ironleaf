@@ -468,6 +468,12 @@ pub trait WorldGenRegion {
     }
 
     fn get_block(&self, x: i32, y: i32, z: i32) -> VanillaBlockState;
+
+    /// Preserve the distinction between an air block and a missing neighbor.
+    fn block_in_bounds(&self, x: i32, y: i32, z: i32) -> Option<VanillaBlockState> {
+        self.in_bounds(x, y, z).then(|| self.get_block(x, y, z))
+    }
+
     fn set_block(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState) -> bool;
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId;
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32;
@@ -543,6 +549,10 @@ impl StagedChunkRegion {
     // in all nine chunks is air, including earlier feature writes.
     pub(crate) fn bound_occupied_height(&mut self, height: usize) {
         self.occupied = height.min(self.height);
+    }
+
+    pub(crate) fn into_blocks(self) -> ([Vec<VanillaBlockState>; 9], usize) {
+        (self.chunks, self.occupied)
     }
 
     pub fn new_filled(
@@ -743,6 +753,11 @@ impl WorldGenRegion for StagedChunkRegion {
     #[inline]
     fn center_chunk(&self) -> ChunkPos {
         self.center_chunk
+    }
+
+    fn block_in_bounds(&self, x: i32, y: i32, z: i32) -> Option<VanillaBlockState> {
+        let (slot, idx) = self.slot_and_idx(x, y, z)?;
+        Some(self.chunks[slot][idx])
     }
 
     fn get_block(&self, x: i32, y: i32, z: i32) -> VanillaBlockState {

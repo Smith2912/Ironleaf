@@ -3758,6 +3758,17 @@ impl CompiledDensityArena {
                                 idx += volume.size_y;
                                 continue;
                             };
+                            if reuse && (f64::from(volume.step_y) * y_s).abs() < 0.5 {
+                                layer.noise.add_column(
+                                    &xz,
+                                    &levels[..volume.size_y],
+                                    amp,
+                                    &mut out[idx..idx + volume.size_y],
+                                    None,
+                                );
+                                idx += volume.size_y;
+                                continue;
+                            }
                             if reuse {
                                 for &level in &levels[..volume.size_y] {
                                     let s =

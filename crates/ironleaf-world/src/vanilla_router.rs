@@ -2071,7 +2071,10 @@ mod tests {
                 else {
                     return Err(DensityError::InvalidRoot);
                 };
-                assert!(matches!(aq.surface_level_cache, SurfaceLevels::Window { .. }));
+                assert!(matches!(
+                    aq.surface_level_cache,
+                    SurfaceLevels::Window { .. }
+                ));
                 assert_eq!(aq.skip_sampling_above_y, expected.skip_sampling_above_y);
                 for dz in -9..=11 {
                     for dx in -17..=11 {

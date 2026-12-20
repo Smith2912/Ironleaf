@@ -11,6 +11,33 @@ use std::sync::{Mutex, Weak, mpsc};
 const MAX_SOURCES: usize = 1024;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
+// A generator uses just one nine-chunk decoration window at a time.
+// Retain its block allocations (at most 9 × 384 KiB). A fork starts
+// empty. The next read overwrites all earlier edits, including writes
+// above the base terrain. No live world state enters this window.
+#[derive(Default)]
+pub(super) struct Window {
+    chunks: [Vec<VanillaBlockState>; 9],
+    occupied: usize,
+}
+
+impl Window {
+    fn load(&mut self, slot: usize, data: &ProtoChunkData, height: usize) {
+        let dst = &mut self.chunks[slot];
+        dst.resize(data.blocks_y_fast.len(), BLOCK_AIR);
+        let end = data.occupied;
+        for (to, from) in dst
+            .chunks_exact_mut(height)
+            .zip(data.blocks_y_fast.chunks_exact(height))
+        {
+            to[..end].copy_from_slice(&from[..end]);
+            if self.occupied > end {
+                to[end..self.occupied].fill(BLOCK_AIR);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct DecorationCache {
     sources: BTreeMap<ChunkPos, Arc<Decoration>>,
@@ -429,7 +456,7 @@ impl VanillaChunkGenerator {
         earlier: &[Arc<Decoration>],
         prepared: &mut Prepared,
     ) -> Result<Arc<Decoration>, GeneratorError> {
-        let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut window = std::mem::take(&mut self.window);
         let mut window_biomes = [BIOME_PLAINS; 9];
         let mut occupied = 0;
         let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
@@ -444,12 +471,12 @@ impl VanillaChunkGenerator {
                 if let Some(proto) = self.proto_cache.get(&npos) {
                     #[cfg(test)]
                     let time_window = std::time::Instant::now();
-                    window_chunks[slot] = proto.blocks_y_fast.clone();
+                    window.load(slot, proto, self.gen_height);
                     occupied = occupied.max(proto.occupied);
                     for source in earlier {
                         if let Some(i) = source.slot(npos) {
                             for &(index, state) in &source.fragments[i].blocks {
-                                window_chunks[slot][index as usize] = state;
+                                window.chunks[slot][index as usize] = state;
                                 occupied = occupied.max(index as usize % self.gen_height + 1);
                             }
                         }
@@ -458,6 +485,8 @@ impl VanillaChunkGenerator {
                     window_biomes_quart[slot] = proto.biomes_quart.clone();
                     #[cfg(test)]
                     crate::vanilla_generator::record(12, time_window);
+                } else {
+                    return Err(FeatureError::EmptyChunkStorage.into());
                 }
             }
         }
@@ -479,7 +508,7 @@ impl VanillaChunkGenerator {
             self.gen_min_y,
             self.gen_height,
             self.sea_level,
-            window_chunks,
+            window.chunks,
             window_biomes,
         )?;
         region.bound_occupied_height(occupied);
@@ -636,6 +665,8 @@ impl VanillaChunkGenerator {
 
         #[cfg(test)]
         crate::vanilla_generator::record(15, time_writes);
+        (window.chunks, window.occupied) = region.into_blocks();
+        self.window = window;
         Ok(self.decorations.remember(writes))
     }
 }
@@ -644,6 +675,33 @@ impl VanillaChunkGenerator {
 mod tests {
     use super::*;
     use crate::vanilla_features::WorldGenRegion;
+
+    #[test]
+    fn reused_window_and_packed_columns_clear_the_entire_sky() -> Result<(), GeneratorError> {
+        let pos = ChunkPos { x: 7, z: -11 };
+        let mut packed = PackedProtos::default();
+        let mut window = Window::default();
+        let mut generator = VanillaChunkGenerator::new(DimensionId::Overworld, 37)?;
+        let mut proto = generator.plan_proto(pos)?.finish()?;
+        let height = generator.gen_height;
+        for filled in [height, 128, 0, 144, 16, height] {
+            proto.occupied = filled;
+            for (i, col) in proto.blocks_y_fast.chunks_exact_mut(height).enumerate() {
+                col[..filled].fill(if i % 2 == 0 { BLOCK_STONE } else { BLOCK_AIR });
+                col[filled..].fill(BLOCK_AIR);
+            }
+            packed.insert(pos, Arc::new(proto.clone()));
+            let unpacked = packed
+                .take(pos, height)
+                .ok_or(FeatureError::EmptyChunkStorage)?;
+            assert!(unpacked.blocks_y_fast == proto.blocks_y_fast);
+            window.load(0, &unpacked, height);
+            assert!(window.chunks[0] == proto.blocks_y_fast);
+            window.chunks[0][height - 1] = BLOCK_STONE;
+            window.occupied = height;
+        }
+        Ok(())
+    }
 
     #[test]
     fn prepared_terrain_is_bounded_and_replies_cannot_leak() -> Result<(), GeneratorError> {

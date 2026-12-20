@@ -108,9 +108,12 @@ jobs:
             apply_carving_mask_preserves_bedrock \
             coarse_sky_bound_keeps_every_possible_solid \
             tiled_aquifer_matches_volume_and_scalar_edges \
+            ore_span_visits_match_scalar_order \
+            reused_window_and_packed_columns_clear_the_entire_sky \
+            vertical_cells_preserve_volume_bits \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 25 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 28 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"

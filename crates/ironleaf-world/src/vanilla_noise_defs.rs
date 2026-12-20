@@ -1757,6 +1757,16 @@ impl BlendedNoiseSampler {
                             continue;
                         };
                         let base = (iz * sx + ix) * sy;
+                        if (f64::from(dy) * vertical * layer.frequency).abs() < 0.5 {
+                            layer.noise.add_column(
+                                &xz,
+                                &levels[..sy],
+                                layer.amplitude,
+                                &mut dst[base..base + sy],
+                                skip.map(|(mask, val)| (&mask[base..base + sy], val)),
+                            );
+                            continue;
+                        }
                         for (i, level) in levels[..sy].iter().enumerate() {
                             if skip.is_some_and(|(mask, val)| mask[base + i] == val) {
                                 continue;

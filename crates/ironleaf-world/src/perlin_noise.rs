@@ -232,24 +232,7 @@ impl PerlinNoise {
         ay: f32,
         volume: bool,
     ) -> f32 {
-        let py00 = i32::from(self.permute(xz.px0 + cell_y));
-        let py10 = i32::from(self.permute(xz.px1 + cell_y));
-        let cy1 = cell_y.wrapping_add(1);
-        let py01 = i32::from(self.permute(xz.px0 + cy1));
-        let py11 = i32::from(self.permute(xz.px1 + cy1));
-
-        let cz0 = xz.cell_z;
-        let cz1 = cz0.wrapping_add(1);
-        let hashes = [
-            self.permute(py00 + cz0),
-            self.permute(py10 + cz0),
-            self.permute(py01 + cz0),
-            self.permute(py11 + cz0),
-            self.permute(py00 + cz1),
-            self.permute(py10 + cz1),
-            self.permute(py01 + cz1),
-            self.permute(py11 + cz1),
-        ];
+        let hashes = self.corner_hashes(xz, cell_y);
 
         let fx0 = xz.fx;
         let fx1 = fx0 - 1.0_f32;
@@ -277,15 +260,67 @@ impl PerlinNoise {
             }
         }
 
-        let ax = xz.ax;
-        let az = xz.az;
-        let near0 = blend(ax, corner_values[0], corner_values[1]);
-        let far0 = blend(ax, corner_values[2], corner_values[3]);
-        let plane0 = blend(ay, near0, far0);
-        let near1 = blend(ax, corner_values[4], corner_values[5]);
-        let far1 = blend(ax, corner_values[6], corner_values[7]);
-        let plane1 = blend(ay, near1, far1);
-        blend(az, plane0, plane1)
+        interpolate_cell(xz, ay, corner_values)
+    }
+
+    #[inline]
+    fn corner_hashes(&self, xz: &PreparedPerlinXz, cell_y: i32) -> [u8; 8] {
+        let py00 = i32::from(self.permute(xz.px0 + cell_y));
+        let py10 = i32::from(self.permute(xz.px1 + cell_y));
+        let cy1 = cell_y.wrapping_add(1);
+        let py01 = i32::from(self.permute(xz.px0 + cy1));
+        let py11 = i32::from(self.permute(xz.px1 + cy1));
+
+        let cz0 = xz.cell_z;
+        let cz1 = cz0.wrapping_add(1);
+        [
+            self.permute(py00 + cz0),
+            self.permute(py10 + cz0),
+            self.permute(py01 + cz0),
+            self.permute(py11 + cz0),
+            self.permute(py00 + cz1),
+            self.permute(py10 + cz1),
+            self.permute(py01 + cz1),
+            self.permute(py11 + cz1),
+        ]
+    }
+
+    // Low-frequency octaves can stay inside one cell for dozens of
+    // samples. Horizontal dot products precede the Y term in the volume
+    // kernel. Reuse exactly those products, with no reassociation.
+    pub(crate) fn add_column(
+        &self,
+        xz: &PreparedPerlinXz,
+        levels: &[Option<PreparedPerlinY>],
+        amplitude: f32,
+        dst: &mut [f32],
+        skip: Option<(&[f32], f32)>,
+    ) {
+        let mut cell = None;
+        let mut horizontal = [0.0; 8];
+        let mut vertical = [0.0; 8];
+        for (i, (slot, &level)) in dst.iter_mut().zip(levels).enumerate() {
+            let Some(y) = level else { continue };
+            if skip.is_some_and(|(mask, val)| mask[i] == val) {
+                continue;
+            }
+            if cell != Some(y.cell) {
+                let hashes = self.corner_hashes(xz, y.cell);
+                for j in 0..8 {
+                    let g = GRAD_TABLE[usize::from(hashes[j] & 15)];
+                    let dx = xz.fx - (j & 1) as f32;
+                    let dz = xz.fz - (j >> 2) as f32;
+                    horizontal[j] = g[0] * dx + g[2] * dz;
+                    vertical[j] = g[1];
+                }
+                cell = Some(y.cell);
+            }
+            let corners = std::array::from_fn(|j| {
+                let dy = y.fraction - ((j >> 1) & 1) as f32;
+                horizontal[j] + vertical[j] * dy
+            });
+            *slot += amplitude * interpolate_cell(xz, y.fade, corners);
+        }
     }
 
     /// The reference 2D arguments map to X and Z. Both are wrapped before the
@@ -393,6 +428,19 @@ fn smooth(t: f32) -> f32 {
     cubic * factor
 }
 
+#[inline]
+fn interpolate_cell(xz: &PreparedPerlinXz, ay: f32, corner_values: [f32; 8]) -> f32 {
+    let ax = xz.ax;
+    let az = xz.az;
+    let near0 = blend(ax, corner_values[0], corner_values[1]);
+    let far0 = blend(ax, corner_values[2], corner_values[3]);
+    let plane0 = blend(ay, near0, far0);
+    let near1 = blend(ax, corner_values[4], corner_values[5]);
+    let far1 = blend(ax, corner_values[6], corner_values[7]);
+    let plane1 = blend(ay, near1, far1);
+    blend(az, plane0, plane1)
+}
+
 fn blend(alpha: f32, first: f32, second: f32) -> f32 {
     let difference = second - first;
     let scaled = alpha * difference;
@@ -413,5 +461,44 @@ impl PerlinNoise {
             fraction[axis] = (shifted - floor) as f32;
         }
         Ok(self.sample_cell(cell, fraction, fraction[1], true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_cells_preserve_volume_bits() -> Result<(), NoiseError> {
+        let permutation = std::array::from_fn(|i| (i as u8).wrapping_mul(37));
+        let noise = PerlinNoise::from_parts(permutation, [83.25, 120.875, 173.0])?;
+        let mask: [f32; 49] = std::array::from_fn(|i| (i % 3) as f32);
+        for x in [-29_999_920.0, -16.5, 0.0, 193.125] {
+            let xz = noise.prepare_xz(x, -1.75 * x)?;
+            for step in [0.0001, -0.025, 0.27, 0.49, 1.0] {
+                let levels: [Option<PreparedPerlinY>; 49] = std::array::from_fn(|i| {
+                    let y = (i as f64 - 17.0) * step;
+                    match i % 7 {
+                        0 => None,
+                        1..=3 => noise.prepare_smeared_y(y, 0.15625).ok(),
+                        _ => noise.prepare_y(y).ok(),
+                    }
+                });
+                for skip in [None, Some((&mask[..], 1.0))] {
+                    let mut a = [-0.5_f32; 49];
+                    let mut b = a;
+                    noise.add_column(&xz, &levels, -0.875, &mut a, skip);
+                    for (i, level) in levels.into_iter().enumerate() {
+                        if let Some(y) = level
+                            && !skip.is_some_and(|(m, v)| m[i] == v)
+                        {
+                            b[i] += -0.875 * noise.volume_prepared(&xz, y);
+                        }
+                    }
+                    assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+                }
+            }
+        }
+        Ok(())
     }
 }
