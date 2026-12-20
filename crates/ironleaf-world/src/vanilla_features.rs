@@ -2854,7 +2854,7 @@ mod tests {
         )?;
         for slot in [0, 1, 3, 4, 5, 7, 8] {
             let mut quart = vec![BIOME_PLAINS; 16 * 32];
-            for column in quart.chunks_exact_mut(32) {
+            for column in quart.as_chunks_mut::<32>().0 {
                 column[..slot + 1].fill(crate::vanilla_biomes::BIOME_DRIPSTONE_CAVES);
             }
             region.set_chunk_biomes_quart(slot, quart);

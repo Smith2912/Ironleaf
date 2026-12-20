@@ -1763,6 +1763,100 @@ fn classify_vanilla_cell(state: BlockState) -> Result<VanillaCellMeta, Candidate
     })
 }
 
+// Each four-bit word holds one complete row. When every nonair state
+// contributes to all three maps, classify pairs once, keep them packed
+// and update all three heights from the same 16-bit occupancy mask.
+// The first mention of each ID still determines its wire palette index.
+fn encode_terrain_rows(
+    palette: &[VanillaCellMeta],
+    words: &[u64],
+    section: usize,
+    heights: &mut [[u16; 256]; 3],
+    output: &mut Vec<u8>,
+) -> Result<(), CandidateChunkError> {
+    #[derive(Clone, Copy)]
+    struct Pair {
+        wire: u8,
+        occupied: u16,
+        fluids: u16,
+    }
+
+    let mut pairs = [None; 256];
+    let mut ids = [0; 16];
+    let mut used = 0;
+    let mut indices = [u8::MAX; 16];
+    let mut map = |index: usize| -> Result<(u8, VanillaCellMeta), CandidateChunkError> {
+        let &meta = palette
+            .get(index)
+            .ok_or(CandidateChunkError::Section(SectionError::PaletteIndex))?;
+        if indices[index] == u8::MAX {
+            let id = meta.wire_id;
+            let slot = ids[..used].iter().position(|&v| v == id).unwrap_or(used);
+            if slot == used {
+                ids[used] = id;
+                used += 1;
+            }
+            indices[index] = slot as u8;
+        }
+        Ok((indices[index], meta))
+    };
+    let mut rows = [[0_u8; 8]; 256];
+    let mut nonair = 0_u16;
+    let mut fluid = 0_u16;
+    for (row, (dest, &word)) in rows.iter_mut().zip(words).enumerate() {
+        let mut mask = 0_u16;
+        for (i, byte) in word.to_le_bytes().into_iter().enumerate() {
+            let slot = &mut pairs[usize::from(byte)];
+            let pair = match *slot {
+                Some(value) => value,
+                None => {
+                    let (a, lo) = map(usize::from(byte & 15))?;
+                    let (b, hi) = map(usize::from(byte >> 4))?;
+                    *slot.insert(Pair {
+                        wire: a | (b << 4),
+                        occupied: u16::from(lo.is_nonair) | (u16::from(hi.is_nonair) << 1),
+                        fluids: u16::from(lo.is_fluid) + u16::from(hi.is_fluid),
+                    })
+                }
+            };
+            mask |= pair.occupied << (2 * i);
+            fluid += pair.fluids;
+            dest[7 - i] = pair.wire;
+        }
+        nonair += mask.count_ones() as u16;
+        let height = (section * 16 + (row >> 4) + 1) as u16;
+        let base = (row & 15) << 4;
+        if mask == u16::MAX {
+            for map in &mut *heights {
+                map[base..base + 16].fill(height);
+            }
+        } else {
+            while mask != 0 {
+                let i = base + mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                for map in &mut *heights {
+                    map[i] = height;
+                }
+            }
+        }
+    }
+
+    output.extend_from_slice(&nonair.to_be_bytes());
+    output.extend_from_slice(&fluid.to_be_bytes());
+    if used == 1 {
+        output.push(0);
+        append_varint(output, ids[0]);
+    } else {
+        output.push(4);
+        append_varint(output, used as i32);
+        for &id in &ids[..used] {
+            append_varint(output, id);
+        }
+        output.extend_from_slice(rows.as_flattened());
+    }
+    Ok(())
+}
+
 /// Encodes all sections (`24` Overworld `-64..320`, `16` Nether/End `0..256`) using
 /// unrestricted MC 26.3 `encode_vanilla_section` (0-bit SingleValue, 4..=8-bit Indirect,
 /// 16-bit Direct blocks for >256 states, and 7-bit Direct biomes for 0..=66).
@@ -1866,6 +1960,18 @@ pub fn encode_vanilla_chunk_sections(
                 }; 256];
                 for (i, &state) in palette.iter().enumerate() {
                     pal_meta[i] = classify_vanilla_cell(state)?;
+                }
+                let meta = &pal_meta[..palette.len()];
+                if bits_per_entry == 4
+                    && palette.len() <= 16
+                    && data.len() >= 256
+                    && meta.iter().all(|m| {
+                        m.be_type.is_none() && (!m.is_nonair || (m.is_motion && m.is_no_leaves))
+                    })
+                {
+                    encode_terrain_rows(meta, data, sec_idx, &mut heights, &mut sections_bytes)?;
+                    append_biomes(biomes, &mut sections_bytes)?;
+                    continue;
                 }
                 let bits = usize::from(bits_per_entry);
                 let lanes = 64 / bits;
@@ -3347,6 +3453,59 @@ mod vanilla_chunk_tests {
 
     fn show<E: core::fmt::Debug>(err: E) -> String {
         format!("{err:?}")
+    }
+
+    #[test]
+    fn streamed_palette_pairs_handle_mixed_stone_water_air_and_aliases() -> Result<(), String> {
+        let pos = ChunkPos { x: -27, z: -3 };
+        let geometry = DimensionGeometry::OVERWORLD;
+        let biomes = vec![[0; 64]; geometry.section_count];
+        let palette = [
+            BlockState(1),
+            BlockState(0),
+            BlockState(89),
+            BlockState(1),
+            BlockState(105),
+        ];
+        let encode = |views: &[ChunkSectionView<'_>]| {
+            encode_vanilla_chunk_sections(pos, views, &biomes, geometry)
+        };
+        for count in 1..=palette.len() {
+            let mut words = [0_u64; 256];
+            let data: [BlockState; 4096] = std::array::from_fn(|i| {
+                let row = i >> 4;
+                let n = if row % 3 == 0 { row } else { i * 17 + i / 3 };
+                let index = n % count;
+                words[row] |= (index as u64) << (4 * (i % 16));
+                palette[index]
+            });
+            let mut direct = vec![ChunkSectionView::SingleValue(BlockState(0)); biomes.len()];
+            let mut packed = direct.clone();
+            for section in [0, 1, 8, 23] {
+                direct[section] = ChunkSectionView::Direct {
+                    data: &data,
+                    non_default: 0,
+                };
+                packed[section] = ChunkSectionView::Indirect {
+                    palette: &palette,
+                    bits_per_entry: 4,
+                    data: &words,
+                    non_default: 0,
+                };
+            }
+            assert!(encode(&packed).map_err(show)? == encode(&direct).map_err(show)?);
+            packed[0] = ChunkSectionView::Indirect {
+                palette: &palette,
+                bits_per_entry: 4,
+                data: &[u64::MAX; 256],
+                non_default: 0,
+            };
+            assert!(matches!(
+                encode(&packed),
+                Err(CandidateChunkError::Section(SectionError::PaletteIndex))
+            ));
+        }
+        Ok(())
     }
 
     #[test]

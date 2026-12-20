@@ -86,7 +86,7 @@ impl PreparedPerlinXz {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct PreparedPerlinY {
     cell: i32,
     fraction: f32,
@@ -316,13 +316,13 @@ impl PerlinNoise {
         let mut corner_values = [0.0_f32; 8];
         if volume {
             for i in 0..8 {
-                let g = GRAD_TABLE[usize::from(hashes[i] & 15)];
+                let g = gradient(hashes[i]);
                 let xz_dot = g[0] * dx[i] + g[2] * dz[i];
                 corner_values[i] = xz_dot + g[1] * dy[i];
             }
         } else {
             for i in 0..8 {
-                let g = GRAD_TABLE[usize::from(hashes[i] & 15)];
+                let g = gradient(hashes[i]);
                 let xy_dot = g[0] * dx[i] + g[1] * dy[i];
                 corner_values[i] = xy_dot + g[2] * dz[i];
             }
@@ -359,7 +359,7 @@ impl PerlinNoise {
         let mut horizontal = [0.0; 8];
         let mut vertical = [0.0; 8];
         for (j, hash) in hashes.into_iter().enumerate() {
-            let g = GRAD_TABLE[usize::from(hash & 15)];
+            let g = gradient(hash);
             let dx = xz.fx - (j & 1) as f32;
             let dz = xz.fz - (j >> 2) as f32;
             horizontal[j] = g[0] * dx + g[2] * dz;
@@ -539,9 +539,7 @@ impl PerlinNoise {
                 let mut start = 0;
                 for run in axes.chunk_by(|a, b| a.px0 == b.px0) {
                     let mut point = run[0].with_z(&z_axis);
-                    let gradients = self
-                        .corner_hashes(&point, y.cell)
-                        .map(|index| GRAD_TABLE[usize::from(index & 15)]);
+                    let gradients = self.corner_hashes(&point, y.cell).map(gradient);
                     let dy: [f32; 8] = std::array::from_fn(|j| {
                         gradients[j][1] * (y.fraction - ((j >> 1) & 1) as f32)
                     });
@@ -640,6 +638,30 @@ fn normal_wrap(value: f64) -> f64 {
     }
 }
 
+// Each gradient component is 0 or +/-1, so only its sign and
+// exponent are significant. Fetch all three in one bounded lookup.
+// Retain the scalar table as the single source of values.
+const GRAD_BITS: [u32; 16] = {
+    let mut result = [0; 16];
+    let mut i = 0;
+    while i < GRAD_TABLE.len() {
+        let [x, y, z] = GRAD_TABLE[i];
+        result[i] = (x.to_bits() >> 23) | ((y.to_bits() >> 23) << 9) | ((z.to_bits() >> 23) << 18);
+        i += 1;
+    }
+    result
+};
+
+#[inline]
+fn gradient(hash: u8) -> [f32; 3] {
+    let bits = GRAD_BITS[usize::from(hash & 15)];
+    [
+        f32::from_bits(bits << 23),
+        f32::from_bits((bits >> 9) << 23),
+        f32::from_bits((bits >> 18) << 23),
+    ]
+}
+
 const GRAD_TABLE: [[f32; 3]; 16] = [
     [1.0, 1.0, 0.0],
     [-1.0, 1.0, 0.0],
@@ -706,6 +728,16 @@ impl PerlinNoise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_gradients_preserve_all_permutation_bytes() {
+        for i in 0..=u8::MAX {
+            assert_eq!(
+                gradient(i).map(f32::to_bits),
+                GRAD_TABLE[usize::from(i & 15)].map(f32::to_bits)
+            );
+        }
+    }
 
     #[test]
     fn mixed_axes_match_individual_volume_samples() -> Result<(), NoiseError> {

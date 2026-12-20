@@ -509,6 +509,7 @@ impl MultiplayerWorld {
     /// terrain does not block other players with resident chunks.
     pub(super) fn poll_chunk_streams(&mut self) -> Result<(), &'static str> {
         let start = Instant::now();
+        let mut extra_polls = 8;
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
@@ -532,6 +533,25 @@ impl MultiplayerWorld {
                     && start.elapsed() < STREAM_SLICE
                 {
                     self.prepare_simulation(dim)?;
+                    // Pending light gates the whole dimension's packet queue.
+                    // Spend one of the existing extra polls before sending so
+                    // a fresh install need not stall every ready frame.
+                    let rt = self.coordinator.runtime_mut();
+                    if start.elapsed() + Duration::from_millis(3) < STREAM_SLICE
+                        && rt.dimensions.dimension(dim).pending_stream_light().is_some()
+                    {
+                        #[cfg(test)]
+                        let lighting = Instant::now();
+                        let installed = rt
+                            .poll_streamed_chunk(dim)
+                            .map_err(|_| "stream lighting failed")?;
+                        debug_assert!(!installed);
+                        extra_polls -= 1;
+                        #[cfg(test)]
+                        {
+                            self.streams.phases[2] += lighting.elapsed();
+                        }
+                    }
                 }
             } else {
                 #[cfg(test)]
@@ -594,7 +614,7 @@ impl MultiplayerWorld {
         // Continue a split view only after every dimension, respawns and
         // outgoing packets have had their turn. Bound both work and time.
         // The runtime applies edits before the following lighting slice.
-        for _ in 0..8 {
+        for _ in 0..extra_polls {
             let mut progressed = false;
             for dim in DIMENSIONS {
                 if start.elapsed() + Duration::from_millis(3) >= STREAM_SLICE {

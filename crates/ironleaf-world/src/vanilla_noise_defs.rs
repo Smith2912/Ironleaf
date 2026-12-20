@@ -2,10 +2,11 @@
 //! definitions, `BlendedNoise`, `SimplexNoise`, and `VanillaRandomState`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::{
     named_octave_seed::digest_one_block,
-    perlin_noise::PerlinNoise,
+    perlin_noise::{PerlinNoise, PreparedPerlinY},
     positional_random::{PositionalXoroshiro, coordinate_seed},
     xoroshiro::Xoroshiro128PlusPlus,
 };
@@ -1574,8 +1575,21 @@ pub struct SmearedNoiseLayer {
     pub amplitude: f32,
 }
 
+type BlendRow = [Option<PreparedPerlinY>; 49];
+
+impl SmearedNoiseLayer {
+    fn prepare_row(&self, row: &mut [Option<PreparedPerlinY>], y: i32, dy: i32, scale: f64) {
+        for (i, level) in row.iter_mut().enumerate() {
+            let by = f64::from(y + i as i32 * dy);
+            let ny = by * scale * self.frequency;
+            *level = self.noise.prepare_smeared_y(ny, self.fudge_y_scale).ok();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlendedNoiseSampler {
+    terrain_rows: Arc<OnceLock<Vec<BlendRow>>>,
     min_limit: Vec<SmearedNoiseLayer>,
     max_limit: Vec<SmearedNoiseLayer>,
     main: Vec<SmearedNoiseLayer>,
@@ -1611,6 +1625,7 @@ impl BlendedNoiseSampler {
 
         let range_bound = Self::compute_fbm_range(-15, limit_smear_y, Self::LIMIT_FACTOR);
         Ok(Self {
+            terrain_rows: Arc::default(),
             min_limit,
             max_limit,
             main,
@@ -1743,18 +1758,42 @@ impl BlendedNoiseSampler {
         let [dx, dy, dz] = step;
         let mut choices = [0.0_f32; 5 * 49 * 5];
         let mut high = [0.0_f32; 5 * 49 * 5];
-        let accumulate = |layers: &[SmearedNoiseLayer],
-                          scale: f64,
-                          vertical: f64,
-                          dst: &mut [f32],
-                          skip: Option<(&[f32], f32)>| {
+        // The 8 main and 32 limit octaves share their Y coordinates
+        // across Overworld chunks. Cache only that exact lattice, at
+        // most 40 * 49 samples, in the same order as the three passes.
+        let mut rows = (y == -64 && dy == 8).then(|| {
+            self.terrain_rows
+                .get_or_init(|| {
+                    let mut prepared = Vec::with_capacity(40);
+                    for (layers, vertical) in [
+                        (&self.main, self.y_main_multiplier),
+                        (&self.min_limit, self.y_multiplier),
+                        (&self.max_limit, self.y_multiplier),
+                    ] {
+                        for layer in layers {
+                            let mut row = [None; 49];
+                            layer.prepare_row(&mut row, y, dy, vertical);
+                            prepared.push(row);
+                        }
+                    }
+                    prepared
+                })
+                .iter()
+        });
+        let mut accumulate = |layers: &[SmearedNoiseLayer],
+                              scale: f64,
+                              vertical: f64,
+                              dst: &mut [f32],
+                              skip: Option<(&[f32], f32)>| {
             for layer in layers {
-                let mut levels = [None; 49];
-                for (i, slot) in levels[..sy].iter_mut().enumerate() {
-                    let by = f64::from(y + i as i32 * dy);
-                    let ny = by * vertical * layer.frequency;
-                    *slot = layer.noise.prepare_smeared_y(ny, layer.fudge_y_scale).ok();
-                }
+                let mut local;
+                let levels = if let Some(row) = rows.as_mut().and_then(Iterator::next) {
+                    row
+                } else {
+                    local = [None; 49];
+                    layer.prepare_row(&mut local[..sy], y, dy, vertical);
+                    &local
+                };
                 layer.noise.add_terrain_grid(
                     [sx, sz],
                     |ix, iz| {
@@ -2090,6 +2129,15 @@ mod tests {
 
         let mut terrain_rng = overworld.create_random("minecraft:terrain");
         let blended = BlendedNoiseSampler::new(&mut terrain_rng, 0.25, 0.125, 80.0, 160.0, 8.0)?;
+        for (y, dy) in [(-64, 8), (-48, 8), (-64, 4), (0, 1), (-64, 8)] {
+            let mut grid = [0.0; 3 * 17 * 3];
+            blended.sample_volume_into(&mut grid, 3, 17, 3, -12, y, 8, 4, dy, 4);
+            let mut column = [0.0; 17];
+            blended.sample_volume_into(&mut column, 1, 17, 1, -8, y, 12, 4, dy, 4);
+            for (i, v) in column.into_iter().enumerate() {
+                assert_eq!(v.to_bits(), grid[4 * 17 + i].to_bits());
+            }
+        }
         let bv = blended.sample(4, 64, -8);
         assert!(bv.is_finite());
         for (x, z) in [(0, 0), (-17, 57), (28_999_996, -29_000_000)] {
