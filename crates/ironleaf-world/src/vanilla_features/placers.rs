@@ -3568,6 +3568,80 @@ fn place_replace_blobs(
     any
 }
 
+// The current ore predicates depend only on the block ID and three
+// height bands. Compile the original tests, including their precedence,
+// once per encountered block. Fall back if new rules split a band or
+// use individual block states. Slot order is the original target order.
+const ORE_BANDS: [(i32, i32); 3] = [(-64, -1), (0, 8), (9, 319)];
+
+fn ore_masks() -> &'static [OnceLock<[u64; 3]>] {
+    use super::tags_and_bsps::{RULE_TESTS, StaticRuleTest};
+    static MASKS: OnceLock<Vec<OnceLock<[u64; 3]>>> = OnceLock::new();
+    MASKS.get_or_init(|| {
+        let compatible = RULE_TESTS.iter().all(|test| match *test {
+            StaticRuleTest::BlockStateMatch(_) => false,
+            StaticRuleTest::HeightMatch {
+                min_inclusive,
+                max_inclusive,
+            } => {
+                let lo = min_inclusive.resolve_y(-64, 384, 63);
+                let hi = max_inclusive.resolve_y(-64, 384, 63);
+                ORE_BANDS
+                    .iter()
+                    .all(|&(a, b)| b < lo || a > hi || (lo <= a && b <= hi))
+            }
+            StaticRuleTest::AlwaysTrue
+            | StaticRuleTest::BlockMatch(_)
+            | StaticRuleTest::TagMatch(_)
+            | StaticRuleTest::MatchingBlocks { .. }
+            | StaticRuleTest::AllOf { .. }
+            | StaticRuleTest::AnyOf { .. }
+            | StaticRuleTest::Not(_) => true,
+        });
+        if compatible && ORE_TARGETS.len() <= 64 {
+            vec![OnceLock::new(); blocks::BLOCKS.len()]
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+#[inline]
+fn ore_target(
+    start: usize,
+    len: usize,
+    current: VanillaBlockState,
+    pos: [i32; 3],
+) -> Option<VanillaBlockState> {
+    if len == 0 {
+        return None;
+    }
+    let y = pos[1];
+    if (-64..=319).contains(&y)
+        && let Some(id) = blocks::state_to_block(current)
+        && let Some(slot) = ore_masks().get(usize::from(id.0))
+    {
+        let masks = slot.get_or_init(|| {
+            ORE_BANDS.map(|(height, _)| {
+                let mut mask = 0;
+                for (i, target) in ORE_TARGETS.iter().enumerate() {
+                    if eval_rule_test(target.target, current, [0, height, 0]) {
+                        mask |= 1_u64 << i;
+                    }
+                }
+                mask
+            })
+        });
+        let band = usize::from(y >= 0) + usize::from(y > 8);
+        let offset = (masks[band] >> start).trailing_zeros() as usize;
+        return (offset < len).then(|| ORE_TARGETS[start + offset].state);
+    }
+    ORE_TARGETS[start..start + len]
+        .iter()
+        .find(|tg| eval_rule_test(tg.target, current, pos))
+        .map(|tg| tg.state)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn place_ore(
     region: &mut dyn WorldGenRegion,
@@ -3625,6 +3699,9 @@ fn place_ore(
 
     #[cfg(test)]
     let time_probe = std::time::Instant::now();
+    if y_start > region.ocean_floor_ceiling() {
+        return false;
+    }
     let mut ok = false;
     'probe: for xp in x_start..=(x_start + size_xz) {
         for zp in z_start..=(z_start + size_xz) {
@@ -3724,15 +3801,14 @@ fn place_ore(
                             continue;
                         }
                         let cur = region.get_block(bx, by, bz);
-                        for tg in targets {
-                            if eval_rule_test(tg.target, cur, [bx, by, bz]) {
-                                let skip = discard_air > 0.0
-                                    && (discard_air >= 1.0 || rng.next_float() < discard_air)
-                                    && is_air_adjacent(region, bx, by, bz);
-                                if !skip && region.set_block(bx, by, bz, tg.state) {
-                                    placed = true;
-                                }
-                                break;
+                        if let Some(state) =
+                            ore_target(targets_start, targets_len, cur, [bx, by, bz])
+                        {
+                            let skip = discard_air > 0.0
+                                && (discard_air >= 1.0 || rng.next_float() < discard_air)
+                                && is_air_adjacent(region, bx, by, bz);
+                            if !skip && region.set_block(bx, by, bz, state) {
+                                placed = true;
                             }
                         }
                     }
@@ -8984,6 +9060,28 @@ mod tests {
     };
     use crate::vanilla_features::{ChunkPos, FeatureError, StagedChunkRegion};
     use ironleaf_model::BiomeId;
+
+    #[test]
+    fn ore_masks_match_every_target_and_height_boundary() {
+        assert_eq!(ore_masks().len(), blocks::BLOCKS.len());
+        for block in blocks::BLOCKS.iter() {
+            let state = block.default_state;
+            for y in [-65, -64, -1, 0, 8, 9, 319, 320] {
+                let pos = [17, y, -19];
+                for (start, target) in ORE_TARGETS.iter().enumerate() {
+                    let expected =
+                        eval_rule_test(target.target, state, pos).then_some(target.state);
+                    assert_eq!(ore_target(start, 1, state, pos), expected);
+                    if let Some(next) = ORE_TARGETS.get(start + 1) {
+                        let pair = expected.or_else(|| {
+                            eval_rule_test(next.target, state, pos).then_some(next.state)
+                        });
+                        assert_eq!(ore_target(start, 2, state, pos), pair);
+                    }
+                }
+            }
+        }
+    }
 
     fn make_flat_region(
         seed: i64,

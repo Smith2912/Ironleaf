@@ -2579,6 +2579,10 @@ impl DensityFieldHook for Beardifier {
         self.affected_box.is_some()
     }
 
+    fn beardifier_bounds(&self) -> (i32, i32) {
+        self.affected_box.map_or((0, -1), |b| (b.min_y, b.max_y))
+    }
+
     #[inline]
     fn beardifier(&self, x: i32, y: i32, z: i32) -> f32 {
         self.sample(x, y, z)

@@ -430,6 +430,7 @@ impl VanillaChunkGenerator {
     ) -> Result<Arc<Decoration>, GeneratorError> {
         let mut window_chunks: [Vec<VanillaBlockState>; 9] = std::array::from_fn(|_| Vec::new());
         let mut window_biomes = [BIOME_PLAINS; 9];
+        let mut occupied = 0;
         let mut window_biomes_quart: [Vec<BiomeId>; 9] = std::array::from_fn(|_| Vec::new());
         for dz in -1_i32..=1 {
             for dx in -1_i32..=1 {
@@ -443,10 +444,12 @@ impl VanillaChunkGenerator {
                     #[cfg(test)]
                     let time_window = std::time::Instant::now();
                     window_chunks[slot] = proto.blocks_y_fast.clone();
+                    occupied = occupied.max(proto.occupied);
                     for source in earlier {
                         if let Some(i) = source.slot(npos) {
                             for &(index, state) in &source.fragments[i].blocks {
                                 window_chunks[slot][index as usize] = state;
+                                occupied = occupied.max(index as usize % self.gen_height + 1);
                             }
                         }
                     }
@@ -478,6 +481,7 @@ impl VanillaChunkGenerator {
             window_chunks,
             window_biomes,
         )?;
+        region.bound_occupied_height(occupied);
         for (slot, bq) in window_biomes_quart.into_iter().enumerate() {
             region.set_chunk_biomes_quart(slot, bq);
         }

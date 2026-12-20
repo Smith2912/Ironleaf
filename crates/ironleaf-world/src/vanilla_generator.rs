@@ -95,6 +95,7 @@ impl PackedProtos {
             Err(shared) => ProtoChunkData {
                 blocks_y_fast: Vec::new(),
                 structure_starts: None,
+                occupied: shared.occupied,
                 biomes_quart: shared.biomes_quart.clone(),
                 biome_sections: shared.biome_sections.clone(),
                 surface_biome: shared.surface_biome,
@@ -239,6 +240,7 @@ impl std::error::Error for GeneratorError {}
 #[derive(Debug, Clone)]
 struct ProtoChunkData {
     blocks_y_fast: Vec<VanillaBlockState>,
+    occupied: usize,
     biomes_quart: Vec<BiomeId>,
     biome_sections: Vec<[i32; 64]>,
     surface_biome: BiomeId,
@@ -882,8 +884,20 @@ impl ProtoPlan {
                 (blocks, updates)
             }
         };
+        // Record a conservative upper bound once, before any of the
+        // nine decoration windows read this chunk. Use complete groups
+        // of 16 so empty sky tests are contiguous comparisons.
+        let mut occupied = self.gen_height;
+        while occupied >= 16
+            && blocks_y_fast
+                .chunks_exact(self.gen_height)
+                .all(|col| col[occupied - 16..occupied] == [BLOCK_AIR; 16])
+        {
+            occupied -= 16;
+        }
         Ok(ProtoChunkData {
             blocks_y_fast,
+            occupied,
             biomes_quart: self.biomes_quart,
             biome_sections: self.biome_sections,
             surface_biome: self.surface_biome,
@@ -1957,7 +1971,8 @@ mod tests {
                     let end = (x + 4 - (x - 400) % 4).min(425);
                     let tail = (x + 1..end).map(|x| ChunkPos { x, z }).collect();
                     let worker = helper.as_ref();
-                    let chunk = generator.stream_with_lookahead(pos, worker, &tail, &mut prepared)?;
+                    let chunk =
+                        generator.stream_with_lookahead(pos, worker, &tail, &mut prepared)?;
                     samples.push(before.elapsed());
                     for state in &chunk.blocks_y_fast {
                         digest = digest.rotate_left(9).wrapping_add(state.0 as u64);

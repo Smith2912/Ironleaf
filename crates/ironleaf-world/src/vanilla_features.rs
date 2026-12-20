@@ -471,6 +471,12 @@ pub trait WorldGenRegion {
     fn set_block(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState) -> bool;
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId;
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32;
+
+    /// Inclusive upper bound on all OceanFloorWg probes.
+    fn ocean_floor_ceiling(&self) -> i32 {
+        i32::MAX
+    }
+
     fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState);
     fn set_spawner(&mut self, x: i32, y: i32, z: i32, entity: SpawnerEntity);
     fn set_loot_chest(&mut self, x: i32, y: i32, z: i32, loot_table: LootTableId, seed: i64);
@@ -515,6 +521,7 @@ pub struct StagedChunkRegion {
     biome_manager: BiomeManager,
     // Lazy ocean-floor offsets for repeated ore probes in the 3x3 window.
     ocean_floor: Vec<OnceLock<usize>>,
+    occupied: usize,
     world_seed: i64,
     center_chunk: ChunkPos,
     min_y: i32,
@@ -532,6 +539,12 @@ pub struct StagedChunkRegion {
 }
 
 impl StagedChunkRegion {
+    // The generator proves that every cell at and above this offset
+    // in all nine chunks is air, including earlier feature writes.
+    pub(crate) fn bound_occupied_height(&mut self, height: usize) {
+        self.occupied = height.min(self.height);
+    }
+
     pub fn new_filled(
         world_seed: i64,
         center_chunk: ChunkPos,
@@ -549,6 +562,7 @@ impl StagedChunkRegion {
         Ok(Self {
             biome_manager: BiomeManager::from_world_seed(world_seed),
             ocean_floor: vec![OnceLock::new(); 9 * 256],
+            occupied: height,
             world_seed,
             center_chunk,
             min_y,
@@ -585,6 +599,7 @@ impl StagedChunkRegion {
         Ok(Self {
             biome_manager: BiomeManager::from_world_seed(world_seed),
             ocean_floor: vec![OnceLock::new(); 9 * 256],
+            occupied: height,
             world_seed,
             center_chunk,
             min_y,
@@ -667,6 +682,7 @@ impl StagedChunkRegion {
         let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
         // A mutable slice may change any cell. Every chunk has 256
         // columns, so the final mask word is always complete.
+        self.occupied = self.height;
         self.write_mask[slot].fill(u64::MAX);
         self.ocean_floor[slot * 256..(slot + 1) * 256].fill_with(OnceLock::new);
         Some(&mut self.chunks[slot])
@@ -740,9 +756,11 @@ impl WorldGenRegion for StagedChunkRegion {
         let Some((slot, idx)) = self.slot_and_idx(x, y, z) else {
             return false;
         };
-        let floor = &mut self.ocean_floor[slot * 256 + idx / self.height];
+        let offset = (y - self.min_y) as usize + 1;
+        self.occupied = self.occupied.max(offset);
+        let column = (x & 15) as usize + ((z & 15) as usize * 16);
+        let floor = &mut self.ocean_floor[slot * 256 + column];
         if let Some(&top) = floor.get() {
-            let offset = idx % self.height + 1;
             if offset >= top {
                 if blocks::blocks_motion(state) {
                     *floor = OnceLock::from(offset);
@@ -785,6 +803,10 @@ impl WorldGenRegion for StagedChunkRegion {
         })
     }
 
+    fn ocean_floor_ceiling(&self) -> i32 {
+        self.min_y.saturating_add(self.occupied as i32)
+    }
+
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32 {
         let cx = x >> 4;
         let cz = z >> 4;
@@ -797,7 +819,7 @@ impl WorldGenRegion for StagedChunkRegion {
         let lx = (x & 15) as usize;
         let lz = (z & 15) as usize;
         let col_base = (lx + (lz << 4)) * self.height;
-        let col = &self.chunks[slot][col_base..col_base + self.height];
+        let col = &self.chunks[slot][col_base..col_base + self.occupied];
         if matches!(
             kind,
             HeightmapType::OceanFloor | HeightmapType::OceanFloorWg
@@ -809,7 +831,7 @@ impl WorldGenRegion for StagedChunkRegion {
             });
             return self.min_y + *height as i32;
         }
-        for y_off in (0..self.height).rev() {
+        for y_off in (0..col.len()).rev() {
             let st = col[y_off];
             if st == VanillaBlockState::AIR {
                 continue;
@@ -2551,8 +2573,11 @@ mod tests {
             BIOME_PLAINS,
         )?;
         let floor = |r: &StagedChunkRegion| r.get_height(HeightmapType::OceanFloorWg, -1, 3);
+        region.bound_occupied_height(0);
+        assert_eq!(region.ocean_floor_ceiling(), -4);
         assert_eq!(floor(&region), -4);
         assert!(region.set_block(-1, 7, 3, stone));
+        assert_eq!(region.ocean_floor_ceiling(), 8);
         assert!(region.set_block(-1, 1, 3, stone));
         assert_eq!(floor(&region), 8);
         assert!(region.set_block(-1, 7, 3, air));
@@ -2561,6 +2586,7 @@ mod tests {
             .chunk_blocks_mut(-1, 0)
             .ok_or(FeatureError::EmptyChunkStorage)?;
         column[(15 + 3 * 16) * 16 + 15] = stone;
+        assert_eq!(region.ocean_floor_ceiling(), 12);
         assert_eq!(floor(&region), 12);
         assert_eq!(region.get_height(HeightmapType::OceanFloor, 15, 3), -4);
         Ok(())

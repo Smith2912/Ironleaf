@@ -1,5 +1,5 @@
 //! Aligned Overworld terrain only. Keep the general volume evaluator
-//! for other graphs, structure influence and callers requesting density.
+//! for other graphs, blending and callers requesting density.
 use super::*;
 use std::sync::Mutex;
 
@@ -150,8 +150,7 @@ impl CompiledDensityArena {
         air_from: i32,
         out: &mut [f32],
     ) -> Option<usize> {
-        if ctx.hook.has_beardifier()
-            || ctx.hook.has_blender()
+        if ctx.hook.has_blender()
             || volume != DensityVolume::block_grid(16, 384, 16, volume.min_x, -64, volume.min_z)
             || volume.min_x & 15 != 0
             || volume.min_z & 15 != 0
@@ -201,6 +200,18 @@ impl CompiledDensityArena {
                 height += y + 1;
             }
         }
+        // The Overworld graph adds the structure field *after* both
+        // density branches. Only the input of the interpolator is shared.
+        // A structure may also add solid high above the unmodified ground.
+        let influence = if ctx.hook.has_beardifier() {
+            let (lo, hi) = ctx.hook.beardifier_bounds();
+            let start = (lo.clamp(-64, 320) + 64) as usize;
+            let end = (hi.clamp(-65, 319) + 65) as usize;
+            height = height.max(end);
+            start.min(end)..end
+        } else {
+            0..0
+        };
         height = height.next_multiple_of(8);
         let lower = DensityVolume {
             size_y: height,
@@ -226,6 +237,15 @@ impl CompiledDensityArena {
         #[cfg(test)]
         crate::vanilla_generator::record(23, time_caves);
         ctx.release_buffer(caves);
+        if !influence.is_empty() {
+            for (index, col) in out.as_chunks_mut::<384>().0.iter_mut().enumerate() {
+                let x = volume.block_x(index % 16);
+                let z = volume.block_z(index / 16);
+                for i in influence.clone() {
+                    col[i] += ctx.hook.beardifier(x, volume.block_y(i), z);
+                }
+            }
+        }
         Some(height)
     }
 }

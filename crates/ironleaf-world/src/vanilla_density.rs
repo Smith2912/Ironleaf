@@ -120,6 +120,11 @@ pub trait DensityFieldHook {
     fn has_beardifier(&self) -> bool {
         true
     }
+    /// Inclusive vertical support of the structure field. Unknown hooks
+    /// keep the full height. A narrower range guarantees zero outside it.
+    fn beardifier_bounds(&self) -> (i32, i32) {
+        (i32::MIN, i32::MAX)
+    }
     fn beardifier(&self, _x: i32, _y: i32, _z: i32) -> f32 {
         0.0
     }

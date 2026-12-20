@@ -746,6 +746,50 @@ impl AquiferBand {
     }
 }
 
+// Twelve sites are common to a 16x12x16 aquifer cell. If all twelve
+// agree, every pressure comparison and flow test in this cell is zero.
+// Otherwise even the highest possible fluid surface can be too far
+// below a sample for the pressure barrier to add stone.
+#[derive(Clone, Copy)]
+struct AquiferCell {
+    uniform: Option<FluidStatus>,
+    air_from: i32,
+}
+
+impl AquiferCell {
+    fn resolve(
+        aq: &mut NoiseBasedAquifer,
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        [cx, cy, cz]: [i32; 3],
+    ) -> Self {
+        let mut uniform = None;
+        let mut max_level = i32::MIN;
+        for x in cx..=cx + 1 {
+            for y in cy - 1..=cy + 1 {
+                for z in cz..=cz + 1 {
+                    let index = aq.grid_index(x, y, z);
+                    aq.location(index, x, y, z);
+                    let fluid = aq.get_aquifer_status(arena, ctx, index);
+                    if max_level == i32::MIN {
+                        uniform = Some(fluid);
+                    } else if uniform != Some(fluid) {
+                        uniform = None;
+                    }
+                    max_level = max_level.max(fluid.fluid_level);
+                }
+            }
+        }
+        // Above both levels the gradient is (higher - y - 0.5) / 2.5.
+        // From higher + 5 onward this is below -2, outside the barrier
+        // noise interval. No fluid update can be emitted for air.
+        Self {
+            uniform,
+            air_from: max_level.saturating_add(5),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NoiseBasedAquifer {
     config: AquiferConfig,
@@ -1539,11 +1583,13 @@ impl NoiseChunk {
         ) else {
             return self.compute(router, ctx, out_blocks);
         };
-        // Only this private path, after terrain_density has excluded all
-        // structure and blend hooks, can share a router's scalar samples.
+        // In the fixed Overworld graph the structure field modifies only
+        // final density. The aquifer surface field is independent of it.
+        // Blending still takes the uncached general path above.
         aq.shared_surfaces = Some(Arc::clone(&router.surfaces));
         #[cfg(test)]
         let time_aquifer = std::time::Instant::now();
+        let mut cells = vec![None; aq.aquifer_cache.len()];
         let mut updates = Vec::new();
         for (column, (dest, densities)) in out_blocks
             .as_chunks_mut::<384>()
@@ -1556,6 +1602,14 @@ impl NoiseChunk {
             let z = self.volume.block_z(column / 16);
             dest[height..].fill(BLOCK_AIR);
             let mut band = AquiferBand::new();
+            let cx = NoiseBasedAquifer::grid_x(x + NoiseBasedAquifer::SAMPLE_OFFSET_X);
+            let cz = NoiseBasedAquifer::grid_z(z + NoiseBasedAquifer::SAMPLE_OFFSET_Z);
+            let picker = aq.global_fluid_picker;
+            let mut bottom = i32::MAX;
+            let mut cell = AquiferCell {
+                uniform: None,
+                air_from: i32::MAX,
+            };
             for i in (0..height).rev() {
                 let density = f64::from(densities[i]);
                 if density > 0.0 {
@@ -1563,6 +1617,29 @@ impl NoiseChunk {
                     continue;
                 }
                 let y = self.volume.block_y(i);
+                if y > aq.skip_sampling_above_y || y < picker.lava_threshold_y {
+                    dest[i] = picker.compute_fluid(x, y, z).at(y);
+                    continue;
+                }
+                if y < bottom {
+                    let cy = NoiseBasedAquifer::grid_y(y + NoiseBasedAquifer::SAMPLE_OFFSET_Y);
+                    bottom = cy * 12 - NoiseBasedAquifer::SAMPLE_OFFSET_Y;
+                    let slot = aq.grid_index(cx, cy, cz);
+                    cell = *cells[slot].get_or_insert_with(|| {
+                        AquiferCell::resolve(aq, &router.arena, ctx, [cx, cy, cz])
+                    });
+                }
+                if y >= cell.air_from {
+                    dest[i] = BLOCK_AIR;
+                    continue;
+                }
+                // At the lava boundary adjacent water may need an update.
+                if y > picker.lava_threshold_y
+                    && let Some(fluid) = cell.uniform
+                {
+                    dest[i] = fluid.at(y);
+                    continue;
+                }
                 let state = aq
                     .substance(&router.arena, ctx, [x, y, z], density, Some(&mut band))
                     .unwrap_or(self.default_block);
@@ -1749,6 +1826,47 @@ mod tests {
                         assert_eq!(band.nearest(aq, x, y, z), aq.nearest(x, y, z));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn structured_terrain_matches_general_above_sky_cutoff() -> Result<(), DensityError> {
+        struct Towers(i32, i32);
+        impl crate::vanilla_density::DensityFieldHook for Towers {
+            fn beardifier_bounds(&self) -> (i32, i32) {
+                (self.0, self.1)
+            }
+            fn beardifier(&self, x: i32, y: i32, z: i32) -> f32 {
+                if (self.0..=self.1).contains(&y) && (x + z) % 3 == 0 {
+                    if y < 70 { -1.25 } else { 1.25 }
+                } else {
+                    0.0
+                }
+            }
+        }
+
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, -234)?;
+        for hook in [
+            Towers(220, 234),
+            Towers(5, 96),
+            Towers(i32::MIN, i32::MAX),
+            Towers(400, 410),
+            Towers(-70, -64),
+        ] {
+            let mut ctx = SamplerContext::with_hook(true, &hook);
+            let mut reference = SamplerContext::with_hook(true, &hook);
+            let mut fast = router.create_chunk_noise_chunk(&mut ctx, -17, 20)?;
+            let mut full = router.create_chunk_noise_chunk(&mut reference, -17, 20)?;
+            let mut a = vec![BLOCK_AIR; fast.volume.size()];
+            let mut b = a.clone();
+            let ticks = fast.compute_terrain(&router, &mut ctx, &mut a)?;
+            let expected = full.compute(&router, &mut reference, &mut b)?;
+            assert_eq!(ticks, expected);
+            assert!(a == b);
+            if hook.0 == 220 {
+                assert!(a.chunks_exact(384).any(|col| col[284] == BLOCK_STONE));
             }
         }
         Ok(())
