@@ -932,7 +932,7 @@ impl AquiferBand {
         #[cfg(test)]
         let time_band = std::time::Instant::now();
         if aq.band_sites.is_empty() {
-            aq.band_sites.resize_with(128, || None);
+            aq.band_sites = vec![None; 128].into_boxed_slice();
         }
         let anchor = aq.grid_index(cx, cy, cz);
         let slot = anchor & 127;
@@ -950,13 +950,13 @@ impl AquiferBand {
             let dx = sx - x;
             let dz = sz - z;
             let horizontal = ((dx * dx + dz * dz) * 16) as i16;
-            for (i, &dy) in vertical.iter().enumerate() {
-                let mut key = horizontal + dy;
-                for row in &mut best {
-                    let prev = row[i];
-                    row[i] = prev.min(key);
-                    key = prev.max(key);
-                }
+            // Rank all twelve levels at once. Keep the levels adjacent
+            // in each min/max step so independent comparisons vectorize.
+            let mut keys = vertical.map(|dy| horizontal + dy);
+            for row in &mut best {
+                let prior = *row;
+                *row = std::array::from_fn(|i| prior[i].min(keys[i]));
+                keys = std::array::from_fn(|i| prior[i].max(keys[i]));
             }
         }
         #[cfg(test)]
@@ -1027,8 +1027,8 @@ pub struct NoiseBasedAquifer {
     positional_random: VanillaPositionalFactory,
     global_fluid_picker: VanillaFluidPicker,
     aquifer_cache: Box<[Option<FluidStatus>]>,
-    terrain_cells: Vec<Option<AquiferCell>>,
-    band_sites: Vec<Option<BandSites>>,
+    terrain_cells: Box<[Option<AquiferCell>]>,
+    band_sites: Box<[Option<BandSites>]>,
     aquifer_location_cache: Box<[Option<[i32; 3]>]>,
     should_schedule_fluid_update: bool,
     skip_sampling_above_y: i32,
@@ -1114,8 +1114,8 @@ impl NoiseBasedAquifer {
             positional_random,
             global_fluid_picker,
             aquifer_cache: vec![None; total_grid_size].into_boxed_slice(),
-            terrain_cells: Vec::new(),
-            band_sites: Vec::new(),
+            terrain_cells: Box::default(),
+            band_sites: Box::default(),
             aquifer_location_cache: vec![None; total_grid_size].into_boxed_slice(),
             should_schedule_fluid_update: false,
             skip_sampling_above_y: i32::MAX,
@@ -1894,7 +1894,9 @@ impl NoiseChunk {
         #[cfg(test)]
         let time_aquifer = std::time::Instant::now();
         let mut cells = std::mem::take(&mut aq.terrain_cells);
-        cells.resize(aq.aquifer_cache.len(), None);
+        if cells.len() != aq.aquifer_cache.len() {
+            cells = vec![None; aq.aquifer_cache.len()].into_boxed_slice();
+        }
         let mut updates = Vec::new();
         for (column, (dest, densities)) in out_blocks
             .as_chunks_mut::<384>()

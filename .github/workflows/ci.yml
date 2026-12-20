@@ -130,9 +130,12 @@ jobs:
             grouped_vertical_samples \
             geode_planes_preserve_scalar_dot_order \
             delayed_cuts_cover_all_corner_masks \
+            fresh_light_columns_match_sequential_section_updates \
+            opaque_blocks_and_neighbor_light_survive_preload_and_eviction \
+            incremental_chunk_light_engine_cross_chunk_decrease_and_increase \
             sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
             | tee "$RUNNER_TEMP/terrain-checks.log"
-          grep -Fq 'test result: ok. 47 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 50 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
             --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
