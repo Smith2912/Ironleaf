@@ -346,7 +346,16 @@ impl PerlinNoise {
 
         let [a, b, c, d] = [py00, py10, py01, py11].map(|py| ((py + xz.cell_z) & 255) as usize);
         let g = &self.gradients;
-        [g[a], g[b], g[c], g[d], g[a + 1], g[b + 1], g[c + 1], g[d + 1]]
+        [
+            g[a],
+            g[b],
+            g[c],
+            g[d],
+            g[a + 1],
+            g[b + 1],
+            g[c + 1],
+            g[d + 1],
+        ]
     }
 
     #[inline]
