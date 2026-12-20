@@ -1,7 +1,7 @@
 //! An immutable lower bound for a newly generated Overworld column.
 //! All paths crossing a face are still resolved on the owning thread.
 use super::*;
-use std::sync::{Arc, Weak};
+use crate::ChunkVersion;
 
 const SIDES: [LightDirection; 4] = [
     LightDirection::North,
@@ -13,7 +13,7 @@ const SIDES: [LightDirection; 4] = [
 pub(crate) struct PreparedLight {
     // Even if the allocator reuses addresses, a weak reference keeps the
     // original allocation distinct. Arc::make_mut detaches it on an edit.
-    source: Weak<crate::ChunkData>,
+    source: ChunkVersion,
     light: ChunkLightData,
 }
 
@@ -39,7 +39,7 @@ impl PreparedLight {
             &vanilla_light_shape_props,
         );
         Some(Self {
-            source: Arc::downgrade(store.chunks.get(&chunk)?),
+            source: store.chunk_version(chunk)?,
             light,
         })
     }
@@ -57,10 +57,7 @@ impl PreparedLight {
             || engine.has_light_work()
             || engine.geometry != DimensionGeometry::OVERWORLD
             || engine.geometry != store.geometry()
-            || !store
-                .chunks
-                .get(&chunk)
-                .is_some_and(|c| self.source.ptr_eq(&Arc::downgrade(c)))
+            || !self.source.matches(store, chunk)
         {
             return false;
         }

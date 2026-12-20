@@ -474,8 +474,18 @@ impl DimensionState {
     }
 
     pub fn chunk_block_entities(&self, chunk: ChunkPos) -> Vec<&BlockEntityRecord> {
+        let first = BlockPos {
+            x: chunk.x.saturating_mul(16),
+            y: i32::MIN,
+            z: i32::MIN,
+        };
+        let last = BlockPos {
+            x: first.x.saturating_add(15),
+            y: i32::MAX,
+            z: i32::MAX,
+        };
         self.block_entities
-            .iter()
+            .range(first..=last)
             .filter(|(pos, _)| (pos.x >> 4) == chunk.x && (pos.z >> 4) == chunk.z)
             .map(|(_, rec)| rec)
             .collect()
@@ -688,6 +698,28 @@ impl DimensionState {
             self.view_origins
                 .iter()
                 .any(|p| pos.x.abs_diff(p.x).max(pos.z.abs_diff(p.z)) <= halo)
+        })
+    }
+
+    /// Only centers in the current view with a settled 3×3 halo can be
+    /// encoded speculatively. Each install can expose at most nine.
+    pub fn ready_stream_centers(&self, finished: ChunkPos) -> impl Iterator<Item = ChunkPos> + '_ {
+        let neighborhood = |p: ChunkPos| {
+            (-1..=1).flat_map(move |dz| {
+                (-1..=1).map(move |dx| ChunkPos {
+                    x: p.x.saturating_add(dx),
+                    z: p.z.saturating_add(dz),
+                })
+            })
+        };
+        neighborhood(finished).filter(move |&p| {
+            self.stream_light.is_none()
+                && self.split_halo.is_some_and(|halo| {
+                    self.view_origins
+                        .iter()
+                        .any(|c| p.x.abs_diff(c.x).max(p.z.abs_diff(c.z)) < halo)
+                })
+                && neighborhood(p).all(|q| self.store.is_loaded(q) && self.light_data(q).is_some())
         })
     }
 

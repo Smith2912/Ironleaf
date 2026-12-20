@@ -75,7 +75,9 @@ pub(crate) mod profile {
     }
 
     pub(crate) fn report() {
-        let ms = NS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
+        let ms = NS
+            .each_ref()
+            .map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
         let calls = CALLS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
         eprintln!(
             "work totals structure_biome_mask_noise_surface_carve_decorate_pack_stage_light ms={ms:?} calls={calls:?}"

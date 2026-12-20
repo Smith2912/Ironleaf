@@ -794,6 +794,19 @@ fn collect_sorted_entries(
     }
 }
 
+/// Identifies a particular immutable column without retaining block data.
+/// A write through Arc::make_mut always detaches the old weak reference.
+pub struct ChunkVersion(std::sync::Weak<ChunkData>);
+
+impl ChunkVersion {
+    pub fn matches(&self, store: &ChunkStore, pos: ChunkPos) -> bool {
+        store
+            .chunks
+            .get(&pos)
+            .is_some_and(|column| self.0.ptr_eq(&Arc::downgrade(column)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChunkStore {
     geometry: DimensionGeometry,
@@ -1114,6 +1127,10 @@ impl ChunkStore {
         }
         self.chunks.insert(position, Arc::clone(chunk));
         true
+    }
+
+    pub fn chunk_version(&self, pos: ChunkPos) -> Option<ChunkVersion> {
+        Some(ChunkVersion(Arc::downgrade(self.chunks.get(&pos)?)))
     }
 
     /// Move a validated column from a single-chunk staging store. Recheck

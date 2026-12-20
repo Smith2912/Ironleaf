@@ -572,6 +572,31 @@ impl MultiplayerWorld {
         self.streams.pending_respawns.retain(|&p| p != id);
     }
 
+    // Schedule optional wire work only after edit replay and the last
+    // lighting slice for this column. It cannot gate player progress.
+    fn poll_view_terrain(&mut self, dim: VanillaDimensionId) -> Result<bool, &'static str> {
+        let rt = self.coordinator.runtime_mut();
+        let pending = rt.dimensions.dimension(dim).pending_stream_light();
+        let installed = rt
+            .poll_streamed_chunk(dim)
+            .map_err(|_| "terrain generation or installation failed")?;
+        let state = rt.dimensions.dimension(dim);
+        if let Some(finished) = pending
+            && dim == VanillaDimensionId::Overworld
+            && ironleaf_world::dimensions::TerrainCapacity::detect().logical_cpus >= 4
+            && state.pending_stream_light().is_none()
+            && let Some(adapter) = &mut rt.overworld.adapter
+        {
+            adapter.prepare_visible_frames(
+                state,
+                &rt.overworld.block_entities,
+                finished,
+                COMPRESSION_THRESHOLD,
+            );
+        }
+        Ok(installed)
+    }
+
     /// Return true when the listener should yield and retry without
     /// waiting for its timer. Errors and stalled polls reset the burst.
     pub(super) fn poll_stream_burst(&mut self) -> Result<bool, &'static str> {
@@ -591,12 +616,7 @@ impl MultiplayerWorld {
         for _ in 0..DIMENSIONS.len() {
             let dim = DIMENSIONS[self.streams.next_dimension];
             self.streams.next_dimension = (self.streams.next_dimension + 1) % DIMENSIONS.len();
-            if self
-                .coordinator
-                .runtime_mut()
-                .poll_streamed_chunk(dim)
-                .map_err(|_| "terrain generation or installation failed")?
-            {
+            if self.poll_view_terrain(dim)? {
                 self.streams.generated += 1;
                 // Refill the freed worker before encoding packets. The
                 // runtime has already replayed edits on this installation.
@@ -616,9 +636,7 @@ impl MultiplayerWorld {
                             .pending_stream_light()
                             .is_some()
                     {
-                        let installed = rt
-                            .poll_streamed_chunk(dim)
-                            .map_err(|_| "stream lighting failed")?;
+                        let installed = self.poll_view_terrain(dim)?;
                         debug_assert!(!installed);
                         extra_polls -= 1;
                     }
@@ -696,9 +714,7 @@ impl MultiplayerWorld {
                 if !lighting && !split {
                     continue;
                 }
-                let installed = rt
-                    .poll_streamed_chunk(dim)
-                    .map_err(|_| "stream generation or lighting failed")?;
+                let installed = self.poll_view_terrain(dim)?;
                 progressed |= lighting || installed;
                 if installed {
                     self.streams.generated += 1;

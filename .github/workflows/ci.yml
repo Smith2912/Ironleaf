@@ -199,6 +199,7 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-integration -- \
             --test-threads=1 streamed_palette_ direct_full_overworld_matches_preview_then_switch \
             loaded_vanilla_window_preserves_counts from_dimension_manager_bridges_shift \
+            prepared_wire_ \
             simulation_centers_deduplicate_only_living_players overlapping_farms_share_one_neighborhood
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-sim -- \
             --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps \

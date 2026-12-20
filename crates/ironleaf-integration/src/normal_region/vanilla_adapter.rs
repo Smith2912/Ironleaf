@@ -25,6 +25,8 @@ use crate::loading_chunk::{
 };
 use crate::section_projection::VanillaProjectionMap;
 
+mod preparation;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -101,6 +103,7 @@ const MAX_CACHED_FRAME_BYTES: usize = 64 * 1024;
 struct CachedFrame {
     bytes: Arc<[u8]>,
     light: Weak<ChunkLightData>,
+    prepared: Option<preparation::Source>,
     limits: FrameLimits,
 }
 
@@ -112,6 +115,7 @@ pub struct VanillaStreamingAdapter {
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
     spawners: BTreeMap<BlockPos, PlacedSpawnerMeta>,
     outer_frame_cache: BTreeMap<(ChunkPos, usize, usize), CachedFrame>,
+    preparation: preparation::Frames,
     center: ChunkPos,
     radius: i32,
 }
@@ -180,6 +184,7 @@ impl VanillaStreamingAdapter {
             loot_chests,
             spawners,
             outer_frame_cache: BTreeMap::new(),
+            preparation: preparation::Frames::default(),
             center,
             radius,
         })
@@ -244,6 +249,7 @@ impl VanillaStreamingAdapter {
             loot_chests,
             spawners,
             outer_frame_cache: BTreeMap::new(),
+            preparation: preparation::Frames::default(),
             center,
             radius,
         })
@@ -356,6 +362,7 @@ impl VanillaStreamingAdapter {
         threshold: usize,
         frame_limits: FrameLimits,
     ) -> Result<Arc<[u8]>, VanillaAdapterError> {
+        self.collect_prepared();
         let cache_key = (position, threshold, maximum_output_bytes);
         let light = dim_state
             .light_snapshot(position)
@@ -365,9 +372,16 @@ impl VanillaStreamingAdapter {
         let version = Arc::downgrade(&light);
         if let Some(cached) = self.outer_frame_cache.get(&cache_key)
             && cached.light.ptr_eq(&version)
+            && cached
+                .prepared
+                .as_ref()
+                .is_none_or(|s| s.matches(dim_state, runtime_block_entities, position))
             && cached.limits.maximum_body_bytes == frame_limits.maximum_body_bytes
             && cached.limits.maximum_length_prefix_bytes == frame_limits.maximum_length_prefix_bytes
         {
+            if cached.prepared.is_some() {
+                self.preparation.hits = self.preparation.hits.saturating_add(1);
+            }
             return Ok(Arc::clone(&cached.bytes));
         }
         let biomes = dim_state
@@ -405,6 +419,7 @@ impl VanillaStreamingAdapter {
                 CachedFrame {
                     bytes: Arc::clone(&arc),
                     light: version,
+                    prepared: None,
                     limits: frame_limits,
                 },
             );
@@ -413,7 +428,12 @@ impl VanillaStreamingAdapter {
     }
 
     pub fn invalidate_outer_chunk_cache(&mut self, chunk: ChunkPos) {
-        self.outer_frame_cache.retain(|(cp, _, _), _| *cp != chunk);
+        // A newly installed chunk usually has no cached packet. Search
+        // just its contiguous key range instead of walking the entire view.
+        let range = (chunk, 0, 0)..=(chunk, usize::MAX, usize::MAX);
+        while let Some((&key, _)) = self.outer_frame_cache.range(range.clone()).next() {
+            self.outer_frame_cache.remove(&key);
+        }
     }
 
     /// Atomically shifts the `(2 * radius + 1) x (2 * radius + 1)` streaming window to `new_center`,

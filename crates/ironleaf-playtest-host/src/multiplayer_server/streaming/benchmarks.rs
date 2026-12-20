@@ -139,6 +139,15 @@ fn stream_unexplored_view() -> Result<(), String> {
     // Include the teleport, all 729 terrain jobs (625 + lighting halo),
     // simulation, edit replay and compression. No idle preparation.
     let before = world.streams.generated;
+    let prepared = |w: &MultiplayerWorld| {
+        w.coordinator
+            .runtime()
+            .overworld
+            .adapter
+            .as_ref()
+            .map_or(0, |a| a.prepared_frame_hits())
+    };
+    let hits = prepared(&world);
     let start = Instant::now();
     let x = f64::from(center.x * 16) + 8.5;
     let z = f64::from(center.z * 16) + 8.5;
@@ -204,10 +213,11 @@ fn stream_unexplored_view() -> Result<(), String> {
     // Terrain workers also run during these waits. Sleeping time is not
     // an estimate of the gain from removing the scheduler delay.
     eprintln!(
-        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?} frame_wall={:?}",
+        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?} frame_wall={:?} prepared_hits={}",
         std::thread::available_parallelism().map_or(1, |n| n.get()),
         ticks.iter().sum::<Duration>(),
-        world.streams.frame_wall
+        world.streams.frame_wall,
+        prepared(&world).saturating_sub(hits)
     );
     ticks.sort_unstable();
     let n = ticks.len();
