@@ -3779,9 +3779,9 @@ fn step_single_shard(
     // Keep resident inventories in place. Extraction preserves both
     // iteration orders and moves only the suffix after the first departure.
     let origin = shard.shard_id;
-    let leaving = shard
-        .players
-        .extract_if(.., |p| RegionShardId::from_block(p.actor_position) != origin);
+    let leaving = shard.players.extract_if(.., |p| {
+        RegionShardId::from_block(p.actor_position) != origin
+    });
     for player in leaving {
         let destination = RegionShardId::from_block(player.actor_position);
         migrated.push((player, destination));

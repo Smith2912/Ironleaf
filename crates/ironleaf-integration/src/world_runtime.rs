@@ -21149,7 +21149,11 @@ mod tests {
             0,
             &rt.gamerules,
         );
-        let west = BlockPos { x: -1, y: 200, z: 0 };
+        let west = BlockPos {
+            x: -1,
+            y: 200,
+            z: 0,
+        };
         let east = BlockPos { x: 0, ..west };
         let read = |b: &DimWorldBridge<'_>, p| b.get_block(p).map_err(|e| format!("{e:?}"));
         let east_before = read(&bridge, east)?;
