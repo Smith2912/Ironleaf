@@ -11114,15 +11114,26 @@ mod runtime_server {
                 return Err("play outbound frame limit reached");
             }
 
-            if pump
-                .poll_flush(&mut session, || {
-                    let mut w = world.borrow_mut();
-                    let p = w.players.get_mut(&entity_id)?;
-                    p.take_play_batch()
-                })
-                .map_err(|_| "play write failed")?
-            {
-                progressed = true;
+            // Allow one extra bounded write turn only when a partial
+            // drain left the next broadcast's reserve occupied. A blocked
+            // socket without progress still yields on its first attempt.
+            for _ in 0..2 {
+                let wrote = pump
+                    .poll_flush(&mut session, || {
+                        let mut w = world.borrow_mut();
+                        let p = w.players.get_mut(&entity_id)?;
+                        p.take_play_batch()
+                    })
+                    .map_err(|_| "play write failed")?;
+                progressed |= wrote;
+                let busy = world
+                    .borrow()
+                    .players
+                    .get(&entity_id)
+                    .is_some_and(|p| p.outbound.needs_drain());
+                if !wrote || !busy {
+                    break;
+                }
             }
 
             let (pending_dc, outbound_empty) = world

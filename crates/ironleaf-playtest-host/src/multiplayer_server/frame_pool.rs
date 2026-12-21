@@ -55,6 +55,13 @@ impl PlayQueue {
         ceiling.min(MAX_OUTBOUND_QUEUE_FRAMES.saturating_sub(self.reserved))
     }
 
+    // A partial login or tick write can leave less space than the next
+    // broadcast needs. Give this socket a bounded retry before adding work.
+    #[cfg(any(test, feature = "railway-playtest"))]
+    pub(super) fn needs_drain(&self) -> bool {
+        self.frames > self.optional_limit(MAX_OUTBOUND_QUEUE_FRAMES)
+    }
+
     fn push(&mut self, bytes: Vec<u8>, frames: usize) {
         let limit = MAX_OUTBOUND_QUEUE_FRAMES;
         #[cfg(test)]
@@ -436,6 +443,10 @@ mod tests {
         assert_eq!(q.optional_limit(512), 512);
         q.reserve_players(250);
         assert_eq!(q.optional_limit(512), 213);
+        q.resize(q.optional_limit(512), vec![0]);
+        assert!(!q.needs_drain());
+        q.push_back(vec![0]);
+        assert!(q.needs_drain());
         q.resize(q.optional_limit(512) + 64, vec![0]);
         group.enqueue(125, &mut q);
         assert_eq!(q.len(), MAX_OUTBOUND_QUEUE_FRAMES);

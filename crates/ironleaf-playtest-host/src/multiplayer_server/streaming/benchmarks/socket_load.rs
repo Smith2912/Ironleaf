@@ -411,6 +411,19 @@ impl TickClock {
         if now < self.next || world.players.is_empty() {
             return Ok(());
         }
+        // A login prefix can outlast one write turn. If a tick became
+        // due mid-sweep, do not stack two broadcasts on a writable peer.
+        // Record the actual tick start after these nonblocking attempts.
+        for peer in peers.iter_mut() {
+            if world.players[&peer.id].outbound.needs_drain() {
+                peer.flush(world)?;
+            }
+        }
+        let start = Instant::now();
+        let drain = start.duration_since(now);
+        self.peaks[7] = self.peaks[7].max(drain);
+        self.peaks[2] = self.peaks[2].max(drain);
+        let now = start;
         let scheduler = scheduler_sample();
         self.swing_ticks += world
             .players
@@ -706,7 +719,7 @@ fn socket_benchmark_server() -> Check<()> {
                 waiting = Some((tcp, index));
             } else {
                 pending -= 1;
-                let peer = Peer::admit(tcp, index, &mut world, distant).inspect_err(|e| {
+                let mut peer = Peer::admit(tcp, index, &mut world, distant).inspect_err(|e| {
                     eprintln!("admission failed after {} clients: {e}", peers.len());
                 })?;
                 if cold {
@@ -717,6 +730,9 @@ fn socket_benchmark_server() -> Check<()> {
                     world.teleport_player_to(peer.id, DIM, x, y, z, 0., 0.);
                     arrival = Some((t0, before));
                 }
+                // Match the Play task's first write immediately after
+                // admission, before returning to the shared tick timer.
+                peer.flush(&mut world)?;
                 peers.push(peer);
             }
         }
