@@ -139,6 +139,7 @@ impl Update {
     fn enqueue(
         &mut self,
         previous: Option<Pose>,
+        start: usize,
         queue: &mut PlayQueue,
         pool: &mut FramePool,
     ) -> Delivery {
@@ -175,7 +176,7 @@ impl Update {
             return Delivery::Full;
         }
         for frame in encoded.frames.iter().flatten() {
-            queue.push_back(pool.copy(frame));
+            queue.push_motion(start, frame, pool);
         }
         Delivery::Sent
     }
@@ -215,6 +216,7 @@ impl Tracker {
     ) {
         // The visibility pass retires any missing or recycled ID before
         // motion runs. Resume at the first skipped ID after congestion.
+        let start = queue.len();
         let cursor = motion.0.partition_point(|u| u.id < self.next);
         let (prefix, suffix) = motion.0.split_at_mut(cursor);
         // Both sides are sorted by entity ID. Walk them together so a
@@ -237,7 +239,7 @@ impl Tracker {
                     continue;
                 }
                 let previous = (!last.deferred).then_some(last.pose);
-                match update.enqueue(previous, queue, pool) {
+                match update.enqueue(previous, start, queue, pool) {
                     Delivery::Sent => *last = update.pose.into(),
                     Delivery::Unchanged => {}
                     Delivery::Full => {
@@ -270,7 +272,8 @@ impl Tracker {
     #[cfg(test)]
     pub(super) fn send(&mut self, id: i32, pose: Pose, queue: &mut PlayQueue) -> bool {
         let previous = self.sent.get(&id).filter(|p| !p.deferred).map(|p| p.pose);
-        match Update::new(id, pose).enqueue(previous, queue, &mut FramePool::default()) {
+        let mut pool = FramePool::default();
+        match Update::new(id, pose).enqueue(previous, queue.len(), queue, &mut pool) {
             Delivery::Full => return false,
             Delivery::Unchanged => {}
             Delivery::Sent => {
@@ -468,6 +471,9 @@ mod tests {
             bytes(&queue)
         );
         assert_eq!(full.len(), 512);
+        assert!(full.iter().count() < 8);
+        assert!(full.iter().all(|g| g.len() <= super::super::frame_pool::SEGMENT));
+        assert_eq!(packets(&mut full)?.len(), 512);
         assert_eq!(queue.len(), 16);
         assert!(packets(&mut queue)?.iter().all(|p| matches!(
             p,

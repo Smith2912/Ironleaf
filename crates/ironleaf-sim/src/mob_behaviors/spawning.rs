@@ -11,7 +11,14 @@ impl LocalMobCapCalculator {
         }
     }
     fn nearby(player: [f64; 3], pos: [f64; 3]) -> bool {
-        (player[0] - pos[0]).hypot(player[2] - pos[2]) <= 128.0
+        let dx = (player[0] - pos[0]).abs();
+        let dz = (player[2] - pos[2]).abs();
+        // Distant regions miss the outer square. The inner square fits
+        // entirely inside the circle. Preserve hypot at the boundary.
+        if dx > 128.0 || dz > 128.0 {
+            return false;
+        }
+        (dx <= 90.0 && dz <= 90.0) || dx.hypot(dz) <= 128.0
     }
     pub fn add(&mut self, pos: [f64; 3], cat: EntityCategory) {
         self.track_nearby(pos, cat);
@@ -28,9 +35,10 @@ impl LocalMobCapCalculator {
         active
     }
     pub fn permits(&self, pos: [f64; 3], cat: EntityCategory) -> bool {
-        self.caps.iter().any(|(p, n)| {
-            Self::nearby(*p, pos) && n[category_index(cat)] < category_mob_cap(cat).unwrap_or(0)
-        })
+        let cap = category_mob_cap(cat).unwrap_or(0);
+        self.caps
+            .iter()
+            .any(|(p, n)| n[category_index(cat)] < cap && Self::nearby(*p, pos))
     }
 }
 
@@ -69,5 +77,23 @@ impl PotentialCalculator {
                 .iter()
                 .map(|(p, q)| q / dist_sq_3d(*p, pos).sqrt())
                 .sum::<f64>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_distance_matches_the_circle_at_edges_and_across_regions() {
+        for x in [-4096., -128., -90., 0., 90., 127.999, 128., 128.001, 4096.] {
+            for z in [-128., -91., 0., 0.001, 90., 128.] {
+                let pos: [f64; 3] = [x, 2048., z];
+                assert_eq!(
+                    LocalMobCapCalculator::nearby([0.; 3], pos),
+                    x.hypot(z) <= 128.
+                );
+            }
+        }
     }
 }

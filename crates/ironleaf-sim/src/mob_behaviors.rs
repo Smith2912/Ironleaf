@@ -3860,11 +3860,10 @@ pub fn can_spawn_at_pos(
                     y: pos.y + 1,
                     z: pos.z,
                 };
-                if world.get_block(above).is_err_and(|_| true)
-                    || world
-                        .get_block(above)
-                        .is_ok_and(|s| blocks_motion(s) || fluid_at(s).is_some())
-                {
+                let Ok(state) = world.get_block(above) else {
+                    return false;
+                };
+                if blocks_motion(state) || fluid_at(state).is_some() {
                     return false;
                 }
             }
@@ -4310,13 +4309,21 @@ impl NaturalSpawner {
                             f64::from(pos.y),
                             f64::from(pos.z) + 0.5,
                         ];
+                        // Most pack offsets miss the terrain or light requirement.
+                        // Reject those before scanning players and live hitboxes.
+                        // The seed and the order of accepted spawns stay unchanged.
+                        if !world.is_spawnable_chunk(pos)
+                            || dist_sq_3d(p_center, spawn_center) <= SPAWN_MIN_PLAYER_DIST_SQ
+                            || !can_spawn_at_pos(world, light, picked.entity, pos, p_seed)
+                        {
+                            continue;
+                        }
                         let p_d2 = players
                             .iter()
                             .map(|p| dist_sq_3d(p_center, *p))
                             .min_by(|a, b| a.total_cmp(b))
                             .unwrap_or(0.0);
-                        if !world.is_spawnable_chunk(pos)
-                            || p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
+                        if p_d2 <= SPAWN_MIN_PLAYER_DIST_SQ
                             || (!meta.spawnable_far_from_player
                                 && p_d2 > despawn_dist * despawn_dist)
                         {
@@ -4340,8 +4347,7 @@ impl NaturalSpawner {
                             f64::from(meta.width),
                             f64::from(meta.height),
                         );
-                        if dist_sq_3d(p_center, spawn_center) <= SPAWN_MIN_PLAYER_DIST_SQ
-                            || !local.permits(p_center, cat)
+                        if !local.permits(p_center, cat)
                             || !biome_spawn_entries(actual, cat)
                                 .iter()
                                 .any(|entry| entry.entity == picked.entity)
@@ -4349,7 +4355,6 @@ impl NaturalSpawner {
                             || shard.entities().iter().any(|e| {
                                 !e.removed && e.dimension == dim && bounds.intersects(&e.aabb())
                             })
-                            || !can_spawn_at_pos(world, light, picked.entity, pos, p_seed)
                         {
                             continue;
                         }

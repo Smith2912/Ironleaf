@@ -5,11 +5,14 @@ use super::*;
 use ironleaf_integration::world_runtime::WorldRuntime;
 use ironleaf_sim::entities::EntityInstance;
 
+type Presence = (i32, [u8; 16], ChunkPos);
+
 // One read-only entity index and one packet cache per dimension per
 // tick. The references prevent reusing wire bytes after a world mutation.
 pub(super) struct Live<'a> {
     entities: BTreeMap<i32, &'a EntityInstance>,
-    presence: Vec<(i32, [u8; 16], ChunkPos)>,
+    presence: Vec<Presence>,
+    squares: BTreeMap<(ChunkPos, u32), Vec<Presence>>,
     motion: movement::TickMotion,
     has_riders: bool,
 }
@@ -32,6 +35,7 @@ pub(super) fn live(rt: &WorldRuntime, dim: VanillaDimensionId) -> Live<'_> {
     Live {
         entities,
         presence,
+        squares: BTreeMap::new(),
         motion,
         has_riders,
     }
@@ -342,13 +346,28 @@ impl PlayerSessionState {
         } else {
             None
         };
-        let (exits, arrivals) = self.view.changes(&live.presence, rt.world_tick, |pos| {
-            if let Some(r) = radius {
-                pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) <= r
-            } else {
-                self.sent_chunks.contains(&pos)
-            }
-        });
+        // Share a sorted projection only for proven squares during this
+        // dimension update. A dying body still needs the global ID list
+        // to notice immediate ID reuse outside the recipient's terrain.
+        let visible = |pos: ChunkPos| match radius {
+            Some(r) => pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) <= r,
+            None => self.sent_chunks.contains(&pos),
+        };
+        let (exits, arrivals) = if let Some(r) = radius
+            && self.view.dying.is_empty()
+            && (live.squares.len() < 16 || live.squares.contains_key(&(center, r)))
+        {
+            let square = live.squares.entry((center, r)).or_insert_with(|| {
+                live.presence
+                    .iter()
+                    .copied()
+                    .filter(|e| visible(e.2))
+                    .collect()
+            });
+            self.view.changes(square, rt.world_tick, |_| true)
+        } else {
+            self.view.changes(&live.presence, rt.world_tick, visible)
+        };
         if !self.forget_entities(exits) {
             return;
         }
@@ -557,7 +576,13 @@ mod tests {
                         .filter(|e| !retained.contains_key(&e.0) && visible(e.2))
                         .map(|e| e.0)
                         .collect();
-                    assert_eq!(view.changes(&live, tick, visible), (exits, enters));
+                    let changes = view.changes(&live, tick, visible);
+                    assert_eq!(changes, (exits, enters));
+                    if view.dying.is_empty() {
+                        let inside: Vec<_> =
+                            live.iter().copied().filter(|e| visible(e.2)).collect();
+                        assert_eq!(view.changes(&inside, tick, |_| true), changes);
+                    }
                 }
             }
         }

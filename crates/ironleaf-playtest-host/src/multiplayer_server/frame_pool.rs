@@ -80,6 +80,24 @@ impl PlayQueue {
         self.groups.push_back(Group { bytes, frames });
     }
 
+    // Only extend a group created in this motion pass. Never append to
+    // a login prefix, a control response or a previous tick's delta.
+    pub(super) fn push_motion(&mut self, start: usize, bytes: &[u8], pool: &mut FramePool) {
+        if self.frames > start
+            && self.frames < MAX_OUTBOUND_QUEUE_FRAMES
+            && self.overflow.is_none()
+            && let Some(tail) = self.groups.back_mut()
+            && tail.bytes.len() + bytes.len() <= SEGMENT
+        {
+            tail.bytes.extend_from_slice(bytes);
+            tail.frames += 1;
+            self.frames += 1;
+            self.bytes += bytes.len();
+        } else {
+            self.push_back(pool.copy(bytes));
+        }
+    }
+
     pub(super) fn push_back(&mut self, bytes: Vec<u8>) {
         self.push(bytes, 1);
     }

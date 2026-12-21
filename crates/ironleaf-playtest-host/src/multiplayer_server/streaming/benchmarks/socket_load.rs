@@ -388,6 +388,9 @@ struct TickClock {
     total: Duration,
     count: u64,
     worst: Duration,
+    previous_work: Duration,
+    worst_work: Duration,
+    worst_scheduler: Option<(Duration, Duration)>,
     slow: u64,
     swing_ticks: u64,
     // Largest uninterrupted section in the entire window, including joins.
@@ -401,6 +404,8 @@ impl TickClock {
         self.total = Duration::ZERO;
         self.count = 0;
         self.worst = Duration::ZERO;
+        self.worst_work = Duration::ZERO;
+        self.worst_scheduler = None;
         self.slow = 0;
         self.swing_ticks = 0;
         self.peaks.fill(Duration::ZERO);
@@ -440,7 +445,18 @@ impl TickClock {
             let gap = now - prev;
             self.count += 1;
             self.total += gap;
-            self.worst = self.worst.max(gap);
+            // A start-to-start interval includes the previous tick, not
+            // the one just measured. Keep it across window boundaries.
+            if gap > self.worst {
+                self.worst = gap;
+                self.worst_work = self.previous_work;
+                self.worst_scheduler = self.scheduler.zip(scheduler).map(|((a, b), (c, d))| {
+                    (
+                        Duration::from_nanos(c.saturating_sub(a)),
+                        Duration::from_nanos(d.saturating_sub(b)),
+                    )
+                });
+            }
             if gap >= 2 * TICK_INTERVAL {
                 self.slow += 1;
                 if self.slow <= 32 {
@@ -461,6 +477,7 @@ impl TickClock {
             }
             self.ticks.push_back((work, gap));
         }
+        self.previous_work = work;
         self.scheduler = scheduler;
         self.previous = Some(now);
         self.next += TICK_INTERVAL;
@@ -521,6 +538,10 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
     }
     let timing = &world.streams.timing;
     let wake = clock.wake_us.load(Ordering::Relaxed) as f64 / 1000.;
+    let gap_work = clock.worst_work.as_secs_f64() * 1e3;
+    let (gap_cpu, gap_wait) = clock.worst_scheduler.map_or((-1., -1.), |(cpu, wait)| {
+        (cpu.as_secs_f64() * 1e3, wait.as_secs_f64() * 1e3)
+    });
     let prepare = timing.prepare.as_secs_f64() * 1e3;
     let physics = timing.simulate.as_secs_f64() * 1e3;
     let publish = timing.sync.as_secs_f64() * 1e3;
@@ -531,7 +552,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_wake_ms={wake:.3} peak_setup_ms={prepare:.3} peak_simulate_ms={physics:.3} peak_sync_ms={publish:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_wake_ms={wake:.3} peak_gap_work_ms={gap_work:.3} peak_gap_cpu_ms={gap_cpu:.3} peak_gap_wait_ms={gap_wait:.3} peak_setup_ms={prepare:.3} peak_simulate_ms={physics:.3} peak_sync_ms={publish:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -650,6 +671,9 @@ fn socket_benchmark_server() -> Check<()> {
         total: Duration::ZERO,
         count: 0,
         worst: Duration::ZERO,
+        previous_work: Duration::ZERO,
+        worst_work: Duration::ZERO,
+        worst_scheduler: None,
         slow: 0,
         swing_ticks: 0,
         peaks: [Duration::ZERO; 8],
