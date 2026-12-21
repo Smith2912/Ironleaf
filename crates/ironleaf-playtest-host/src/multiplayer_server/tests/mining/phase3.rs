@@ -49,7 +49,7 @@ fn distant_herd_costs_no_join_frames_and_reenters_exactly_once() -> Result<(), S
         let p = &w.players[&id];
         let size = (
             p.outbound.len(),
-            p.outbound.iter().map(Vec::len).sum::<usize>(),
+            p.outbound.iter().map(<[u8]>::len).sum::<usize>(),
         );
         eprintln!(
             "join herd={n} chunks={} frames={} bytes={}",
@@ -83,7 +83,7 @@ fn distant_herd_costs_no_join_frames_and_reenters_exactly_once() -> Result<(), S
                 w.refresh_entities_for(id);
                 let q = &w.players[&id].outbound;
                 assert!(q.len() <= MAX_OUTBOUND_QUEUE_FRAMES / 2);
-                assert!(q.iter().map(Vec::len).sum::<usize>() <= 1024 * 1024);
+                assert!(q.iter().map(<[u8]>::len).sum::<usize>() <= 1024 * 1024);
                 entered.extend(spawns(&frames(&mut w, id)?));
             }
             assert_eq!(entered.len(), herd.len());

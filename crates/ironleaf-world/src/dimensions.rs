@@ -13,17 +13,22 @@ use ironleaf_model::{
 };
 
 use crate::block_updates::{UpdateSummary, propagate_neighbor_updates_in_store};
-use crate::chunk_light::{ChunkLightData, ChunkLightEngine, vanilla_light_shape_props};
+use crate::chunk_light::{
+    ChunkLightData, ChunkLightEngine, PreparedLight, vanilla_light_shape_props,
+};
 use crate::normal_block_interpolation::NORMAL_BLOCK_COUNT;
 use crate::vanilla_biomes::BIOME_PLAINS;
 use crate::vanilla_generator::{
-    ChunkStatus, GeneratedChunk, GeneratorError, VanillaChunkGenerator, find_dry_spawn_column,
+    ChunkStatus, GeneratedChunk, GeneratorError, StreamedChunk, VanillaChunkGenerator,
+    dry_spawn_with_generator,
 };
 use crate::vanilla_router::quart_from_block;
 use crate::vanilla_structures::{PlacedLootChestMeta, PlacedSpawnerMeta};
 use crate::{BlockWorld, ChunkStore, SnapshotError};
 
+mod resources;
 mod terrain_worker;
+pub use resources::{MAX_VIEW_WORKERS, TerrainCapacity};
 use terrain_worker::TerrainWorker;
 
 pub const MAX_PENDING_TICKS: usize = 65_536;
@@ -115,18 +120,37 @@ fn terrain_store(geometry: DimensionGeometry, capacity: usize) -> ChunkStore {
     ChunkStore::new_with_geometry(geometry, BlockState(0), capacity, NORMAL_BLOCK_COUNT)
 }
 
-/// Only the terrain worker pre-packs the block sections. Both paths install
-/// metadata and replay edits against the current world on the owning thread.
+/// Internal generation packs the dense columns once. Metadata installation
+/// and edit replay always use the live world on the owning thread.
 struct PendingTerrain {
-    generated: GeneratedChunk,
-    staged: Option<ChunkStore>,
+    generated: StreamedChunk,
+    source: TerrainSource,
+    light: Option<PreparedLight>,
+}
+
+enum TerrainSource {
+    Staged(ChunkStore),
+    Snapshot(crate::ChunkSnapshot),
+}
+
+impl PendingTerrain {
+    fn stage(generated: StreamedChunk, mut staged: ChunkStore) -> Result<Self, DimensionError> {
+        staged.stage_terrain(generated.position, &generated.blocks_y_fast)?;
+        Ok(Self {
+            generated,
+            source: TerrainSource::Staged(staged),
+            light: None,
+        })
+    }
 }
 
 impl From<GeneratedChunk> for PendingTerrain {
     fn from(generated: GeneratedChunk) -> Self {
+        let (generated, snapshot) = StreamedChunk::split(generated);
         Self {
             generated,
-            staged: None,
+            source: TerrainSource::Snapshot(snapshot),
+            light: None,
         }
     }
 }
@@ -150,12 +174,17 @@ pub struct DimensionState {
     store_exposed: bool,
     generator: VanillaChunkGenerator,
     terrain_worker: Option<TerrainWorker>,
-    primary_view: Option<(ChunkPos, u32)>,
-    distant: Option<Box<DistantTerrain>>,
-    distant_first: bool,
+    view_origins: Vec<ChunkPos>,
+    split_halo: Option<u32>,
+    max_workers: usize,
+    additional: [Option<Box<DistantTerrain>>; MAX_VIEW_WORKERS - 1],
+    next_worker: usize,
     // At most one staged chunk per dimension. No speculative light is
     // published to snapshots or the wire while its queues are active.
     stream_light: Option<ChunkPos>,
+    prepared_light: Option<PreparedLight>,
+    #[cfg(test)]
+    prepared_count: usize,
     chunk_lru: VecDeque<ChunkPos>,
     // None until the host starts publishing viewer windows. An explicitly
     // empty window has no ticking mobs, even if cached chunks remain.
@@ -184,7 +213,7 @@ impl DimensionState {
         let store = terrain_store(geometry, capped_chunks);
         let generator = VanillaChunkGenerator::new(dimension, seed)?;
         let spawn_pos = match dimension {
-            DimensionId::Overworld => find_dry_spawn_column(seed),
+            DimensionId::Overworld => dry_spawn_with_generator(generator.without_cache()),
             DimensionId::Nether => BlockPos { x: 0, y: 64, z: 0 },
             DimensionId::End => BlockPos {
                 x: 100,
@@ -200,10 +229,19 @@ impl DimensionState {
             store_exposed: false,
             generator,
             terrain_worker: None,
-            primary_view: None,
-            distant: None,
-            distant_first: false,
+            view_origins: Vec::new(),
+            split_halo: None,
+            max_workers: if dimension == DimensionId::Overworld {
+                TerrainCapacity::detect().view_workers
+            } else {
+                2
+            },
+            additional: std::array::from_fn(|_| None),
+            next_worker: 0,
             stream_light: None,
+            prepared_light: None,
+            #[cfg(test)]
+            prepared_count: 0,
             chunk_lru: VecDeque::new(),
             simulation_chunks: None,
             chunk_status: BTreeMap::new(),
@@ -252,6 +290,27 @@ impl DimensionState {
                 .is_none_or(|chunks| chunks.get(&chunk) == Some(&ChunkPriority::Viewer))
     }
 
+    /// Count the union of lit, simulated 17x17 spawning windows once,
+    /// without constructing a set per viewer or counting distant cached land.
+    pub fn spawning_chunks(&self, centers: &[ChunkPos]) -> usize {
+        if centers.is_empty() {
+            return 0;
+        }
+        self.light_chunks
+            .keys()
+            .filter(|p| {
+                centers
+                    .iter()
+                    .any(|c| p.x.abs_diff(c.x).max(p.z.abs_diff(c.z)) <= 8)
+                    && self.store.is_loaded(**p)
+                    && self
+                        .simulation_chunks
+                        .as_ref()
+                        .is_none_or(|chunks| chunks.get(*p) == Some(&ChunkPriority::Viewer))
+            })
+            .count()
+    }
+
     /// Budget even completely disjoint player squares. Leave space for a
     /// 5x5 spawn halo and two cold join/respawn batches (including light).
     pub fn simulation_radius(&self, viewers: usize, view_radius: u32) -> u32 {
@@ -278,16 +337,23 @@ impl DimensionState {
         simulation_radius: u32,
         spawn: Option<ChunkPos>,
     ) -> Vec<ChunkPos> {
+        self.split_halo = None;
         // Only split disjoint lighting footprints. Keep nearby viewers on
         // the same generator so they share decoration and carving work.
         let halo = view_radius.saturating_add(1);
-        self.primary_view = centers.first().copied().and_then(|first| {
-            let split = self.dimension == DimensionId::Overworld
-                && centers.iter().any(|p| {
-                    p.x.abs_diff(first.x).max(p.z.abs_diff(first.z)) > halo.saturating_mul(2)
-                });
-            split.then_some((first, halo))
-        });
+        self.view_origins.clear();
+        if self.dimension == DimensionId::Overworld {
+            for &center in centers {
+                if self.view_origins.iter().all(|p| {
+                    p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) > halo.saturating_mul(2)
+                }) {
+                    self.view_origins.push(center);
+                    if self.view_origins.len() == MAX_VIEW_WORKERS {
+                        break;
+                    }
+                }
+            }
+        }
         let chunks = self.simulation_chunks.get_or_insert_with(BTreeMap::new);
         chunks.clear();
         let mut missing = Vec::new();
@@ -402,8 +468,18 @@ impl DimensionState {
     }
 
     pub fn chunk_block_entities(&self, chunk: ChunkPos) -> Vec<&BlockEntityRecord> {
+        let first = BlockPos {
+            x: chunk.x.saturating_mul(16),
+            y: i32::MIN,
+            z: i32::MIN,
+        };
+        let last = BlockPos {
+            x: first.x.saturating_add(15),
+            y: i32::MAX,
+            z: i32::MAX,
+        };
         self.block_entities
-            .iter()
+            .range(first..=last)
             .filter(|(pos, _)| (pos.x >> 4) == chunk.x && (pos.z >> 4) == chunk.z)
             .map(|(_, rec)| rec)
             .collect()
@@ -498,33 +574,260 @@ impl DimensionState {
         self.chunk_lru.retain(|cp| store.is_loaded(*cp));
     }
 
-    /// Keep one job per worker, even if a teleport changes the routing
-    /// while a request is in flight. Busy workers never accumulate a backlog.
-    pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
-        if self.store.is_loaded(pos)
-            || self.terrain_worker.as_ref().and_then(|w| w.pending) == Some(pos)
-            || self.distant.as_ref().and_then(|d| d.worker.pending) == Some(pos)
+    /// Use a bounded grid of workers for a large single Overworld view.
+    /// Leave room for the full lighting border and the same
+    /// spawn and arrival reserves as simulation_radius. Reset on every move.
+    pub fn split_single_view(&mut self, center: ChunkPos, radius: u32) -> bool {
+        self.split_halo = None;
+        if self.dimension != DimensionId::Overworld
+            || self.view_origins.len() > 1
+            || !(8..=12).contains(&radius)
+            || self.max_chunks < (2 * radius + 3).pow(2) as usize + 75
         {
+            return false;
+        }
+        if self.max_workers > 2 {
+            self.generator.share_view_grid();
+        } else {
+            self.generator.share_view_border(center.x | 1);
+        }
+        self.view_origins.clear();
+        self.view_origins.push(center);
+        self.split_halo = Some(radius + 1);
+        true
+    }
+
+    /// Only prefetch disjoint views when every halo and the join reserves
+    /// fit at once. A crowded world can still request individual chunks.
+    pub fn split_disjoint_views(&mut self, centers: &[ChunkPos], radius: u32) -> bool {
+        self.split_halo = None;
+        if !(8..=12).contains(&radius)
+            || !(2..=MAX_VIEW_WORKERS).contains(&centers.len())
+            || centers != self.view_origins.as_slice()
+            || self.max_chunks < (2 * radius + 3).pow(2) as usize * centers.len() + 75
+        {
+            return false;
+        }
+        let halo = radius + 1;
+        for (i, c) in centers.iter().enumerate() {
+            if centers[..i]
+                .iter()
+                .any(|p| p.x.abs_diff(c.x).max(p.z.abs_diff(c.z)) <= 2 * halo)
+            {
+                return false;
+            }
+        }
+        self.split_halo = Some(halo);
+        true
+    }
+
+    /// Interleave worker IDs across distant views. With more origins than
+    /// workers, share workers in round-robin order instead of disabling
+    /// lookahead. With spare workers, split each square into a grid.
+    pub fn terrain_worker_index(&self, pos: ChunkPos) -> usize {
+        let origins = &self.view_origins;
+        let (index, center) = match origins.as_slice() {
+            [] => return 0,
+            [only] => (0, *only),
+            many => many
+                .iter()
+                .copied()
+                .enumerate()
+                .min_by_key(|(_, p)| p.x.abs_diff(pos.x).max(p.z.abs_diff(pos.z)))
+                .unwrap_or((0, many[0])),
+        };
+        if origins.len() > self.max_workers {
+            return index % self.max_workers;
+        }
+        let Some(halo) = self.split_halo else {
+            return index;
+        };
+        let workers = 1 + (self.max_workers - index - 1) / origins.len();
+        index + origins.len() * Self::grid_lane(pos, center, halo, workers)
+    }
+
+    fn grid_lane(pos: ChunkPos, center: ChunkPos, halo: u32, workers: usize) -> usize {
+        if workers == 2 {
+            return usize::from(pos.x < (center.x | 1));
+        }
+        // Align cuts inside a 2x2 source group. Both sides already need one
+        // neighboring source. An outside cut would repeat its other column.
+        // Feature groups start at even X and odd Z, including below zero.
+        let (nx, nz) = match workers {
+            3 | 5 => (workers, 1),
+            4 => (2, 2),
+            6 => (3, 2),
+            8 => (4, 2),
+            9 => (3, 3),
+            10 => (5, 2),
+            _ => return 0,
+        };
+        let band = |v: i32, c: i32, count: usize, parity: i64| {
+            let start = i64::from(c) - i64::from(halo);
+            (1..count)
+                .filter(|&i| {
+                    let cut = start + i64::from(2 * halo + 1) * i as i64 / count as i64;
+                    i64::from(v) >= cut + ((cut ^ parity) & 1)
+                })
+                .count()
+        };
+        let col = band(pos.x, center.x, nx, 1);
+        let row = band(pos.z, center.z, nz, 0);
+        row * nx + nx - 1 - col
+    }
+
+    pub const fn terrain_worker_limit(&self) -> usize {
+        self.max_workers
+    }
+
+    fn terrain_pending(&self, pos: ChunkPos) -> bool {
+        self.terrain_worker
+            .as_ref()
+            .is_some_and(|w| w.contains(pos))
+            || self
+                .additional
+                .iter()
+                .flatten()
+                .any(|d| d.worker.contains(pos))
+    }
+
+    fn in_split_view(&self, pos: ChunkPos) -> bool {
+        self.split_halo.is_some_and(|halo| {
+            self.view_origins
+                .iter()
+                .any(|p| pos.x.abs_diff(p.x).max(pos.z.abs_diff(p.z)) <= halo)
+        })
+    }
+
+    /// Only centers in the current view with a settled 3×3 halo can be
+    /// encoded speculatively. Each install can expose at most nine.
+    pub fn ready_stream_centers(&self, finished: ChunkPos) -> impl Iterator<Item = ChunkPos> + '_ {
+        let neighborhood = |p: ChunkPos| {
+            (-1..=1).flat_map(move |dz| {
+                (-1..=1).map(move |dx| ChunkPos {
+                    x: p.x.saturating_add(dx),
+                    z: p.z.saturating_add(dz),
+                })
+            })
+        };
+        neighborhood(finished).filter(move |&p| {
+            self.stream_light.is_none()
+                && self.split_halo.is_some_and(|halo| {
+                    self.view_origins
+                        .iter()
+                        .any(|c| p.x.abs_diff(c.x).max(p.z.abs_diff(c.z)) < halo)
+                })
+                && neighborhood(p).all(|q| self.store.is_loaded(q) && self.light_data(q).is_some())
+        })
+    }
+
+    /// Prefetch only from an already planned view queue. A refill must
+    /// match every outstanding position in order.
+    pub fn request_view_chunks(
+        &mut self,
+        queue: &VecDeque<ChunkPos>,
+    ) -> Result<(), DimensionError> {
+        let Some(&pos) = queue.front() else {
+            return Ok(());
+        };
+        if self.split_halo.is_none() {
+            return self.request_chunk(pos);
+        }
+        let lane = self.terrain_worker_index(pos);
+        let worker = if lane == 0 {
+            self.terrain_worker.as_ref()
+        } else {
+            self.additional[lane - 1].as_ref().map(|d| &d.worker)
+        };
+        let busy = worker.filter(|w| w.pending.is_some());
+        let skip = if let Some(worker) = busy {
+            if !self.in_split_view(pos) {
+                return Ok(());
+            }
+            let Some(count) = worker.refill_after(queue) else {
+                return Ok(());
+            };
+            count
+        } else {
+            if self.terrain_pending(pos) {
+                return Ok(());
+            }
+            1
+        };
+        if self.store.is_loaded(pos) {
             return Ok(());
         }
-        if let Some((center, halo)) = self.primary_view
-            && pos.x.abs_diff(center.x).max(pos.z.abs_diff(center.z)) > halo
-        {
-            if self.distant.is_none() {
-                self.distant = Some(Box::new(DistantTerrain {
-                    worker: TerrainWorker::new(&self.generator)?,
-                    generator: self.generator.without_cache(),
+        let mut tail = VecDeque::new();
+        for &next in queue.iter().take(terrain_worker::MAX_BATCH).skip(skip) {
+            if self.terrain_worker_index(next) != lane || !self.in_split_view(next) {
+                break;
+            }
+            if next != pos
+                && !tail.contains(&next)
+                && !self.store.is_loaded(next)
+                && !self.terrain_pending(next)
+            {
+                tail.push_back(next);
+            }
+        }
+        if busy.is_none() {
+            return self.request_terrain(pos, tail);
+        }
+        let worker = if lane == 0 {
+            self.terrain_worker.as_mut()
+        } else {
+            self.additional[lane - 1].as_mut().map(|d| &mut d.worker)
+        };
+        if let Some(worker) = worker {
+            worker.extend_view(tail);
+        }
+        Ok(())
+    }
+
+    /// An individual request never adds speculative work.
+    pub fn request_chunk(&mut self, pos: ChunkPos) -> Result<(), DimensionError> {
+        if self.store.is_loaded(pos) || self.terrain_pending(pos) {
+            return Ok(());
+        }
+        self.request_terrain(pos, VecDeque::new())
+    }
+
+    fn request_terrain(
+        &mut self,
+        pos: ChunkPos,
+        tail: VecDeque<ChunkPos>,
+    ) -> Result<(), DimensionError> {
+        let lane = self.terrain_worker_index(pos);
+        // Preserve hot join data before the primary swaps out its generator.
+        // Larger grids start additional workers only when sent actual work.
+        let single = self.split_halo.is_some() && self.view_origins.len() == 1;
+        if self.max_workers == 2 && single && self.additional[0].is_none() {
+            self.additional[0] = Some(Box::new(DistantTerrain {
+                worker: TerrainWorker::new(&self.generator, self.max_workers)?,
+                generator: self.generator.fork_view(),
+            }));
+        }
+        if lane != 0 {
+            let slot = &mut self.additional[lane - 1];
+            if slot.is_none() {
+                let generator = if single {
+                    self.generator.fork_view()
+                } else {
+                    self.generator.without_cache()
+                };
+                *slot = Some(Box::new(DistantTerrain {
+                    worker: TerrainWorker::new(&generator, self.max_workers)?,
+                    generator,
                 }));
             }
-            if let Some(d) = &mut self.distant {
-                return d.worker.request(&mut d.generator, pos);
-            }
+            let d = slot.as_mut().ok_or(DimensionError::TerrainWorker)?;
+            return d.worker.request(&mut d.generator, pos, tail);
         }
         if self.terrain_worker.is_none() {
-            self.terrain_worker = Some(TerrainWorker::new(&self.generator)?);
+            self.terrain_worker = Some(TerrainWorker::new(&self.generator, self.max_workers)?);
         }
         if let Some(worker) = &mut self.terrain_worker {
-            worker.request(&mut self.generator, pos)?;
+            worker.request(&mut self.generator, pos, tail)?;
         }
         Ok(())
     }
@@ -538,11 +841,18 @@ impl DimensionState {
     /// before any reader can observe the new terrain.
     pub fn poll_chunk(&mut self) -> Result<Option<ChunkPos>, DimensionError> {
         if let Some(pos) = self.stream_light {
+            let prepared = self.prepared_light.take();
             if !self.store.is_loaded(pos) {
                 self.stream_light = None;
                 return Ok(None);
             }
-            if !self.light_engine.has_chunk(pos) {
+            if prepared.is_some_and(|light| light.install(&mut self.light_engine, &self.store, pos))
+            {
+                #[cfg(test)]
+                {
+                    self.prepared_count += 1;
+                }
+            } else if !self.light_engine.has_chunk(pos) {
                 self.light_engine
                     .initialize_chunk(&self.store, pos, &vanilla_light_shape_props);
                 self.light_engine.propagate_light_sources(
@@ -550,8 +860,10 @@ impl DimensionState {
                     pos,
                     &vanilla_light_shape_props,
                 );
+                self.light_engine.seed_stream_sky(&self.store, pos);
             }
-            if let Some(affected) = self.light_engine.advance_stream_light(&self.store, 8192) {
+            let affected = self.light_engine.advance_stream_light(&self.store, 8192);
+            if let Some(affected) = affected {
                 self.publish_light(pos, affected);
                 self.stream_light = None;
             }
@@ -565,54 +877,66 @@ impl DimensionState {
             return Ok(None);
         }
         chunk.generated.status = ChunkStatus::Full;
+        let prepared = chunk.light.take();
         self.install_generated_chunk_inner(chunk, false)?;
+        self.prepared_light = prepared;
         self.stream_light = Some(pos);
         Ok(Some(pos))
     }
 
-    // Install at most one result per poll. Alternate the first choice
-    // after each success and never wait on the slower generator.
+    // Advance fairly across all created workers, including jobs finishing
+    // after a view change. Never wait on a slower worker during a poll.
     fn next_ready_terrain(&mut self) -> Result<Option<PendingTerrain>, DimensionError> {
-        for far in [self.distant_first, !self.distant_first] {
-            let ready = if far {
-                let Some(d) = &mut self.distant else {
-                    continue;
-                };
-                d.worker.receive(&mut d.generator, false)?
-            } else {
+        for offset in 0..self.max_workers {
+            let lane = (self.next_worker + offset) % self.max_workers;
+            let (worker, generator) = if lane == 0 {
                 let Some(worker) = &mut self.terrain_worker else {
                     continue;
                 };
-                worker.receive(&mut self.generator, false)?
+                (worker, &mut self.generator)
+            } else {
+                let Some(d) = &mut self.additional[lane - 1] else {
+                    continue;
+                };
+                (&mut d.worker, &mut d.generator)
             };
-            if ready.is_some() {
-                self.distant_first = !far;
-                return Ok(ready);
+            let lookahead = worker.lookahead;
+            if let Some(ready) = worker.receive(generator, false)? {
+                // After a teleport, never evict current terrain to install
+                // speculative results from the former view.
+                if lookahead && !self.in_split_view(ready.generated.position) {
+                    continue;
+                }
+                self.next_worker = (lane + 1) % self.max_workers;
+                return Ok(Some(ready));
             }
         }
         Ok(None)
     }
 
-    // Reuse an exact in-flight result from either worker. A synchronous
+    // Reuse an exact in-flight result from any worker. A synchronous
     // request for another area must not drain the distant viewer's job.
     fn generate_now(
         &mut self,
         pos: ChunkPos,
         target: ChunkStatus,
     ) -> Result<PendingTerrain, DimensionError> {
-        if let Some(d) = &mut self.distant
-            && d.worker.pending == Some(pos)
-            && let Some(ready) = d.worker.receive(&mut d.generator, true)?
+        for d in self.additional.iter_mut().flatten() {
+            if let Some(ready) = d.worker.claim(&mut d.generator, pos)?
+                && target == ChunkStatus::Features
+            {
+                return Ok(ready);
+            }
+        }
+        if let Some(worker) = &mut self.terrain_worker
+            && let Some(ready) = worker.claim(&mut self.generator, pos)?
             && target == ChunkStatus::Features
         {
             return Ok(ready);
         }
-        if let Some(worker) = &mut self.terrain_worker
-            && let Some(ready) = worker.receive(&mut self.generator, true)?
-            && ready.generated.position == pos
-            && target == ChunkStatus::Features
-        {
-            return Ok(ready);
+        if target == ChunkStatus::Features {
+            let generated = self.generator.generate_streamed_chunk(pos, None)?;
+            return PendingTerrain::stage(generated, terrain_store(self.geometry, 1));
         }
         Ok(self.generator.generate_chunk_to_status(pos, target)?.into())
     }
@@ -674,7 +998,9 @@ impl DimensionState {
 
     fn install_generated_chunk_inner(
         &mut self,
-        PendingTerrain { generated, staged }: PendingTerrain,
+        PendingTerrain {
+            generated, source, ..
+        }: PendingTerrain,
         relight_now: bool,
     ) -> Result<ChunkStatus, DimensionError> {
         self.finish_stream_light();
@@ -709,10 +1035,15 @@ impl DimensionState {
             }
         }
 
-        // Preserve the ordinary validation path for synchronous loads and
-        // for callers that replaced the store while the job was in flight.
-        if !staged.is_some_and(|source| self.store.adopt_staged_chunk(source, pos)) {
-            self.store.restore_chunk(&generated.snapshot)?;
+        // Keep snapshot validation for external inputs, partial stages and
+        // callers that replaced the store while a job was in flight.
+        match source {
+            TerrainSource::Snapshot(snapshot) => self.store.restore_chunk(&snapshot)?,
+            TerrainSource::Staged(staged) => {
+                if !self.store.adopt_staged_chunk(staged, pos) {
+                    self.store.restore_chunk(&generated.snapshot())?;
+                }
+            }
         }
         self.chunk_lru.retain(|&c| c != pos);
         self.chunk_lru.push_back(pos);
@@ -766,6 +1097,7 @@ impl DimensionState {
     // changes, including cross-border light. No worker holds a stale copy.
     fn finish_stream_light(&mut self) {
         if let Some(pos) = self.stream_light.take() {
+            self.prepared_light = None;
             self.relight_now(pos);
         }
     }
@@ -1340,6 +1672,168 @@ mod tests {
     use crate::vanilla_biomes::{BIOME_END_HIGHLANDS, BIOME_NETHER_WASTES};
 
     #[test]
+    #[ignore = "compare all 729 installed chunks with two and ten terrain workers"]
+    fn profile_unexplored_workers() -> Result<(), DimensionError> {
+        let expected = profile_batch(2)?;
+        assert_eq!(profile_batch(10)?, expected);
+        Ok(())
+    }
+
+    fn profile_batch(workers: usize) -> Result<u64, DimensionError> {
+        use std::hash::{DefaultHasher, Hasher};
+        let center = ChunkPos { x: 412, z: -300 };
+        let mut state = DimensionState::new(DimensionId::Overworld, 0, 1024)?;
+        state.max_workers = workers;
+        assert!(state.split_single_view(center, 12));
+        let mut chunks = Vec::new();
+        for z in center.z - 12..=center.z + 12 {
+            for x in center.x - 12..=center.x + 12 {
+                chunks.push(ChunkPos { x, z });
+            }
+        }
+        chunks.sort_unstable_by_key(|pos| {
+            let x = i64::from(pos.x) - i64::from(center.x);
+            let z = i64::from(pos.z) - i64::from(center.z);
+            let r = x.abs().max(z.abs());
+            if r <= 3 {
+                return (0, x * x + z * z, x, z);
+            }
+            let (side, along) = if z == -r {
+                (0, x)
+            } else if x == r {
+                (1, z)
+            } else if z == r {
+                (2, -x)
+            } else {
+                (3, -z)
+            };
+            ((r - 1) / 3, side, along, r)
+        });
+        let mut queues = vec![VecDeque::new(); state.terrain_worker_limit()];
+        let mut seen = [[false; 27]; 27];
+        for p in chunks {
+            for z in p.z - 1..=p.z + 1 {
+                for x in p.x - 1..=p.x + 1 {
+                    let col = (x - center.x + 13) as usize;
+                    let row = (z - center.z + 13) as usize;
+                    if !std::mem::replace(&mut seen[row][col], true) {
+                        let pos = ChunkPos { x, z };
+                        queues[state.terrain_worker_index(pos)].push_back(pos);
+                    }
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut owner = std::time::Duration::ZERO;
+        let mut done = 0;
+        let mut order = Vec::with_capacity(729);
+        while done < 729 || state.pending_stream_light().is_some() {
+            assert!(start.elapsed().as_secs() < 120);
+            let poll = std::time::Instant::now();
+            for queue in &mut queues {
+                while let Some(&pos) = queue.front() {
+                    if !state.store().is_loaded(pos) {
+                        state.request_view_chunks(queue)?;
+                        break;
+                    }
+                    queue.pop_front();
+                }
+            }
+            let lighting = state.pending_stream_light().is_some();
+            if let Some(pos) = state.poll_chunk()? {
+                order.push(pos);
+                done += 1;
+            } else if !lighting {
+                owner += poll.elapsed();
+                std::thread::sleep(std::time::Duration::from_micros(100));
+                continue;
+            }
+            owner += poll.elapsed();
+        }
+        eprintln!(
+            "worker count={workers} wall={:?} owner={owner:?}",
+            start.elapsed()
+        );
+        if workers > 2 {
+            assert!(state.prepared_count > 600);
+            check_streamed_lighting(&state, &order);
+        }
+        let mut hash = DefaultHasher::new();
+        assert_eq!(state.biome_grids.len(), 729);
+        for (&pos, grid) in &state.biome_grids {
+            for &biome in grid.sections.iter().flatten() {
+                hash.write_i32(biome);
+            }
+            let snapshot = state
+                .store()
+                .snapshot_chunk(pos)
+                .ok_or(DimensionError::TerrainWorker)?;
+            for (cell, block) in snapshot.entries {
+                hash.write_u8(cell.x);
+                hash.write_i32(cell.y);
+                hash.write_u8(cell.z);
+                hash.write_u64(block.0 as u64);
+            }
+        }
+        eprintln!("installed digest={:x}", hash.finish());
+        Ok(hash.finish())
+    }
+
+    // Replay the actual worker arrival order with the previous live solver
+    // after the clock stops. No future neighbor is visible to the reference.
+    fn check_streamed_lighting(state: &DimensionState, order: &[ChunkPos]) {
+        let mut store = terrain_store(state.geometry, order.len());
+        let mut reference = ChunkLightEngine::new(state.geometry, true);
+        for &pos in order {
+            assert!(store.share_loaded_chunk(state.store(), pos));
+            reference.initialize_chunk(&store, pos, &vanilla_light_shape_props);
+            reference.propagate_light_sources(&store, pos, &vanilla_light_shape_props);
+            reference.seed_stream_sky(&store, pos);
+            reference.run_light_updates(&store, vanilla_light_shape_props);
+        }
+        for &pos in order {
+            assert_eq!(
+                reference.sky_sources(pos),
+                state.light_engine.sky_sources(pos),
+                "sky sources {pos:?}"
+            );
+            let expected = reference.export_chunk_light(pos);
+            assert!(expected.is_some());
+            assert!(
+                expected.as_ref() == state.light_data(pos),
+                "wire light {pos:?}"
+            );
+            assert!(
+                expected == state.light_engine.export_chunk_light(pos),
+                "light {pos:?}"
+            );
+        }
+        eprintln!(
+            "checked light on {} columns, {} prepared",
+            order.len(),
+            state.prepared_count
+        );
+    }
+
+    #[test]
+    fn synchronous_columns_match_sparse_snapshots() -> Result<(), DimensionError> {
+        let pos = ChunkPos { x: -3, z: 7 };
+        for dimension in [
+            DimensionId::Overworld,
+            DimensionId::Nether,
+            DimensionId::End,
+        ] {
+            let mut state = DimensionState::new(dimension, 42, 2)?;
+            let pending = state.generate_now(pos, ChunkStatus::Features)?;
+            assert!(matches!(&pending.source, TerrainSource::Staged(_)));
+            let expected = pending.generated.snapshot();
+            state.install_generated_chunk_inner(pending, false)?;
+            assert_eq!(state.store().snapshot_chunk(pos), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn staged_columns_recheck_the_live_store_before_transfer() -> Result<(), DimensionError> {
         let at = ChunkPos { x: 0, z: 0 };
         let other = ChunkPos { x: 1, z: 0 };
@@ -1348,9 +1842,11 @@ mod tests {
         source.load_chunk(at)?;
         source.set_block(cell, BlockState(3))?;
         let mut dest = terrain_store(DimensionGeometry::OVERWORLD, 1);
+        assert!(!dest.share_loaded_chunk(&source, other));
         assert!(!dest.adopt_staged_chunk(source.clone(), other));
         assert_eq!(dest.loaded_chunks(), 0);
         dest.load_chunk(other)?;
+        assert!(!dest.share_loaded_chunk(&source, at));
         assert!(!dest.adopt_staged_chunk(source.clone(), at));
         assert!(dest.is_loaded(other));
         for mut incompatible in [
@@ -1358,10 +1854,14 @@ mod tests {
             ChunkStore::new(BlockState(1), 1, NORMAL_BLOCK_COUNT),
             terrain_store(DimensionId::Nether.geometry(), 1),
         ] {
+            assert!(!incompatible.share_loaded_chunk(&source, at));
             assert!(!incompatible.adopt_staged_chunk(source.clone(), at));
             assert_eq!(incompatible.loaded_chunks(), 0);
         }
         dest.unload_chunk(other);
+        assert!(dest.share_loaded_chunk(&source, at));
+        assert!(Arc::ptr_eq(&source.chunks[&at], &dest.chunks[&at]));
+        assert!(!dest.share_loaded_chunk(&source, at));
         assert!(dest.adopt_staged_chunk(source.clone(), at));
         assert!(Arc::ptr_eq(&source.chunks[&at], &dest.chunks[&at]));
         dest.set_block(cell, BlockState(5))?;
@@ -1377,10 +1877,9 @@ mod tests {
         state.request_chunk(at)?;
         state.request_chunk(ChunkPos { x: 4, z: 5 })?;
         let mut pending = state.generate_now(at, ChunkStatus::Features)?;
-        let staged = pending
-            .staged
-            .as_ref()
-            .ok_or(DimensionError::TerrainWorker)?;
+        let TerrainSource::Staged(staged) = &pending.source else {
+            return Err(DimensionError::TerrainWorker);
+        };
         let blocks = Arc::clone(&staged.chunks[&at]);
         assert_eq!(staged.loaded_chunks(), 1);
         assert!(!state.store().is_loaded(at));
@@ -1573,7 +2072,9 @@ mod tests {
             assert!(state.store().is_loaded(at(x)));
             assert!(state.light_data(at(x)).is_some());
         }
+        assert_eq!(state.spawning_chunks(&[at(0), at(8)]), 2);
         state.prioritize_visible_chunks(&[at(1)], 2);
+        assert_eq!(state.spawning_chunks(&[at(1)]), 1);
         state.ensure_chunk(at(2))?;
         assert!(!state.store().is_loaded(at(8)));
         assert!(state.store_mut().unload_chunk(at(7)));

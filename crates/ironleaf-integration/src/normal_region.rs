@@ -2882,7 +2882,7 @@ pub struct OverworldStreamer {
     generator: OverworldDepthGenerator,
     biome_sampler: OverworldBiomeSampler,
     biome_cache: BTreeMap<ChunkPos, ChunkBiomeGrid>,
-    origin_region: Arc<[ChunkSnapshot; REGION_CHUNKS]>,
+    origin_region: Option<Arc<[ChunkSnapshot; REGION_CHUNKS]>>,
     environment_preserve_spawn_radius: Option<i32>,
     full_overworld_w1: bool,
     prefetch: Option<OverworldPrefetchPool>,
@@ -2890,15 +2890,27 @@ pub struct OverworldStreamer {
 
 impl OverworldStreamer {
     pub fn new(seed: i64) -> Result<Self, NormalRegionError> {
+        Self::build(seed, false)
+    }
+
+    /// Start directly in full Overworld mode. Its generator never consults
+    /// the nine depth-preview chunks, even when the window includes spawn.
+    pub fn new_full_overworld(seed: i64) -> Result<Self, NormalRegionError> {
+        Self::build(seed, true)
+    }
+
+    fn build(seed: i64, full_overworld_w1: bool) -> Result<Self, NormalRegionError> {
         let generator =
             OverworldDepthGenerator::new(seed).map_err(NormalRegionError::Generation)?;
         let biome_sampler = OverworldBiomeSampler::new(seed).map_err(|err| {
             NormalRegionError::Generation(NormalSurfacePreviewError::Climate(err))
         })?;
-        let origin_region = if seed == 0 {
-            cached_seed_zero_origin()?
+        let origin_region = if full_overworld_w1 {
+            None
+        } else if seed == 0 {
+            Some(cached_seed_zero_origin()?)
         } else {
-            Arc::new(build_origin_region(seed)?)
+            Some(Arc::new(build_origin_region(seed)?))
         };
         Ok(Self {
             generator,
@@ -2906,7 +2918,7 @@ impl OverworldStreamer {
             biome_cache: BTreeMap::new(),
             origin_region,
             environment_preserve_spawn_radius: None,
-            full_overworld_w1: false,
+            full_overworld_w1,
             prefetch: None,
         })
     }
@@ -2931,6 +2943,7 @@ impl OverworldStreamer {
     /// lava aquifers, and biome vegetation everywhere (including spawn).
     pub fn enable_full_overworld_worldgen(&mut self) {
         self.full_overworld_w1 = true;
+        self.origin_region = None;
         self.environment_preserve_spawn_radius = None;
         self.biome_cache.clear();
         if let Some(pool) = &self.prefetch {
@@ -3050,14 +3063,10 @@ impl OverworldStreamer {
         &self,
         pos: ChunkPos,
     ) -> Result<Option<ChunkSnapshot>, NormalRegionError> {
-        if self.full_overworld_w1 {
+        let Some(origin) = &self.origin_region else {
             return Ok(None);
-        }
-        let Some(cached) = self
-            .origin_region
-            .iter()
-            .find(|snapshot| snapshot.position == pos)
-        else {
+        };
+        let Some(cached) = origin.iter().find(|snapshot| snapshot.position == pos) else {
             return Ok(None);
         };
         match self.environment_preserve_spawn_radius {
@@ -4283,6 +4292,23 @@ fn ordered_ring_positions(
 #[cfg(test)]
 mod streaming_parallel_tests {
     use super::*;
+
+    #[test]
+    fn direct_full_overworld_matches_preview_then_switch() -> Result<(), NormalRegionError> {
+        let mut previous = OverworldStreamer::new(42)?;
+        assert!(previous.origin_region.is_some());
+        previous.enable_full_overworld_worldgen();
+        let mut direct = OverworldStreamer::new_full_overworld(42)?;
+        assert!(previous.origin_region.is_none() && direct.origin_region.is_none());
+        assert!(direct.is_full_overworld_worldgen_enabled());
+        for pos in [ChunkPos { x: 0, z: 0 }, ChunkPos { x: -7, z: 12 }] {
+            assert_eq!(
+                direct.generate_base_chunk(pos)?,
+                previous.generate_base_chunk(pos)?
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn parallel_generate_window_and_stage_match_sequential_and_prefetch_recovers_cleanly()

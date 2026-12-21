@@ -2133,6 +2133,8 @@ impl LightLookup for EnvSnapshot {
 struct DimWorldBridge<'a> {
     dimension: DimensionId,
     dim_state: &'a mut DimensionState,
+    // Physics and sky checks usually read a whole run in one column.
+    read_column: std::cell::RefCell<Option<ironleaf_world::ReadColumn>>,
     adapter: Option<&'a mut VanillaStreamingAdapter>,
     edit_budget: &'a mut EditBudget,
     block_deltas: &'a mut BTreeMap<BlockPos, VanillaBlockState>,
@@ -2167,6 +2169,7 @@ impl<'a> DimWorldBridge<'a> {
         Self {
             dimension,
             dim_state,
+            read_column: std::cell::RefCell::new(None),
             adapter,
             edit_budget,
             block_deltas,
@@ -2243,6 +2246,18 @@ impl<'a> DimWorldBridge<'a> {
 }
 
 impl WorldAccess for DimWorldBridge<'_> {
+    fn local_light(&self) -> Option<&dyn LightLookup> {
+        Some(&*self.dim_state)
+    }
+
+    fn is_spawnable_chunk(&self, pos: BlockPos) -> bool {
+        self.dim_state.is_mob_ticking(pos)
+            && self
+                .dim_state
+                .light_data(ironleaf_world::chunk_position(pos))
+                .is_some()
+    }
+
     fn is_mob_ticking(&self, pos: BlockPos) -> bool {
         self.dim_state.is_mob_ticking(pos)
     }
@@ -2268,7 +2283,13 @@ impl WorldAccess for DimWorldBridge<'_> {
         if !geom.contains_y(pos.y) {
             return Err(WorldError::Unavailable);
         }
-        if let Ok(raw) = self.dim_state.store().block(pos) {
+        let mut cached = self.read_column.borrow_mut();
+        if let Some(raw) = cached.as_ref().and_then(|column| column.block(pos)) {
+            return Ok(VanillaBlockState(raw.0));
+        }
+        let chunk = ironleaf_world::chunk_position(pos);
+        *cached = self.dim_state.store().read_column(chunk);
+        if let Some(raw) = cached.as_ref().and_then(|column| column.block(pos)) {
             return Ok(VanillaBlockState(raw.0));
         }
         if let Some(&delta) = self.block_deltas.get(&pos) {
@@ -2300,6 +2321,9 @@ impl WorldAccess for DimWorldBridge<'_> {
             usize::from(new_entity),
             0,
         )?;
+        // A load may evict a different column. Release even on a failed
+        // write and before replaying edits or triggering copy-on-write.
+        *self.read_column.get_mut() = None;
         if !self.dim_state.store().is_loaded(chunk) {
             self.dim_state
                 .ensure_chunk(chunk)
@@ -2874,6 +2898,20 @@ impl WorldRuntime {
         max_bytes: usize,
         compression_threshold: Option<usize>,
     ) -> Result<Vec<u8>, WorldRuntimeError> {
+        let threshold = compression_threshold.unwrap_or(256);
+        let frame = self.stage_shared_chunk(dim, chunk, max_bytes, threshold)?;
+        Ok(frame.to_vec())
+    }
+
+    /// Populate or borrow the bounded wire cache without allocating a
+    /// second owned packet when preparing a view before login.
+    pub fn stage_shared_chunk(
+        &mut self,
+        dim: DimensionId,
+        chunk: ChunkPos,
+        max_bytes: usize,
+        threshold: usize,
+    ) -> Result<Arc<[u8]>, WorldRuntimeError> {
         self.ensure_chunk(dim, chunk)?;
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -2893,7 +2931,6 @@ impl WorldRuntime {
             .recompute_light_with_neighbors(chunk);
 
         let limits = default_vanilla_frame_limits();
-        let threshold = compression_threshold.unwrap_or(256);
         let max_out = max_bytes.min(MAXIMUM_VANILLA_CHUNK_BYTES);
         let rt = match dim {
             DimensionId::Overworld => &mut self.overworld,
@@ -2914,7 +2951,7 @@ impl WorldRuntime {
             threshold,
             limits,
         )?;
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     /// Encodes MC 26.3 `0x31` `LightUpdate` packet payload for an already-sent adjacent chunk.
@@ -3449,18 +3486,11 @@ impl WorldRuntime {
             .dimensions
             .dimension(dim)
             .generator()
-            .structure_planner()
-            .stronghold_rings
-            .iter()
+            .nearest_stronghold([pos[0] as i32, pos[2] as i32], 8)
             .map(|c| BlockPos {
                 x: c.x * 16 + 8,
                 y: 32,
                 z: c.z * 16 + 8,
-            })
-            .min_by_key(|b| {
-                let dx = i64::from(b.x) - pos[0] as i64;
-                let dz = i64::from(b.z) - pos[2] as i64;
-                dx * dx + dz * dz
             })
         else {
             return false;
@@ -5307,6 +5337,13 @@ impl WorldRuntime {
         };
         entity.health = 0.0;
         entity.removed = true;
+        if entity.meta().mob {
+            self.pending_events.push(RuntimeEvent::EntityEvent {
+                dimension: dim,
+                entity_id: id,
+                status: 3,
+            });
+        }
         Ok(true)
     }
 
@@ -8030,16 +8067,27 @@ impl WorldRuntime {
         Ok(report)
     }
 
-    fn random_tick_chunks(&self, dim: DimensionId) -> BTreeSet<ChunkPos> {
-        let ds = self.dimensions.dimension(dim);
-        let mut chunks = BTreeSet::new();
-        for player in self
+    // Environment ticks and the spawn cap both use unions of chunk
+    // windows. Deduplicate their centers before any store or light lookups.
+    fn simulation_centers(&self, dim: DimensionId) -> Vec<ChunkPos> {
+        let mut centers: Vec<_> = self
             .players
             .values()
             .filter(|p| p.dimension == dim && p.health > 0. && !p.spectator)
-        {
-            let cx = (player.position[0].floor() as i32).div_euclid(16);
-            let cz = (player.position[2].floor() as i32).div_euclid(16);
+            .map(|p| ChunkPos {
+                x: (p.position[0].floor() as i32).div_euclid(16),
+                z: (p.position[2].floor() as i32).div_euclid(16),
+            })
+            .collect();
+        centers.sort_unstable();
+        centers.dedup();
+        centers
+    }
+
+    fn random_tick_chunks(&self, dim: DimensionId, centers: &[ChunkPos]) -> BTreeSet<ChunkPos> {
+        let ds = self.dimensions.dimension(dim);
+        let mut chunks = BTreeSet::new();
+        for &ChunkPos { x: cx, z: cz } in centers {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let pos = ChunkPos {
@@ -8076,10 +8124,11 @@ impl WorldRuntime {
         // sampled exactly once. Only loaded terrain participates. The hard
         // section budget also bounds snapshot memory for large player lists.
         let geom = dim.geometry();
+        let centers = self.simulation_centers(dim);
         let mut env_snapshots = Vec::new();
         if random_tick_speed > 0 {
             let ds = self.dimensions.dimension(dim);
-            let chunks = self.random_tick_chunks(dim);
+            let chunks = self.random_tick_chunks(dim, &centers);
             let limit = MAX_RANDOM_TICKS_PER_DIM_TICK as usize / geom.section_count;
             let offset = if chunks.len() > limit {
                 world_tick as usize % chunks.len()
@@ -8600,7 +8649,7 @@ impl WorldRuntime {
                 let mut entity_ev = BufferedEntityEvents::new(dim);
                 if self.gamerules.rule_bool("spawn_mobs") {
                     let state = &*bridge.dim_state;
-                    let chunks = state.store().loaded_chunks();
+                    let chunks = state.spawning_chunks(&centers);
                     mob_behaviors::NaturalSpawner::spawn_around_players_with_rules(
                         &mut rt.entities,
                         &bridge,
@@ -8704,6 +8753,16 @@ impl WorldRuntime {
                     }
                 }
                 trident::recover_landed(&mut rt.entities, &mut rt.dropped_stacks);
+                // Direct kills already emitted their death event before this
+                // tick. Physical removal may happen one tick later.
+                entity_ev.events.retain(|event| match event {
+                    RuntimeEvent::EntityEvent {
+                        entity_id,
+                        status: 3,
+                        ..
+                    } => before_ids.contains(entity_id),
+                    _ => true,
+                });
                 entity_ev.flush_into(
                     &mut rt.entities,
                     &mut self.pending_events,
@@ -14405,20 +14464,16 @@ impl WorldRuntime {
         }
 
         if let Some(struct_id) = structure_from_name(bare) {
-            let planner = generator.structure_planner();
             if bare.ends_with("stronghold") && dim == DimensionId::Overworld {
-                let mut best: Option<(i64, BlockPos)> = None;
-                for &cp in &planner.stronghold_rings {
-                    let bx = cp.x * 16 + 4;
-                    let bz = cp.z * 16 + 4;
-                    let d2 = i64::from(bx - origin.x).pow(2) + i64::from(bz - origin.z).pow(2);
-                    if d2 <= i64::from(radius) * i64::from(radius)
-                        && best.is_none_or(|(bd2, _)| d2 < bd2)
-                    {
-                        best = Some((d2, BlockPos { x: bx, y: 0, z: bz }));
-                    }
-                }
-                return Ok(best.map(|(_, bp)| bp));
+                let Some(cp) = generator.nearest_stronghold([origin.x, origin.z], 4) else {
+                    return Ok(None);
+                };
+                let bx = cp.x * 16 + 4;
+                let bz = cp.z * 16 + 4;
+                let dx = i128::from(bx) - i128::from(origin.x);
+                let dz = i128::from(bz) - i128::from(origin.z);
+                let within = dx * dx + dz * dz <= i128::from(radius).pow(2);
+                return Ok(within.then_some(BlockPos { x: bx, y: 0, z: bz }));
             }
             let st_meta = &STRUCTURES[usize::from(struct_id.0)];
             let origin_cx = origin.x.div_euclid(16);
@@ -14451,7 +14506,7 @@ impl WorldRuntime {
                                 let probe_cx = (gx0 + gdx) * spacing;
                                 let probe_cz = (gz0 + gdz) * spacing;
                                 let cand = random_spread_chunk(
-                                    planner.seed,
+                                    generator.seed(),
                                     spacing,
                                     separation,
                                     spread_type,
@@ -14459,7 +14514,7 @@ impl WorldRuntime {
                                     probe_cx,
                                     probe_cz,
                                 );
-                                if !planner.is_placement_chunk_for_set(set_idx, cand) {
+                                if !generator.is_placement_chunk_for_set(set_idx, cand) {
                                     continue;
                                 }
                                 let bx = cand.x * 16 + 8;
@@ -14554,6 +14609,14 @@ impl BufferedEntityEvents {
 }
 
 impl EntityWorldAccess for BufferedEntityEvents {
+    fn mob_died(&mut self, entity_id: i32) {
+        self.events.push(RuntimeEvent::EntityEvent {
+            dimension: self.dimension,
+            entity_id,
+            status: 3,
+        });
+    }
+
     fn projectile_landed(&mut self, pos: [f64; 3], owner: Option<i32>) {
         if self.impacts.len() < 256 {
             self.impacts.push((event_position(pos), owner));
@@ -21063,6 +21126,74 @@ mod tests {
             .locate_nearest_biome_or_structure(dim, BlockPos { x: 0, y: 64, z: 0 }, "plains", 5000)
             .map_err(|e| format!("{e:?}"))?;
         assert!(found_plains.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn simulation_centers_read_current_columns_after_edits() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let dim = DimensionId::Overworld;
+        let mut bridge = DimWorldBridge::new(
+            dim,
+            rt.dimensions.dimension_mut(dim),
+            None,
+            &mut rt.edit_budget,
+            &mut rt.overworld.block_deltas,
+            &mut rt.overworld.block_entities,
+            0,
+            0,
+            0,
+            &rt.gamerules,
+        );
+        let west = BlockPos {
+            x: -1,
+            y: 200,
+            z: 0,
+        };
+        let east = BlockPos { x: 0, ..west };
+        let read = |b: &DimWorldBridge<'_>, p| b.get_block(p).map_err(|e| format!("{e:?}"));
+        let east_before = read(&bridge, east)?;
+        let before = read(&bridge, west)?;
+        let changed = VanillaBlockState(u32::from(before.0 == 0));
+        let result = bridge.set_block(west, changed);
+        assert_eq!(result.map_err(|e| format!("{e:?}"))?, before);
+        assert_eq!(read(&bridge, west)?, changed);
+        assert_eq!(read(&bridge, west)?, changed);
+        assert_eq!(read(&bridge, east)?, east_before);
+        assert_eq!(read(&bridge, west)?, changed);
+        Ok(())
+    }
+
+    #[test]
+    fn simulation_centers_deduplicate_only_living_players() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        for i in 0..6 {
+            rt.admit_or_get_player([i; 16], format!("Player{i}"));
+            let p = rt.players.get_mut(&[i; 16]).ok_or("missing player")?;
+            p.position = [f64::from(i) - 1.0, 65., 0.5];
+            if i >= 3 {
+                p.position[2] = 32.;
+            }
+            p.health = if i == 3 { 0. } else { 20. };
+            p.spectator = i == 4;
+            if i == 5 {
+                p.dimension = DimensionId::Nether;
+            }
+        }
+        let dim = DimensionId::Overworld;
+        let centers = rt.simulation_centers(dim);
+        assert_eq!(centers, [ChunkPos { x: -1, z: 0 }, ChunkPos { x: 0, z: 0 }]);
+        let chunks = rt.random_tick_chunks(dim, &centers);
+        assert_eq!(chunks.len(), 9);
+        assert_eq!(rt.dimensions.dimension(dim).spawning_chunks(&centers), 9);
         Ok(())
     }
 

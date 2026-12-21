@@ -1,6 +1,112 @@
 //! Opt-in wall-clock tests. Run in release mode, with one test thread.
 use super::*;
 
+mod socket_load;
+
+#[test]
+#[ignore = "one idle warm-up, then two 25x25 joins with 75 ms acknowledgement delay"]
+fn stream_warm_view() -> Result<(), String> {
+    let cfg = super::super::tests::test_config()?;
+    let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
+    let dim = VanillaDimensionId::Overworld;
+    let rt = world.coordinator.runtime_mut();
+    rt.spawn_mob(dim, EntityTypeId::COW, [6.5, 75., 8.5])
+        .map_err(|e| format!("{e:?}"))?;
+    let before = rt.to_checkpoint_v3(1).map_err(|e| format!("{e:?}"))?;
+    let start = Instant::now();
+    world.begin_idle_view();
+    assert!(world.warming_view());
+    while world.warming_view() {
+        assert!(start.elapsed() < Duration::from_secs(180));
+        world.poll_chunk_streams()?;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed = start.elapsed();
+    let rt = world.coordinator.runtime();
+    let after = rt.to_checkpoint_v3(1).map_err(|e| format!("{e:?}"))?;
+    assert!(before == after, "idle terrain changed the checkpoint");
+    let state = rt.dimensions.dimension(dim);
+    assert!(!state.is_mob_ticking(rt.default_spawn_pos));
+    eprintln!(
+        "idle_prepare_ms={} generated={} checkpoint_unchanged=true",
+        elapsed.as_millis(),
+        world.streams.generated
+    );
+
+    // A cached packet must not mask a later edit.
+    let center = ironleaf_world::chunk_position(rt.default_spawn_pos);
+    let mut block = rt.default_spawn_pos;
+    block.y = 160;
+    let old = world.stage_chunk_frame(center)?;
+    let stone = vanilla_blocks::default_state_by_name("stone").ok_or("stone")?;
+    world
+        .coordinator
+        .runtime_mut()
+        .set_block(dim, block, stone)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(old != world.stage_chunk_frame(center)?);
+
+    let generated = world.streams.generated;
+    for serial in [true, false] {
+        let start = Instant::now();
+        let id = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
+        let join = start.elapsed();
+        let viewer = world.players.get_mut(&id).ok_or("viewer")?;
+        assert_eq!(viewer.sent_chunks.len(), 9);
+        viewer.chunk_flow.stop_and_wait = serial;
+        viewer.outbound.clear();
+        let teleport = viewer.pending_teleport_id.ok_or("teleport")?;
+        world.handle_accept_teleportation(id, teleport, None);
+        world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
+        let delay = Duration::from_millis(75);
+        let mut deadlines = VecDeque::from([Instant::now() + delay]);
+        let mut next = Instant::now();
+        let mut first_201 = None;
+        let mut peak = 0;
+        let mut sent = 9;
+        let mut ticks = 0;
+        while sent < 625 {
+            let now = Instant::now();
+            assert!(start.elapsed() < Duration::from_secs(60));
+            while deadlines.front().is_some_and(|&at| at <= now) {
+                deadlines.pop_front();
+                world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+            }
+            if now >= next {
+                world.step_world_tick()?;
+                ticks += 1;
+                next += Duration::from_millis(50);
+            }
+            world.poll_chunk_streams()?;
+            let p = world.players.get_mut(&id).ok_or("lost viewer")?;
+            assert!(!p.pending_disconnect);
+            if p.sent_chunks.len() > sent {
+                assert!(p.sent_chunks.len() - sent <= STREAMING_BATCH_CHUNKS);
+                deadlines.push_back(Instant::now() + delay);
+                sent = p.sent_chunks.len();
+                if sent >= 201 {
+                    first_201.get_or_insert(start.elapsed().as_millis());
+                }
+            }
+            assert_eq!(deadlines.len(), p.chunk_flow.outstanding.len());
+            peak = peak.max(deadlines.len());
+            p.outbound.clear();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(peak, if serial { 1 } else { PIPELINE_BATCHES });
+        assert_eq!(world.streams.generated, generated);
+        assert_eq!(world.streams.corrections, 0);
+        eprintln!(
+            "warm serial={serial} join_us={} first201_ms={first_201:?} all625_ms={} ack_ms=75 peak={peak} ticks={ticks}",
+            join.as_micros(),
+            elapsed.as_millis()
+        );
+        world.remove_player(id);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "wall-clock chunk streaming benchmark"]
 fn stream_cold_view() -> Result<(), String> {
@@ -8,9 +114,144 @@ fn stream_cold_view() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "single player moving to an entirely unexplored 25x25 view"]
+fn stream_unexplored_view() -> Result<(), String> {
+    let cfg = super::super::tests::test_config()?;
+    let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
+    let id = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
+    let dim = VanillaDimensionId::Overworld;
+    world.handle_accept_teleportation(id, 1, None);
+    world.handle_client_packet(id, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
+    world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+    let center = ChunkPos { x: 412, z: -300 };
+    let store = world
+        .coordinator
+        .runtime()
+        .dimensions
+        .dimension(dim)
+        .store();
+    for z in center.z - 13..=center.z + 13 {
+        for x in center.x - 13..=center.x + 13 {
+            assert!(!store.is_loaded(ChunkPos { x, z }));
+        }
+    }
+
+    // Include the teleport, all 729 terrain jobs (625 + lighting halo),
+    // simulation, edit replay and compression. No idle preparation.
+    let before = world.streams.generated;
+    let prepared = |w: &MultiplayerWorld| {
+        w.coordinator
+            .runtime()
+            .overworld
+            .adapter
+            .as_ref()
+            .map_or(0, |a| a.prepared_frame_hits())
+    };
+    let hits = prepared(&world);
+    let bytes = world.streams.queued_chunk_bytes;
+    let start = Instant::now();
+    let x = f64::from(center.x * 16) + 8.5;
+    let z = f64::from(center.z * 16) + 8.5;
+    world.teleport_player_to(id, dim, x, 135., z, 0., 0.);
+    if let Some(tid) = world.players[&id].pending_teleport_id {
+        world.handle_accept_teleportation(id, tid, None);
+    }
+    assert_eq!(world.players[&id].center_chunk, center);
+    let mut next = start;
+    let mut ticks = Vec::new();
+    let mut milestones = [None; 4];
+    let mut first_install = None;
+    let mut last_install = Duration::ZERO;
+    let mut poll_time = Duration::ZERO;
+    let mut sleep_time = Duration::ZERO;
+    let mut polls = 0_usize;
+    let mut lighting_polls = 0_usize;
+    while start.elapsed() < Duration::from_secs(180) {
+        let now = Instant::now();
+        if now >= next {
+            world.step_world_tick()?;
+            ticks.push(now.elapsed());
+            next += Duration::from_millis(50);
+            if next <= now {
+                next = now + Duration::from_millis(50);
+            }
+        }
+        let previous = world.streams.generated;
+        let poll = Instant::now();
+        world.poll_chunk_streams()?;
+        poll_time += poll.elapsed();
+        polls += 1;
+        if previous != world.streams.generated {
+            last_install = start.elapsed();
+            first_install.get_or_insert(last_install);
+        }
+        let state = world.coordinator.runtime().dimensions.dimension(dim);
+        lighting_polls += usize::from(state.pending_stream_light().is_some());
+        let p = world.players.get_mut(&id).ok_or("player dropped")?;
+        assert!(!p.pending_disconnect);
+        for (time, count) in milestones.iter_mut().zip([1, 9, 201, 625]) {
+            if p.sent_chunks.len() >= count {
+                time.get_or_insert(start.elapsed());
+            }
+        }
+        if milestones[3].is_some() {
+            break;
+        }
+        p.outbound.clear();
+        let keepalive = p.last_keepalive_id;
+        if p.chunk_flow.waiting() {
+            world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
+        }
+        if let Some(k) = keepalive {
+            world.handle_client_packet(id, 0x1c, &k.to_be_bytes());
+        }
+        let pause = Instant::now();
+        std::thread::sleep(Duration::from_millis(1));
+        sleep_time += pause.elapsed();
+    }
+    let elapsed = start.elapsed();
+    let generated = world.streams.generated - before;
+    // Terrain workers also run during these waits. Sleeping time is not
+    // an estimate of the gain from removing the scheduler delay.
+    eprintln!(
+        "cold timeline cores={} first_install={first_install:?} last_install={last_install:?} polls={polls} lighting_pending={lighting_polls} poll_wall={poll_time:?} sleep_wall={sleep_time:?} tick_wall={:?} frame_wall={:?} prepared_hits={} chunk_bytes={}",
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+        ticks.iter().sum::<Duration>(),
+        world.streams.frame_wall,
+        prepared(&world).saturating_sub(hits),
+        world.streams.queued_chunk_bytes.saturating_sub(bytes)
+    );
+    ticks.sort_unstable();
+    let n = ticks.len();
+    eprintln!(
+        "unexplored streaming at_1_9_201_625={milestones:?} generated={generated} tps={:.2} tick_p99={:?} max_slice={:?}",
+        n as f64 / elapsed.as_secs_f64(),
+        ticks[n * 99 / 100],
+        world.streams.max_slice
+    );
+    let viewer = &world.players[&id];
+    assert_eq!(viewer.sent_chunks.len(), 625);
+    assert!(viewer.pending_chunks.is_empty());
+    assert!(generated >= 729);
+    let state = world.coordinator.runtime().dimensions.dimension(dim);
+    assert!(state.pending_stream_light().is_none());
+    for z in center.z - 13..=center.z + 13 {
+        for x in center.x - 13..=center.x + 13 {
+            let pos = ChunkPos { x, z };
+            assert!(state.store().is_loaded(pos));
+            if x.abs_diff(center.x).max(z.abs_diff(center.z)) <= 12 {
+                assert!(viewer.sent_chunks.contains(&pos));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "cold 25x25 control with no preexisting herd"]
 fn stream_full_cold_view() -> Result<(), String> {
-    stream_view(0, 625)
+    stream_trial(0, 625, true)?;
+    stream_trial(0, 625, false)
 }
 
 #[test]
@@ -29,10 +270,16 @@ fn stream_full_view_at_entity_limit() -> Result<(), String> {
 }
 
 fn stream_view(animals: usize, target: usize) -> Result<(), String> {
+    stream_trial(animals, target, false)
+}
+
+fn stream_trial(animals: usize, target: usize, serial: bool) -> Result<(), String> {
     let cfg = super::super::tests::test_config()?;
     let started = Instant::now();
     let mut world = MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 12)?;
+    world.streams.serial_control = serial;
     let eid = world.admit_player([1; 16], "Test".to_owned(), Vec::new())?;
+    assert_eq!(world.streams.queues.iter().all(VecDeque::is_empty), serial);
     world.handle_accept_teleportation(eid, 1, None);
     world.handle_client_packet(eid, multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID, &[]);
     let player = world.players.get(&eid).ok_or("missing player")?;
@@ -58,6 +305,9 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
     let mut streams_over_50ms = 0usize;
     let period = Duration::from_millis(50);
     let mut sent = 0;
+    let generated_before = world.streams.generated;
+    let mut first_install = None;
+    let mut first_201 = None;
     while sent < target && start.elapsed() < Duration::from_secs(180) {
         let now = Instant::now();
         if now >= next {
@@ -103,13 +353,19 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
         }
         let polled = Instant::now();
         world.poll_chunk_streams()?;
+        if first_install.is_none() && world.streams.generated > generated_before {
+            first_install = Some(start.elapsed());
+        }
         streams_over_50ms += usize::from(polled.elapsed() >= Duration::from_millis(50));
         let p = world.players.get_mut(&eid).ok_or("lost player")?;
         assert!(!p.pending_disconnect, "disconnected after {sent} chunks");
         sent = p.sent_chunks.len();
+        if sent >= 201 && first_201.is_none() {
+            first_201 = Some(start.elapsed());
+        }
         p.outbound.clear();
         let keepalive = p.last_keepalive_id;
-        if p.waiting_chunk_batch_ack {
+        if p.chunk_flow.waiting() {
             world.handle_client_packet(eid, 0x0b, &16_f32.to_be_bytes());
         }
         if let Some(id) = keepalive {
@@ -129,7 +385,7 @@ fn stream_view(animals: usize, target: usize) -> Result<(), String> {
         .entities
         .entities();
     eprintln!(
-        "herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} streams_over_50ms={streams_over_50ms} entities={}",
+        "serial={serial} first_install={first_install:?} first_201={first_201:?} herd={animals} setup={:?} chunks={sent} elapsed={elapsed:?} ticks={n} tps={:.2} tick_p50={:?} tick_p99={:?} tick_max={:?} gap_p99={:?} gap_max={:?} stream_max={:?} streams_over_50ms={streams_over_50ms} entities={}",
         start - started,
         n as f64 / elapsed.as_secs_f64(),
         ticks[n / 2],
@@ -277,7 +533,7 @@ fn sprint_two_clients() -> Result<(), String> {
             assert!(!p.pending_disconnect);
             let keepalive = p.last_keepalive_id;
             p.outbound.clear();
-            if p.waiting_chunk_batch_ack && Instant::now() >= ack[i] {
+            if p.chunk_flow.waiting() && Instant::now() >= ack[i] {
                 world.handle_client_packet(id, 0x0b, &16_f32.to_be_bytes());
                 ack[i] = Instant::now() + Duration::from_millis(75);
             }

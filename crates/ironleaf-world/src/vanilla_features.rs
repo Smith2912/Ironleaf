@@ -451,6 +451,12 @@ pub trait WorldGenRegion {
     fn sea_level(&self) -> i32;
     fn center_chunk(&self) -> ChunkPos;
 
+    /// Optional direct access when this region is exactly the staged window.
+    /// Adapters with different read or write semantics keep the default.
+    fn staged_window(&mut self) -> Option<&mut StagedChunkRegion> {
+        None
+    }
+
     #[inline]
     fn max_y(&self) -> i32 {
         self.min_y() + (self.height() as i32) - 1
@@ -468,9 +474,21 @@ pub trait WorldGenRegion {
     }
 
     fn get_block(&self, x: i32, y: i32, z: i32) -> VanillaBlockState;
+
+    /// Preserve the distinction between an air block and a missing neighbor.
+    fn block_in_bounds(&self, x: i32, y: i32, z: i32) -> Option<VanillaBlockState> {
+        self.in_bounds(x, y, z).then(|| self.get_block(x, y, z))
+    }
+
     fn set_block(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState) -> bool;
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId;
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32;
+
+    /// Inclusive upper bound on all OceanFloorWg probes.
+    fn ocean_floor_ceiling(&self) -> i32 {
+        i32::MAX
+    }
+
     fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: VanillaBlockState);
     fn set_spawner(&mut self, x: i32, y: i32, z: i32, entity: SpawnerEntity);
     fn set_loot_chest(&mut self, x: i32, y: i32, z: i32, loot_table: LootTableId, seed: i64);
@@ -512,12 +530,17 @@ pub trait WorldGenRegion {
 /// Concrete `3x3` chunk-window implementation of `WorldGenRegion` using Y-fast block columns.
 #[derive(Debug, Clone)]
 pub struct StagedChunkRegion {
+    biome_manager: BiomeManager,
+    // Lazy ocean-floor offsets for repeated ore probes in the 3x3 window.
+    ocean_floor: Vec<OnceLock<usize>>,
+    occupied: usize,
     world_seed: i64,
     center_chunk: ChunkPos,
     min_y: i32,
     height: usize,
     sea_level: i32,
     chunks: [Vec<VanillaBlockState>; 9],
+    recording: bool,
     write_mask: [Vec<u64>; 9],
     biomes: [BiomeId; 9],
     biomes_quart: [Option<Vec<BiomeId>>; 9],
@@ -529,6 +552,16 @@ pub struct StagedChunkRegion {
 }
 
 impl StagedChunkRegion {
+    // The generator proves that every cell at and above this offset
+    // in all nine chunks is air, including earlier feature writes.
+    pub(crate) fn bound_occupied_height(&mut self, height: usize) {
+        self.occupied = height.min(self.height);
+    }
+
+    pub(crate) fn into_blocks(self) -> ([Vec<VanillaBlockState>; 9], usize) {
+        (self.chunks, self.occupied)
+    }
+
     pub fn new_filled(
         world_seed: i64,
         center_chunk: ChunkPos,
@@ -544,6 +577,9 @@ impl StagedChunkRegion {
         let chunk_len = 16 * 16 * height;
         let chunks = std::array::from_fn(|_| vec![fill_block; chunk_len]);
         Ok(Self {
+            biome_manager: BiomeManager::from_world_seed(world_seed),
+            ocean_floor: vec![OnceLock::new(); 9 * 256],
+            occupied: height,
             world_seed,
             center_chunk,
             min_y,
@@ -551,6 +587,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes: [fill_biome; 9],
+            recording: false,
             write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
@@ -578,6 +615,9 @@ impl StagedChunkRegion {
             return Err(FeatureError::InvalidChunkDimensions);
         }
         Ok(Self {
+            biome_manager: BiomeManager::from_world_seed(world_seed),
+            ocean_floor: vec![OnceLock::new(); 9 * 256],
+            occupied: height,
             world_seed,
             center_chunk,
             min_y,
@@ -585,6 +625,7 @@ impl StagedChunkRegion {
             sea_level,
             chunks,
             biomes,
+            recording: false,
             write_mask: [const { Vec::new() }; 9],
             biomes_quart: [const { None }; 9],
             scheduled_ticks: Vec::new(),
@@ -622,6 +663,32 @@ impl StagedChunkRegion {
     }
 
     #[inline]
+    fn quart_biome(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
+        let cx = qx >> 2;
+        let cz = qz >> 2;
+        let dx = cx - self.center_chunk.x;
+        let dz = cz - self.center_chunk.z;
+        if dx.abs() > 1 || dz.abs() > 1 {
+            return self.biomes[4];
+        }
+        let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
+        if let Some(quart) = &self.biomes_quart[slot] {
+            let q_height = quart.len() / 16;
+            if q_height > 0 {
+                let lx = (qx & 3) as usize;
+                let lz = (qz & 3) as usize;
+                let q_min_y = self.min_y >> 2;
+                let clamped_qy = (qy - q_min_y).clamp(0, (q_height - 1) as i32) as usize;
+                let q_idx = (lx + lz * 4) * q_height + clamped_qy;
+                if let Some(&b) = quart.get(q_idx) {
+                    return b;
+                }
+            }
+        }
+        self.biomes[slot]
+    }
+
+    #[inline]
     pub fn chunk_blocks(&self, dx: i32, dz: i32) -> Option<&[VanillaBlockState]> {
         if dx.abs() > 1 || dz.abs() > 1 {
             return None;
@@ -633,7 +700,12 @@ impl StagedChunkRegion {
     /// Track final values for explicit writes, including a structure clearing
     /// already empty space. One bit per cell, only during terrain decoration.
     pub(crate) fn record_writes(&mut self) {
-        self.write_mask = std::array::from_fn(|slot| vec![0; self.chunks[slot].len().div_ceil(64)]);
+        // A source usually edits only part of its 3×3 window. An
+        // untouched slot needs neither storage nor a scan at export.
+        self.recording = true;
+        for mask in &mut self.write_mask {
+            mask.clear();
+        }
     }
 
     pub(crate) fn recorded_blocks(&self, slot: usize) -> Box<[(u32, VanillaBlockState)]> {
@@ -660,7 +732,13 @@ impl StagedChunkRegion {
         let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
         // A mutable slice may change any cell. Every chunk has 256
         // columns, so the final mask word is always complete.
-        self.write_mask[slot].fill(u64::MAX);
+        self.occupied = self.height;
+        if self.recording {
+            let mask = &mut self.write_mask[slot];
+            mask.resize(self.chunks[slot].len().div_ceil(64), u64::MAX);
+            mask.fill(u64::MAX);
+        }
+        self.ocean_floor[slot * 256..(slot + 1) * 256].fill_with(OnceLock::new);
         Some(&mut self.chunks[slot])
     }
 
@@ -696,6 +774,10 @@ impl StagedChunkRegion {
 }
 
 impl WorldGenRegion for StagedChunkRegion {
+    fn staged_window(&mut self) -> Option<&mut StagedChunkRegion> {
+        Some(self)
+    }
+
     #[inline]
     fn world_seed(&self) -> i64 {
         self.world_seed
@@ -721,6 +803,11 @@ impl WorldGenRegion for StagedChunkRegion {
         self.center_chunk
     }
 
+    fn block_in_bounds(&self, x: i32, y: i32, z: i32) -> Option<VanillaBlockState> {
+        let (slot, idx) = self.slot_and_idx(x, y, z)?;
+        Some(self.chunks[slot][idx])
+    }
+
     fn get_block(&self, x: i32, y: i32, z: i32) -> VanillaBlockState {
         let Some((slot, idx)) = self.slot_and_idx(x, y, z) else {
             return VanillaBlockState(0);
@@ -732,39 +819,52 @@ impl WorldGenRegion for StagedChunkRegion {
         let Some((slot, idx)) = self.slot_and_idx(x, y, z) else {
             return false;
         };
+        let offset = (y - self.min_y) as usize + 1;
+        self.occupied = self.occupied.max(offset);
+        let column = (x & 15) as usize + ((z & 15) as usize * 16);
+        let floor = &mut self.ocean_floor[slot * 256 + column];
+        if let Some(&top) = floor.get()
+            && offset >= top
+        {
+            if blocks::blocks_motion(state) {
+                *floor = OnceLock::from(offset);
+            } else if offset == top {
+                floor.take();
+            }
+        }
         self.chunks[slot][idx] = state;
-        if let Some(word) = self.write_mask[slot].get_mut(idx / 64) {
-            *word |= 1u64 << (idx % 64);
+        if self.recording {
+            let mask = &mut self.write_mask[slot];
+            if mask.is_empty() {
+                mask.resize(self.chunks[slot].len().div_ceil(64), 0);
+            }
+            mask[idx / 64] |= 1u64 << (idx % 64);
         }
         true
     }
 
     fn get_biome(&self, x: i32, y: i32, z: i32) -> BiomeId {
-        let mgr = BiomeManager::from_world_seed(self.world_seed);
-        mgr.get_biome(x, y, z, |qx, qy, qz| {
-            let cx = qx >> 2;
-            let cz = qz >> 2;
-            let dx = cx - self.center_chunk.x;
-            let dz = cz - self.center_chunk.z;
-            if dx.abs() > 1 || dz.abs() > 1 {
-                return self.biomes[4];
-            }
-            let slot = ((dz + 1) * 3 + (dx + 1)) as usize;
-            if let Some(quart) = &self.biomes_quart[slot] {
-                let q_height = quart.len() / 16;
-                if q_height > 0 {
-                    let lx = (qx & 3) as usize;
-                    let lz = (qz & 3) as usize;
-                    let q_min_y = self.min_y >> 2;
-                    let clamped_qy = (qy - q_min_y).clamp(0, (q_height - 1) as i32) as usize;
-                    let q_idx = (lx + lz * 4) * q_height + clamped_qy;
-                    if let Some(&b) = quart.get(q_idx) {
-                        return b;
-                    }
+        // Voronoi zoom selects exactly one of these eight quart points.
+        // Most feature attempts lie wholly within the same biome.
+        let qx = (x - 2) >> 2;
+        let qy = (y - 2) >> 2;
+        let qz = (z - 2) >> 2;
+        let first = self.quart_biome(qx, qy, qz);
+        for dx in 0..=1 {
+            for dz in 0..=1 {
+                if self.quart_biome(qx + dx, qy + 1, qz + dz) != first
+                    || ((dx | dz) != 0 && self.quart_biome(qx + dx, qy, qz + dz) != first)
+                {
+                    let (x, y, z) = self.biome_manager.zoom_quart(x, y, z);
+                    return self.quart_biome(x, y, z);
                 }
             }
-            self.biomes[slot]
-        })
+        }
+        first
+    }
+
+    fn ocean_floor_ceiling(&self) -> i32 {
+        self.min_y.saturating_add(self.occupied as i32)
     }
 
     fn get_height(&self, kind: HeightmapType, x: i32, z: i32) -> i32 {
@@ -779,9 +879,23 @@ impl WorldGenRegion for StagedChunkRegion {
         let lx = (x & 15) as usize;
         let lz = (z & 15) as usize;
         let col_base = (lx + (lz << 4)) * self.height;
-        let col = &self.chunks[slot][col_base..col_base + self.height];
-        for y_off in (0..self.height).rev() {
+        let col = &self.chunks[slot][col_base..col_base + self.occupied];
+        if matches!(
+            kind,
+            HeightmapType::OceanFloor | HeightmapType::OceanFloorWg
+        ) {
+            let height = self.ocean_floor[slot * 256 + lx + (lz << 4)].get_or_init(|| {
+                col.iter()
+                    .rposition(|&st| st != VanillaBlockState::AIR && blocks::blocks_motion(st))
+                    .map_or(0, |i| i + 1)
+            });
+            return self.min_y + *height as i32;
+        }
+        for y_off in (0..col.len()).rev() {
             let st = col[y_off];
+            if st == VanillaBlockState::AIR {
+                continue;
+            }
             let matched = match kind {
                 HeightmapType::WorldSurface | HeightmapType::WorldSurfaceWg => !blocks::is_air(st),
                 HeightmapType::OceanFloor | HeightmapType::OceanFloorWg => {
@@ -846,8 +960,18 @@ impl WorldGenRegion for StagedChunkRegion {
     }
 
     fn collect_biomes_in_3x3(&self, center: ChunkPos) -> Vec<BiomeId> {
+        self.decoration_biomes(center).0
+    }
+}
+
+impl StagedChunkRegion {
+    // Only a complete set of possible zoom results can prove that a
+    // placement passes the biome filter at every position. Include the
+    // exterior fallback in the proof, never in the placement list.
+    fn decoration_biomes(&self, center: ChunkPos) -> (Vec<BiomeId>, bool) {
         let mut biomes = Vec::new();
-        let mut seen = [false; BIOME_COUNT];
+        let mut seen = [false; BIOME_COUNT + 1];
+        let mut complete = center == self.center_chunk;
         for dz in -1_i32..=1 {
             for dx in -1_i32..=1 {
                 let rel_dx = (center.x + dx) - self.center_chunk.x;
@@ -856,27 +980,26 @@ impl WorldGenRegion for StagedChunkRegion {
                     continue;
                 }
                 let slot = ((rel_dz + 1) * 3 + (rel_dx + 1)) as usize;
-                if let Some(quart) = &self.biomes_quart[slot]
-                    && !quart.is_empty()
-                {
-                    for &b in quart {
-                        let idx = usize::from(b.0);
-                        if idx < BIOME_COUNT && !seen[idx] {
-                            seen[idx] = true;
+                let entries = match self.biomes_quart[slot].as_deref() {
+                    Some(quart) if !quart.is_empty() => {
+                        complete &= quart.len() >= 16;
+                        quart
+                    }
+                    _ => std::slice::from_ref(&self.biomes[slot]),
+                };
+                for &b in entries {
+                    let index = usize::from(b.0).min(BIOME_COUNT);
+                    if !seen[index] {
+                        seen[index] = true;
+                        if index < BIOME_COUNT {
                             biomes.push(b);
                         }
-                    }
-                } else {
-                    let b = self.biomes[slot];
-                    let idx = usize::from(b.0);
-                    if idx < BIOME_COUNT && !seen[idx] {
-                        seen[idx] = true;
-                        biomes.push(b);
                     }
                 }
             }
         }
-        biomes
+        complete &= !seen[BIOME_COUNT] && biomes.contains(&self.biomes[4]);
+        (biomes, complete)
     }
 }
 
@@ -1321,29 +1444,37 @@ pub(crate) fn check_surface_flora(blocks_y_fast: &mut [VanillaBlockState], heigh
         table
     });
     for column in blocks_y_fast.chunks_exact_mut(height.max(1)) {
-        for y in 0..column.len() {
-            let plant = column[y];
-            if flora.get(plant.0 as usize) != Some(&true) {
+        // A full-height column contains many sections of empty sky.
+        // Mixed sections still walk upward across section boundaries.
+        for start in (0..column.len()).step_by(16) {
+            let end = (start + 16).min(column.len());
+            if column[start..end] == [VanillaBlockState::AIR; 16] {
                 continue;
             }
-            let below = if y == 0 {
-                VanillaBlockState::AIR
-            } else {
-                column[y - 1]
-            };
-            let supported = match blocks::get_property(plant, "half") {
-                Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
-                Some("lower") => {
-                    is_supports_vegetation(below)
-                        && column.get(y + 1).is_some_and(|&top| {
-                            blocks::with_property(plant, "half", "upper") == Some(top)
-                        })
+            for y in start..end {
+                let plant = column[y];
+                if flora.get(plant.0 as usize) != Some(&true) {
+                    continue;
                 }
-                _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
-                _ => is_supports_vegetation(below),
-            };
-            if !supported {
-                column[y] = VanillaBlockState::AIR;
+                let below = if y == 0 {
+                    VanillaBlockState::AIR
+                } else {
+                    column[y - 1]
+                };
+                let supported = match blocks::get_property(plant, "half") {
+                    Some("upper") => blocks::with_property(plant, "half", "lower") == Some(below),
+                    Some("lower") => {
+                        is_supports_vegetation(below)
+                            && column.get(y + 1).is_some_and(|&top| {
+                                blocks::with_property(plant, "half", "upper") == Some(top)
+                            })
+                    }
+                    _ if state_block_name(plant) == Some("leaf_litter") => is_sturdy_support(below),
+                    _ => is_supports_vegetation(below),
+                };
+                if !supported {
+                    column[y] = VanillaBlockState::AIR;
+                }
             }
         }
     }
@@ -1779,7 +1910,33 @@ fn place_placed_ref_with_biome(
         return place_leaf(region, rng, eval, origin);
     }
 
+    // The common ore pipeline produces identical starting positions and
+    // exactly one X/Z and Y per repetition. Finish each leaf before drawing
+    // the next position, as in the depth-first modifier stack below.
     let mut any = false;
+    let modifiers = &data_placed::PLACEMENT_MODIFIERS;
+    if active_biome_check.is_none()
+        && let &[count, square, height, biome] = mod_idxs
+        && let StaticPlacementModifier::Count(dist) = modifiers[count]
+        && matches!(modifiers[square], StaticPlacementModifier::InSquare)
+        && let StaticPlacementModifier::HeightRange(range) = modifiers[height]
+        && matches!(modifiers[biome], StaticPlacementModifier::Biome)
+    {
+        for _ in 0..eval_int_dist(dist, rng).clamp(0, 4096) {
+            let x = origin[0] + rng.next_int_bound(16);
+            let z = origin[2] + rng.next_int_bound(16);
+            let y = eval_height_dist(
+                range,
+                rng,
+                region.min_y(),
+                region.height() as i32,
+                region.sea_level(),
+            );
+            any |= place_leaf(region, rng, eval, [x, y, z]);
+        }
+        return any;
+    }
+
     let mut stack: Vec<([i32; 3], usize)> = vec![(origin, 0)];
     let mut modified_positions: Vec<[i32; 3]> = Vec::new();
     while let Some((pos, mod_idx)) = stack.pop() {
@@ -2339,6 +2496,32 @@ fn order_structure_references(starts: &mut [&StructureStart]) {
     }
 }
 
+type FeatureBits = [u64; PLACED_FEATURE_COUNT.div_ceil(64)];
+
+// Index by sorter position to keep feature seed order, including entries
+// shared by several biomes or repeated within one biome.
+fn feature_coverage(
+    step: usize,
+    data: &StepFeatureData,
+    biomes: &[BiomeId],
+) -> (FeatureBits, FeatureBits) {
+    let mut any = FeatureBits::default();
+    let mut all = [u64::MAX; PLACED_FEATURE_COUNT.div_ceil(64)];
+    for &biome in biomes {
+        let mut current = FeatureBits::default();
+        for &id in biome_features_for_step(biome, step) {
+            if let Some(i) = data.index_of(id) {
+                current[i / 64] |= 1 << (i % 64);
+            }
+        }
+        for i in 0..current.len() {
+            any[i] |= current[i];
+            all[i] &= current[i];
+        }
+    }
+    (any, all)
+}
+
 /// Applies all `11` `GenerationStep.Decoration` steps (`structures` + `FeatureSorter` features)
 /// deterministically across `target_chunk` within the `3x3` staged chunk window (`region`),
 /// matching `ChunkGenerator.applyBiomeDecoration` (`ChunkGenerator.java:347-483`).
@@ -2354,11 +2537,13 @@ pub fn apply_biome_decoration_with_structures(
     let mut rng = WorldgenRandom::new_xoroshiro(world_seed);
     let deco_seed = rng.set_decoration_seed(world_seed, origin[0], origin[2]);
 
-    // Collect distinct biomes across ChunkPos.rangeClosed(center, 1) (all 9 chunks, all Y quart layers)
-    let possible_biomes = region.collect_biomes_in_3x3(target_chunk);
+    let (possible_biomes, complete) = if let Some(staged) = region.staged_window() {
+        staged.decoration_biomes(target_chunk)
+    } else {
+        (region.collect_biomes_in_3x3(target_chunk), false)
+    };
     let feature_list = select_feature_sorter_for_biomes(&possible_biomes);
     let mut structure_meta = StructureMetadataBuffer::default();
-    let mut possible_indices: Vec<usize> = Vec::new();
 
     for step in 0..GenerationStep::COUNT {
         let step_enum = GenerationStep::ALL[step];
@@ -2393,22 +2578,18 @@ pub fn apply_biome_decoration_with_structures(
         }
 
         if let Some(step_data) = feature_list.get(step) {
-            possible_indices.clear();
-            for &biome in &possible_biomes {
-                for &pf_id in biome_features_for_step(biome, step) {
-                    if let Some(global_idx) = step_data.index_of(pf_id) {
-                        possible_indices.push(global_idx);
-                    }
+            let (any, all) = feature_coverage(step, step_data, &possible_biomes);
+            for (global_idx, &pf_id) in step_data.features.iter().enumerate() {
+                let word = global_idx / 64;
+                let bit = 1 << (global_idx % 64);
+                if any[word] & bit == 0 {
+                    continue;
                 }
-            }
-            possible_indices.sort_unstable();
-            possible_indices.dedup();
-            for &global_idx in &possible_indices {
-                let pf_id = step_data.features[global_idx];
+                let universal = complete && all[word] & bit != 0;
                 rng.set_feature_seed(deco_seed, global_idx, step);
                 let _ = place_placed_ref_with_biome(
                     PlacedRef::Named(pf_id),
-                    Some((pf_id, step)),
+                    (!universal).then_some((pf_id, step)),
                     region,
                     &mut rng,
                     eval,
@@ -2498,6 +2679,126 @@ mod tests {
             .map(|s| biome_features_for_step(BIOME_THE_END, s).len())
             .sum();
         assert!(end_total > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn universal_ore_filters_keep_the_same_writes_and_random_draws() -> Result<(), FeatureError> {
+        let mut a = StagedChunkRegion::new_filled(
+            31,
+            ChunkPos { x: -1, z: 2 },
+            -64,
+            384,
+            63,
+            crate::vanilla_router::BLOCK_STONE,
+            BIOME_PLAINS,
+        )?;
+        a.record_writes();
+        let mut b = a.clone();
+        let step = GenerationStep::UndergroundOres as usize;
+        let mut first = FeatureEvalContext::new();
+        let mut second = FeatureEvalContext::new();
+        for &id in biome_features_for_step(BIOME_PLAINS, step) {
+            let mut r1 = WorldgenRandom::new_xoroshiro(id as i64);
+            let mut r2 = WorldgenRandom::new_xoroshiro(id as i64);
+            let origin = [-16, -64, 32];
+            let fast = place_placed_ref_with_biome(
+                PlacedRef::Named(id),
+                None,
+                &mut a,
+                &mut r1,
+                &mut first,
+                origin,
+            );
+            let general = place_placed_ref_with_biome(
+                PlacedRef::Named(id),
+                Some((id, step)),
+                &mut b,
+                &mut r2,
+                &mut second,
+                origin,
+            );
+            assert_eq!(fast, general);
+            assert_eq!(r1.next_long(), r2.next_long());
+        }
+        assert!(a.chunks == b.chunks);
+        assert!(a.write_mask == b.write_mask);
+        Ok(())
+    }
+
+    #[test]
+    fn feature_coverage_matches_individual_biome_filters() -> Result<(), FeatureError> {
+        let center = ChunkPos { x: -1, z: 0 };
+        let mut region = StagedChunkRegion::new_filled(
+            7,
+            center,
+            -4,
+            16,
+            0,
+            VanillaBlockState::AIR,
+            BIOME_PLAINS,
+        )?;
+        assert!(region.decoration_biomes(center).1);
+        for slot in 0..9 {
+            region.set_chunk_biomes_quart(slot, vec![BIOME_FOREST; 16]);
+        }
+        // An exterior sample can return plains even if all quarts are forest.
+        assert!(!region.decoration_biomes(center).1);
+        region.set_chunk_biomes_quart(0, vec![BIOME_PLAINS; 16]);
+        assert!(region.decoration_biomes(center).1);
+        assert!(!region.decoration_biomes(ChunkPos { x: 0, z: 0 }).1);
+        region.set_chunk_biomes_quart(0, vec![BIOME_PLAINS; 15]);
+        assert!(!region.decoration_biomes(center).1);
+        region.set_chunk_biomes_quart(1, vec![BIOME_PLAINS; 16]);
+        region.set_chunk_biomes_quart(0, vec![BiomeId(u16::MAX); 16]);
+        assert!(!region.decoration_biomes(center).1);
+
+        for i in 0..BIOME_COUNT {
+            let biomes = [BIOME_FOREST, BiomeId(i as u16), BIOME_PLAINS];
+            let list = select_feature_sorter_for_biomes(&biomes);
+            for (step, data) in list.iter().enumerate() {
+                let (any, all) = feature_coverage(step, data, &biomes);
+                for (idx, &id) in data.features.iter().enumerate() {
+                    let present = |&b| biome_features_for_step(b, step).contains(&id);
+                    let mask = 1 << (idx % 64);
+                    assert_eq!(any[idx / 64] & mask != 0, biomes.iter().any(present));
+                    assert_eq!(all[idx / 64] & mask != 0, biomes.iter().all(present));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ore_probes_follow_point_and_bulk_edits() -> Result<(), FeatureError> {
+        let air = VanillaBlockState::AIR;
+        let stone = crate::vanilla_router::BLOCK_STONE;
+        let mut region = StagedChunkRegion::new_filled(
+            0,
+            ChunkPos { x: 0, z: 0 },
+            -4,
+            16,
+            0,
+            air,
+            BIOME_PLAINS,
+        )?;
+        let floor = |r: &StagedChunkRegion| r.get_height(HeightmapType::OceanFloorWg, -1, 3);
+        region.bound_occupied_height(0);
+        assert_eq!(region.ocean_floor_ceiling(), -4);
+        assert_eq!(floor(&region), -4);
+        assert!(region.set_block(-1, 7, 3, stone));
+        assert_eq!(region.ocean_floor_ceiling(), 8);
+        assert!(region.set_block(-1, 1, 3, stone));
+        assert_eq!(floor(&region), 8);
+        assert!(region.set_block(-1, 7, 3, air));
+        assert_eq!(floor(&region), 2);
+        let column = region
+            .chunk_blocks_mut(-1, 0)
+            .ok_or(FeatureError::EmptyChunkStorage)?;
+        column[(15 + 3 * 16) * 16 + 15] = stone;
+        assert_eq!(region.ocean_floor_ceiling(), 12);
+        assert_eq!(floor(&region), 12);
+        assert_eq!(region.get_height(HeightmapType::OceanFloor, 15, 3), -4);
         Ok(())
     }
 
@@ -2707,6 +3008,35 @@ mod tests {
     }
 
     #[test]
+    fn uniform_quarts_match_zoom_at_cave_and_region_borders() -> Result<(), FeatureError> {
+        let mut region = StagedChunkRegion::new_filled(
+            137,
+            ChunkPos { x: -1, z: 1 },
+            -64,
+            128,
+            63,
+            VanillaBlockState::AIR,
+            BIOME_PLAINS,
+        )?;
+        for slot in [0, 1, 3, 4, 5, 7, 8] {
+            let mut quart = vec![BIOME_PLAINS; 16 * 32];
+            for column in quart.as_chunks_mut::<32>().0 {
+                column[..slot + 1].fill(crate::vanilla_biomes::BIOME_DRIPSTONE_CAVES);
+            }
+            region.set_chunk_biomes_quart(slot, quart);
+        }
+        for x in -36..20 {
+            for z in -4..52 {
+                for y in [-80, -62, -57, -51, -45, -42, -37, -28, 0, 80] {
+                    let (a, b, c) = region.biome_manager.zoom_quart(x, y, z);
+                    assert_eq!(region.get_biome(x, y, z), region.quart_biome(a, b, c));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn quart_3d_biomes_and_real_nbt_templates_work() -> Result<(), FeatureError> {
         use crate::vanilla_biomes::BIOME_DRIPSTONE_CAVES;
 
@@ -2861,6 +3191,12 @@ mod tests {
             [upper, grass, short],
             [grass, lower, leaves],
         ];
+        let mut sections = [air; 49];
+        sections[14..17].copy_from_slice(&[grass, lower, upper]);
+        sections[47..].copy_from_slice(&[lower, upper]);
+        check_surface_flora(&mut sections, 49);
+        assert_eq!(sections[14..17], [grass, lower, upper]);
+        assert_eq!(sections[47..], [air, air]);
         check_surface_flora(columns.as_flattened_mut(), 3);
         assert_eq!(
             columns,

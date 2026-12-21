@@ -575,9 +575,30 @@ struct RegionShard {
     // Socket sessions already use WorldRuntime for terrain and actors.
     editor: Option<ChunkEditor>,
     players: Vec<MultiplayerPlayerState>,
+    player_slots: BTreeMap<[u8; 16], usize>,
     mobs: Vec<MobEntity>,
     tick: u64,
     dirty: bool,
+}
+
+impl RegionShard {
+    fn add_player(&mut self, player: MultiplayerPlayerState) {
+        self.player_slots.insert(player.uuid, self.players.len());
+        self.players.push(player);
+    }
+
+    fn reindex_players(&mut self) {
+        self.player_slots.clear();
+        for (slot, player) in self.players.iter().enumerate() {
+            self.player_slots.insert(player.uuid, slot);
+        }
+    }
+
+    fn remove_player(&mut self, slot: usize) -> MultiplayerPlayerState {
+        let player = self.players.remove(slot);
+        self.reindex_players();
+        player
+    }
 }
 
 use ironleaf_integration::normal_region::{
@@ -842,6 +863,7 @@ impl MultiplayerWorldCoordinator {
                 shard_id: origin_id,
                 editor: legacy_editors.then_some(origin_editor),
                 players: Vec::new(),
+                player_slots: BTreeMap::new(),
                 mobs: Vec::new(),
                 tick: 0,
                 dirty: false,
@@ -850,11 +872,26 @@ impl MultiplayerWorldCoordinator {
 
         let mut saved_players = BTreeMap::new();
         let mut saved_players_v3 = BTreeMap::new();
+        let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
+        if !legacy_editors {
+            eprintln!(
+                "Ironleaf capacity logical_cpus={} memory_bytes={:?} terrain_workers={} chunks_per_dimension={} frame_workers={}",
+                capacity.logical_cpus,
+                capacity.memory_bytes,
+                capacity.view_workers,
+                capacity.chunks_per_dimension,
+                capacity.frame_workers()
+            );
+        }
         let rt_cfg = WorldRuntimeConfig {
             seed: world_seed,
             overworld_radius: shard_radius.clamp(1, 4),
             secondary_radius: 1,
-            max_chunks_per_dimension: 1024,
+            max_chunks_per_dimension: if legacy_editors {
+                1024
+            } else {
+                capacity.chunks_per_dimension
+            },
             ..WorldRuntimeConfig::default()
         };
         let mut runtime = Box::new(if let Some(ref cp3) = loaded_checkpoint {
@@ -1363,11 +1400,9 @@ impl MultiplayerWorldCoordinator {
 
     pub fn player(&self, uuid: &[u8; 16]) -> Option<&MultiplayerPlayerState> {
         let shard_id = self.player_shards.get(uuid)?;
-        self.shards
-            .get(shard_id)?
-            .players
-            .iter()
-            .find(|player| &player.uuid == uuid)
+        let shard = self.shards.get(shard_id)?;
+        let slot = *shard.player_slots.get(uuid)?;
+        shard.players.get(slot).filter(|p| p.uuid == *uuid)
     }
 
     pub fn player_by_entity_id(&self, entity_id: i32) -> Option<&MultiplayerPlayerState> {
@@ -1377,11 +1412,9 @@ impl MultiplayerWorldCoordinator {
 
     pub(crate) fn player_mut(&mut self, uuid: &[u8; 16]) -> Option<&mut MultiplayerPlayerState> {
         let shard_id = self.player_shards.get(uuid).copied()?;
-        self.shards
-            .get_mut(&shard_id)?
-            .players
-            .iter_mut()
-            .find(|player| &player.uuid == uuid)
+        let shard = self.shards.get_mut(&shard_id)?;
+        let slot = *shard.player_slots.get(uuid)?;
+        shard.players.get_mut(slot).filter(|p| p.uuid == *uuid)
     }
 
     pub fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
@@ -1539,7 +1572,7 @@ impl MultiplayerWorldCoordinator {
             self.editor_radius,
             self.world_seed,
         )?;
-        shard.players.push(MultiplayerPlayerState {
+        shard.add_player(MultiplayerPlayerState {
             uuid,
             entity_id,
             username: username.to_owned(),
@@ -1639,11 +1672,8 @@ impl MultiplayerWorldCoordinator {
             return Err(MultiplayerAdmissionError::PlayerNotFound.into());
         };
         let removed = if let Some(shard) = self.shards.get_mut(&shard_id) {
-            let found = shard
-                .players
-                .iter()
-                .position(|player| player.uuid == uuid)
-                .map(|pos| shard.players.remove(pos));
+            let slot = shard.player_slots.get(&uuid).copied();
+            let found = slot.map(|i| shard.remove_player(i));
             shard.dirty = true;
             found
         } else {
@@ -2464,7 +2494,7 @@ impl MultiplayerWorldCoordinator {
                 return Err(CombatRefusal::NotDead.into());
             }
             shard.dirty = true;
-            shard.players.remove(idx)
+            shard.remove_player(idx)
         };
 
         let rt_info = self
@@ -2513,7 +2543,7 @@ impl MultiplayerWorldCoordinator {
 
         if let Some(dest) = self.shards.get_mut(&spawn_shard_id) {
             dest.dirty = true;
-            dest.players.push(player);
+            dest.add_player(player);
         }
         self.player_shards.insert(uuid, spawn_shard_id);
         self.dirty_since_enqueue = true;
@@ -3009,8 +3039,8 @@ impl MultiplayerWorldCoordinator {
                 self.world_seed,
             )?;
             dest.dirty = true;
-            dest.players.push(player.clone());
             self.player_shards.insert(player.uuid, dest_shard_id);
+            dest.add_player(player);
             self.dirty_since_enqueue = true;
         }
         for (uuid, distance) in landings {
@@ -3340,9 +3370,8 @@ fn build_shard_editor(
 ) -> Result<ChunkEditor, MultiplayerError> {
     let center = shard_id.center_chunk();
     let editor_radius = editor_radius.clamp(0, 2);
-    let mut streamer = OverworldStreamer::new(world_seed)
+    let mut streamer = OverworldStreamer::new_full_overworld(world_seed)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
-    streamer.enable_full_overworld_worldgen();
     let snapshots = streamer
         .generate_window(center, editor_radius)
         .map_err(|e| MultiplayerError::Assembly(format!("{e:?}")))?;
@@ -3369,6 +3398,7 @@ fn ensure_shard(
                 shard_id,
                 editor,
                 players: Vec::new(),
+                player_slots: BTreeMap::new(),
                 mobs: Vec::new(),
                 tick: 0,
                 dirty: false,
@@ -3466,11 +3496,10 @@ fn step_single_shard(
     let mut ground_drops = Vec::new();
 
     for intent in intents {
-        let Some(player) = shard
-            .players
-            .iter_mut()
-            .find(|p| p.uuid == intent.player_uuid)
-        else {
+        let Some(&slot) = shard.player_slots.get(&intent.player_uuid) else {
+            return Err(MultiplayerAdmissionError::PlayerNotFound.into());
+        };
+        let Some(player) = shard.players.get_mut(slot) else {
             return Err(MultiplayerAdmissionError::PlayerNotFound.into());
         };
         if player.dead {
@@ -3747,16 +3776,19 @@ fn step_single_shard(
     shard.mobs = retained_mobs;
 
     let mut migrated = Vec::new();
-    let mut retained = Vec::with_capacity(shard.players.len());
-    for player in shard.players.drain(..) {
-        let target_shard = RegionShardId::from_block(player.actor_position);
-        if target_shard != shard.shard_id {
-            migrated.push((player, target_shard));
-        } else {
-            retained.push(player);
-        }
+    // Keep resident inventories in place. Extraction preserves both
+    // iteration orders and moves only the suffix after the first departure.
+    let origin = shard.shard_id;
+    let leaving = shard.players.extract_if(.., |p| {
+        RegionShardId::from_block(p.actor_position) != origin
+    });
+    for player in leaving {
+        let destination = RegionShardId::from_block(player.actor_position);
+        migrated.push((player, destination));
     }
-    shard.players = retained;
+    if !migrated.is_empty() {
+        shard.reindex_players();
+    }
     shard.tick = shard.tick.saturating_add(1);
 
     let players_stepped = intents.len();
@@ -5021,6 +5053,17 @@ mod tests {
                     player.position,
                     server.runtime().players[&intent.player_uuid].position
                 );
+            }
+        }
+        server.retire_player([1; 16]).map_err(show)?;
+        assert!(server.player(&[1; 16]).is_none());
+        let second = server.player_mut(&[2; 16]).ok_or("missing resident")?;
+        assert_eq!(second.uuid, [2; 16]);
+        server.admit_player([1; 16]).map_err(show)?;
+        for shard in server.shards.values() {
+            assert_eq!(shard.players.len(), shard.player_slots.len());
+            for (i, p) in shard.players.iter().enumerate() {
+                assert_eq!(shard.player_slots.get(&p.uuid), Some(&i));
             }
         }
         server.shutdown().map_err(show)?;

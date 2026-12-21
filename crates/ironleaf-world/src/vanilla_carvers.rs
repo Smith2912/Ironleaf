@@ -1,6 +1,8 @@
 //! MC 26.3 (`70d65961` / `2b0e90a6`) `WorldCarver`, `CarvingMask`, and `CarvingContext`
 //! for all 4 vanilla carvers (`cave`, `cave_extra_underground`, `canyon`, `nether_cave`).
 
+use std::sync::Arc;
+
 use ironleaf_model::{BiomeId, ChunkPos, VanillaBlockState, blocks};
 
 use crate::vanilla_biomes::{
@@ -296,6 +298,28 @@ impl CarvingMask {
                 self.any_set = true;
             }
         }
+    }
+
+    // The caller clipped this vertical run to the mask. Split unaligned
+    // runs across the two backing words without revisiting each set bit.
+    #[inline]
+    fn merge_column(&mut self, x: usize, y: i32, z: usize, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        let Some(i) = self.bit_index(x, y, z) else {
+            return;
+        };
+        let word = i >> 6;
+        let shift = i & 63;
+        self.words[word] |= bits << shift;
+        if shift != 0 {
+            let upper = bits >> (64 - shift);
+            if upper != 0 {
+                self.words[word + 1] |= upper;
+            }
+        }
+        self.any_set = true;
     }
 
     #[inline]
@@ -714,6 +738,36 @@ pub fn carve_ellipsoid(
     let min_z_idx = ((z - horizontal_radius).floor() as i32 - chunk_min_z - 1).max(0);
     let max_z_idx = ((z + horizontal_radius).floor() as i32 - chunk_min_z).min(15);
 
+    // Cache each Y and Z normalization once per ellipsoid. Retain the
+    // exact callback order and scalar fallback for unusually tall shapes.
+    if min_x_idx > max_x_idx || min_z_idx > max_z_idx || max_y <= min_y {
+        return;
+    }
+    let span = (max_y - min_y) as usize;
+    if span <= 64 {
+        let mut ys = [0.0; 64];
+        let mut zs = [0.0; 16];
+        for (i, value) in ys[..span].iter_mut().enumerate() {
+            *value = (f64::from(max_y - i as i32) - 0.5 - y) / vertical_radius;
+        }
+        for (value, zi) in zs.iter_mut().zip(min_z_idx..=max_z_idx) {
+            *value = (f64::from(chunk_min_z + zi) + 0.5 - z) / horizontal_radius;
+        }
+        for xi in min_x_idx..=max_x_idx {
+            let xd = (f64::from(chunk_min_x + xi) + 0.5 - x) / horizontal_radius;
+            for (&zd, zi) in zs.iter().zip(min_z_idx..=max_z_idx) {
+                if xd * xd + zd * zd < 1.0 {
+                    let mut bits = 0;
+                    for (i, &yd) in ys[..span].iter().enumerate() {
+                        let keep = !should_skip(xd, yd, zd, max_y - i as i32);
+                        bits = (bits << 1) | u64::from(keep);
+                    }
+                    mask.merge_column(xi as usize, min_y + 1, zi as usize, bits);
+                }
+            }
+        }
+        return;
+    }
     for x_idx in min_x_idx..=max_x_idx {
         let world_x = chunk_min_x + x_idx;
         let xd = (f64::from(world_x) + 0.5 - x) / horizontal_radius;
@@ -736,6 +790,175 @@ pub fn carve_ellipsoid(
     }
 }
 
+// The tunnel walk depends only on its source seed. A target chunk can
+// exit at any earlier step, including before a fork. Keep the exact reach
+// tests on the path, and evaluate them only for chunks an ellipsoid touches.
+struct Reach {
+    x: f64,
+    z: f64,
+    remaining: i32,
+    thickness: f32,
+}
+
+// A winding tunnel repeatedly touches the same few target chunks.
+// Cache the verified trail prefix, never a decision across a fork.
+#[derive(Default)]
+struct ReachTrail {
+    steps: Vec<Reach>,
+    verified: [Option<(ChunkPos, usize)>; 4],
+}
+
+impl ReachTrail {
+    fn rewind(&mut self, checkpoint: usize) {
+        self.steps.truncate(checkpoint);
+        for (_, len) in self.verified.iter_mut().flatten() {
+            *len = (*len).min(checkpoint);
+        }
+    }
+
+    fn reaches(&mut self, chunk: ChunkPos) -> bool {
+        let slot = (chunk.x & 1) | ((chunk.z & 1) << 1);
+        let entry = &mut self.verified[slot as usize];
+        let start = match *entry {
+            Some((pos, len)) if pos == chunk => len,
+            _ => 0,
+        };
+        for (index, step) in self.steps[start..].iter().enumerate() {
+            if !can_reach(chunk, step.x, step.z, 0, step.remaining, step.thickness) {
+                *entry = Some((chunk, start + index));
+                return false;
+            }
+        }
+        *entry = Some((chunk, self.steps.len()));
+        true
+    }
+}
+
+enum CarveShape {
+    Cave(f64),
+    Canyon { min_y: i32, widths: Arc<[f32]> },
+}
+
+struct Cut {
+    center: [f64; 3],
+    horizontal: f64,
+    vertical: f64,
+    shape: CarveShape,
+}
+
+impl Cut {
+    fn apply(&self, chunk: ChunkPos, mask: &mut CarvingMask) {
+        let [x, y, z] = self.center;
+        let (h, v) = (self.horizontal, self.vertical);
+        match &self.shape {
+            CarveShape::Cave(floor) => {
+                carve_ellipsoid(chunk, x, y, z, h, v, mask, |xd, yd, zd, _| {
+                    yd <= *floor || xd * xd + yd * yd + zd * zd >= 1.0
+                });
+            }
+            CarveShape::Canyon { min_y, widths } => {
+                carve_ellipsoid(chunk, x, y, z, h, v, mask, |xd, yd, zd, world_y| {
+                    let y_idx = world_y - min_y;
+                    let factor = if y_idx > 0 {
+                        widths.get((y_idx - 1) as usize).copied().unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    (xd * xd + zd * zd) * f64::from(factor) + yd * yd / 6.0 >= 1.0
+                });
+            }
+        }
+    }
+}
+
+enum CarveTarget<'a> {
+    Single(ChunkPos, &'a mut CarvingMask),
+    Nearby {
+        source: ChunkPos,
+        trail: ReachTrail,
+        cuts: &'a mut Vec<Cut>,
+        targets: &'a mut std::collections::BTreeMap<ChunkPos, Vec<usize>>,
+    },
+}
+
+impl CarveTarget<'_> {
+    fn checkpoint(&self) -> usize {
+        match self {
+            Self::Single(..) => 0,
+            Self::Nearby { trail, .. } => trail.steps.len(),
+        }
+    }
+
+    fn rewind(&mut self, checkpoint: usize) {
+        if let Self::Nearby { trail, .. } = self {
+            trail.rewind(checkpoint);
+        }
+    }
+
+    fn advance(&mut self, x: f64, z: f64, remaining: i32, thickness: f32) -> bool {
+        match self {
+            Self::Single(chunk, _) => can_reach(*chunk, x, z, 0, remaining, thickness),
+            Self::Nearby { trail, .. } => {
+                trail.steps.push(Reach {
+                    x,
+                    z,
+                    remaining,
+                    thickness,
+                });
+                true
+            }
+        }
+    }
+
+    fn ellipsoid(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        horizontal: f64,
+        vertical: f64,
+        shape: CarveShape,
+    ) {
+        let cut = Cut {
+            center: [x, y, z],
+            horizontal,
+            vertical,
+            shape,
+        };
+        match self {
+            Self::Single(chunk, mask) => cut.apply(*chunk, mask),
+            Self::Nearby {
+                source,
+                trail,
+                cuts,
+                targets,
+            } => {
+                let mut needed = false;
+                let range = |p: f64, origin: i32| {
+                    // A horizontal hit requires a block center inside
+                    // the radius. Keep both half-integer endpoints.
+                    let lo = (p - horizontal - 0.5).ceil() as i32 >> 4;
+                    let hi = (p + horizontal - 0.5).floor() as i32 >> 4;
+                    lo.max(origin - CARVER_REACH_CHUNKS)..=hi.min(origin + CARVER_REACH_CHUNKS)
+                };
+                for cx in range(x, source.x) {
+                    for cz in range(z, source.z) {
+                        let chunk = ChunkPos { x: cx, z: cz };
+                        if !trail.reaches(chunk) {
+                            continue;
+                        }
+                        targets.entry(chunk).or_default().push(cuts.len());
+                        needed = true;
+                    }
+                }
+                if needed {
+                    cuts.push(cut);
+                }
+            }
+        }
+    }
+}
+
 impl CaveCarverConfig {
     pub fn carve(
         self,
@@ -745,6 +968,23 @@ impl CaveCarverConfig {
         source_chunk: ChunkPos,
         mask: &mut CarvingMask,
     ) -> bool {
+        self.carve_into(
+            ctx,
+            rng,
+            source_chunk,
+            &mut CarveTarget::Single(target_chunk, mask),
+        );
+        true
+    }
+
+    fn carve_into(
+        self,
+        ctx: CarvingContext,
+        rng: &mut LegacyRandomSource,
+        source_chunk: ChunkPos,
+        target: &mut CarveTarget<'_>,
+    ) {
+        target.rewind(0);
         let max_distance = (DEFAULT_CARVER_RANGE * 2 - 1) << 4;
         let cave_count = self.count.sample(rng);
         let src_min_x = source_chunk.x << 4;
@@ -763,16 +1003,8 @@ impl CaveCarverConfig {
             if next_int_bound(rng, 4) == 0 {
                 let room_y_scale = f64::from(self.room_vertical_radius_multiplier.sample(rng));
                 let room_thickness = 1.0 + rng.next_float() * 6.0;
-                create_room(
-                    target_chunk,
-                    x,
-                    y,
-                    z,
-                    room_thickness,
-                    room_y_scale,
-                    mask,
-                    floor_level,
-                );
+                target.rewind(0);
+                create_room(target, x, y, z, room_thickness, room_y_scale, floor_level);
                 tunnels += next_int_bound(rng, 4);
             }
 
@@ -785,8 +1017,9 @@ impl CaveCarverConfig {
                 }
                 let dist = max_distance - next_int_bound(rng, max_distance / 4);
                 let tunnel_seed = rng.next_long();
+                target.rewind(0);
                 create_tunnel(
-                    target_chunk,
+                    target,
                     tunnel_seed,
                     x,
                     y,
@@ -799,43 +1032,37 @@ impl CaveCarverConfig {
                     0,
                     dist,
                     start_v_mult,
-                    mask,
                     floor_level,
                 );
             }
         }
-        true
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_room(
-    chunk: ChunkPos,
+    target: &mut CarveTarget<'_>,
     x: f64,
     y: f64,
     z: f64,
     thickness: f32,
     y_scale: f64,
-    mask: &mut CarvingMask,
     floor_level: f64,
 ) {
     let horizontal_radius = 1.5 + f64::from(mc_sin(1.570_796_370_506_286_6) * thickness);
     let vertical_radius = horizontal_radius * y_scale;
-    carve_ellipsoid(
-        chunk,
+    target.ellipsoid(
         x + 1.0,
         y,
         z,
         horizontal_radius,
         vertical_radius,
-        mask,
-        |xd, yd, zd, _| yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0,
+        CarveShape::Cave(floor_level),
     );
 }
 
 #[allow(clippy::too_many_arguments)]
 fn create_tunnel(
-    chunk: ChunkPos,
+    target: &mut CarveTarget<'_>,
     tunnel_seed: i64,
     mut x: f64,
     mut y: f64,
@@ -848,7 +1075,6 @@ fn create_tunnel(
     step: i32,
     dist: i32,
     y_scale: f64,
-    mask: &mut CarvingMask,
     floor_level: f64,
 ) {
     let mut rng = LegacyRandomSource::new(tunnel_seed);
@@ -877,10 +1103,11 @@ fn create_tunnel(
         y_rota += (rng.next_float() - rng.next_float()) * rng.next_float() * 4.0;
 
         if current_step == split_point && thickness > 1.0 {
+            let fork = target.checkpoint();
             let s1 = rng.next_long();
             let t1 = rng.next_float() * 0.5 + 0.5;
             create_tunnel(
-                chunk,
+                target,
                 s1,
                 x,
                 y,
@@ -893,13 +1120,13 @@ fn create_tunnel(
                 current_step,
                 dist,
                 1.0,
-                mask,
                 floor_level,
             );
+            target.rewind(fork);
             let s2 = rng.next_long();
             let t2 = rng.next_float() * 0.5 + 0.5;
             create_tunnel(
-                chunk,
+                target,
                 s2,
                 x,
                 y,
@@ -912,25 +1139,22 @@ fn create_tunnel(
                 current_step,
                 dist,
                 1.0,
-                mask,
                 floor_level,
             );
             return;
         }
 
         if next_int_bound(&mut rng, 4) != 0 {
-            if !can_reach(chunk, x, z, current_step, dist, thickness) {
+            if !target.advance(x, z, dist - current_step, thickness) {
                 return;
             }
-            carve_ellipsoid(
-                chunk,
+            target.ellipsoid(
                 x,
                 y,
                 z,
                 horizontal_radius * h_mult,
                 vertical_radius * v_mult,
-                mask,
-                |xd, yd, zd, _| yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0,
+                CarveShape::Cave(floor_level),
             );
         }
     }
@@ -945,6 +1169,23 @@ impl CanyonCarverConfig {
         source_chunk: ChunkPos,
         mask: &mut CarvingMask,
     ) -> bool {
+        self.carve_into(
+            ctx,
+            rng,
+            source_chunk,
+            &mut CarveTarget::Single(target_chunk, mask),
+        );
+        true
+    }
+
+    fn carve_into(
+        self,
+        ctx: CarvingContext,
+        rng: &mut LegacyRandomSource,
+        source_chunk: ChunkPos,
+        target: &mut CarveTarget<'_>,
+    ) {
+        target.rewind(0);
         let max_distance = (DEFAULT_CARVER_RANGE * 2 - 1) * 16;
         let src_min_x = source_chunk.x << 4;
         let src_min_z = source_chunk.z << 4;
@@ -959,7 +1200,7 @@ impl CanyonCarverConfig {
         let tunnel_seed = rng.next_long();
         self.do_carve(
             ctx,
-            target_chunk,
+            target,
             tunnel_seed,
             x,
             y,
@@ -970,16 +1211,14 @@ impl CanyonCarverConfig {
             0,
             dist,
             y_scale,
-            mask,
         );
-        true
     }
 
     #[allow(clippy::too_many_arguments)]
     fn do_carve(
         self,
         ctx: CarvingContext,
-        chunk: ChunkPos,
+        target: &mut CarveTarget<'_>,
         tunnel_seed: i64,
         mut x: f64,
         mut y: f64,
@@ -990,10 +1229,9 @@ impl CanyonCarverConfig {
         step: i32,
         distance: i32,
         y_scale: f64,
-        mask: &mut CarvingMask,
     ) {
         let mut rng = LegacyRandomSource::new(tunnel_seed);
-        let width_factors = self.init_width_factors(ctx, &mut rng);
+        let widths: Arc<[f32]> = self.init_width_factors(ctx, &mut rng).into();
         let mut y_rota = 0.0_f32;
         let mut x_rota = 0.0_f32;
 
@@ -1025,28 +1263,18 @@ impl CanyonCarverConfig {
             y_rota += (rng.next_float() - rng.next_float()) * rng.next_float() * 4.0;
 
             if next_int_bound(&mut rng, 4) != 0 {
-                if !can_reach(chunk, x, z, current_step, distance, thickness) {
+                if !target.advance(x, z, distance - current_step, thickness) {
                     return;
                 }
-                carve_ellipsoid(
-                    chunk,
+                target.ellipsoid(
                     x,
                     y,
                     z,
                     horizontal_radius,
                     vertical_radius,
-                    mask,
-                    |xd, yd, zd, world_y| {
-                        let y_idx = world_y - ctx.min_gen_y;
-                        let factor = if y_idx > 0 {
-                            width_factors
-                                .get((y_idx - 1) as usize)
-                                .copied()
-                                .unwrap_or(1.0)
-                        } else {
-                            1.0
-                        };
-                        (xd * xd + zd * zd) * f64::from(factor) + yd * yd / 6.0 >= 1.0
+                    CarveShape::Canyon {
+                        min_y: ctx.min_gen_y,
+                        widths: Arc::clone(&widths),
                     },
                 );
             }
@@ -1097,6 +1325,149 @@ pub fn is_uncarvable(state: VanillaBlockState) -> bool {
 #[inline]
 pub fn is_carver_replaceable(state: VanillaBlockState) -> bool {
     !is_uncarvable(state) && !blocks::is_air(state)
+}
+
+/// Keep only geometry and the cuts that reached each target. Applying
+/// a mask never needs to rasterize the rest of the 17×17 neighborhood.
+struct Patch {
+    target: ChunkPos,
+    cuts: Box<[usize]>,
+}
+
+struct CarvingSource {
+    source: ChunkPos,
+    carvers: &'static [CarverId],
+    patches: Box<[Patch]>,
+    cuts: Box<[Cut]>,
+    bytes: usize,
+}
+
+impl CarvingSource {
+    fn build(
+        seed: i64,
+        ctx: CarvingContext,
+        source: ChunkPos,
+        carvers: &'static [CarverId],
+    ) -> Self {
+        let mut cuts = Vec::new();
+        let mut targets = std::collections::BTreeMap::new();
+        let mut target = CarveTarget::Nearby {
+            source,
+            trail: ReachTrail::default(),
+            cuts: &mut cuts,
+            targets: &mut targets,
+        };
+        for (index, &id) in carvers.iter().enumerate() {
+            let mut rng = large_feature_seed(seed.wrapping_add(index as i64), source.x, source.z);
+            let cfg = id.config();
+            if cfg.is_start_chunk(&mut rng) {
+                match cfg {
+                    CarverConfig::Cave(c) => c.carve_into(ctx, &mut rng, source, &mut target),
+                    CarverConfig::Canyon(c) => c.carve_into(ctx, &mut rng, source, &mut target),
+                }
+            }
+        }
+        let mut bytes = std::mem::size_of_val(cuts.as_slice());
+        // Canyon cuts share one immutable width profile per path.
+        let mut last = None;
+        for cut in &cuts {
+            if let CarveShape::Canyon { widths, .. } = &cut.shape
+                && last.is_none_or(|prior| !Arc::ptr_eq(prior, widths))
+            {
+                bytes += std::mem::size_of_val(&**widths) + 2 * size_of::<usize>();
+                last = Some(widths);
+            }
+        }
+        let mut patches = Vec::with_capacity(targets.len());
+        for (target, indices) in targets {
+            bytes += size_of::<Patch>() + std::mem::size_of_val(indices.as_slice());
+            patches.push(Patch {
+                target,
+                cuts: indices.into_boxed_slice(),
+            });
+        }
+        Self {
+            source,
+            carvers,
+            patches: patches.into_boxed_slice(),
+            cuts: cuts.into_boxed_slice(),
+            bytes,
+        }
+    }
+
+    fn apply(&self, chunk: ChunkPos, mask: &mut CarvingMask) {
+        if let Some(patch) = self.patches.iter().find(|p| p.target == chunk) {
+            for &index in &patch.cuts {
+                self.cuts[index].apply(chunk, mask);
+            }
+        }
+    }
+}
+
+/// Per generator, scoped to one seed, dimension and mask height. Up to
+/// 4096 source keys and 8 MiB of cuts and indices, with rotating eviction.
+#[derive(Default)]
+pub(crate) struct CarvingCache {
+    settings: Option<(i64, CarvingContext)>,
+    slots: Vec<Option<CarvingSource>>,
+    bytes: usize,
+    hand: usize,
+}
+
+impl CarvingCache {
+    const CAPACITY: usize = 8 * 1024 * 1024;
+
+    pub(crate) fn mask(
+        &mut self,
+        seed: i64,
+        ctx: CarvingContext,
+        chunk: ChunkPos,
+        mut carvers: impl FnMut(ChunkPos) -> &'static [CarverId],
+    ) -> CarvingMask {
+        if self.settings != Some((seed, ctx)) {
+            self.slots.clear();
+            self.slots.resize_with(64 * 64, || None);
+            self.settings = Some((seed, ctx));
+            self.bytes = 0;
+        }
+        let (min_y, max_y) = ctx.default_mask_bounds(7);
+        let mut mask = CarvingMask::new(min_y, max_y);
+        for dx in -CARVER_REACH_CHUNKS..=CARVER_REACH_CHUNKS {
+            for dz in -CARVER_REACH_CHUNKS..=CARVER_REACH_CHUNKS {
+                let source = ChunkPos {
+                    x: chunk.x + dx,
+                    z: chunk.z + dz,
+                };
+                // Even a hit advances the caller's climate tie state.
+                let ids = carvers(source);
+                let i = ((source.x & 63) + (source.z & 63) * 64) as usize;
+                if let Some(entry) = &self.slots[i]
+                    && entry.source == source
+                    && entry.carvers == ids
+                {
+                    entry.apply(chunk, &mut mask);
+                    continue;
+                }
+                let entry = CarvingSource::build(seed, ctx, source, ids);
+                entry.apply(chunk, &mut mask);
+                if entry.bytes > Self::CAPACITY {
+                    continue;
+                }
+                if let Some(old) = self.slots[i].take() {
+                    self.bytes -= old.bytes;
+                }
+                while self.bytes + entry.bytes > Self::CAPACITY {
+                    if let Some(old) = self.slots[self.hand].take() {
+                        self.bytes -= old.bytes;
+                    }
+                    self.hand = (self.hand + 1) % self.slots.len();
+                }
+                self.bytes += entry.bytes;
+                self.slots[i] = Some(entry);
+            }
+        }
+        mask
+    }
 }
 
 /// Runs all carvers within `+-8` chunks of `target_chunk` into `mask`.
@@ -1176,20 +1547,10 @@ pub fn apply_carving_mask_with_gradient(
     let mycelium = blocks::default_state_by_name("mycelium");
     let dirt = blocks::default_state_by_name("dirt");
 
-    let mut world_surface_wg = [min_y; 256];
-    for x in 0..16_usize {
-        for z in 0..16_usize {
-            let col_base = (x + (z << 4)) * height;
-            for y_off in (0..height).rev() {
-                if let Some(&st) = blocks_y_fast.get(col_base + y_off)
-                    && !blocks::is_air(st)
-                {
-                    world_surface_wg[x + (z << 4)] = min_y + (y_off as i32) + 1;
-                    break;
-                }
-            }
-        }
-    }
+    // The height map only affects exposed top material. Until the
+    // first such replacement all edits are ordinary carves, so a scan
+    // then sees exactly the heights an eager map would have tracked.
+    let mut heights: Option<[i32; 256]> = None;
 
     let chunk_min_x = chunk_pos.x << 4;
     let chunk_min_z = chunk_pos.z << 4;
@@ -1203,6 +1564,7 @@ pub fn apply_carving_mask_with_gradient(
         let col_idx = lx_u + (lz_u << 4);
         let col_base = col_idx * height;
 
+        let mut band = crate::vanilla_router::AquiferBand::new();
         let mut world_y = top_y;
         while world_y >= bottom_y {
             let Some(y_off) = world_y
@@ -1228,24 +1590,25 @@ pub fn apply_carving_mask_with_gradient(
             if Some(existing) == grass_block || Some(existing) == mycelium {
                 has_grass = true;
             }
-            if let Some(carved_state) =
-                aquifer.compute_substance(arena, sampler_ctx, world_x, world_y, world_z, 0.0)
-            {
+            let pos = [world_x, world_y, world_z];
+            if let Some(carved_state) = aquifer.carve(arena, sampler_ctx, pos, &mut band) {
                 let has_fluid = blocks::has_fluid_flag(carved_state);
                 blocks_y_fast[idx] = carved_state;
-                if !blocks::is_air(carved_state) {
-                    if world_y + 1 > world_surface_wg[col_idx] {
-                        world_surface_wg[col_idx] = world_y + 1;
-                    }
-                } else if world_y + 1 == world_surface_wg[col_idx] {
-                    let mut new_h = min_y;
-                    for sy in (0..y_off).rev() {
-                        if !blocks::is_air(blocks_y_fast[col_base + sy]) {
-                            new_h = min_y + (sy as i32) + 1;
-                            break;
+                if let Some(world_surface_wg) = &mut heights {
+                    if !blocks::is_air(carved_state) {
+                        if world_y + 1 > world_surface_wg[col_idx] {
+                            world_surface_wg[col_idx] = world_y + 1;
                         }
+                    } else if world_y + 1 == world_surface_wg[col_idx] {
+                        let mut new_h = min_y;
+                        for sy in (0..y_off).rev() {
+                            if !blocks::is_air(blocks_y_fast[col_base + sy]) {
+                                new_h = min_y + (sy as i32) + 1;
+                                break;
+                            }
+                        }
+                        world_surface_wg[col_idx] = new_h;
                     }
-                    world_surface_wg[col_idx] = new_h;
                 }
                 if aquifer.should_schedule_fluid_update() && has_fluid {
                     fluid_updates.push([world_x, world_y, world_z]);
@@ -1253,6 +1616,16 @@ pub fn apply_carving_mask_with_gradient(
                 if has_grass && y_off > 0 {
                     let below_idx = idx - 1;
                     if blocks_y_fast.get(below_idx).copied() == dirt {
+                        let world_surface_wg = heights.get_or_insert_with(|| {
+                            std::array::from_fn(|i| {
+                                let start = i * height;
+                                let end = (start + height).min(blocks_y_fast.len());
+                                blocks_y_fast
+                                    .get(start..end)
+                                    .and_then(|col| col.iter().rposition(|&s| !blocks::is_air(s)))
+                                    .map_or(min_y, |y| min_y + y as i32 + 1)
+                            })
+                        });
                         let gx = world_surface_wg[lx_u.min(14) + 1 + (lz_u << 4)]
                             - world_surface_wg[lx_u.saturating_sub(1) + (lz_u << 4)];
                         let gz = world_surface_wg[lx_u + ((lz_u.min(14) + 1) << 4)]
@@ -1317,6 +1690,139 @@ mod tests {
                 (15, 15, 312, 312)
             ]
         );
+    }
+
+    #[test]
+    fn carved_spans_match_individual_bits_across_words() {
+        let chunk = ChunkPos { x: -1, z: 3 };
+        for h in [0.25, 1.75, 7.0, 31.0, 34.0, 80.0] {
+            for y in [-64.5, -1.3, 58.5, 234.0, 318.0] {
+                let mut actual = CarvingMask::new(-64, 318);
+                let mut expected = actual.clone();
+                let inside = |x: f64, y: f64, z: f64| x * x + y * y + z * z < 1.0;
+                carve_ellipsoid(
+                    chunk,
+                    -3.2,
+                    y,
+                    51.5,
+                    4.2,
+                    h,
+                    &mut actual,
+                    |dx, dy, dz, _| !inside(dx, dy, dz),
+                );
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let dx = (x as f64 - 16.0 + 0.5 + 3.2) / 4.2;
+                        let dz = (z as f64 + 48.0 + 0.5 - 51.5) / 4.2;
+                        for by in -63..=318 {
+                            if inside(dx, (f64::from(by) - 0.5 - y) / h, dz) {
+                                expected.carve(x, by, z);
+                            }
+                        }
+                    }
+                }
+                assert!(actual == expected, "y={y} radius={h}");
+            }
+        }
+    }
+
+    #[test]
+    fn reach_prefix_rechecks_sibling_forks_and_collisions() {
+        let mut trail = ReachTrail::default();
+        let a = ChunkPos { x: -1, z: -2 };
+        let b = ChunkPos { x: 1, z: -2 };
+        let step = |x| Reach {
+            x,
+            z: -24.0,
+            remaining: 0,
+            thickness: 1.0,
+        };
+        trail.steps.push(step(8.0));
+        assert!(trail.reaches(a));
+        trail.steps.push(step(-8.0));
+        assert!(trail.reaches(a));
+        assert!(!trail.reaches(b));
+        assert!(trail.reaches(a));
+        trail.rewind(1);
+        trail.steps.push(step(24.0));
+        assert!(!trail.reaches(a));
+        assert!(trail.reaches(b));
+        trail.rewind(0);
+        trail.steps.push(step(-8.0));
+        assert!(!trail.reaches(b));
+    }
+
+    #[test]
+    fn delayed_cuts_cover_all_corner_masks() {
+        let source = ChunkPos { x: -1, z: -1 };
+        let mut hits = [0; 2];
+        for i in 0..4096_i64 {
+            if i >= 64 && hits.into_iter().all(|count| count > 0) {
+                break;
+            }
+            let seed = (i - 32) * 1_000_003;
+            let ctx = CarvingContext::OVERWORLD;
+            let ids = &OVERWORLD_BIOME_CARVERS[..];
+            let origin = CarvingSource::build(seed, ctx, source, ids);
+            if origin.cuts.is_empty() {
+                continue;
+            }
+            let (min_y, max_y) = ctx.default_mask_bounds(7);
+            for patch in &origin.patches {
+                for &idx in &patch.cuts {
+                    let canyon = matches!(origin.cuts[idx].shape, CarveShape::Canyon { .. });
+                    hits[usize::from(canyon)] += 1;
+                }
+            }
+            for x in -3..=1 {
+                for z in -3..=1 {
+                    let chunk = ChunkPos { x, z };
+                    let mut expected = CarvingMask::new(min_y, max_y);
+                    let mut actual = expected.clone();
+                    origin.apply(chunk, &mut actual);
+                    populate_carving_mask(
+                        seed,
+                        ctx,
+                        chunk,
+                        |pos| if pos == source { ids } else { &[] },
+                        &mut expected,
+                    );
+                    assert!(actual == expected, "seed={seed}, chunk={chunk:?}");
+                }
+            }
+        }
+        assert!(hits.into_iter().all(|count| count > 0));
+    }
+
+    #[test]
+    fn cached_carvers_match_individual_source_walks() {
+        let mut cache = CarvingCache::default();
+        for (ctx, ids) in [
+            (CarvingContext::OVERWORLD, &OVERWORLD_BIOME_CARVERS[..]),
+            (CarvingContext::NETHER, &NETHER_BIOME_CARVERS[..]),
+        ] {
+            let (min_y, max_y) = ctx.default_mask_bounds(7);
+            for seed in [0, 123456789, -11235] {
+                let mut hits = 0;
+                for x in [-3, -2, -1, 0, 1, 2, 62, -2] {
+                    let pos = ChunkPos { x, z: -4 };
+                    let mut expected = CarvingMask::new(min_y, max_y);
+                    populate_carving_mask(seed, ctx, pos, |_| ids, &mut expected);
+                    let mut calls = 0;
+                    let actual = cache.mask(seed, ctx, pos, |source| {
+                        assert_eq!(source.x, pos.x + calls / 17 - 8);
+                        assert_eq!(source.z, pos.z + calls % 17 - 8);
+                        calls += 1;
+                        ids
+                    });
+                    assert_eq!(calls, 289);
+                    assert!(actual == expected, "seed={seed} chunk={pos:?} ctx={ctx:?}");
+                    hits += actual.set_count();
+                    assert!(cache.bytes <= CarvingCache::CAPACITY);
+                }
+                assert!(hits > 0);
+            }
+        }
     }
 
     #[test]

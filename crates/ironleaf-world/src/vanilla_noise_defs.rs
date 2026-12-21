@@ -2,10 +2,11 @@
 //! definitions, `BlendedNoise`, `SimplexNoise`, and `VanillaRandomState`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::{
     named_octave_seed::digest_one_block,
-    perlin_noise::PerlinNoise,
+    perlin_noise::{PerlinNoise, PreparedPerlinY},
     positional_random::{PositionalXoroshiro, coordinate_seed},
     xoroshiro::Xoroshiro128PlusPlus,
 };
@@ -341,6 +342,7 @@ pub enum VanillaRandom {
 }
 
 impl VanillaRandom {
+    #[inline]
     pub fn from_seed(seed: i64, legacy: bool) -> Self {
         if legacy {
             Self::Legacy(LegacyRandomSource::new(seed))
@@ -349,6 +351,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_int_bound(&mut self, bound: i32) -> Result<i32, NoiseBuildError> {
         match self {
             Self::Xoroshiro(rng) => rng
@@ -359,6 +362,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_long(&mut self) -> i64 {
         match self {
             Self::Xoroshiro(rng) => rng.next_long(),
@@ -366,6 +370,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_float(&mut self) -> f32 {
         match self {
             Self::Xoroshiro(rng) => rng.next_float(),
@@ -373,6 +378,7 @@ impl VanillaRandom {
         }
     }
 
+    #[inline]
     pub fn next_double(&mut self) -> f64 {
         match self {
             Self::Xoroshiro(rng) => rng.next_double(),
@@ -415,6 +421,7 @@ pub enum VanillaPositionalFactory {
 }
 
 impl VanillaPositionalFactory {
+    #[inline]
     pub fn at(&self, x: i32, y: i32, z: i32) -> VanillaRandom {
         match self {
             Self::Xoroshiro(f) => VanillaRandom::Xoroshiro(f.at(x, y, z)),
@@ -1379,6 +1386,7 @@ impl NormalNoiseDef {
             });
         }
         Ok(NormalNoiseSampler {
+            terrain_rows: Arc::default(),
             layers,
             range_min: -range_bound,
             range_max: range_bound,
@@ -1414,6 +1422,7 @@ impl NormalNoiseDef {
             });
         }
         Ok(NormalNoiseSampler {
+            terrain_rows: Arc::default(),
             layers,
             range_min: -range_bound,
             range_max: range_bound,
@@ -1481,12 +1490,36 @@ pub struct NoiseLayer {
 
 #[derive(Debug, Clone)]
 pub struct NormalNoiseSampler {
+    terrain_rows: Arc<OnceLock<(u64, Vec<TerrainRow>)>>,
     layers: Vec<NoiseLayer>,
     range_min: f32,
     range_max: f32,
 }
 
 impl NormalNoiseSampler {
+    // Only the first vertical scale for a sampler is retained. Different
+    // scales and grids continue to prepare levels at their actual coordinates.
+    pub(crate) fn terrain_rows(&self, scale: f64) -> Option<&[TerrainRow]> {
+        if self.layers.len() > 32 {
+            return None;
+        }
+        let (key, rows) = self.terrain_rows.get_or_init(|| {
+            let rows = self
+                .layers
+                .iter()
+                .map(|layer| {
+                    let factor = scale * layer.frequency;
+                    std::array::from_fn(|i| {
+                        let y = f64::from(-64 + 8 * i as i32) * factor;
+                        layer.noise.prepare_y(y).ok()
+                    })
+                })
+                .collect();
+            (scale.to_bits(), rows)
+        });
+        (*key == scale.to_bits()).then_some(rows)
+    }
+
     #[inline]
     pub fn range(&self) -> (f32, f32) {
         (self.range_min, self.range_max)
@@ -1568,8 +1601,21 @@ pub struct SmearedNoiseLayer {
     pub amplitude: f32,
 }
 
+type TerrainRow = [Option<PreparedPerlinY>; 49];
+
+impl SmearedNoiseLayer {
+    fn prepare_row(&self, row: &mut [Option<PreparedPerlinY>], y: i32, dy: i32, scale: f64) {
+        for (i, level) in row.iter_mut().enumerate() {
+            let by = f64::from(y + i as i32 * dy);
+            let ny = by * scale * self.frequency;
+            *level = self.noise.prepare_smeared_y(ny, self.fudge_y_scale).ok();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlendedNoiseSampler {
+    terrain_rows: Arc<OnceLock<Vec<TerrainRow>>>,
     min_limit: Vec<SmearedNoiseLayer>,
     max_limit: Vec<SmearedNoiseLayer>,
     main: Vec<SmearedNoiseLayer>,
@@ -1605,6 +1651,7 @@ impl BlendedNoiseSampler {
 
         let range_bound = Self::compute_fbm_range(-15, limit_smear_y, Self::LIMIT_FACTOR);
         Ok(Self {
+            terrain_rows: Arc::default(),
             min_limit,
             max_limit,
             main,
@@ -1728,6 +1775,102 @@ impl BlendedNoiseSampler {
         }
     }
 
+    // The coarse terrain grid is at most 5 x 49 x 5. Process one
+    // octave at a time so a single row of prepared heights serves all
+    // columns. Keep each sample's octave order and exact mix arithmetic.
+    fn terrain_grid(&self, out: &mut [f32], size: [usize; 3], origin: [i32; 3], step: [i32; 3]) {
+        let [sx, sy, sz] = size;
+        let [x, y, z] = origin;
+        let [dx, dy, dz] = step;
+        let mut choices = [0.0_f32; 5 * 49 * 5];
+        let mut high = [0.0_f32; 5 * 49 * 5];
+        // The 8 main and 32 limit octaves share their Y coordinates
+        // across Overworld chunks. Cache only that exact lattice, at
+        // most 40 * 49 samples, in the same order as the three passes.
+        let mut rows = (y == -64 && dy == 8).then(|| {
+            self.terrain_rows
+                .get_or_init(|| {
+                    let mut prepared = Vec::with_capacity(40);
+                    for (layers, vertical) in [
+                        (&self.main, self.y_main_multiplier),
+                        (&self.min_limit, self.y_multiplier),
+                        (&self.max_limit, self.y_multiplier),
+                    ] {
+                        for layer in layers {
+                            let mut row = [None; 49];
+                            layer.prepare_row(&mut row, y, dy, vertical);
+                            prepared.push(row);
+                        }
+                    }
+                    prepared
+                })
+                .iter()
+        });
+        let mut accumulate = |layers: &[SmearedNoiseLayer],
+                              scale: f64,
+                              vertical: f64,
+                              dst: &mut [f32],
+                              skip: Option<(&[f32], f32)>| {
+            for layer in layers {
+                let mut local;
+                let levels = if let Some(row) = rows.as_mut().and_then(Iterator::next) {
+                    row
+                } else {
+                    local = [None; 49];
+                    layer.prepare_row(&mut local[..sy], y, dy, vertical);
+                    &local
+                };
+                layer.noise.add_terrain_grid(
+                    [sx, sz],
+                    |ix, iz| {
+                        [
+                            f64::from(x + ix as i32 * dx) * scale * layer.frequency,
+                            f64::from(z + iz as i32 * dz) * scale * layer.frequency,
+                        ]
+                    },
+                    &levels[..sy],
+                    layer.amplitude,
+                    (f64::from(dy) * vertical * layer.frequency).abs() < 0.5,
+                    dst,
+                    skip,
+                );
+            }
+        };
+        let choices = &mut choices[..out.len()];
+        accumulate(
+            &self.main,
+            self.xz_main_multiplier,
+            self.y_main_multiplier,
+            choices,
+            None,
+        );
+        for mix in choices.iter_mut() {
+            *mix = (*mix + 0.5).clamp(0.0, 1.0);
+        }
+        out.fill(0.0);
+        accumulate(
+            &self.min_limit,
+            self.xz_multiplier,
+            self.y_multiplier,
+            out,
+            Some((choices, 1.0)),
+        );
+        accumulate(
+            &self.max_limit,
+            self.xz_multiplier,
+            self.y_multiplier,
+            &mut high,
+            Some((choices, 0.0)),
+        );
+        for ((slot, &mix), &upper) in out.iter_mut().zip(choices.iter()).zip(&high) {
+            if mix == 1.0 {
+                *slot = upper;
+            } else if mix != 0.0 {
+                *slot += mix * (upper - *slot);
+            }
+        }
+    }
+
     /// Evaluates on a volume using `sample_smeared_volume` matching `SmearedPerlinNoise::addToVolume`.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_volume_into(
@@ -1743,53 +1886,69 @@ impl BlendedNoiseSampler {
         step_y: i32,
         step_z: i32,
     ) {
+        if (1..=5).contains(&size_x)
+            && (1..=5).contains(&size_z)
+            && (2..=49).contains(&size_y)
+            && size_x * size_z > 1
+            && out.len() == size_x * size_z * size_y
+        {
+            self.terrain_grid(
+                out,
+                [size_x, size_y, size_z],
+                [min_x, min_y, min_z],
+                [step_x, step_y, step_z],
+            );
+            return;
+        }
         let mut idx = 0_usize;
         for iz in 0..size_z {
             let bz = f64::from(min_z + (iz as i32) * step_z);
             for ix in 0..size_x {
                 let bx = f64::from(min_x + (ix as i32) * step_x);
+                // These stacks have 8, 16 and 16 octaves. Keep the X/Z
+                // permutations on the stack for the whole Y column.
+                let prepare = |layers: &[SmearedNoiseLayer], scale: f64| {
+                    let mut column = [None; 16];
+                    for (dest, layer) in column.iter_mut().zip(layers) {
+                        let x = bx * scale * layer.frequency;
+                        let z = bz * scale * layer.frequency;
+                        *dest = layer.noise.prepare_xz(x, z).ok();
+                    }
+                    column
+                };
+                let main = prepare(&self.main, self.xz_main_multiplier);
+                let lo = prepare(&self.min_limit, self.xz_multiplier);
+                let hi = prepare(&self.max_limit, self.xz_multiplier);
                 for iy in 0..size_y {
                     let by = f64::from(min_y + (iy as i32) * step_y);
-                    let main_val = Self::sample_stack(
-                        &self.main,
-                        bx * self.xz_main_multiplier,
-                        by * self.y_main_multiplier,
-                        bz * self.xz_main_multiplier,
-                        true,
-                    );
-                    let choice = (main_val + 0.5).clamp(0.0, 1.0);
-                    let val = if choice == 0.0 {
-                        Self::sample_stack(
-                            &self.min_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        )
-                    } else if choice == 1.0 {
-                        Self::sample_stack(
-                            &self.max_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        )
+                    let sample = |layers: &[SmearedNoiseLayer],
+                                  column: &[Option<crate::perlin_noise::PreparedPerlinXz>],
+                                  scale: f64| {
+                        let mut sum = 0.0;
+                        for (layer, xz) in layers.iter().zip(column) {
+                            if let Some(xz) = xz {
+                                let y = by * scale * layer.frequency;
+                                let value = layer
+                                    .noise
+                                    .smeared_column_point(xz, y, layer.fudge_y_scale, true)
+                                    .unwrap_or(0.0);
+                                sum += layer.amplitude * value;
+                            }
+                        }
+                        sum
+                    };
+                    let v = sample(&self.main, &main, self.y_main_multiplier);
+                    let choice = (v + 0.5).clamp(0.0, 1.0);
+                    let val = if choice == 1.0 {
+                        sample(&self.max_limit, &hi, self.y_multiplier)
                     } else {
-                        let first = Self::sample_stack(
-                            &self.min_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        );
-                        let second = Self::sample_stack(
-                            &self.max_limit,
-                            bx * self.xz_multiplier,
-                            by * self.y_multiplier,
-                            bz * self.xz_multiplier,
-                            true,
-                        );
-                        first + choice * (second - first)
+                        let first = sample(&self.min_limit, &lo, self.y_multiplier);
+                        if choice == 0.0 {
+                            first
+                        } else {
+                            let second = sample(&self.max_limit, &hi, self.y_multiplier);
+                            first + choice * (second - first)
+                        }
                     };
                     if let Some(slot) = out.get_mut(idx) {
                         *slot = val;
@@ -1978,6 +2137,32 @@ mod tests {
     }
 
     #[test]
+    fn normal_rows_use_the_exact_vertical_scale() -> Result<(), NoiseBuildError> {
+        let mut random = VanillaRandomState::new(-371, false);
+        let noise = random.create_noise_sampler(NoiseKey::CaveCheese)?;
+        let scale = 0.666666687;
+        let rows = noise.terrain_rows(scale);
+        assert!(rows.is_some());
+        let rows = rows.unwrap_or_default();
+        assert_eq!(rows.len(), noise.layers().len());
+        assert!(noise.terrain_rows(scale + f64::EPSILON).is_none());
+        for (row, layer) in rows.iter().zip(noise.layers()) {
+            let xz = layer
+                .noise
+                .prepare_xz(-0.812, 975.0)
+                .map_err(|_| NoiseBuildError::PerlinConstruction)?;
+            for (i, &level) in row.iter().enumerate() {
+                let factor = scale * layer.frequency;
+                let y = f64::from(-64 + 8 * i as i32) * factor;
+                let point = layer.noise.volume_point_with_xz(&xz, y).ok();
+                let cached = level.map(|y| layer.noise.volume_prepared(&xz, y));
+                assert_eq!(point.map(f32::to_bits), cached.map(f32::to_bits));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn random_state_instantiates_overworld_and_nether_noises() -> Result<(), NoiseBuildError> {
         let mut overworld = VanillaRandomState::new(42, false);
         let temp_val = overworld
@@ -1996,8 +2181,62 @@ mod tests {
 
         let mut terrain_rng = overworld.create_random("minecraft:terrain");
         let blended = BlendedNoiseSampler::new(&mut terrain_rng, 0.25, 0.125, 80.0, 160.0, 8.0)?;
+        for (y, dy) in [(-64, 8), (-48, 8), (-64, 4), (0, 1), (-64, 8)] {
+            let mut grid = [0.0; 3 * 17 * 3];
+            blended.sample_volume_into(&mut grid, 3, 17, 3, -12, y, 8, 4, dy, 4);
+            let mut column = [0.0; 17];
+            blended.sample_volume_into(&mut column, 1, 17, 1, -8, y, 12, 4, dy, 4);
+            for (i, v) in column.into_iter().enumerate() {
+                assert_eq!(v.to_bits(), grid[4 * 17 + i].to_bits());
+            }
+        }
         let bv = blended.sample(4, 64, -8);
         assert!(bv.is_finite());
+        for (x, z) in [(0, 0), (-17, 57), (28_999_996, -29_000_000)] {
+            let mut out = [0.0; 49];
+            blended.sample_volume_into(&mut out, 1, 49, 1, x, -64, z, 4, 8, 4);
+            for height in [2, 17, 49] {
+                let mut grid = vec![0.0; 5 * height * 5];
+                blended.sample_volume_into(&mut grid, 5, height, 5, x - 8, -64, z - 8, 4, 8, 4);
+                for (i, &expected) in out[..height].iter().enumerate() {
+                    assert_eq!(grid[12 * height + i].to_bits(), expected.to_bits());
+                }
+            }
+            for (i, actual) in out.iter().enumerate() {
+                let y = (i as i32 * 8) - 64;
+                let point = |layers: &[SmearedNoiseLayer], sx: f64, sy: f64| {
+                    BlendedNoiseSampler::sample_stack(
+                        layers,
+                        f64::from(x) * sx,
+                        f64::from(y) * sy,
+                        f64::from(z) * sx,
+                        true,
+                    )
+                };
+                let mix = point(
+                    &blended.main,
+                    blended.xz_main_multiplier,
+                    blended.y_main_multiplier,
+                );
+                let a = point(
+                    &blended.min_limit,
+                    blended.xz_multiplier,
+                    blended.y_multiplier,
+                );
+                let b = point(
+                    &blended.max_limit,
+                    blended.xz_multiplier,
+                    blended.y_multiplier,
+                );
+                let choice = (mix + 0.5).clamp(0.0, 1.0);
+                let expected = if choice == 1.0 {
+                    b
+                } else {
+                    a + choice * (b - a)
+                };
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
         Ok(())
     }
 }

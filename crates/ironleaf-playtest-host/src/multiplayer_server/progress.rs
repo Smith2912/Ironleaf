@@ -43,7 +43,7 @@ impl Progress {
         let count = self.stats.entry((category, value)).or_default();
         *count = count.saturating_add(amount);
     }
-    pub fn send_stats(&self, queue: &mut VecDeque<Vec<u8>>) {
+    pub fn send_stats(&self, queue: &mut PlayQueue) {
         let mut entries = self
             .stats
             .iter()

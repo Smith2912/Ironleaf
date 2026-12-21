@@ -4,7 +4,6 @@ use crate::WireError;
 const WINDOW_SIZE: usize = 32_768;
 const WINDOW_MASK: usize = WINDOW_SIZE - 1;
 const HASH_SIZE: usize = 32_768;
-const HASH_MASK: usize = HASH_SIZE - 1;
 const MIN_MATCH: usize = 3;
 const MAX_MATCH: usize = 258;
 const MAX_CHAIN: usize = 32;
@@ -18,14 +17,14 @@ const LENGTH_BASE: [u16; 29] = [
 const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
-// Use the first covering code, including the encoder's existing choice at
-// length 258. Computing this once preserves the exact stream on the wire.
+// RFC 1951 §3.2.5 reserves symbol 285 for length 258. Symbol 284
+// ends at 257, even though its five extra bits could also express 258.
 const LENGTH_INDEX: [u8; MAX_MATCH + 1] = {
     let mut table = [0; MAX_MATCH + 1];
     let mut code = 0;
     let mut len = MIN_MATCH;
     while len <= MAX_MATCH {
-        if len >= LENGTH_BASE[code] as usize + (1 << LENGTH_EXTRA[code]) {
+        if len == MAX_MATCH || len >= LENGTH_BASE[code] as usize + (1 << LENGTH_EXTRA[code]) {
             code += 1;
         }
         table[len] = code as u8;
@@ -51,7 +50,24 @@ pub fn adler32(data: &[u8]) -> u32 {
     let mut s1: u32 = 1;
     let mut s2: u32 = 0;
     for chunk in data.chunks(5552) {
-        for &byte in chunk {
+        // Sixteen independent sums replace the per-byte dependency
+        // chain. The first byte contributes to all sixteen prefix sums,
+        // the last to just one. Keep the 5,552-byte u32 reduction bound.
+        let (groups, tail) = chunk.as_chunks::<16>();
+        let mut sums = [0_u32; 16];
+        let mut prefixes = [0_u32; 16];
+        for group in groups {
+            for i in 0..16 {
+                prefixes[i] += sums[i];
+                sums[i] += u32::from(group[i]);
+            }
+        }
+        s2 += groups.len() as u32 * 16 * s1;
+        for i in 0..16 {
+            s1 += sums[i];
+            s2 += 16 * prefixes[i] + (16 - i as u32) * sums[i];
+        }
+        for &byte in tail {
             s1 += u32::from(byte);
             s2 += s1;
         }
@@ -63,8 +79,11 @@ pub fn adler32(data: &[u8]) -> u32 {
 
 #[inline]
 fn hash3(b0: u8, b1: u8, b2: u8) -> usize {
-    let v = (u32::from(b0) << 10) ^ (u32::from(b1) << 5) ^ u32::from(b2);
-    (v as usize) & HASH_MASK
+    // Palette nibbles repeat at fixed bit positions. Mix all 24 input
+    // bits before picking the bucket so unrelated prefixes share fewer
+    // chains. The same byte comparisons still verify every match.
+    let v = u32::from_le_bytes([b0, b1, b2, 0]);
+    (v.wrapping_mul(0x9e37_79b1) >> (32 - HASH_SIZE.ilog2())) as usize
 }
 
 struct BitWriter {
@@ -138,27 +157,36 @@ fn distance_index(distance: usize) -> usize {
     2 * exponent + ((offset >> (exponent - 1)) & 1)
 }
 
+// Each match fits in 31 bits including the 13 possible distance extras.
+const LENGTH_WORD: [(u32, u8); MAX_MATCH + 1] = {
+    let mut entries = [(0, 0); MAX_MATCH + 1];
+    let mut len = MIN_MATCH;
+    while len <= MAX_MATCH {
+        let i = LENGTH_INDEX[len] as usize;
+        let symbol = i as u32 + 257;
+        let (word, n) = if symbol <= 279 {
+            (symbol - 256, 7)
+        } else {
+            (0xc0 + symbol - 280, 8)
+        };
+        let bits = word.reverse_bits() >> (32 - n);
+        let extra = (len as u32 - LENGTH_BASE[i] as u32) << n;
+        entries[len] = (bits | extra, n + LENGTH_EXTRA[i]);
+        len += 1;
+    }
+    entries
+};
+
 #[inline]
 fn write_fixed_match(writer: &mut BitWriter, length: usize, distance: usize) {
-    let len_idx = usize::from(LENGTH_INDEX[length]);
-    write_fixed_litlen(writer, 257 + len_idx as u16);
-    let len_extra = LENGTH_EXTRA[len_idx];
-    if len_extra > 0 {
-        writer.write_bits(
-            (length - usize::from(LENGTH_BASE[len_idx])) as u32,
-            len_extra,
-        );
-    }
-
-    let dist_idx = distance_index(distance);
-    writer.write_huffman(dist_idx as u16, 5);
-    let dist_extra = DIST_EXTRA[dist_idx];
-    if dist_extra > 0 {
-        writer.write_bits(
-            (distance - usize::from(DIST_BASE[dist_idx])) as u32,
-            dist_extra,
-        );
-    }
+    let (len, width) = LENGTH_WORD[length];
+    let i = distance_index(distance);
+    let code = (i as u32).reverse_bits() >> 27;
+    let extra = distance as u32 - u32::from(DIST_BASE[i]);
+    writer.write_bits(
+        len | ((code | (extra << 5)) << width),
+        width + 5 + DIST_EXTRA[i],
+    );
 }
 
 // These equally sized windows may overlap. Count complete words first, then
@@ -230,6 +258,16 @@ fn encode_stored_zlib(input: &[u8], checksum: u32) -> Result<Vec<u8>, WireError>
 /// Compresses `input` into an RFC 1950 zlib stream using bounded LZ77 hash-chain
 /// matching and RFC 1951 fixed Huffman encoding (with stored-block fallback).
 pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress(input, MAX_CHAIN)
+}
+
+// Chunk palettes contain many short near-matches. Limit the candidates
+// searched per position while retaining the full 32 KiB history window.
+pub(crate) fn compress_chunk(input: &[u8]) -> Result<Vec<u8>, WireError> {
+    compress(input, 8)
+}
+
+fn compress(input: &[u8], chain_limit: usize) -> Result<Vec<u8>, WireError> {
     if input.len() >= u32::MAX as usize {
         return Err(WireError::LimitExceeded);
     }
@@ -274,7 +312,7 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
             let mut best_dist = 0_usize;
             let mut steps = 0_usize;
 
-            while cand != NONE && steps < MAX_CHAIN {
+            while cand != NONE && steps < chain_limit {
                 let cand_usize = cand as usize;
                 let dist = pos - cand_usize;
                 if dist == 0 || dist > WINDOW_SIZE {
@@ -283,7 +321,16 @@ pub fn compress_zlib(input: &[u8]) -> Result<Vec<u8>, WireError> {
                 // A full match ends the search immediately, so best_len is
                 // strictly inside both slices whenever the loop continues.
                 let source = &input[cand_usize..cand_usize + max_len];
-                if source[best_len] == target[best_len] && source[0] == target[0] {
+                // Only a strictly longer match can beat the current one.
+                // Reject candidates with a differing four-byte suffix before
+                // walking a long repeated prefix.
+                let possible = if best_len >= 3 {
+                    let start = best_len - 3;
+                    source[start..=best_len] == target[start..=best_len]
+                } else {
+                    source[best_len] == target[best_len] && source[0] == target[0]
+                };
+                if possible {
                     let m = matching_prefix(source, target);
                     if m >= MIN_MATCH && m > best_len {
                         best_len = m;
@@ -742,7 +789,9 @@ mod tests {
                 (start..start + (1 << width)).contains(&value)
             })
         };
-        for (len, &code) in LENGTH_INDEX.iter().enumerate().skip(MIN_MATCH) {
+        assert_eq!(usize::from(LENGTH_INDEX[MAX_MATCH]), 285 - 257);
+        assert_eq!(LENGTH_WORD[MAX_MATCH], (0xa3, 8));
+        for (len, &code) in LENGTH_INDEX[..MAX_MATCH].iter().enumerate().skip(MIN_MATCH) {
             assert_eq!(
                 Some(usize::from(code)),
                 first_code(len, &LENGTH_BASE, &LENGTH_EXTRA)
@@ -754,6 +803,35 @@ mod tests {
                 first_code(dist, &DIST_BASE, &DIST_EXTRA)
             );
         }
+    }
+
+    #[test]
+    fn packed_matches_emit_identical_bits_at_every_alignment() -> Result<(), WireError> {
+        let mut packed = BitWriter::try_with_capacity(8)?;
+        let mut reference = BitWriter::try_with_capacity(8)?;
+        for distance in 1..=WINDOW_SIZE {
+            let length = MIN_MATCH + (distance - 1) % (MAX_MATCH + 1 - MIN_MATCH);
+            for writer in [&mut packed, &mut reference] {
+                writer.out.clear();
+                writer.bit_buf = 0;
+                writer.bit_count = 0;
+                writer.write_bits(0x55, ((distance / 256) % 8) as u8);
+            }
+            write_fixed_match(&mut packed, length, distance);
+            let i = usize::from(LENGTH_INDEX[length]);
+            write_fixed_litlen(&mut reference, 257 + i as u16);
+            reference.write_bits(
+                (length - usize::from(LENGTH_BASE[i])) as u32,
+                LENGTH_EXTRA[i],
+            );
+            let j = distance_index(distance);
+            reference.write_huffman(j as u16, 5);
+            reference.write_bits((distance - usize::from(DIST_BASE[j])) as u32, DIST_EXTRA[j]);
+            assert_eq!(packed.out, reference.out);
+            assert_eq!(packed.bit_count, reference.bit_count);
+            assert_eq!(packed.bit_buf, reference.bit_buf);
+        }
+        Ok(())
     }
 
     #[test]
@@ -773,6 +851,23 @@ mod tests {
                     assert_eq!(prefix(&data), different);
                     data[distance + different] ^= 0x80;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn adler_lanes_match_byte_order_at_reduction_edges() {
+        for data in [
+            vec![255; 131_072],
+            (0..131_072).map(|i| (i * 47) as u8).collect(),
+        ] {
+            for len in [0, 1, 15, 16, 17, 5551, 5552, 5553, 11_104, 65_535, 131_072] {
+                let (mut a, mut b) = (1_u32, 0_u32);
+                for &v in &data[..len] {
+                    a = (a + u32::from(v)) % 65_521;
+                    b = (b + a) % 65_521;
+                }
+                assert_eq!(adler32(&data[..len]), (b << 16) | a);
             }
         }
     }
@@ -867,6 +962,9 @@ mod tests {
         );
         let roundtrip = decompress_zlib(&compressed, chunk.len())?;
         assert_eq!(roundtrip, chunk);
+        let streamed = compress_chunk(&chunk)?;
+        assert!(streamed.len() <= 4096);
+        assert_eq!(decompress_zlib(&streamed, chunk.len())?, chunk);
         Ok(())
     }
 

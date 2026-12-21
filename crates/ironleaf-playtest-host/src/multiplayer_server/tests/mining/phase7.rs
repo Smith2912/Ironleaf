@@ -31,7 +31,7 @@ fn cold_dimension_change_streams_one_lit_center_without_blocking_the_peer() -> R
     rt.travel_player_dimension(traveler, dest, pos)
         .map_err(|e| e.to_string())?;
     let before = loaded(&w);
-    assert!(w.players[&id].waiting_chunk_batch_ack);
+    assert!(w.players[&id].chunk_flow.waiting());
     w.players.get_mut(&id).ok_or("runner")?.outbound.clear();
     let start = Instant::now();
     w.flush_all_runtime_events();
@@ -46,7 +46,7 @@ fn cold_dimension_change_streams_one_lit_center_without_blocking_the_peer() -> R
     assert!(p.sent_chunks.is_empty());
     assert_eq!(p.pending_chunks.front(), Some(&center));
     assert!(
-        !p.waiting_chunk_batch_ack,
+        !p.chunk_flow.waiting(),
         "old dimension blocked the first batch"
     );
     let initial = decode_all_outbound(&mut p.outbound)?;
@@ -88,7 +88,7 @@ fn cold_dimension_change_streams_one_lit_center_without_blocking_the_peer() -> R
     let state = w.coordinator.runtime().dimensions.dimension(dest);
     assert!(state.light_data(center).is_some());
     let p = w.players.get_mut(&id).ok_or("runner")?;
-    assert!(p.waiting_chunk_batch_ack);
+    assert!(p.chunk_flow.waiting());
     assert!(p.sent_chunks.contains(&center));
     assert!(!p.pending_chunks.contains(&center));
     let packets = decode_all_outbound(&mut p.outbound)?;

@@ -73,6 +73,111 @@ jobs:
           cargo +1.99.0 test "${flags[@]}" | tee "$RUNNER_TEMP/integration.log"
           grep -Fq 'synthetic_recovery_withdrawal_and_close_keep_peer_custody ... ok' "$RUNNER_TEMP/integration.log"
 
+  terrain:
+    name: Unexplored terrain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Time a fresh 25x25 view
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
+          flags=(--locked --jobs 2 --release --lib
+            --config profile.release.lto=false
+            --config profile.release.codegen-units=16)
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --test-threads=1 --nocapture prepared_strongholds_preserve_positions \
+            stronghold_climate_suffix_replays_ties \
+            concentric_rings_and_random_spread_placements_are_deterministic \
+            terrain_edges_and_sky_match_full_volume all_42_rules_and_8_conditions \
+            fresh_section_matches_normal_writes random_state_instantiates_overworld \
+            climate_columns_preserve_previous_leaf padded_overworld_climate_matches \
+            generated_surface_matches_callback partial_ore_cells_match_general \
+            light_layers_keep_colliding_sections_independent \
+            staged_dense_sections_match_sparse_restore staged_columns_recheck_the_live_store \
+            synchronous_columns_match_sparse_snapshots \
+            view_batch_is_bounded batch_poll_accepts_multiple_publications \
+            cached_carvers_match_individual_source_walks \
+            aquifer_bands_match_scalar_nearest_sites \
+            fused_veins_match_named_density_and_richness \
+            shared_border_requires_matching_positions \
+            prepared_terrain_is_bounded \
+            structured_terrain_matches_general \
+            ore_masks_match_every_target \
+            ore_probes_follow_point \
+            apply_carving_mask_preserves_bedrock \
+            coarse_sky_bound_keeps_every_possible_solid \
+            tiled_aquifer_matches_volume_and_scalar_edges \
+            ore_span_visits_match_scalar_order \
+            reused_window_and_packed_columns_clear_the_entire_sky \
+            vertical_cells_preserve_volume_bits \
+            fresh_terrain_palette_preserves_nibbles_and_collisions \
+            chunk_sky_light_sources_handles_empty_sections \
+            jigsaw_placement_beardifier_and_dedicated_structures \
+            structure_columns_preserve_scalar_support \
+            reach_prefix_rechecks_sibling \
+            packed_lanes_preserve_runs_at_boundaries \
+            carved_cells_match_general_substance \
+            carved_spans_match_individual_bits \
+            interior_light_neighbors_match \
+            fluid_site_rejects_stale_surface \
+            surface_patches_preserve_scalar_dot_order \
+            aligned_window_ \
+            mixed_axes_match_individual_volume \
+            ore_centers_keep_half_integer composed_flora_keeps_supported \
+            column_bounds_never_change_the_winning_leaf climate_forks_share_only_immutable \
+            grouped_vertical_samples \
+            geode_planes_preserve_scalar_dot_order \
+            delayed_cuts_cover_all_corner_masks \
+            fresh_light_columns_match_sequential_section_updates \
+            opaque_blocks_and_neighbor_light_survive_preload_and_eviction \
+            incremental_chunk_light_engine_cross_chunk_decrease_and_increase \
+            packed_nibbles_read_each_lane \
+            bounded_ore_pruning_matches_pairwise \
+            uniform_quarts_match_zoom \
+            prepared_structure_replays_follow \
+            packed_gradients_preserve_all \
+            normal_native_cavern_density::tests:: normal_native_caves_context::tests:: \
+            streamed_sky_columns_match_queue \
+            jigsaw_reservations_match voxel_shape_attach_inside_source \
+            cached_jigsaws_keep_translation \
+            alias_index_preserves_precedence \
+            terrain_budget_respects_both_container_limits wide_views_assign_every_chunk \
+            disjoint_batches_respect_memory simulation_radius_handles_every_memory_tier \
+            split_tracks_source_pairs split_refill_closes_before_the_last_publication \
+            feature_coverage_matches_individual_biome_filters \
+            universal_ore_filters_keep_the_same_writes \
+            normal_rows_use_the_exact_vertical_scale \
+            cave_columns_keep_all_interpolated_bits \
+            prepared_light_ sliced_light_matches_full_updates streamed_sources_cross_all_four_faces \
+            | tee "$RUNNER_TEMP/terrain-checks.log"
+          grep -Fq 'test result: ok. 84 passed; 0 failed;' "$RUNNER_TEMP/terrain-checks.log"
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --ignored --test-threads=1 --nocapture profile_unexplored | tee "$RUNNER_TEMP/cold.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/cold.log"
+
+  loopback:
+    name: Isolated TCP and cold terrain (release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Exercise the disposable image without network or storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f tools/performance/Dockerfile -t ironleaf-benchmark .
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 13g --pids-limit 512 \
+            ironleaf-benchmark --verify-regions
+
   streaming:
     name: Two-player streaming and tick timings
     runs-on: ubuntu-24.04
@@ -86,18 +191,40 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.99.0 --profile minimal
+          LC_ALL=C lscpu | grep -E '^(Model name|CPU.s.:|Thread.s. per core|Core.s. per socket)'
           flags=(--locked --jobs 2 --release --lib
             --config profile.release.lto=false
             --config profile.release.codegen-units=16)
-          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- terrain_worker:: --test-threads=1
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-wire -- \
+            --test-threads=1 zlib::tests:: frame::tests::
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-integration -- \
+            --test-threads=1 streamed_palette_ direct_full_overworld_matches_preview_then_switch \
+            loaded_vanilla_window_preserves_counts from_dimension_manager_bridges_shift \
+            prepared_wire_ \
+            simulation_centers_deduplicate_only_living_players overlapping_farms_share_one_neighborhood
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-sim -- \
+            --test-threads=1 sunlight_pulses drowned_prefers night_reduces natural_spawner_caps \
+            dense_contacts_preserve_pair_order shard_index_validates_collisions \
+            random_tick_lookup_matches_every_state random_ticks_cover_crops \
+            mutf8_metadata_variants_poses_pushing_and_boat_status
+          cargo +1.99.0 test "${flags[@]}" -p ironleaf-world -- \
+            --test-threads=1 terrain_worker:: moving_views_keep_nearby_chunks \
+            forked_view_shares_hot_terrain forest_corner_survives_decoration_cache_turnover
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
-            --test-threads=1 phase7:: slowest_tick_keeps_its_own_breakdown \
+            --test-threads=1 phase7:: frame_pool:: movement::tests:: visibility::tests:: \
+            movement_batches_preserve_frame_order_and_large_packets \
+            slowest_tick_keeps_its_own_breakdown chunk_flow_obeys stream_burst_stops_on_wait \
+            simulation_budget_tracks_membership_without_changing_view_radius \
+            mob_sun_death wave4_sharded_mobs_packets \
             wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush | tee "$RUNNER_TEMP/arrival.log"
+          grep -Fq 'simulation_budget_tracks_membership_without_changing_view_radius ... ok' "$RUNNER_TEMP/arrival.log"
           grep -Fq 'wave4_tcp_socket_roundtrip_varint_framing_and_shutdown_flush ... ok' "$RUNNER_TEMP/arrival.log"
           cargo +1.99.0 test "${flags[@]}" -p ironleaf-playtest-host -- \
             --ignored --test-threads=1 --nocapture simulation_separate_views \
-            simulation_overlap_views sprint_two_clients | tee "$RUNNER_TEMP/streaming.log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
+            simulation_overlap_views sprint_two_clients stream_full_cold_view stream_warm_view \
+            stream_unexplored_view \
+            | tee "$RUNNER_TEMP/streaming.log"
+          grep -Fq 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/streaming.log"
 
   native-smoke:
     name: Railway native smoke (Rust ${{ matrix.rust }})
@@ -162,7 +289,9 @@ jobs:
           cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase5:: | tee "$STORAGE_OWNED/pose"
           grep -Fq 'current_peer_pose_follows_respawns_and_dimension_reentry ... ok' "$STORAGE_OWNED/pose"
           grep -Fq 'initial_permission_counts_and_chat_match_the_configured_policy ... ok' "$STORAGE_OWNED/pose"
-          cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase7:: | tee "$STORAGE_OWNED/stability"
+          cargo test "${opts[@]}" "${native_flags[@]}" --lib -- phase7:: \
+            movement_batches_preserve_frame_order_and_large_packets | tee "$STORAGE_OWNED/stability"
+          grep -Fq 'movement_batches_preserve_frame_order_and_large_packets ... ok' "$STORAGE_OWNED/stability"
           grep -Fq 'cold_dimension_change_streams_one_lit_center_without_blocking_the_peer ... ok' "$STORAGE_OWNED/stability"
           grep -Fq 'isolated_restarts_preserve_dormant_herd_after_respawn_and_reconnect ... ok' "$STORAGE_OWNED/stability"
           cargo test "${opts[@]}" -p ironleaf-integration --example check_backup | tee "$STORAGE_OWNED/backup"

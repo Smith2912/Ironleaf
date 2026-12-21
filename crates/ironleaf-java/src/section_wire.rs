@@ -782,6 +782,15 @@ fn decode_vanilla_container<const N: usize>(
     Ok(cells)
 }
 
+/// Canonical biome container for sections that already have a validated
+/// block palette. Use the same direct-mode cutoff as a full section.
+pub fn encode_vanilla_biomes(biomes: &[i32; BIOME_CELLS]) -> Result<Vec<u8>, SectionError> {
+    let plan = stage_vanilla(biomes, MAX_VANILLA_BIOME_ID, 8, 1, DIRECT_BIOME_BITS)?;
+    let mut bytes = Vec::with_capacity(65);
+    render_vanilla(&plan, biomes, &mut bytes);
+    Ok(bytes)
+}
+
 /// Encodes an unrestricted Minecraft Java 26.3 `LevelChunkSection` supporting
 /// 0-bit single-value, 4..=8-bit indirect, and 16-bit direct (`GlobalPalette`,
 /// zero palette bytes) block containers (`0..=35_722`), plus 0-bit, 1..=3-bit

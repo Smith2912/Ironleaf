@@ -20,6 +20,9 @@ use ironleaf_model::{
 
 use crate::{CHUNK_MIN_Y, CHUNK_SECTION_COUNT, ChunkSectionView, ChunkStore, SECTION_CELLS};
 
+mod prepared;
+pub(crate) use prepared::PreparedLight;
+
 pub const LIGHT_LAYER_COUNT: usize = CHUNK_SECTION_COUNT + 2;
 pub const LIGHT_LAYER_BYTES: usize = 2048;
 pub const LIGHT_CELLS_PER_LAYER: usize = 4096;
@@ -480,12 +483,19 @@ impl ChunkSkyLightSources {
             return;
         };
 
-        let mut sec_buf = vec![BlockLightShapeProps::TRANSPARENT; SECTION_CELLS];
-        let mut top_states = [BlockLightShapeProps::TRANSPARENT; 256];
+        // Only the two vertical faces affect the first sky blocker.
+        // A nonzero opacity always closes the upper edge. Avoid expanding
+        // four horizontal faces and the emission level at every cell.
+        let mut sec_buf = vec![(0_u64, 0_u64); SECTION_CELLS];
+        let mut top_down = [0_u64; 256];
         let mut lowest = [self.min_y; 256];
         let mut resolved = [false; 256];
 
         for sec_idx in (0..=top_sec_idx).rev() {
+            // Deeper sections cannot change an already occluded column.
+            if resolved.iter().all(|&done| done) {
+                break;
+            }
             let sec_bottom_y = world_min_y + (sec_idx as i32) * 16;
             let view = sections[sec_idx];
             if let ChunkSectionView::SingleValue(s) = view
@@ -493,23 +503,30 @@ impl ChunkSkyLightSources {
             {
                 for col in 0..256_usize {
                     if !resolved[col] {
-                        if top_states[col].use_shape_occlusion
-                            && Self::is_edge_occluded(
-                                top_states[col],
-                                BlockLightShapeProps::TRANSPARENT,
-                            )
-                        {
+                        if top_down[col] == u64::MAX {
                             lowest[col] = sec_bottom_y + 16;
                             resolved[col] = true;
                         } else {
-                            top_states[col] = BlockLightShapeProps::TRANSPARENT;
+                            top_down[col] = 0;
                         }
                     }
                 }
                 continue;
             }
 
-            unpack_section_shape_props(&mut sec_buf, view, props_fn);
+            unpack_section_props(&mut sec_buf, view, (u64::MAX, 0), |state| {
+                let p = props_fn(state);
+                if p.opacity != 0 {
+                    (u64::MAX, 0)
+                } else if p.use_shape_occlusion {
+                    (
+                        p.face_occlusion_masks[LightDirection::Up as usize],
+                        p.face_occlusion_masks[LightDirection::Down as usize],
+                    )
+                } else {
+                    (0, 0)
+                }
+            });
             for ly in (0..16_usize).rev() {
                 let top_y = sec_bottom_y + (ly as i32) + 1;
                 let row_base = ly << 8;
@@ -517,12 +534,12 @@ impl ChunkSkyLightSources {
                     if resolved[col] {
                         continue;
                     }
-                    let bottom_state = sec_buf[row_base | col];
-                    if Self::is_edge_occluded(top_states[col], bottom_state) {
+                    let (up, down) = sec_buf[row_base | col];
+                    if face_shape_occludes(top_down[col], up) {
                         lowest[col] = top_y;
                         resolved[col] = true;
                     } else {
-                        top_states[col] = bottom_state;
+                        top_down[col] = down;
                     }
                 }
             }
@@ -530,10 +547,7 @@ impl ChunkSkyLightSources {
 
         // Check bottom-most edge (world_min_y -> world_min_y - 1 AIR).
         for col in 0..256_usize {
-            if !resolved[col]
-                && top_states[col].use_shape_occlusion
-                && Self::is_edge_occluded(top_states[col], BlockLightShapeProps::TRANSPARENT)
-            {
+            if !resolved[col] && top_down[col] == u64::MAX {
                 lowest[col] = world_min_y;
             }
         }
@@ -1027,6 +1041,16 @@ impl ChunkLightData {
         has_sky_light: bool,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
     ) -> Self {
+        Self::compute_sections(min_y, sections, has_sky_light, props_fn, None)
+    }
+
+    fn compute_sections(
+        min_y: i32,
+        sections: &[ChunkSectionView<'_>],
+        has_sky_light: bool,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        sources: Option<&mut ChunkSkyLightSources>,
+    ) -> Self {
         let section_count = sections.len();
         let padded_height_cells = (section_count + 2) * 16;
         let mut cell_codes = vec![0_u16; padded_height_cells * 256];
@@ -1048,6 +1072,7 @@ impl ChunkLightData {
             &cell_codes,
             &palette,
             has_emission,
+            sources,
         )
     }
 
@@ -1107,6 +1132,7 @@ impl ChunkLightData {
             &cell_codes,
             &palette,
             has_emission,
+            None,
         )
     }
 }
@@ -1220,10 +1246,11 @@ impl ShapeCodeTable {
     }
 }
 
-fn unpack_section_shape_props(
-    dst: &mut [BlockLightShapeProps],
+fn unpack_section_props<T: Copy>(
+    dst: &mut [T],
     view: ChunkSectionView<'_>,
-    props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+    opaque: T,
+    props_fn: impl Fn(BlockState) -> T,
 ) {
     match view {
         ChunkSectionView::SingleValue(state) => {
@@ -1235,7 +1262,7 @@ fn unpack_section_shape_props(
             data,
             ..
         } => {
-            let mut pal = [BlockLightShapeProps::OPAQUE; 256];
+            let mut pal = [opaque; 256];
             for (i, &state) in palette.iter().enumerate() {
                 if let Some(slot) = pal.get_mut(i) {
                     *slot = props_fn(state);
@@ -1254,13 +1281,13 @@ fn unpack_section_shape_props(
                 for _ in 0..count {
                     let pi = (w & mask) as usize;
                     w >>= bits;
-                    dst[out_idx] = pal.get(pi).copied().unwrap_or(BlockLightShapeProps::OPAQUE);
+                    dst[out_idx] = pal.get(pi).copied().unwrap_or(opaque);
                     out_idx += 1;
                 }
             }
         }
         ChunkSectionView::Direct { data, .. } => {
-            let mut last: Option<(BlockState, BlockLightShapeProps)> = None;
+            let mut last: Option<(BlockState, T)> = None;
             for (cell_idx, &state) in data.iter().enumerate() {
                 let props = match last {
                     Some((prev_state, prev_props)) if prev_state == state => prev_props,
@@ -1452,6 +1479,7 @@ fn compute_from_cell_codes(
     cell_codes: &[u16],
     table: &ShapeCodeTable,
     has_emission: bool,
+    sources: Option<&mut ChunkSkyLightSources>,
 ) -> ChunkLightData {
     let padded_height = (section_count + 2) * 16;
     let total_cells = padded_height * 256;
@@ -1488,6 +1516,19 @@ fn compute_from_cell_codes(
             for y_off in usize::from(found)..padded_height {
                 sky[(y_off << 8) | col] = MAX_LIGHT_LEVEL;
             }
+        }
+
+        // The sky scan already found the lowest unobstructed block.
+        // Strip the lower padding. Zero denotes an unobstructed column,
+        // including the face between bedrock height and the lower layer.
+        if let Some(sources) = sources {
+            sources.lowest_source_y = lowest_sky15_y.map(|v| {
+                if v == 0 {
+                    sources.min_y
+                } else {
+                    min_y + i32::from(v) - 16
+                }
+            });
         }
 
         for z in 0..16_usize {
@@ -2106,7 +2147,7 @@ impl DataLayer {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.bytes.iter().all(|&b| b == 0)
+        self.bytes == [0; LIGHT_LAYER_BYTES]
     }
 
     /// Repeats the bottom horizontal slice (`y = 0`, first 128 bytes) across all 16 `y` slices
@@ -2164,6 +2205,93 @@ fn section_key_for_block(pos: BlockPos) -> SectionKey {
     (pos.x >> 4, pos.y >> 4, pos.z >> 4)
 }
 
+/// Keep the most recently inserted 32×32 columns directly addressable. Every
+/// slot checks all three signed coordinates. Distant views and taller worlds
+/// spill to the usual map, sharing the same one allocation per active layer.
+#[derive(Debug, Clone, Default)]
+struct LightLayers {
+    slots: Vec<Option<(SectionKey, Box<DataLayer>)>>,
+    overflow: HashMap<SectionKey, Box<DataLayer>>,
+}
+
+impl LightLayers {
+    #[inline]
+    fn slot((x, y, z): SectionKey) -> usize {
+        ((x as usize & 31) << 10) | ((z as usize & 31) << 5) | (y as usize & 31)
+    }
+
+    #[inline]
+    fn get(&self, key: &SectionKey) -> Option<&DataLayer> {
+        if let Some(Some((stored, layer))) = self.slots.get(Self::slot(*key))
+            && stored == key
+        {
+            return Some(layer);
+        }
+        self.overflow.get(key).map(Box::as_ref)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, key: &SectionKey) -> Option<&mut DataLayer> {
+        if let Some(Some((stored, layer))) = self.slots.get_mut(Self::slot(*key))
+            && stored == key
+        {
+            return Some(layer);
+        }
+        self.overflow.get_mut(key).map(Box::as_mut)
+    }
+
+    fn contains_key(&self, key: &SectionKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: SectionKey, layer: Box<DataLayer>) {
+        if self.slots.is_empty() {
+            self.slots.resize_with(32 * 32 * 32, || None);
+        }
+        if let Some((old, displaced)) = self.slots[Self::slot(key)].replace((key, layer))
+            && old != key
+        {
+            self.overflow.insert(old, displaced);
+        }
+        self.overflow.remove(&key);
+    }
+
+    fn remove(&mut self, key: &SectionKey) {
+        if let Some(slot) = self.slots.get_mut(Self::slot(*key))
+            && matches!(slot, Some((stored, _)) if stored == key)
+        {
+            *slot = None;
+            return;
+        }
+        self.overflow.remove(key);
+    }
+}
+
+/// Network invalidation is column-wide. Adjacent writes usually touch the
+/// same few columns, even when a propagation wave crosses several Y sections.
+#[derive(Debug, Clone, Default)]
+struct AffectedColumns {
+    recent: [Option<ChunkPos>; 16],
+    columns: HashSet<ChunkPos>,
+}
+
+impl AffectedColumns {
+    #[inline]
+    fn mark(&mut self, x: i32, z: i32) {
+        let pos = ChunkPos { x, z };
+        let slot = &mut self.recent[(((x & 3) << 2) | (z & 3)) as usize];
+        if *slot != Some(pos) {
+            *slot = Some(pos);
+            self.columns.insert(pos);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.columns.clear();
+        self.recent.fill(None);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LayerStorage {
     is_sky: bool,
@@ -2172,11 +2300,11 @@ struct LayerStorage {
     section_states: HashMap<SectionKey, u8>,
     // Table growth must move only pointers. Inline 2 KiB layers made a
     // single insert copy tens of MiB when a large view crossed a threshold.
-    layers: HashMap<SectionKey, Box<DataLayer>>,
+    layers: LightLayers,
     columns_with_sources: HashSet<ChunkPos>,
     to_add: Vec<SectionKey>,
     to_remove: HashSet<SectionKey>,
-    affected_sections: HashSet<SectionKey>,
+    affected_columns: AffectedColumns,
     top_sections: HashMap<ChunkPos, i32>,
     current_lowest_y: i32,
 }
@@ -2188,11 +2316,11 @@ impl LayerStorage {
             min_light_section_y,
             max_light_section_y_excl,
             section_states: HashMap::new(),
-            layers: HashMap::new(),
+            layers: LightLayers::default(),
             columns_with_sources: HashSet::new(),
             to_add: Vec::new(),
             to_remove: HashSet::new(),
-            affected_sections: HashSet::new(),
+            affected_columns: AffectedColumns::default(),
             top_sections: HashMap::new(),
             current_lowest_y: i32::MAX,
         }
@@ -2243,6 +2371,59 @@ impl LayerStorage {
             SectionType::LightAndData
         } else {
             SectionType::LightOnly
+        }
+    }
+
+    // New columns only add data. Collapse the overlapping 3x3x3
+    // neighborhoods to one lookup per affected section. Bit i represents
+    // input row i and affected row i-1, leaving room for both halo rows.
+    fn initialize_column(
+        &mut self,
+        chunk: ChunkPos,
+        first: i32,
+        sections: &[ChunkSectionView<'_>],
+    ) {
+        let empty = |v| matches!(v, ChunkSectionView::SingleValue(s) if s.0 == 0);
+        if sections.len() > 30
+            || first <= self.min_light_section_y
+            || first + sections.len() as i32 >= self.max_light_section_y_excl
+            || (0..sections.len()).any(|i| {
+                self.section_type((chunk.x, first + i as i32, chunk.z)) == SectionType::LightAndData
+            })
+        {
+            for (i, &view) in sections.iter().enumerate() {
+                self.update_section_status((chunk.x, first + i as i32, chunk.z), empty(view));
+            }
+            return;
+        }
+        let mut data = 0_u32;
+        for (i, &view) in sections.iter().enumerate() {
+            data |= u32::from(!empty(view)) << i;
+        }
+        let mut affected = data | (data << 1) | (data << 2);
+        while affected != 0 {
+            let i = affected.trailing_zeros();
+            affected &= affected - 1;
+            let y = first - 1 + i as i32;
+            // Row i gets contributions from input bits i, i-1 and i-2.
+            let count = (((data << 2) >> i) & 7).count_ones() as u8;
+            let present = (data << 1) & (1 << i) != 0;
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let own = present && dx == 0 && dz == 0;
+                    let key = (chunk.x + dx, y, chunk.z + dz);
+                    let entry = self.section_states.entry(key).or_default();
+                    if *entry == 0 {
+                        self.to_remove.remove(&key);
+                        self.to_add.push(key);
+                    }
+                    let neighbors = (*entry & SECTION_NEIGHBOR_MASK) + count - u8::from(own);
+                    *entry = (*entry & !SECTION_NEIGHBOR_MASK) | neighbors.min(26);
+                    if own {
+                        *entry |= SECTION_HAS_DATA_BIT;
+                    }
+                }
+            }
         }
     }
 
@@ -2327,7 +2508,7 @@ impl LayerStorage {
             if self.is_sky {
                 self.on_sky_node_removed(sec);
             }
-            self.affected_sections.insert(sec);
+            self.affected_columns.mark(sec.0, sec.2);
         }
     }
 
@@ -2394,15 +2575,51 @@ impl LayerStorage {
 
     #[inline]
     fn get_stored_level(&self, pos: BlockPos) -> u8 {
+        self.stored_level(pos).unwrap_or(0)
+    }
+
+    #[inline]
+    fn stored_level(&self, pos: BlockPos) -> Option<u8> {
         let sec = section_key_for_block(pos);
-        let Some(layer) = self.layers.get(&sec) else {
-            return 0;
-        };
-        layer.get(
+        if sec.1 < self.min_light_section_y || sec.1 >= self.max_light_section_y_excl {
+            return None;
+        }
+        let layer = self.layers.get(&sec)?;
+        Some(layer.get(
             (pos.x & 15) as usize,
             (pos.y & 15) as usize,
             (pos.z & 15) as usize,
-        )
+        ))
+    }
+
+    // The six interior neighbors occupy distinct cells and a propagation
+    // step can only enqueue later changes to them. A single layer lookup
+    // suffices. Section edges still need the live cross-layer path.
+    #[inline]
+    fn neighborhood(&self, pos: BlockPos) -> (u8, Option<[u8; 6]>) {
+        let sec = section_key_for_block(pos);
+        if sec.1 < self.min_light_section_y || sec.1 >= self.max_light_section_y_excl {
+            return (0, None);
+        }
+        let Some(layer) = self.layers.get(&sec) else {
+            return (0, None);
+        };
+        let x = (pos.x & 15) as usize;
+        let y = (pos.y & 15) as usize;
+        let z = (pos.z & 15) as usize;
+        let source = layer.get(x, y, z);
+        if [x, y, z].into_iter().any(|n| n == 0 || n == 15) {
+            return (source, None);
+        }
+        let levels = [
+            layer.get(x, y - 1, z),
+            layer.get(x, y + 1, z),
+            layer.get(x, y, z - 1),
+            layer.get(x, y, z + 1),
+            layer.get(x - 1, y, z),
+            layer.get(x + 1, y, z),
+        ];
+        (source, Some(levels))
     }
 
     #[inline]
@@ -2422,28 +2639,19 @@ impl LayerStorage {
     fn mark_around_and_at_block_pos(&mut self, pos: BlockPos) {
         let min_sx = (pos.x - 1) >> 4;
         let max_sx = (pos.x + 1) >> 4;
-        let min_sy = ((pos.y - 1) >> 4).max(self.min_light_section_y);
-        let max_sy = ((pos.y + 1) >> 4).min(self.max_light_section_y_excl - 1);
         let min_sz = (pos.z - 1) >> 4;
         let max_sz = (pos.z + 1) >> 4;
         for sx in min_sx..=max_sx {
-            for sy in min_sy..=max_sy {
-                for sz in min_sz..=max_sz {
-                    self.affected_sections.insert((sx, sy, sz));
-                }
+            for sz in min_sz..=max_sz {
+                self.affected_columns.mark(sx, sz);
             }
         }
     }
 
     fn mark_section_and_neighbors_affected(&mut self, sec: SectionKey) {
         for ox in -1_i32..=1 {
-            for oy in -1_i32..=1 {
-                for oz in -1_i32..=1 {
-                    let sy = sec.1 + oy;
-                    if sy >= self.min_light_section_y && sy < self.max_light_section_y_excl {
-                        self.affected_sections.insert((sec.0 + ox, sy, sec.2 + oz));
-                    }
-                }
+            for oz in -1_i32..=1 {
+                self.affected_columns.mark(sec.0 + ox, sec.2 + oz);
             }
         }
     }
@@ -2519,7 +2727,7 @@ impl LayerStorage {
         let layer_count = section_count + 2;
         let mut present_mask = 0_u32;
         let mut empty_mask = 0_u32;
-        let mut arrays = Vec::new();
+        let mut arrays = Vec::with_capacity(if self.is_sky { layer_count } else { 4 });
         let top_sec = self.sky_top_section(chunk);
         let col_enabled = self.light_on_in_column(chunk);
 
@@ -2619,6 +2827,88 @@ impl LightChannelState {
         });
     }
 
+    fn propagate_increases<const SKY: bool>(
+        &mut self,
+        blocks: &mut PropagationBlocks<'_>,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        budget: &mut PropagationBudget,
+    ) {
+        while let Some(entry) = budget.pop(&mut self.increase_queue) {
+            let (mut from_level, nearby) = self.storage.neighborhood(entry.pos);
+            if !SKY && entry.from_emission && from_level < entry.target_level {
+                self.storage.set_stored_level(entry.pos, entry.target_level);
+                from_level = entry.target_level;
+            }
+            if from_level != entry.target_level || from_level <= 1 {
+                continue;
+            }
+            let empty_below = if SKY && nearby.is_none() {
+                count_empty_sections_below_if_at_border(&self.storage, entry.pos)
+            } else {
+                0
+            };
+            let mut from_props_cache: Option<BlockLightShapeProps> = None;
+
+            // Border and skylight source entries often have only one face.
+            // Visit set bits in the same order as LightDirection::ALL.
+            let mut faces = entry.dir_mask & ALL_DIRECTIONS_MASK;
+            while faces != 0 {
+                let dir = LightDirection::ALL[faces.trailing_zeros() as usize];
+                faces &= faces - 1;
+                let (dx, dy, dz) = dir.delta();
+                let to_pos = BlockPos {
+                    x: entry.pos.x + dx,
+                    y: entry.pos.y + dy,
+                    z: entry.pos.z + dz,
+                };
+                let to_level = match &nearby {
+                    Some(levels) => levels[dir as usize],
+                    None => match self.storage.stored_level(to_pos) {
+                        Some(level) => level,
+                        None => continue,
+                    },
+                };
+                if from_level - 1 <= to_level {
+                    continue;
+                }
+                let to_props = blocks.props(to_pos, props_fn);
+                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
+                if new_to_level <= to_level {
+                    continue;
+                }
+                let from_props = *from_props_cache.get_or_insert_with(|| {
+                    if entry.from_empty_shape {
+                        BlockLightShapeProps::TRANSPARENT
+                    } else {
+                        blocks.props(entry.pos, props_fn)
+                    }
+                });
+                if !from_props.shape_occludes(to_props, dir) {
+                    self.storage.set_stored_level(to_pos, new_to_level);
+                    if new_to_level > 1 {
+                        self.enqueue_increase(
+                            to_pos,
+                            new_to_level,
+                            dir.opposite().skip_mask(),
+                            !to_props.use_shape_occlusion,
+                            false,
+                        );
+                    }
+                    if empty_below > 0 {
+                        propagate_from_empty_sections(
+                            self,
+                            to_pos,
+                            dir,
+                            new_to_level,
+                            true,
+                            empty_below,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[inline]
     fn enqueue_increase(
         &mut self,
@@ -2664,7 +2954,7 @@ impl PropagationBudget {
     fn pop<T>(&mut self, queue: &mut VecDeque<T>) -> Option<T> {
         if let Self::Slice { left, started } = self {
             if *left == 0
-                || (*left % 256 == 0 && started.elapsed() >= std::time::Duration::from_millis(2))
+                || (*left % 256 == 0 && started.elapsed() >= std::time::Duration::from_millis(1))
             {
                 *left = 0;
                 return None;
@@ -2826,6 +3116,16 @@ impl ChunkLightEngine {
         chunk: ChunkPos,
         props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
     ) {
+        self.initialize_with_sources(store, chunk, props_fn, None);
+    }
+
+    fn initialize_with_sources(
+        &mut self,
+        store: &ChunkStore,
+        chunk: ChunkPos,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+        prepared: Option<ChunkSkyLightSources>,
+    ) {
         let Some(sections) = store.chunk_section_views(chunk) else {
             return;
         };
@@ -2837,14 +3137,19 @@ impl ChunkLightEngine {
                 sky.storage.clear_column_light(chunk);
             }
         }
-        for (idx, &view) in sections.iter().enumerate() {
-            let sy = self.min_section_y + idx as i32;
-            let empty = matches!(view, ChunkSectionView::SingleValue(s) if s.0 == 0);
-            self.update_section_status(chunk, sy, empty);
+        self.block
+            .storage
+            .initialize_column(chunk, self.min_section_y, &sections);
+        if let Some(sky) = &mut self.sky {
+            sky.storage
+                .initialize_column(chunk, self.min_section_y, &sections);
         }
         if self.has_sky_light {
-            let mut sources = ChunkSkyLightSources::new(self.geometry.min_y);
-            sources.fill_from_sections(self.geometry.min_y, &sections, props_fn);
+            let sources = prepared.unwrap_or_else(|| {
+                let mut sources = ChunkSkyLightSources::new(self.geometry.min_y);
+                sources.fill_from_sections(self.geometry.min_y, &sections, props_fn);
+                sources
+            });
             self.sky_sources.insert(chunk, sources);
         }
         self.block.storage.materialize_added_sections();
@@ -2870,18 +3175,27 @@ impl ChunkLightEngine {
         if let Some(sections) = store.chunk_section_views(chunk) {
             let min_x = chunk.x << 4;
             let min_z = chunk.z << 4;
-            let mut sec_buf = vec![BlockLightShapeProps::TRANSPARENT; SECTION_CELLS];
+            let mut sec_buf = vec![(0_u8, false); SECTION_CELLS];
             for (sec_idx, &view) in sections.iter().enumerate() {
                 let sec_min_y = self.geometry.min_y + (sec_idx as i32) * 16;
-                if let ChunkSectionView::SingleValue(s) = view {
-                    let props = props_fn(s);
-                    if props.emission == 0 {
-                        continue;
+                // Most underground palettes contain no emitters. Check
+                // their few entries before expanding all 4096 cells.
+                let dark = match view {
+                    ChunkSectionView::SingleValue(s) => props_fn(s).emission == 0,
+                    ChunkSectionView::Indirect { palette, .. } => {
+                        palette.iter().all(|&s| props_fn(s).emission == 0)
                     }
+                    ChunkSectionView::Direct { .. } => false,
+                };
+                if dark {
+                    continue;
                 }
-                unpack_section_shape_props(&mut sec_buf, view, props_fn);
-                for (cell_idx, &props) in sec_buf.iter().enumerate() {
-                    if props.emission > 0 {
+                unpack_section_props(&mut sec_buf, view, (0, true), |state| {
+                    let p = props_fn(state);
+                    (p.emission, !p.use_shape_occlusion)
+                });
+                for (cell_idx, &(emission, empty)) in sec_buf.iter().enumerate() {
+                    if emission > 0 {
                         let lx = (cell_idx & 15) as i32;
                         let lz = ((cell_idx >> 4) & 15) as i32;
                         let ly = (cell_idx >> 8) as i32;
@@ -2892,9 +3206,9 @@ impl ChunkLightEngine {
                         };
                         self.block.enqueue_increase(
                             pos,
-                            props.emission,
+                            emission,
                             ALL_DIRECTIONS_MASK,
-                            !props.use_shape_occlusion,
+                            empty,
                             true,
                         );
                     }
@@ -2921,6 +3235,12 @@ impl ChunkLightEngine {
                 x: chunk.x + 1,
                 z: chunk.z,
             });
+            let ceiling = [sources, n_sources, s_sources, w_sources, e_sources]
+                .into_iter()
+                .flatten()
+                .map(ChunkSkyLightSources::get_highest_lowest_source_y)
+                .max()
+                .unwrap_or(ChunkSkyLightSources::NEGATIVE_INFINITY);
             let top_sec = sky.storage.sky_top_section(chunk);
             let bottom_sec = sky.storage.sky_bottom_section();
             let sec_min_x = chunk.x << 4;
@@ -2934,6 +3254,11 @@ impl ChunkLightEngine {
                     continue;
                 };
                 let sec_min_y = sy << 4;
+                if sec_min_y > ceiling {
+                    // Every column and every neighbor is already a source.
+                    layer.fill(MAX_LIGHT_LEVEL);
+                    continue;
+                }
                 let sec_max_y = sec_min_y + 15;
                 let mut sources_below = false;
 
@@ -3039,6 +3364,115 @@ impl ChunkLightEngine {
         self.seed_neighbor_borders_into(chunk);
     }
 
+    // Settle the straight, unobstructed part of each skylight path before
+    // running the queue. Only used for a fresh, isolated stream install.
+    // The 14x14 interior cannot jump a section horizontally. Keep the
+    // entire perimeter on the normal path for cross-chunk gap handling.
+    pub(crate) fn seed_stream_sky(&mut self, store: &ChunkStore, chunk: ChunkPos) {
+        let (Some(sky), Some(sources)) = (&mut self.sky, self.sky_sources.get(&chunk)) else {
+            return;
+        };
+        if !sky.decrease_queue.is_empty()
+            || !sky.block_nodes_to_check.is_empty()
+            || !sky.storage.to_remove.is_empty()
+            || !sky.storage.to_add.is_empty()
+        {
+            return;
+        }
+
+        let mut blocks = PropagationBlocks::new(store);
+        let mut depths = [0_u8; 256];
+        let heights = &sources.lowest_source_y;
+        let source = |i: usize| BlockPos {
+            x: (chunk.x << 4) + (i & 15) as i32,
+            y: heights[i],
+            z: (chunk.z << 4) + (i >> 4) as i32,
+        };
+        for z in 1..15 {
+            for x in 1..15 {
+                let i = x + 16 * z;
+                let pos = source(i);
+                if pos.y <= self.geometry.min_y
+                    || sky.storage.get_stored_level(pos) != MAX_LIGHT_LEVEL
+                    || blocks
+                        .props(pos, &vanilla_light_shape_props)
+                        .use_shape_occlusion
+                {
+                    continue;
+                }
+                // At most fourteen steps. Stop at the first shape, extra
+                // attenuation, missing section or existing stronger path.
+                for d in 1..MAX_LIGHT_LEVEL {
+                    let to = BlockPos {
+                        y: pos.y - i32::from(d),
+                        ..pos
+                    };
+                    let props = blocks.props(to, &vanilla_light_shape_props);
+                    if props.opacity > 1 || props.use_shape_occlusion {
+                        break;
+                    }
+                    let Some(layer) = sky.storage.layers.get_mut(&section_key_for_block(to)) else {
+                        break;
+                    };
+                    let y = (to.y & 15) as usize;
+                    let level = MAX_LIGHT_LEVEL - d;
+                    if layer.get(x, y, z) >= level {
+                        break;
+                    }
+                    layer.set(x, y, z, level);
+                    depths[i] = d;
+                }
+            }
+        }
+
+        for (i, &depth) in depths.iter().enumerate() {
+            if depth == 0 {
+                continue;
+            }
+            sky.storage.affected_columns.mark(chunk.x, chunk.z);
+            let pos = source(i);
+            // If the adjacent source starts at most one block higher,
+            // its path already supplies at least level-1 down to its
+            // last lit cell. Only queue faces below that common prefix.
+            let through = |other: usize| {
+                let delta = pos.y - heights[other];
+                if delta < -1 {
+                    0
+                } else {
+                    (delta + i32::from(depths[other])).clamp(0, 14) as u8
+                }
+            };
+            let n = through(i - 16);
+            let s = through(i + 16);
+            let w = through(i - 1);
+            let e = through(i + 1);
+            let first = depth.min(n.min(s).min(w).min(e) + 1);
+            for d in first..=depth.min(MAX_LIGHT_LEVEL - 2) {
+                let mut mask = 0;
+                if d == depth {
+                    mask |= LightDirection::Down.bit();
+                }
+                if d > n {
+                    mask |= LightDirection::North.bit();
+                }
+                if d > s {
+                    mask |= LightDirection::South.bit();
+                }
+                if d > w {
+                    mask |= LightDirection::West.bit();
+                }
+                if d > e {
+                    mask |= LightDirection::East.bit();
+                }
+                let at = BlockPos {
+                    y: pos.y - i32::from(d),
+                    ..pos
+                };
+                sky.enqueue_increase(at, MAX_LIGHT_LEVEL - d, mask, true, false);
+            }
+        }
+    }
+
     fn seed_neighbor_borders_into(&mut self, chunk: ChunkPos) {
         let borders = [
             (
@@ -3098,6 +3532,9 @@ impl ChunkLightEngine {
                     else {
                         continue;
                     };
+                    if layer.is_empty() {
+                        continue;
+                    }
                     let base_y = sy << 4;
                     for ly in 0..16_i32 {
                         let y = base_y + ly;
@@ -3146,7 +3583,10 @@ impl ChunkLightEngine {
                 for sy in (min_y >> 4)..(max_y >> 4) {
                     let src = sky.storage.layers.get(&(n_chunk.x, sy, n_chunk.z));
                     let dst = sky.storage.layers.get(&(chunk.x, sy, chunk.z));
-                    if stable && (src.is_none() || dst.is_none()) {
+                    if stable
+                        && (src.is_none_or(DataLayer::is_empty)
+                            || dst.is_none_or(|d| d.as_bytes() == &[0xff; LIGHT_LAYER_BYTES]))
+                    {
                         continue;
                     }
                     for y in (sy << 4)..((sy + 1) << 4) {
@@ -3217,10 +3657,10 @@ impl ChunkLightEngine {
             self.update_section_status(chunk, sy, true);
         }
         self.block.storage.flush_removed_sections();
-        self.block.storage.affected_sections.clear();
+        self.block.storage.affected_columns.clear();
         if let Some(sky) = &mut self.sky {
             sky.storage.flush_removed_sections();
-            sky.storage.affected_sections.clear();
+            sky.storage.affected_columns.clear();
         }
     }
 
@@ -3326,13 +3766,13 @@ impl ChunkLightEngine {
     fn take_affected_chunks(&mut self) -> Vec<ChunkPos> {
         let mut affected_chunks = Vec::new();
         collect_affected_chunks(
-            &mut self.block.storage.affected_sections,
+            &mut self.block.storage.affected_columns,
             &self.loaded_chunks,
             &mut affected_chunks,
         );
         if let Some(sky) = &mut self.sky {
             collect_affected_chunks(
-                &mut sky.storage.affected_sections,
+                &mut sky.storage.affected_columns,
                 &self.loaded_chunks,
                 &mut affected_chunks,
             );
@@ -3347,13 +3787,14 @@ impl ChunkLightEngine {
         budget: &mut PropagationBudget,
     ) {
         self.block.storage.materialize_added_sections();
+        let mut blocks = PropagationBlocks::new(store);
         let nodes: Vec<BlockPos> = self.block.block_nodes_to_check.drain().collect();
         for pos in nodes {
             let sec = section_key_for_block(pos);
             if !self.block.storage.storing_light_for_section(sec) {
                 continue;
             }
-            let props = get_engine_props(store, pos, props_fn);
+            let props = blocks.props(pos, props_fn);
             let emission = if props.emission > 0 && self.block.storage.light_on_in_section(sec) {
                 props.emission.min(MAX_LIGHT_LEVEL)
             } else {
@@ -3392,15 +3833,14 @@ impl ChunkLightEngine {
                     z: entry.pos.z + dz,
                 };
                 let to_sec = section_key_for_block(to_pos);
-                if !self.block.storage.storing_light_for_section(to_sec) {
+                let Some(to_level) = self.block.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = self.block.storage.get_stored_level(to_pos);
+                };
                 if to_level == 0 {
                     continue;
                 }
                 if to_level <= old_from_level.saturating_sub(1) {
-                    let to_props = get_engine_props(store, to_pos, props_fn);
+                    let to_props = blocks.props(to_pos, props_fn);
                     let to_emission = if to_props.emission > 0
                         && self.block.storage.light_on_in_section(to_sec)
                     {
@@ -3435,66 +3875,8 @@ impl ChunkLightEngine {
         }
 
         // Propagate increases.
-        while let Some(entry) = budget.pop(&mut self.block.increase_queue) {
-            let mut from_level = self.block.storage.get_stored_level(entry.pos);
-            if entry.from_emission && from_level < entry.target_level {
-                self.block
-                    .storage
-                    .set_stored_level(entry.pos, entry.target_level);
-                from_level = entry.target_level;
-            }
-            if from_level != entry.target_level || from_level <= 1 {
-                continue;
-            }
-            let mut from_props_cache: Option<BlockLightShapeProps> = None;
-            for dir in LightDirection::ALL {
-                if (entry.dir_mask & dir.bit()) == 0 {
-                    continue;
-                }
-                let (dx, dy, dz) = dir.delta();
-                let to_pos = BlockPos {
-                    x: entry.pos.x + dx,
-                    y: entry.pos.y + dy,
-                    z: entry.pos.z + dz,
-                };
-                if !self
-                    .block
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
-                    continue;
-                }
-                let to_level = self.block.storage.get_stored_level(to_pos);
-                if from_level - 1 <= to_level {
-                    continue;
-                }
-                let to_props = get_engine_props(store, to_pos, props_fn);
-                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
-                if new_to_level <= to_level {
-                    continue;
-                }
-                let from_props = *from_props_cache.get_or_insert_with(|| {
-                    if entry.from_empty_shape {
-                        BlockLightShapeProps::TRANSPARENT
-                    } else {
-                        get_engine_props(store, entry.pos, props_fn)
-                    }
-                });
-                if !from_props.shape_occludes(to_props, dir) {
-                    self.block.storage.set_stored_level(to_pos, new_to_level);
-                    if new_to_level > 1 {
-                        self.block.enqueue_increase(
-                            to_pos,
-                            new_to_level,
-                            dir.opposite().skip_mask(),
-                            !to_props.use_shape_occlusion,
-                            false,
-                        );
-                    }
-                }
-            }
-        }
-
+        self.block
+            .propagate_increases::<false>(&mut blocks, props_fn, budget);
         self.block.storage.flush_removed_sections();
     }
 
@@ -3509,6 +3891,7 @@ impl ChunkLightEngine {
         };
         sky.storage.materialize_added_sections();
 
+        let mut blocks = PropagationBlocks::new(store);
         let nodes: Vec<BlockPos> = sky.block_nodes_to_check.drain().collect();
         for pos in nodes {
             let sec = section_key_for_block(pos);
@@ -3563,13 +3946,9 @@ impl ChunkLightEngine {
                     y: entry.pos.y + dy,
                     z: entry.pos.z + dz,
                 };
-                if !sky
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
+                let Some(to_level) = sky.storage.stored_level(to_pos) else {
                     continue;
-                }
-                let to_level = sky.storage.get_stored_level(to_pos);
+                };
                 if to_level == 0 {
                     continue;
                 }
@@ -3591,69 +3970,7 @@ impl ChunkLightEngine {
         }
 
         // Propagate sky increases.
-        while let Some(entry) = budget.pop(&mut sky.increase_queue) {
-            let from_level = sky.storage.get_stored_level(entry.pos);
-            if from_level != entry.target_level || from_level <= 1 {
-                continue;
-            }
-            let empty_below = count_empty_sections_below_if_at_border(&sky.storage, entry.pos);
-            let mut from_props_cache: Option<BlockLightShapeProps> = None;
-
-            for dir in LightDirection::ALL {
-                if (entry.dir_mask & dir.bit()) == 0 {
-                    continue;
-                }
-                let (dx, dy, dz) = dir.delta();
-                let to_pos = BlockPos {
-                    x: entry.pos.x + dx,
-                    y: entry.pos.y + dy,
-                    z: entry.pos.z + dz,
-                };
-                if !sky
-                    .storage
-                    .storing_light_for_section(section_key_for_block(to_pos))
-                {
-                    continue;
-                }
-                let to_level = sky.storage.get_stored_level(to_pos);
-                if from_level - 1 <= to_level {
-                    continue;
-                }
-                let to_props = get_engine_props(store, to_pos, props_fn);
-                let new_to_level = from_level.saturating_sub(to_props.opacity.max(1));
-                if new_to_level <= to_level {
-                    continue;
-                }
-                let from_props = *from_props_cache.get_or_insert_with(|| {
-                    if entry.from_empty_shape {
-                        BlockLightShapeProps::TRANSPARENT
-                    } else {
-                        get_engine_props(store, entry.pos, props_fn)
-                    }
-                });
-                if !from_props.shape_occludes(to_props, dir) {
-                    sky.storage.set_stored_level(to_pos, new_to_level);
-                    if new_to_level > 1 {
-                        sky.enqueue_increase(
-                            to_pos,
-                            new_to_level,
-                            dir.opposite().skip_mask(),
-                            !to_props.use_shape_occlusion,
-                            false,
-                        );
-                    }
-                    propagate_from_empty_sections(
-                        &mut sky,
-                        to_pos,
-                        dir,
-                        new_to_level,
-                        true,
-                        empty_below,
-                    );
-                }
-            }
-        }
-
+        sky.propagate_increases::<true>(&mut blocks, props_fn, budget);
         sky.storage.flush_removed_sections();
         self.sky = Some(sky);
     }
@@ -3687,42 +4004,64 @@ impl ChunkLightEngine {
     }
 }
 
-#[inline]
-fn get_engine_props(
-    store: &ChunkStore,
-    pos: BlockPos,
-    props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
-) -> BlockLightShapeProps {
-    let chunk = ChunkPos {
-        x: pos.x >> 4,
-        z: pos.z >> 4,
-    };
-    if !store.is_loaded(chunk) {
-        return BlockLightShapeProps::OPAQUE;
+/// Borrow only for one propagation slice. A subsequent edit or unload
+/// therefore cannot leave an old section view in the cache.
+struct PropagationBlocks<'a> {
+    store: &'a ChunkStore,
+    sections: [Option<(SectionKey, Option<ChunkSectionView<'a>>)>; 16],
+}
+
+impl<'a> PropagationBlocks<'a> {
+    fn new(store: &'a ChunkStore) -> Self {
+        Self {
+            store,
+            sections: [None; 16],
+        }
     }
-    let geom = store.geometry();
-    let max_y = geom.min_y + i32::from(geom.height);
-    if pos.y < geom.min_y || pos.y >= max_y {
-        return BlockLightShapeProps::TRANSPARENT;
-    }
-    match store.block(pos) {
-        Ok(st) => props_fn(st),
-        Err(_) => BlockLightShapeProps::OPAQUE,
+
+    #[inline]
+    fn props(
+        &mut self,
+        pos: BlockPos,
+        props_fn: &impl Fn(BlockState) -> BlockLightShapeProps,
+    ) -> BlockLightShapeProps {
+        let chunk = ChunkPos {
+            x: pos.x >> 4,
+            z: pos.z >> 4,
+        };
+        let Some((idx, ly)) = self.store.geometry().section_coords(pos.y) else {
+            return if self.store.is_loaded(chunk) {
+                BlockLightShapeProps::TRANSPARENT
+            } else {
+                BlockLightShapeProps::OPAQUE
+            };
+        };
+        let key = (chunk.x, idx as i32, chunk.z);
+        let slot = (((chunk.x & 1) << 3) | ((chunk.z & 1) << 2) | (key.1 & 3)) as usize;
+        let view = match self.sections[slot] {
+            Some((cached, view)) if cached == key => view,
+            _ => {
+                let view = self.store.chunk_section(chunk, idx);
+                self.sections[slot] = Some((key, view));
+                view
+            }
+        };
+        view.and_then(|v| v.get((pos.x & 15) as u8, ly as u8, (pos.z & 15) as u8))
+            .map_or(BlockLightShapeProps::OPAQUE, props_fn)
     }
 }
 
 fn collect_affected_chunks(
-    affected_sections: &mut HashSet<SectionKey>,
+    affected_columns: &mut AffectedColumns,
     loaded_chunks: &HashSet<ChunkPos>,
     out: &mut Vec<ChunkPos>,
 ) {
-    for &(sx, _sy, sz) in affected_sections.iter() {
-        let cp = ChunkPos { x: sx, z: sz };
+    for &cp in &affected_columns.columns {
         if loaded_chunks.contains(&cp) && !out.contains(&cp) {
             out.push(cp);
         }
     }
-    affected_sections.clear();
+    affected_columns.clear();
 }
 
 #[inline]
@@ -3913,6 +4252,101 @@ mod tests {
     const WATER: BlockState = BlockState(3);
     const TORCH: BlockState = BlockState(4);
     const GLOWSTONE: BlockState = BlockState(5);
+
+    #[test]
+    fn fresh_light_columns_match_sequential_section_updates() {
+        for sky in [false, true] {
+            let mut fast = LayerStorage::new(sky, -5, 21);
+            let mut slow = fast.clone();
+            for (x, z, mask) in [
+                (-1, -1, 0_u32),
+                (-1, 0, 0xffffff),
+                (0, -1, 0x800001),
+                (0, 0, 0x5a5aa5),
+                (1, 0, 0x7ff),
+                (-1, 0, 0),
+                (-1, 0, 0x808080),
+                (1, 0, 0x555555),
+            ] {
+                let mut views = [ChunkSectionView::SingleValue(AIR); 24];
+                for (i, view) in views.iter_mut().enumerate() {
+                    let empty = mask & (1 << i) == 0;
+                    if !empty {
+                        *view = ChunkSectionView::SingleValue(STONE);
+                    }
+                    slow.update_section_status((x, i as i32 - 4, z), empty);
+                }
+                fast.initialize_column(ChunkPos { x, z }, -4, &views);
+                assert_eq!(fast.section_states, slow.section_states);
+                assert_eq!(fast.to_remove, slow.to_remove);
+                for storage in [&mut fast, &mut slow] {
+                    storage.materialize_added_sections();
+                    storage.flush_removed_sections();
+                }
+                assert_eq!(fast.top_sections, slow.top_sections);
+                assert_eq!(fast.affected_columns.columns, slow.affected_columns.columns);
+                for key in slow.section_states.keys() {
+                    assert_eq!(fast.layers.get(key), slow.layers.get(key));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interior_light_neighbors_match_all_scalar_directions() {
+        let mut storage = LayerStorage::new(true, -5, 21);
+        let mut layer = DataLayer::empty();
+        for i in 0..4096 {
+            layer.set(i, i >> 8, i >> 4, ((i * 7 + i / 11) & 15) as u8);
+        }
+        storage.layers.insert((-1, -3, 2), Box::new(layer));
+        for x in -16..0 {
+            for y in -48..-32 {
+                for z in 32..48 {
+                    let pos = BlockPos { x, y, z };
+                    let (level, nearby) = storage.neighborhood(pos);
+                    assert_eq!(level, storage.get_stored_level(pos));
+                    let interior = [x, y, z].iter().all(|n| (1..15).contains(&(n & 15)));
+                    assert_eq!(nearby.is_some(), interior);
+                    if let Some(levels) = nearby {
+                        for dir in LightDirection::ALL {
+                            let (dx, dy, dz) = dir.delta();
+                            let to = BlockPos {
+                                x: x + dx,
+                                y: y + dy,
+                                z: z + dz,
+                            };
+                            assert_eq!(Some(levels[dir as usize]), storage.stored_level(to));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_layers_keep_colliding_sections_independent() {
+        let mut layers = LightLayers::default();
+        let keys = [(-1, -4, -1), (31, -4, -1), (-1, 28, -1), (-1, -4, 31)];
+        for (i, &key) in keys.iter().enumerate() {
+            layers.insert(key, Box::new(DataLayer::filled(i as u8)));
+        }
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(layers.get(key), Some(&DataLayer::filled(i as u8)));
+            if let Some(layer) = layers.get_mut(key) {
+                layer.set(0, 1, 2, 7 + i as u8);
+            }
+        }
+        layers.remove(&keys[3]);
+        layers.remove(&keys[0]);
+        layers.insert(keys[1], Box::new(DataLayer::empty()));
+        assert!(!layers.contains_key(&keys[3]));
+        assert!(!layers.contains_key(&keys[0]));
+        assert_eq!(layers.get(&keys[1]), Some(&DataLayer::empty()));
+        assert_eq!(layers.get(&keys[2]).map(|d| d.get(0, 1, 2)), Some(9));
+        layers.remove(&keys[1]);
+        assert!(!layers.contains_key(&keys[1]));
+    }
 
     fn test_props(state: BlockState) -> BlockLightProps {
         match state {
@@ -4563,6 +4997,89 @@ mod tests {
                 for (i, (a, b)) in fresh.iter().zip(&alternate).enumerate() {
                     assert!(a == b, "{order:?} at Y {y}, light differed in chunk {i}");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_sky_columns_match_queue_across_water_shelves_and_edits()
+    -> Result<(), ironleaf_model::WorldError> {
+        let mut store = ChunkStore::new(AIR, 4, 98_304);
+        let mut full = ChunkLightEngine::new(DimensionGeometry::OVERWORLD, true);
+        let mut sliced = full.clone();
+        let block = |name| {
+            ironleaf_model::blocks::default_state_by_name(name)
+                .map(|s| BlockState(s.0))
+                .ok_or(ironleaf_model::WorldError::Unavailable)
+        };
+        let water = block("water")?;
+        let slab = block("oak_slab")?;
+        let leaves = block("oak_leaves")?;
+        let chunks = [
+            ChunkPos { x: -1, z: -1 },
+            ChunkPos { x: 0, z: -1 },
+            ChunkPos { x: -1, z: 0 },
+            ChunkPos { x: 0, z: 0 },
+        ];
+        for (k, &chunk) in chunks.iter().enumerate() {
+            store.load_chunk(chunk)?;
+            for dz in 0..16 {
+                for dx in 0..16 {
+                    let x = chunk.x * 16 + dx;
+                    let z = chunk.z * 16 + dz;
+                    let top = if k == 0 { 63 } else { 60 + (dx * dz) % 7 };
+                    let floor = 40 + (dx * 13 + dz * 5) % 21;
+                    store.set_block(BlockPos { x, y: floor, z }, STONE)?;
+                    if k != 3 || dx < 10 {
+                        for y in floor + 1..=top {
+                            store.set_block(BlockPos { x, y, z }, water)?;
+                        }
+                    }
+                    if k == 2 && dx % 4 == 0 {
+                        let state = if dz % 2 == 0 { slab } else { leaves };
+                        store.set_block(BlockPos { x, y: 68, z }, state)?;
+                    }
+                }
+            }
+            full.load_chunk(&store, chunk, vanilla_light_shape_props);
+            sliced.initialize_chunk(&store, chunk, &vanilla_light_shape_props);
+            sliced.propagate_light_sources(&store, chunk, &vanilla_light_shape_props);
+            sliced.seed_stream_sky(&store, chunk);
+            if k == 0 {
+                assert_eq!(
+                    sliced.sky_light(BlockPos {
+                        x: -8,
+                        y: 63,
+                        z: -8
+                    }),
+                    14
+                );
+            }
+            assert!((0..8192).any(|_| sliced.advance_stream_light(&store, 73).is_some()));
+            for &visible in &chunks[..=k] {
+                assert_eq!(
+                    full.export_chunk_light(visible),
+                    sliced.export_chunk_light(visible)
+                );
+            }
+        }
+        let pos = BlockPos {
+            x: -1,
+            y: 63,
+            z: -1,
+        };
+        for state in [STONE, AIR, water] {
+            store.set_block(pos, state)?;
+            for engine in [&mut full, &mut sliced] {
+                engine.on_block_changed(&store, pos, vanilla_light_shape_props);
+                engine.run_light_updates(&store, vanilla_light_shape_props);
+            }
+            for chunk in chunks {
+                assert_eq!(
+                    full.export_chunk_light(chunk),
+                    sliced.export_chunk_light(chunk)
+                );
             }
         }
         Ok(())

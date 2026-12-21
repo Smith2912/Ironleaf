@@ -2,7 +2,7 @@
 //! `MaterialRuleContext`, all 5 `material_rule` types, all 11 `material_condition` types,
 //! and all 42 named surface rules + 8 named material conditions.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use ironleaf_model::{BiomeId, ChunkPos, VanillaBlockState, blocks};
 
@@ -443,8 +443,11 @@ pub enum MaterialRule {
 // SurfaceSystem (`MaterialSystem.java`)
 // ---------------------------------------------------------------------------
 
+type IcePatches = [std::cell::OnceCell<Option<[f32; 256]>>; 3];
+
 #[derive(Debug, Clone)]
 pub struct SurfaceSystem {
+    overworld: Option<Arc<OverworldSurface>>,
     default_block: VanillaBlockState,
     sea_level: i32,
     preliminary_surface_graph: DensityGraphId,
@@ -456,9 +459,137 @@ pub struct SurfaceSystem {
     iceberg_pillar_noise: NormalNoiseSampler,
     iceberg_pillar_roof_noise: NormalNoiseSampler,
     iceberg_surface_noise: NormalNoiseSampler,
+    snow_block: VanillaBlockState,
+    packed_ice: VanillaBlockState,
+    water_id: Option<ironleaf_model::BlockId>,
     surface_noise: NormalNoiseSampler,
     surface_secondary_noise: NormalNoiseSampler,
     noise_random: VanillaPositionalFactory,
+}
+
+// Immutable noise graphs and material predicates belong to the generator's
+// seed. A chunk owns only its density samples and its pruned rule order.
+#[derive(Debug)]
+struct OverworldSurface {
+    template: CompiledMaterialRule,
+    preliminary: CompiledDensityRef,
+    toggle: CompiledDensityRef,
+    ridges: [CompiledDensityRef; 2],
+}
+
+impl OverworldSurface {
+    // A carved surface has no chunk volume. Preserve the compiler's
+    // one-point volume sampling, including its interpolation rounding.
+    fn carved_material(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        point: DensityVolume,
+    ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
+        let mut material = self.template.clone();
+        let arena = &material.arena;
+        for rule in &mut material.rules {
+            if let CompiledRule::OreVein {
+                density_ref,
+                richness_ref,
+                density_buf,
+                richness_buf,
+                volume,
+                ..
+            } = rule
+            {
+                *volume = point;
+                density_buf.push(0.0);
+                arena.sample_volume_into(ctx, *density_ref, point, density_buf)?;
+                if density_buf[0] > 0.0 {
+                    let mut value = vec![0.0];
+                    arena.sample_volume_into(ctx, *richness_ref, point, &mut value)?;
+                    *richness_buf = Arc::new(value);
+                }
+            }
+        }
+        Ok(material)
+    }
+
+    fn material(
+        &self,
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+    ) -> Result<CompiledMaterialRule, SurfaceRuleError> {
+        let arena = &self.template.arena;
+        let mut fields = VeinFields::sample(arena, self.toggle, self.ridges, ctx, volume)?;
+        let mut material = self.template.clone();
+        material.ore_columns = Some(fields.columns);
+        for rule in &mut material.rules {
+            if let CompiledRule::OreVein {
+                graph,
+                density_buf,
+                richness_buf,
+                volume: target,
+                ..
+            } = rule
+            {
+                let pair = fields.take(*graph).ok_or(DensityError::InvalidRoot)?;
+                (*density_buf, *richness_buf) = pair;
+                *target = volume;
+            }
+        }
+        Ok(material)
+    }
+}
+
+impl SurfaceSystem {
+    pub(crate) fn prepare_overworld(
+        &mut self,
+        arena: &CompiledDensityArena,
+        state: &mut VanillaRandomState,
+    ) -> Result<(), SurfaceRuleError> {
+        let mut arena = arena.clone();
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, state)?;
+        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, state)?;
+        let Some(ridges) = arena.ore_ridges(toggle, mask) else {
+            return Ok(());
+        };
+        let preliminary = arena.compile_named(self.preliminary_surface_graph, state)?;
+        let mut ctx = SamplerContext::cached();
+        // No terrain is sampled here. Empty fields stand in for the two
+        // recognized graphs until material() binds an actual chunk.
+        let mut compiler = RuleCompiler {
+            random_state: state,
+            arena,
+            sampler_ctx: &mut ctx,
+            gen_ctx: SurfaceGenerationContext::OVERWORLD,
+            expected_volume: DensityVolume::block_grid(1, 1, 1, 0, 0, 0),
+            veins: Some(VeinFields {
+                columns: [0; 4],
+                copper: Some(Vec::new()),
+                iron: Some(Vec::new()),
+                richness: Arc::default(),
+            }),
+            conds: Vec::new(),
+            rules: Vec::new(),
+        };
+        let root = compiler.compile_named_rule(NamedMaterialRuleId::Overworld)?;
+        // New or different ore rules must use ordinary compilation.
+        if compiler.rules.iter().any(|rule| {
+            matches!(rule, CompiledRule::OreVein { density_buf, .. } if !density_buf.is_empty())
+        }) {
+            return Ok(());
+        }
+        let template = CompiledMaterialRule {
+            ore_columns: None,
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
+            rules: compiler.rules,
+            root,
+        };
+        self.overworld = Some(Arc::new(OverworldSurface {
+            template,
+            preliminary,
+            toggle,
+            ridges,
+        }));
+        Ok(())
+    }
 }
 
 impl SurfaceSystem {
@@ -499,6 +630,7 @@ impl SurfaceSystem {
             .clone();
 
         Ok(Self {
+            overworld: None,
             default_block,
             sea_level,
             preliminary_surface_graph,
@@ -510,6 +642,9 @@ impl SurfaceSystem {
             iceberg_pillar_noise,
             iceberg_pillar_roof_noise,
             iceberg_surface_noise,
+            snow_block: blocks::default_state_by_name("snow_block").unwrap_or(default_block),
+            packed_ice: blocks::default_state_by_name("packed_ice").unwrap_or(default_block),
+            water_id: blocks::block_from_name("water"),
             surface_noise,
             surface_secondary_noise,
             noise_random,
@@ -613,6 +748,22 @@ impl SurfaceSystem {
             0.0,
             f64::from(block_z),
         ));
+        self.depth_from_noise(block_x, block_z, noise_val)
+    }
+
+    fn surface_patch(noise: &NormalNoiseSampler, x: i32, z: i32, scale: f64) -> Option<[f32; 256]> {
+        let mut patch = [0.0; 256];
+        for layer in noise.layers() {
+            layer
+                .noise
+                .add_surface_patch(x, z, scale, layer.frequency, layer.amplitude, &mut patch)
+                .ok()?;
+        }
+        Some(patch)
+    }
+
+    #[inline]
+    fn depth_from_noise(&self, block_x: i32, block_z: i32, noise_val: f64) -> i32 {
         let jitter = self.noise_random.at(block_x, 0, block_z).next_double() * 0.25;
         (noise_val * 2.75 + 3.0 + jitter) as i32
     }
@@ -715,32 +866,29 @@ impl SurfaceSystem {
         block_x: i32,
         block_z: i32,
         surface_height: i32,
+        patches: Option<&IcePatches>,
     ) {
-        let s_val = f64::from(self.iceberg_surface_noise.sample(
-            f64::from(block_x),
-            0.0,
-            f64::from(block_z),
-        ))
-        .abs()
-            * 8.25;
-        let p_val = f64::from(
-            self.iceberg_pillar_noise.sample(
-                f64::from(block_x) * 1.28,
-                0.0,
-                f64::from(block_z) * 1.28,
-            ) * 15.0,
-        );
+        let sample = |slot: usize, noise: &NormalNoiseSampler, scale: f64| {
+            if let Some(patches) = patches
+                && let Some(patch) = patches[slot]
+                    .get_or_init(|| Self::surface_patch(noise, block_x & !15, block_z & !15, scale))
+            {
+                let index = (block_x & 15) + 16 * (block_z & 15);
+                return patch[index as usize];
+            }
+            noise.sample(f64::from(block_x) * scale, 0.0, f64::from(block_z) * scale)
+        };
+        let surface = sample(0, &self.iceberg_surface_noise, 1.0);
+        let s_val = f64::from(surface).abs() * 8.25;
+        if s_val <= 1.8 {
+            return;
+        }
+        let p_val = f64::from(sample(1, &self.iceberg_pillar_noise, 1.28) * 15.0);
         let iceberg = s_val.min(p_val);
         if iceberg <= 1.8 {
             return;
         }
-        let iceberg_roof = f64::from(self.iceberg_pillar_roof_noise.sample(
-            f64::from(block_x) * 1.17,
-            0.0,
-            f64::from(block_z) * 1.17,
-        ))
-        .abs()
-            * 1.5;
+        let iceberg_roof = f64::from(sample(2, &self.iceberg_pillar_roof_noise, 1.17)).abs() * 1.5;
         let mut top = (iceberg * iceberg * 1.2).min((iceberg_roof * 40.0).ceil() + 14.0);
         if should_melt_frozen_ocean_iceberg_slightly(
             surface_biome,
@@ -762,10 +910,7 @@ impl SurfaceSystem {
         let min_snow_height = self.sea_level + 18 + random_next_int(&mut rng, 10);
         let mut snow_depth = 0;
 
-        let snow_block = blocks::default_state_by_name("snow_block").unwrap_or(self.default_block);
-        let packed_ice = blocks::default_state_by_name("packed_ice").unwrap_or(self.default_block);
-        let water_id = blocks::block_from_name("water");
-
+        let (snow_block, packed_ice, water_id) = (self.snow_block, self.packed_ice, self.water_id);
         let mut y = surface_height.max((top as i32) + 1);
         while y >= min_surface_level {
             if let Some(y_off) = y.checked_sub(min_y).and_then(|d| usize::try_from(d).ok())
@@ -803,8 +948,34 @@ impl SurfaceSystem {
         arena: &CompiledDensityArena,
         sampler_ctx: &mut SamplerContext<'_>,
         rule_id: NamedMaterialRuleId,
+        biome_at: impl FnMut(i32, i32, i32) -> BiomeId,
+        blocks_y_fast: &mut [VanillaBlockState],
+    ) -> Result<(), SurfaceRuleError> {
+        self.build_chunk_surface(
+            chunk_pos,
+            gen_ctx,
+            random_state,
+            arena,
+            sampler_ctx,
+            rule_id,
+            biome_at,
+            blocks_y_fast,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_chunk_surface(
+        &self,
+        chunk_pos: ChunkPos,
+        gen_ctx: SurfaceGenerationContext,
+        random_state: &mut VanillaRandomState,
+        arena: &CompiledDensityArena,
+        sampler_ctx: &mut SamplerContext<'_>,
+        rule_id: NamedMaterialRuleId,
         mut biome_at: impl FnMut(i32, i32, i32) -> BiomeId,
         blocks_y_fast: &mut [VanillaBlockState],
+        possible_biomes: Option<&[BiomeId]>,
     ) -> Result<(), SurfaceRuleError> {
         let min_y = gen_ctx.min_gen_y;
         let height = gen_ctx.gen_depth.max(1) as usize;
@@ -833,25 +1004,72 @@ impl SurfaceSystem {
             min_y,
             chunk_min_z,
         );
-        let compiled_rule = CompiledMaterialRule::compile_named(
-            rule_id,
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            volume,
-        )?;
-        let mut ctx = MaterialRuleContext::new(
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            volume,
-            self.preliminary_surface_graph,
-        )?;
+        let prepared = self.overworld.as_deref().filter(|_| {
+            rule_id == NamedMaterialRuleId::Overworld
+                && gen_ctx == SurfaceGenerationContext::OVERWORLD
+                && possible_biomes.is_some()
+        });
+        let mut compiled_rule = if let Some(plan) = prepared {
+            plan.material(sampler_ctx, volume)?
+        } else {
+            CompiledMaterialRule::compile_named(
+                rule_id,
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+            )?
+        };
+        let mut ctx = if let Some(plan) = prepared {
+            MaterialRuleContext::from_graph(
+                self,
+                Arc::clone(&plan.template.arena),
+                plan.preliminary,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+            )?
+        } else {
+            MaterialRuleContext::new(
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                volume,
+                self.preliminary_surface_graph,
+            )?
+        };
+        if let Some(biomes) = possible_biomes {
+            compiled_rule.restrict_surface(biomes);
+        }
+        let underground = compiled_rule.underground();
+        // The generator supplies all quart biomes, including the zoom
+        // border. Without that proof, keep evaluating the caller's biome
+        // callback for every solid block, in the original order.
+        let simple = underground.as_ref().filter(|deep| {
+            possible_biomes.is_some_and(|set| {
+                !set.is_empty() && !set.iter().any(|b| deep.exceptions.contains(b))
+            })
+        });
 
+        let floor_only = simple.is_some_and(|s| compiled_rule.requires_floor(s.surface));
+        let limited_ceiling = simple.is_some()
+            && compiled_rule.conds.iter().all(|c| match c {
+                CompiledCond::StoneDepth {
+                    surface_type: SurfaceType::Ceiling,
+                    offset,
+                    secondary_depth_range,
+                    ..
+                } => *offset == 0 && *secondary_depth_range == 0,
+                _ => true,
+            });
+
+        let patch = prepared
+            .and_then(|_| Self::surface_patch(&self.surface_noise, chunk_min_x, chunk_min_z, 1.0));
+        let ice_patches = IcePatches::default();
         for x in 0..16_usize {
             for z in 0..16_usize {
                 let block_x = chunk_min_x + (x as i32);
@@ -880,20 +1098,50 @@ impl SurfaceSystem {
                 let grad_z =
                     heights[x + ((z.min(14) + 1) << 4)] - heights[x + (z.saturating_sub(1) << 4)];
 
-                ctx.update_xz(block_x, block_z, grad_x, grad_z);
+                ctx.update_xz_sample(
+                    block_x,
+                    block_z,
+                    grad_x,
+                    grad_z,
+                    patch.as_ref().map(|p| p[x + (z << 4)]),
+                );
 
+                let surface_min = if underground.is_some() {
+                    ctx.min_surface_level(arena, sampler_ctx)
+                } else {
+                    min_y
+                };
+                let column = x + (z << 4);
+                let ore_start = column * volume.size_y;
+                let veined = compiled_rule
+                    .ore_columns
+                    .is_none_or(|bits| bits[column / 64] & (1_u64 << (column % 64)) != 0);
                 let mut stone_above_depth = 0_i32;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
 
                 let mut y = col_height.min(max_y);
-                while y >= min_y {
+                let bottom = if simple.is_some() {
+                    min_y.max(surface_min.min(min_y + volume.size_y as i32))
+                } else {
+                    min_y
+                };
+                // A deeper ceiling cannot change any comparison above
+                // bottom once its distance exceeds every ceiling guard.
+                let depth_limit = 1 + ctx.surface_depth.max(0);
+                let look_min = if limited_ceiling {
+                    min_y.max(bottom - depth_limit)
+                } else {
+                    min_y
+                };
+                while y >= bottom {
                     let y_off = (y - min_y) as usize;
                     let old = blocks_y_fast[col_base + y_off];
-                    if blocks::is_air(old) {
+                    let stone = old == crate::vanilla_router::BLOCK_STONE;
+                    if !stone && blocks::is_air(old) {
                         stone_above_depth = 0;
                         water_height = i32::MIN;
-                    } else if blocks::fluid_at(old).is_some() {
+                    } else if !stone && blocks::fluid_at(old).is_some() {
                         if water_height == i32::MIN {
                             water_height = y + 1;
                         }
@@ -901,31 +1149,146 @@ impl SurfaceSystem {
                         if next_ceiling_stone_y >= y {
                             next_ceiling_stone_y = min_y - 1;
                             let mut look = y - 1;
-                            while look >= min_y {
+                            while look >= look_min {
                                 let lo = (look - min_y) as usize;
                                 let s = blocks_y_fast[col_base + lo];
-                                if blocks::is_air(s) || blocks::fluid_at(s).is_some() {
+                                if s != crate::vanilla_router::BLOCK_STONE
+                                    && (blocks::is_air(s) || blocks::fluid_at(s).is_some())
+                                {
                                     next_ceiling_stone_y = look + 1;
                                     break;
                                 }
                                 look -= 1;
                             }
-                            if look < min_y {
-                                next_ceiling_stone_y = min_y;
+                            if look < look_min {
+                                next_ceiling_stone_y = look_min;
                             }
                         }
 
                         stone_above_depth += 1;
                         let stone_depth_below = y - next_ceiling_stone_y + 1;
                         ctx.update_y(stone_above_depth, stone_depth_below, water_height, y);
-                        let biome = biome_at(block_x, y, block_z);
-                        if let Some(new_state) =
-                            compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
+                        let state = if let Some(deep) = simple
+                            && y >= surface_min
+                            && y >= deep.floor_end.max(deep.blend_end)
+                            && y_off < volume.size_y
+                            && (!veined || !deep.has_ore(ore_start + y_off))
                         {
+                            if floor_only && stone_above_depth > depth_limit {
+                                // The ceiling scan already proved this span
+                                // contains no gap. Carry its depth through
+                                // any water below it. Stop before ore and
+                                // gradient rules could matter again.
+                                if !veined {
+                                    let last = next_ceiling_stone_y
+                                        .max(bottom)
+                                        .max(deep.floor_end)
+                                        .max(deep.blend_end);
+                                    stone_above_depth += y - last;
+                                    y = last;
+                                }
+                                None
+                            } else {
+                                let biome = biome_at(block_x, y, block_z);
+                                compiled_rule.eval_rule(
+                                    deep.surface,
+                                    &mut ctx,
+                                    arena,
+                                    sampler_ctx,
+                                    biome,
+                                )
+                            }
+                        } else {
+                            let biome = biome_at(block_x, y, block_z);
+                            if y < surface_min
+                                && y_off < volume.size_y
+                                && let Some(deep) = &underground
+                                && y >= deep.floor_end
+                                && (y <= deep.solid_end || y >= deep.blend_end)
+                                && (!veined || !deep.has_ore(ore_start + y_off))
+                                && !deep.exceptions.contains(&biome)
+                            {
+                                (y <= deep.solid_end).then_some(deep.solid)
+                            } else {
+                                compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, biome)
+                            }
+                        };
+                        if let Some(new_state) = state {
                             blocks_y_fast[col_base + y_off] = new_state;
                         }
                     }
                     y -= 1;
+                }
+
+                if let Some(deep) = simple
+                    && y >= min_y
+                {
+                    let count = (y - min_y + 1) as usize;
+                    // Below the surface guard no rule reads stone depths or
+                    // water height. Only ore, the two vertical gradients and
+                    // biome exceptions can affect the material here.
+                    let count = if veined {
+                        count
+                    } else {
+                        count.min((deep.blend_end.max(deep.floor_end) - min_y).max(0) as usize)
+                    };
+                    let column = &mut blocks_y_fast[col_base..col_base + count];
+                    // In a column with no veins, between the two gradients
+                    // the material of every solid block is constant.
+                    let (lo, hi) = if veined {
+                        (0, 0)
+                    } else {
+                        let at = |y: i32| (y.saturating_sub(min_y).max(0) as usize).min(count);
+                        let lo = at(deep.floor_end);
+                        let hi = at(deep.solid_end.saturating_add(1)).max(lo);
+                        deep.fill_solid(&mut column[lo..hi]);
+                        (lo, hi)
+                    };
+                    for i in (0..lo).chain(hi..count).rev() {
+                        let block = &mut column[i];
+                        let by = min_y + i as i32;
+                        let has_ore = veined && deep.has_ore(ore_start + i);
+                        if !has_ore && by >= deep.blend_end.max(deep.floor_end) {
+                            continue;
+                        }
+                        if *block != crate::vanilla_router::BLOCK_STONE
+                            && (blocks::is_air(*block) || blocks::fluid_at(*block).is_some())
+                        {
+                            continue;
+                        }
+                        if by >= deep.floor_end && by <= deep.solid_end && !has_ore {
+                            *block = deep.solid;
+                            continue;
+                        }
+                        // The two recognized gradient rules carry constant
+                        // blocks. Evaluate them without re-walking the graph.
+                        let state = if has_ore {
+                            ctx.update_y(0, 0, i32::MIN, by);
+                            compiled_rule.try_apply(&mut ctx, arena, sampler_ctx, surface_biome)
+                        } else if vertical_gradient(
+                            deep.floor_random,
+                            deep.floor_full,
+                            deep.floor_end,
+                            block_x,
+                            by,
+                            block_z,
+                        ) {
+                            Some(deep.bedrock)
+                        } else {
+                            vertical_gradient(
+                                deep.stone_random,
+                                deep.solid_end,
+                                deep.blend_end,
+                                block_x,
+                                by,
+                                block_z,
+                            )
+                            .then_some(deep.solid)
+                        };
+                        if let Some(state) = state {
+                            *block = state;
+                        }
+                    }
                 }
 
                 if surface_biome == BIOME_FROZEN_OCEAN || surface_biome == BIOME_DEEP_FROZEN_OCEAN {
@@ -940,6 +1303,7 @@ impl SurfaceSystem {
                         block_x,
                         block_z,
                         starting_height,
+                        prepared.map(|_| &ice_patches),
                     );
                 }
             }
@@ -999,24 +1363,42 @@ impl SurfaceSystem {
         gradient_z: i32,
     ) -> Result<Option<VanillaBlockState>, SurfaceRuleError> {
         let vol = DensityVolume::block_grid(1, 1, 1, block_x, block_y, block_z);
-        let compiled_rule = CompiledMaterialRule::compile_named(
-            rule_id,
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            vol,
-        )?;
-        let mut ctx = MaterialRuleContext::new(
-            self,
-            random_state,
-            arena,
-            sampler_ctx,
-            gen_ctx,
-            vol,
-            self.preliminary_surface_graph,
-        )?;
+        let plan = self.overworld.as_deref().filter(|_| {
+            rule_id == NamedMaterialRuleId::Overworld
+                && gen_ctx == SurfaceGenerationContext::OVERWORLD
+        });
+        let (compiled_rule, mut ctx) = if let Some(plan) = plan {
+            let material = plan.carved_material(sampler_ctx, vol)?;
+            let ctx = MaterialRuleContext::from_graph(
+                self,
+                Arc::clone(&plan.template.arena),
+                plan.preliminary,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+            )?;
+            (material, ctx)
+        } else {
+            let compiled_rule = CompiledMaterialRule::compile_named(
+                rule_id,
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+            )?;
+            let ctx = MaterialRuleContext::new(
+                self,
+                random_state,
+                arena,
+                sampler_ctx,
+                gen_ctx,
+                vol,
+                self.preliminary_surface_graph,
+            )?;
+            (compiled_rule, ctx)
+        };
         ctx.update_xz(block_x, block_z, gradient_x, gradient_z);
         ctx.update_y(
             1,
@@ -1037,8 +1419,13 @@ fn column_surface_height(
     height: usize,
 ) -> i32 {
     let col_base = (x + (z << 4)) * height;
-    for y_off in (0..height).rev() {
-        if !blocks::is_air(blocks_y_fast[col_base + y_off]) {
+    let col = &blocks_y_fast[col_base..col_base + height];
+    let mut top = height;
+    while top >= 16 && col[top - 16..top] == [crate::vanilla_router::BLOCK_AIR; 16] {
+        top -= 16;
+    }
+    for y_off in (0..top).rev() {
+        if !blocks::is_air(col[y_off]) {
             return min_y + (y_off as i32) + 1;
         }
     }
@@ -1051,7 +1438,7 @@ fn column_surface_height(
 
 pub struct MaterialRuleContext<'a> {
     system: &'a SurfaceSystem,
-    arena: CompiledDensityArena,
+    arena: Arc<CompiledDensityArena>,
     gen_ctx: SurfaceGenerationContext,
     preliminary_surface_ref: CompiledDensityRef,
     preliminary_surface_volume: DensityVolume,
@@ -1064,6 +1451,7 @@ pub struct MaterialRuleContext<'a> {
     surface_gradient_x: i32,
     surface_gradient_z: i32,
     surface_depth: i32,
+    surface_sample: Option<f32>,
     last_surface_secondary_update: u64,
     surface_secondary: f64,
     last_min_surface_update: u64,
@@ -1086,6 +1474,24 @@ impl<'a> MaterialRuleContext<'a> {
         let mut local_arena = arena.clone();
         let preliminary_surface_ref =
             local_arena.compile_named(preliminary_surface_graph, random_state)?;
+        Self::from_graph(
+            system,
+            Arc::new(local_arena),
+            preliminary_surface_ref,
+            sampler_ctx,
+            gen_ctx,
+            expected_volume,
+        )
+    }
+
+    fn from_graph(
+        system: &'a SurfaceSystem,
+        local_arena: Arc<CompiledDensityArena>,
+        preliminary_surface_ref: CompiledDensityRef,
+        sampler_ctx: &mut SamplerContext<'_>,
+        gen_ctx: SurfaceGenerationContext,
+        expected_volume: DensityVolume,
+    ) -> Result<Self, SurfaceRuleError> {
         let prelim_vol = DensityVolume::block_grid(
             expected_volume.size_x,
             1,
@@ -1116,6 +1522,7 @@ impl<'a> MaterialRuleContext<'a> {
             surface_gradient_x: 0,
             surface_gradient_z: 0,
             surface_depth: 0,
+            surface_sample: None,
             last_surface_secondary_update: 0,
             surface_secondary: 0.0,
             last_min_surface_update: 0,
@@ -1133,13 +1540,36 @@ impl<'a> MaterialRuleContext<'a> {
         surface_gradient_x: i32,
         surface_gradient_z: i32,
     ) {
+        self.update_xz_sample(
+            block_x,
+            block_z,
+            surface_gradient_x,
+            surface_gradient_z,
+            None,
+        );
+    }
+
+    fn update_xz_sample(
+        &mut self,
+        block_x: i32,
+        block_z: i32,
+        surface_gradient_x: i32,
+        surface_gradient_z: i32,
+        sample: Option<f32>,
+    ) {
         self.last_update_xz += 1;
         self.last_update_y += 1;
         self.block_x = block_x;
         self.block_z = block_z;
         self.surface_gradient_x = surface_gradient_x;
         self.surface_gradient_z = surface_gradient_z;
-        self.surface_depth = self.system.get_surface_depth(block_x, block_z);
+        self.surface_sample = sample;
+        self.surface_depth = match sample {
+            Some(value) => self
+                .system
+                .depth_from_noise(block_x, block_z, f64::from(value)),
+            None => self.system.get_surface_depth(block_x, block_z),
+        };
     }
 
     pub fn update_y(
@@ -1202,6 +1632,7 @@ enum CompiledCond {
     BiomeVec(Vec<BiomeId>),
     Hole,
     NoiseThreshold {
+        surface: bool,
         sampler: NormalNoiseSampler,
         min: f64,
         max: f64,
@@ -1246,10 +1677,11 @@ enum CompiledRule {
         raw_ore_block: VanillaBlockState,
         filler_block: VanillaBlockState,
         raw_ore_chance: f32,
+        graph: DensityGraphId,
         density_ref: CompiledDensityRef,
         density_buf: Vec<f32>,
         richness_ref: CompiledDensityRef,
-        richness_buf: Vec<f32>,
+        richness_buf: Arc<Vec<f32>>,
         filler_gap_ref: CompiledDensityRef,
         volume: DensityVolume,
         random_factory: VanillaPositionalFactory,
@@ -1259,10 +1691,212 @@ enum CompiledRule {
 
 #[derive(Debug, Clone)]
 pub struct CompiledMaterialRule {
-    arena: CompiledDensityArena,
-    conds: Vec<CompiledCond>,
+    ore_columns: Option<[u64; 4]>,
+    arena: Arc<CompiledDensityArena>,
+    conds: Arc<[CompiledCond]>,
     rules: Vec<CompiledRule>,
     root: usize,
+}
+
+// A compiled Overworld sequence can often settle a deep block without
+// descending the rule tree. Recognize the guards from the compiled rules,
+// so a changed rule shape automatically falls back to full evaluation.
+struct Underground<'a> {
+    floor_random: &'a VanillaPositionalFactory,
+    stone_random: &'a VanillaPositionalFactory,
+    floor_full: i32,
+    bedrock: VanillaBlockState,
+    surface: usize,
+    floor_end: i32,
+    copper: &'a [f32],
+    iron: &'a [f32],
+    exceptions: &'a [BiomeId],
+    solid_end: i32,
+    solid: VanillaBlockState,
+    blend_end: i32,
+}
+
+#[inline]
+fn vertical_gradient(
+    factory: &VanillaPositionalFactory,
+    lo: i32,
+    hi: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    if y <= lo {
+        return true;
+    }
+    if y >= hi {
+        return false;
+    }
+    let prob = 1.0 - f64::from(y - lo) / f64::from(hi - lo);
+    f64::from(factory.at(x, y, z).next_float()) < prob
+}
+
+impl Underground<'_> {
+    fn fill_solid(&self, column: &mut [VanillaBlockState]) {
+        use crate::vanilla_router::BLOCK_STONE;
+        for row in column.chunks_mut(16) {
+            if row == [BLOCK_STONE; 16] {
+                row.fill(self.solid);
+            } else {
+                for block in row {
+                    if *block == BLOCK_STONE
+                        || (!blocks::is_air(*block) && blocks::fluid_at(*block).is_none())
+                    {
+                        *block = self.solid;
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn has_ore(&self, index: usize) -> bool {
+        self.copper.get(index).is_some_and(|v| *v > 0.0)
+            || self.iron.get(index).is_some_and(|v| *v > 0.0)
+    }
+}
+
+impl CompiledMaterialRule {
+    // Static rules form a tree. Remove branches that cannot match any
+    // quart in this chunk's padded biome grid. Retain the original order
+    // and all mixed-biome decisions on the surviving paths.
+    fn restrict_surface(&mut self, biomes: &[BiomeId]) {
+        let Some(surface) = self.underground().map(|u| u.surface) else {
+            return;
+        };
+        let mut mask = 0_u128;
+        for id in biomes {
+            if id.0 >= 128 {
+                return;
+            }
+            mask |= 1_u128 << id.0;
+        }
+        if mask != 0 {
+            self.retain_possible(surface, mask);
+        }
+    }
+
+    fn retain_possible(&mut self, i: usize, mask: u128) -> bool {
+        match &mut self.rules[i] {
+            CompiledRule::Sequence(children) => {
+                let mut list = std::mem::take(children);
+                list.retain(|&child| self.retain_possible(child, mask));
+                let possible = !list.is_empty();
+                self.rules[i] = CompiledRule::Sequence(list);
+                possible
+            }
+            CompiledRule::Condition { if_true, then_run } => {
+                let next = *then_run;
+                let remaining = match &self.conds[*if_true] {
+                    CompiledCond::Biome(ids) => ids.iter().fold(0, |bits, id| {
+                        if id.0 < 128 {
+                            bits | (mask & (1_u128 << id.0))
+                        } else {
+                            bits
+                        }
+                    }),
+                    _ => mask,
+                };
+                remaining != 0 && self.retain_possible(next, remaining)
+            }
+            _ => true,
+        }
+    }
+
+    // Beyond 1 + max(0, surface_depth), both the plain floor check
+    // and its surface-depth variant are false.
+    fn requires_floor(&self, i: usize) -> bool {
+        match &self.rules[i] {
+            CompiledRule::Sequence(children) => children.iter().all(|&c| self.requires_floor(c)),
+            CompiledRule::Condition { if_true, then_run } => {
+                matches!(
+                    self.conds[*if_true],
+                    CompiledCond::StoneDepth {
+                        offset: 0,
+                        secondary_depth_range: 0,
+                        surface_type: SurfaceType::Floor,
+                        ..
+                    }
+                ) || self.requires_floor(*then_run)
+            }
+            _ => false,
+        }
+    }
+
+    fn underground(&self) -> Option<Underground<'_>> {
+        let sequence = |i: usize| match &self.rules[i] {
+            CompiledRule::Sequence(children) => Some(children.as_slice()),
+            _ => None,
+        };
+        let condition = |i: usize| match &self.rules[i] {
+            CompiledRule::Condition { if_true, then_run } => {
+                Some((&self.conds[*if_true], *then_run))
+            }
+            _ => None,
+        };
+        let ore = |i: usize| match &self.rules[i] {
+            CompiledRule::OreVein { density_buf, .. } => Some(density_buf.as_slice()),
+            _ => None,
+        };
+        let &[floor, copper, iron, surface, deep] = sequence(self.root)? else {
+            return None;
+        };
+        let (
+            CompiledCond::VerticalGradient {
+                random_factory: floor_random,
+                true_at_and_below: floor_full,
+                false_at_and_above,
+            },
+            floor_block,
+        ) = condition(floor)?
+        else {
+            return None;
+        };
+        let CompiledRule::Block(bedrock) = self.rules[floor_block] else {
+            return None;
+        };
+        if !matches!(condition(surface)?.0, CompiledCond::AbovePreliminarySurface) {
+            return None;
+        }
+        let &[bands, stone] = sequence(deep)? else {
+            return None;
+        };
+        let (CompiledCond::Biome(exceptions), _) = condition(bands)? else {
+            return None;
+        };
+        let (
+            CompiledCond::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above: blend_end,
+                random_factory: stone_random,
+            },
+            block,
+        ) = condition(stone)?
+        else {
+            return None;
+        };
+        let CompiledRule::Block(solid) = self.rules[block] else {
+            return None;
+        };
+        Some(Underground {
+            floor_random,
+            stone_random,
+            floor_full: *floor_full,
+            bedrock,
+            surface: condition(surface)?.1,
+            floor_end: *false_at_and_above,
+            copper: ore(copper)?,
+            iron: ore(iron)?,
+            exceptions,
+            solid_end: *true_at_and_below,
+            solid,
+            blend_end: *blend_end,
+        })
+    }
 }
 
 impl CompiledMaterialRule {
@@ -1281,13 +1915,15 @@ impl CompiledMaterialRule {
             sampler_ctx,
             gen_ctx,
             expected_volume,
+            veins: None,
             conds: Vec::new(),
             rules: Vec::new(),
         };
         let root = compiler.compile_named_rule(id)?;
         Ok(Self {
-            arena: compiler.arena,
-            conds: compiler.conds,
+            ore_columns: None,
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
             rules: compiler.rules,
             root,
         })
@@ -1307,13 +1943,15 @@ impl CompiledMaterialRule {
             sampler_ctx,
             gen_ctx,
             expected_volume,
+            veins: None,
             conds: Vec::new(),
             rules: Vec::new(),
         };
         let root = compiler.compile_custom_rule(rule)?;
         Ok(Self {
-            arena: compiler.arena,
-            conds: compiler.conds,
+            ore_columns: None,
+            arena: Arc::new(compiler.arena),
+            conds: compiler.conds.into(),
             rules: compiler.rules,
             root,
         })
@@ -1361,11 +1999,12 @@ impl CompiledMaterialRule {
                 filler_gap_ref,
                 volume,
                 random_factory,
+                ..
             } => {
                 let density = if let Some(v_idx) =
                     volume.index_of_block(ctx.block_x, ctx.block_y, ctx.block_z)
                 {
-                    density_buf[v_idx]
+                    density_buf.get(v_idx).copied().unwrap_or(-1.0)
                 } else {
                     self.arena.sample_value(
                         sampler_ctx,
@@ -1444,7 +2083,7 @@ impl CompiledMaterialRule {
                 min,
                 max,
                 is_3d,
-                ..
+                surface,
             } => {
                 let val = if *is_3d {
                     f64::from(sampler.sample(
@@ -1452,6 +2091,8 @@ impl CompiledMaterialRule {
                         f64::from(ctx.block_y),
                         f64::from(ctx.block_z),
                     ))
+                } else if *surface && let Some(value) = ctx.surface_sample {
+                    f64::from(value)
                 } else {
                     f64::from(sampler.sample(f64::from(ctx.block_x), 0.0, f64::from(ctx.block_z)))
                 };
@@ -1494,22 +2135,14 @@ impl CompiledMaterialRule {
                 random_factory,
                 true_at_and_below,
                 false_at_and_above,
-            } => {
-                if ctx.block_y <= *true_at_and_below {
-                    true
-                } else if ctx.block_y >= *false_at_and_above {
-                    false
-                } else {
-                    let span = f64::from(*false_at_and_above - *true_at_and_below);
-                    let prob = if span == 0.0 {
-                        0.0
-                    } else {
-                        1.0 - f64::from(ctx.block_y - *true_at_and_below) / span
-                    };
-                    let mut rng = random_factory.at(ctx.block_x, ctx.block_y, ctx.block_z);
-                    f64::from(rng.next_float()) < prob
-                }
-            }
+            } => vertical_gradient(
+                random_factory,
+                *true_at_and_below,
+                *false_at_and_above,
+                ctx.block_x,
+                ctx.block_y,
+                ctx.block_z,
+            ),
             CompiledCond::Water {
                 offset,
                 surface_depth_multiplier,
@@ -1543,7 +2176,191 @@ impl CompiledMaterialRule {
     }
 }
 
+/// Fuse the two named vein graphs on aligned Overworld blocks. Their
+/// vertical windows are disjoint, and both use the same toggle, mask and
+/// richness inputs. Keep the ordinary graph evaluator for arbitrary volumes.
+struct VeinFields {
+    columns: [u64; 4],
+    copper: Option<Vec<f32>>,
+    iron: Option<Vec<f32>>,
+    richness: Arc<Vec<f32>>,
+}
+
+// A 16x114x16 field needs just 5x16x5 corners. Expand one vertical
+// cell at a time, preserving the original Z/X lerps and Y additions.
+struct OreLattice([f32; 5 * 16 * 5]);
+
+impl OreLattice {
+    fn sample(
+        arena: &CompiledDensityArena,
+        ctx: &mut SamplerContext<'_>,
+        field: CompiledDensityRef,
+        volume: DensityVolume,
+    ) -> Result<Self, DensityError> {
+        let grid = DensityVolume {
+            size_x: 5,
+            size_y: 16,
+            size_z: 5,
+            step_x: 4,
+            step_y: 8,
+            step_z: 4,
+            ..volume
+        };
+        let mut values = Self([0.0; 5 * 16 * 5]);
+        arena.sample_volume_into(ctx, field, grid, &mut values.0)?;
+        Ok(values)
+    }
+
+    #[inline]
+    fn cell(&self, column: usize, y: usize) -> [f32; 8] {
+        let (x, z) = (column % 16, column / 16);
+        let base = (x / 4 + z / 4 * 5) * 16 + y;
+        let ax = (x % 4) as f32 * 0.25;
+        let az = (z % 4) as f32 * 0.25;
+        let row = |i: usize| self.0[i] + az * (self.0[i + 80] - self.0[i]);
+        let plane = |i: usize| {
+            let first = row(i);
+            first + ax * (row(i + 16) - first)
+        };
+        let lower = plane(base);
+        let step = (plane(base + 1) - lower) * 0.125;
+        let mut v = lower + step * 0.0;
+        std::array::from_fn(|_| {
+            let value = v;
+            v += step;
+            value
+        })
+    }
+}
+
+impl VeinFields {
+    fn sample(
+        arena: &CompiledDensityArena,
+        toggle: CompiledDensityRef,
+        fields: [CompiledDensityRef; 2],
+        ctx: &mut SamplerContext<'_>,
+        volume: DensityVolume,
+    ) -> Result<Self, SurfaceRuleError> {
+        let toggle = OreLattice::sample(arena, ctx, toggle, volume)?;
+        let mut ridges = None;
+        // Empty is the uniform -1.0 rejection field. Most columns have
+        // no ore, so retain the exact candidate columns separately too.
+        let mut copper = Vec::new();
+        let mut iron = Vec::new();
+        let mut columns = [0_u64; 4];
+        let mut richness = Vec::new();
+        let height = volume.size_y.min(114);
+        // All samples are interpolations of the eight corners. Leave
+        // 0.01 clearance for f32 rounding over the seven additions.
+        // Bound each 4x8x4 cell once. Iron needs a negative toggle,
+        // copper needs a positive one. Use the least restrictive edge fade
+        // anywhere in the cell. The 0.01 margin covers rounding of the two
+        // horizontal lerps and eight vertical adds for magnitudes <= 256.
+        let mut corners = [0_u16; 25];
+        let levels = height.div_ceil(8);
+        if volume.min_y == -64 && volume.step_y == 1 {
+            for (mask, column) in corners.iter_mut().zip(toggle.0.as_chunks::<16>().0) {
+                for y in 0..levels {
+                    let lo = y as i32 * 8 - 64;
+                    let hi = lo + 7;
+                    let (sign, edge) = if hi < -8 {
+                        (-1.0, (hi + 60).min(-8 - lo))
+                    } else if lo >= 0 {
+                        (1.0, hi.min(50 - lo))
+                    } else {
+                        continue;
+                    };
+                    let threshold = 0.59 - edge.min(20) as f32 * 0.01;
+                    let a = column[y];
+                    let b = column[y + 1];
+                    if a * sign >= threshold
+                        || b * sign >= threshold
+                        || a.abs() > 256.0
+                        || b.abs() > 256.0
+                    {
+                        *mask |= 1 << y;
+                    }
+                }
+            }
+        } else {
+            corners.fill((1 << levels) - 1);
+        }
+        let mut active = [0_u16; 16];
+        for (index, bits) in active.iter_mut().enumerate() {
+            let i = index % 4 + index / 4 * 5;
+            *bits = corners[i] | corners[i + 1] | corners[i + 5] | corners[i + 6];
+        }
+        for column in 0..256 {
+            let mut pending = active[column % 16 / 4 + column / 64 * 4];
+            while pending != 0 {
+                let cell = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                let toggles = toggle.cell(column, cell);
+                if toggles.iter().all(|v| (-0.4..0.4).contains(v)) {
+                    continue;
+                }
+                let mut samples = None;
+                for (offset, v) in toggles.into_iter().enumerate() {
+                    let i = cell * 8 + offset;
+                    if i >= height || (-0.4..0.4).contains(&v) {
+                        continue;
+                    }
+                    let (out, strength, edge) = match volume.block_y(i) {
+                        y @ -60..=-9 => (&mut iron, -v, (y + 60).min(-8 - y)),
+                        y @ 0..=49 => (&mut copper, v, y.min(50 - y)),
+                        _ => continue,
+                    };
+                    let fade = edge.min(20) as f32 * 0.01 - 0.2;
+                    if !(0.0..1_000_000.0).contains(&((strength - 0.4) + fade)) {
+                        continue;
+                    }
+                    // Avoid both ridge grids until a real candidate needs
+                    // them. Skip interpolation in all other vertical cells.
+                    if ridges.is_none() {
+                        ridges = Some([
+                            OreLattice::sample(arena, ctx, fields[0], volume)?,
+                            OreLattice::sample(arena, ctx, fields[1], volume)?,
+                        ]);
+                    }
+                    let [a, b] = ridges.as_ref().ok_or(DensityError::InvalidRoot)?;
+                    let (a, b) =
+                        samples.get_or_insert_with(|| (a.cell(column, cell), b.cell(column, cell)));
+                    if a[offset].abs().max(b[offset].abs()) > 0.08 {
+                        continue;
+                    }
+                    let idx = column * volume.size_y + i;
+                    columns[column / 64] |= 1 << (column % 64);
+                    if out.is_empty() {
+                        out.resize(volume.size(), -1.0);
+                    }
+                    out[idx] = 0.7;
+                    if richness.is_empty() {
+                        richness.resize(volume.size(), 0.0);
+                    }
+                    richness[idx] = v.abs().clamp(0.4, 0.6) - 0.3;
+                }
+            }
+        }
+        Ok(Self {
+            columns,
+            copper: Some(copper),
+            iron: Some(iron),
+            richness: Arc::new(richness),
+        })
+    }
+
+    fn take(&mut self, density: DensityGraphId) -> Option<(Vec<f32>, Arc<Vec<f32>>)> {
+        let values = match density {
+            DensityGraphId::OverworldOreVeinCopperDensity => self.copper.take()?,
+            DensityGraphId::OverworldOreVeinIronDensity => self.iron.take()?,
+            _ => return None,
+        };
+        Some((values, Arc::clone(&self.richness)))
+    }
+}
+
 struct RuleCompiler<'a, 'b> {
+    veins: Option<VeinFields>,
     random_state: &'a mut VanillaRandomState,
     arena: CompiledDensityArena,
     sampler_ctx: &'a mut SamplerContext<'b>,
@@ -1554,6 +2371,39 @@ struct RuleCompiler<'a, 'b> {
 }
 
 impl RuleCompiler<'_, '_> {
+    fn ore_richness(
+        &mut self,
+        field: CompiledDensityRef,
+        density: &[f32],
+    ) -> Result<Arc<Vec<f32>>, SurfaceRuleError> {
+        // The material evaluator rejects these cells before reading
+        // richness. Outside this volume it samples both fields directly.
+        if density.iter().all(|&d| d <= 0.0) {
+            return Ok(Arc::default());
+        }
+        // Copper and iron use the same field in a single compiler volume.
+        for rule in &self.rules {
+            if let CompiledRule::OreVein {
+                richness_ref,
+                richness_buf,
+                ..
+            } = rule
+                && *richness_ref == field
+                && !richness_buf.is_empty()
+            {
+                return Ok(Arc::clone(richness_buf));
+            }
+        }
+        let mut values = vec![0.0; self.expected_volume.size()];
+        self.arena.sample_volume_into(
+            self.sampler_ctx,
+            field,
+            self.expected_volume,
+            &mut values,
+        )?;
+        Ok(Arc::new(values))
+    }
+
     fn compile_named_cond(
         &mut self,
         id: NamedMaterialConditionId,
@@ -1581,6 +2431,7 @@ impl RuleCompiler<'_, '_> {
                 max,
                 is_3d,
             } => CompiledCond::NoiseThreshold {
+                surface: noise == NoiseKey::Surface,
                 sampler: self.random_state.get_or_create_noise(noise)?.clone(),
                 min,
                 max,
@@ -1670,25 +2521,30 @@ impl RuleCompiler<'_, '_> {
                 let density_ref = self.arena.compile_named(density, self.random_state)?;
                 let richness_ref = self.arena.compile_named(richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(filler_gap, self.random_state)?;
-                let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
-                let mut richness_buf = vec![0.0_f32; self.expected_volume.size()];
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    density_ref,
-                    self.expected_volume,
-                    &mut density_buf,
-                )?;
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    richness_ref,
-                    self.expected_volume,
-                    &mut richness_buf,
-                )?;
+                let fields = self
+                    .veins
+                    .as_mut()
+                    .filter(|_| richness == DensityGraphId::OverworldOreVeinRichness)
+                    .and_then(|fields| fields.take(density));
+                let (density_buf, richness_buf) = if let Some(fields) = fields {
+                    fields
+                } else {
+                    let mut buf = vec![0.0_f32; self.expected_volume.size()];
+                    self.arena.sample_volume_into(
+                        self.sampler_ctx,
+                        density_ref,
+                        self.expected_volume,
+                        &mut buf,
+                    )?;
+                    let richness = self.ore_richness(richness_ref, &buf)?;
+                    (buf, richness)
+                };
                 CompiledRule::OreVein {
                     ore_block: ore_st,
                     raw_ore_block: raw_st,
                     filler_block: filler_st,
                     raw_ore_chance,
+                    graph: density,
                     density_ref,
                     density_buf,
                     richness_ref,
@@ -1725,6 +2581,7 @@ impl RuleCompiler<'_, '_> {
                 max_threshold,
                 is_3d,
             } => CompiledCond::NoiseThreshold {
+                surface: false,
                 sampler: self.random_state.get_or_create_noise(*noise)?.clone(),
                 min: *min_threshold,
                 max: *max_threshold,
@@ -1806,24 +2663,19 @@ impl RuleCompiler<'_, '_> {
                 let richness_ref = self.arena.compile_named(*richness, self.random_state)?;
                 let filler_gap_ref = self.arena.compile_named(*filler_gap, self.random_state)?;
                 let mut density_buf = vec![0.0_f32; self.expected_volume.size()];
-                let mut richness_buf = vec![0.0_f32; self.expected_volume.size()];
                 self.arena.sample_volume_into(
                     self.sampler_ctx,
                     density_ref,
                     self.expected_volume,
                     &mut density_buf,
                 )?;
-                self.arena.sample_volume_into(
-                    self.sampler_ctx,
-                    richness_ref,
-                    self.expected_volume,
-                    &mut richness_buf,
-                )?;
+                let richness_buf = self.ore_richness(richness_ref, &density_buf)?;
                 CompiledRule::OreVein {
                     ore_block: *ore_block,
                     raw_ore_block: *raw_ore_block,
                     filler_block: *filler_block,
                     raw_ore_chance: *raw_ore_chance,
+                    graph: *density,
                     density_ref,
                     density_buf,
                     richness_ref,
@@ -3516,7 +4368,7 @@ mod tests {
                 NamedMaterialRuleId::from_name(rule_id.name()),
                 Some(rule_id)
             );
-            let _compiled = CompiledMaterialRule::compile_named(
+            let compiled = CompiledMaterialRule::compile_named(
                 rule_id,
                 &sys,
                 &mut rs,
@@ -3525,6 +4377,9 @@ mod tests {
                 SurfaceGenerationContext::OVERWORLD,
                 vol,
             )?;
+            if rule_id == NamedMaterialRuleId::Overworld {
+                assert!(compiled.underground().is_some());
+            }
         }
         for &cond_id in &NamedMaterialConditionId::ALL {
             assert_eq!(
@@ -3538,6 +4393,150 @@ mod tests {
         let terracotta = blocks::default_state_by_name("terracotta");
         assert!(sys.clay_bands().iter().any(|&b| Some(b) == terracotta));
         assert!(sys.clay_bands().iter().any(|&b| Some(b) != terracotta));
+        Ok(())
+    }
+
+    #[test]
+    fn fused_veins_match_named_density_and_richness() -> Result<(), SurfaceRuleError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 0)?;
+        let mut state = router.random_state().clone();
+        let mut arena = router.arena().clone();
+        let mut ctx = SamplerContext::cached();
+        let richness = arena.compile_named(DensityGraphId::OverworldOreVeinRichness, &mut state)?;
+        let toggle = arena.compile_named(DensityGraphId::OverworldOreVeinToggle, &mut state)?;
+        let mask = arena.compile_named(DensityGraphId::OverworldOreVeinMask, &mut state)?;
+        let ridges = arena
+            .ore_ridges(toggle, mask)
+            .ok_or(DensityError::InvalidRoot)?;
+        let mut hits = [0; 2];
+        for i in 0..160 {
+            let x = (i * 59 - 703) * 16;
+            let z = (211 - i * 137) * 16;
+            let height = if i < 16 { 100 + i as usize } else { 146 };
+            let vol = DensityVolume::block_grid(16, height, 16, x, -64, z);
+            let mut fields = VeinFields::sample(&arena, toggle, ridges, &mut ctx, vol)?;
+            let mut expected_richness = vec![0.0; vol.size()];
+            arena.sample_volume_into(&mut ctx, richness, vol, &mut expected_richness)?;
+            for (index, graph) in [
+                DensityGraphId::OverworldOreVeinCopperDensity,
+                DensityGraphId::OverworldOreVeinIronDensity,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let field = arena.compile_named(graph, &mut state)?;
+                let mut expected = vec![0.0; vol.size()];
+                arena.sample_volume_into(&mut ctx, field, vol, &mut expected)?;
+                let (mut density, values) = fields.take(graph).ok_or(DensityError::InvalidRoot)?;
+                if density.is_empty() {
+                    density.resize(vol.size(), -1.0);
+                }
+                assert!(density == expected, "graph={graph:?} chunk={x},{z}");
+                for (cell, &v) in expected.iter().enumerate() {
+                    if v > 0.0 {
+                        let col = cell / vol.size_y;
+                        assert_ne!(fields.columns[col / 64] & (1 << (col % 64)), 0);
+                        assert_eq!(values[cell], expected_richness[cell]);
+                        hits[index] += 1;
+                    }
+                }
+            }
+            if i >= 16 && hits.into_iter().all(|n| n > 0) {
+                break;
+            }
+        }
+        assert!(hits.into_iter().all(|n| n > 0), "hits={hits:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn generated_surface_matches_callback_in_caves() -> Result<(), SurfaceRuleError> {
+        let router = VanillaNoiseRouter::from_preset(NoiseSettingsPreset::Overworld, 597)?;
+        let mut state = router.random_state().clone();
+        let mut system = SurfaceSystem::new(
+            &mut state,
+            BLOCK_STONE,
+            63,
+            DensityGraphId::OverworldChunkSurfaceLevel,
+        )?;
+        let reference = system.clone();
+        system.prepare_overworld(router.arena(), &mut state)?;
+        assert!(system.overworld.is_some());
+        for x in [-36, 0, 7, 26] {
+            let pos = ChunkPos { x, z: -3 };
+            let mut raw = vec![BLOCK_AIR; 16 * 16 * 384];
+            for (i, col) in raw.as_chunks_mut::<384>().0.iter_mut().enumerate() {
+                col[..95 + (i % 77)].fill(BLOCK_STONE);
+                col[20..32].fill(crate::vanilla_router::BLOCK_WATER);
+                col[34..37].fill(crate::vanilla_router::BLOCK_LAVA);
+                col[42] = BLOCK_END_STONE;
+                col[48..50].fill(BLOCK_AIR);
+                col[62..70].fill(BLOCK_AIR);
+                if i % 7 == 0 {
+                    col[75..120].fill(BLOCK_AIR);
+                }
+            }
+            for alternate in [
+                BIOME_PLAINS,
+                BIOME_BADLANDS,
+                BIOME_SULFUR_CAVES,
+                BIOME_BEACH,
+                BIOME_FROZEN_OCEAN,
+                BIOME_DESERT,
+                BIOME_JAGGED_PEAKS,
+            ] {
+                let biome = |bx, y, _| {
+                    if y < 25 || bx % 2 == 0 {
+                        alternate
+                    } else {
+                        BIOME_PLAINS
+                    }
+                };
+                let mut expected = raw.clone();
+                let mut actual = raw.clone();
+                system.build_surface(
+                    pos,
+                    SurfaceGenerationContext::OVERWORLD,
+                    &mut state,
+                    router.arena(),
+                    &mut SamplerContext::cached(),
+                    NamedMaterialRuleId::Overworld,
+                    biome,
+                    &mut expected,
+                )?;
+                system.build_chunk_surface(
+                    pos,
+                    SurfaceGenerationContext::OVERWORLD,
+                    &mut state,
+                    router.arena(),
+                    &mut SamplerContext::cached(),
+                    NamedMaterialRuleId::Overworld,
+                    biome,
+                    &mut actual,
+                    Some(&[alternate, BIOME_PLAINS]),
+                )?;
+                assert!(actual == expected, "chunk {pos:?}, biome {alternate:?}");
+                for y in [-55, -3, 17, 61, 96] {
+                    let mut top = |s: &SurfaceSystem| {
+                        s.top_material_with_gradient(
+                            SurfaceGenerationContext::OVERWORLD,
+                            &mut state,
+                            router.arena(),
+                            &mut SamplerContext::cached(),
+                            NamedMaterialRuleId::Overworld,
+                            alternate,
+                            x * 16,
+                            y,
+                            -44,
+                            y < 63,
+                            4,
+                            -6,
+                        )
+                    };
+                    assert_eq!(top(&system)?, top(&reference)?);
+                }
+            }
+        }
         Ok(())
     }
 

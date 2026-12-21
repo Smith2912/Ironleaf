@@ -7,6 +7,7 @@
 mod appearance;
 mod chat;
 mod commands;
+mod frame_pool;
 mod maps;
 mod mining;
 mod mob_sounds;
@@ -16,6 +17,7 @@ mod progress;
 mod scoreboard;
 mod streaming;
 mod visibility;
+use frame_pool::PlayQueue;
 use mining::ActiveMiningState;
 
 use crate::{
@@ -122,6 +124,8 @@ use std::{
 pub(crate) const COMPRESSION_THRESHOLD: usize = 256;
 pub(crate) const DEFAULT_MAX_PLAYERS: usize = 64;
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(any(test, feature = "railway-playtest"))]
+const SOCKET_SLICE: Duration = Duration::from_millis(1);
 pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 100;
 pub(crate) const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
 pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
@@ -505,11 +509,11 @@ pub(crate) struct PlayerSessionState {
     pub center_chunk: ChunkPos,
     simulation_distance: i32,
     reported_missing_map: bool,
-    pub sent_chunks: BTreeSet<ChunkPos>,
+    pub sent_chunks: visibility::SentChunks,
     pub pending_chunks: VecDeque<ChunkPos>,
-    pub waiting_chunk_batch_ack: bool,
-    chunk_batch_limit: usize,
+    chunk_flow: streaming::ChunkFlow,
     pub dirty_motion: bool,
+    pending_swing: Option<(VanillaDimensionId, Vec<u8>)>,
     pub open_container: Option<(i32, Option<BlockPos>)>,
     pub open_machine_data: Vec<(i16, i16)>,
     pub open_machine_slots: Vec<Option<RuntimeItemStack>>,
@@ -543,7 +547,8 @@ pub(crate) struct PlayerSessionState {
     movement: movement::Tracker,
     view: visibility::View,
     sound_limits: mob_sounds::Limits,
-    pub outbound: VecDeque<Vec<u8>>,
+    pub outbound: PlayQueue,
+    frames: frame_pool::FramePool,
 }
 
 impl PlayerSessionState {
@@ -588,6 +593,14 @@ impl PlayerSessionState {
     }
     fn push_frame(&mut self, frame: Vec<u8>) {
         self.outbound.push_back(frame);
+    }
+
+    fn push_broadcast(&mut self, bytes: &[u8]) {
+        self.outbound.push_back(self.frames.copy(bytes));
+    }
+
+    fn take_play_batch(&mut self) -> Option<frame_pool::Batch> {
+        self.frames.take_wire_batch(&mut self.outbound)
     }
 
     fn current_chunk(&self) -> ChunkPos {
@@ -1017,6 +1030,16 @@ impl MultiplayerWorld {
         name: String,
         properties: Vec<ProfileProperty>,
     ) -> Result<i32, &'static str> {
+        self.admit_with_queue(uuid, name, properties, PlayQueue::default())
+    }
+
+    fn admit_with_queue(
+        &mut self,
+        uuid: [u8; 16],
+        name: String,
+        properties: Vec<ProfileProperty>,
+        outbound: PlayQueue,
+    ) -> Result<i32, &'static str> {
         let (
             entity_id,
             mut start_pos,
@@ -1231,11 +1254,11 @@ impl MultiplayerWorld {
             center_chunk,
             simulation_distance: self.simulation_distance(active_dim, true),
             reported_missing_map: false,
-            sent_chunks: BTreeSet::new(),
+            sent_chunks: Default::default(),
             pending_chunks: VecDeque::new(),
-            waiting_chunk_batch_ack: true,
-            chunk_batch_limit: STREAMING_BATCH_CHUNKS,
+            chunk_flow: streaming::ChunkFlow::initial(),
             dirty_motion: false,
+            pending_swing: None,
             open_container: None,
             open_machine_data: Vec::new(),
             open_machine_slots: Vec::new(),
@@ -1272,7 +1295,8 @@ impl MultiplayerWorld {
             movement: movement::Tracker::default(),
             view: visibility::View::default(),
             sound_limits: Default::default(),
-            outbound: VecDeque::new(),
+            outbound,
+            frames: frame_pool::FramePool::default(),
         };
 
         let initial_frames = self.build_initial_join_frames(&mut player, teleport_id)?;
@@ -1476,7 +1500,7 @@ impl MultiplayerWorld {
                     other.push_frame(frame.clone());
                 }
             }
-            other.push_frame(join_chat_frame.clone());
+            other.push_broadcast(&join_chat_frame);
         }
         player.push_frame(join_chat_frame);
 
@@ -1752,7 +1776,7 @@ impl MultiplayerWorld {
         if self
             .players
             .get(&entity_id)
-            .is_none_or(|p| p.pending_disconnect)
+            .is_none_or(|p| p.pending_disconnect || p.outbound.overflow().is_some())
         {
             return;
         }
@@ -2080,15 +2104,10 @@ impl MultiplayerWorld {
             }
             0x0b => {
                 // ChunkBatchReceived(f32 rate)
-                if payload.len() == 4 {
-                    let rate = f32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                    if rate.is_finite()
-                        && rate > 0.0
-                        && let Some(player) = self.players.get_mut(&entity_id)
-                    {
-                        player.waiting_chunk_batch_ack = false;
-                        player.chunk_batch_limit = (rate as usize).clamp(1, STREAMING_BATCH_CHUNKS);
-                    }
+                if let Ok(bytes) = <[u8; 4]>::try_from(payload)
+                    && let Some(player) = self.players.get_mut(&entity_id)
+                {
+                    player.chunk_flow.acknowledge(f32::from_be_bytes(bytes));
                 }
             }
             multiplayer_packets::SERVERBOUND_PLAYER_LOADED_ID if payload.is_empty() => {
@@ -4935,13 +4954,14 @@ impl MultiplayerWorld {
     }
 
     fn handle_pvp_swing(&mut self, entity_id: i32) {
-        let Some(dim) = self.players.get(&entity_id).map(|p| p.dimension) else {
+        let Some(source) = self.players.get(&entity_id) else {
             return;
         };
         let animation = self
+            .coordinator
+            .runtime()
             .players
-            .get(&entity_id)
-            .and_then(|p| self.coordinator.runtime().players.get(&p.uuid))
+            .get(&source.uuid)
             .and_then(|rp| rp.held_item())
             .and_then(|stack| {
                 let java = stack.to_java_stack();
@@ -4964,10 +4984,10 @@ impl MultiplayerWorld {
         }) else {
             return;
         };
-        for (&other_id, other) in &mut self.players {
-            if other_id != entity_id && other.dimension == dim {
-                other.push_frame(frame.clone());
-            }
+        // Retain the last visual pose for this simulation tick. Attacks,
+        // interaction and block actions still run on their own input paths.
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.pending_swing = Some((player.dimension, frame));
         }
     }
 
@@ -6977,7 +6997,9 @@ impl MultiplayerWorld {
         player.last_air_ticks = 300;
         player.grounded = true;
         player.position = spawn_pos;
-        player.last_broadcast_pos = spawn_pos;
+        if old_dim != respawn_dim {
+            player.last_broadcast_pos = spawn_pos;
+        }
         player.yaw = 0.0;
         player.pitch = 0.0;
         player.dirty_motion = true;
@@ -6990,7 +7012,7 @@ impl MultiplayerWorld {
         player.sent_chunks.extend(inner_chunks);
         player.pending_chunks.clear();
         player.pending_chunks.extend(outer);
-        player.waiting_chunk_batch_ack = true;
+        player.chunk_flow = streaming::ChunkFlow::initial();
         for frame in frames {
             player.push_frame(frame);
         }
@@ -8865,9 +8887,9 @@ impl MultiplayerWorld {
         for dim in active_dims {
             let wire = self.wire_player_ids(dim);
             let rt = self.coordinator.runtime();
-            let live = visibility::live(rt, dim);
+            let mut live = visibility::live(rt, dim);
             for player in self.players.values_mut().filter(|p| p.dimension == dim) {
-                player.sync_entities(rt, &wire, &live);
+                player.sync_entities(rt, &wire, &mut live);
             }
         }
         resolved
@@ -8933,6 +8955,8 @@ impl MultiplayerWorld {
             .step_tick_with_vitals(&intents, &vitals_intents)
             .map_err(|e| format!("{e:?}"))?;
         let syncing = Instant::now();
+        #[cfg(test)]
+        let mut stage = syncing;
         let runtime = self.coordinator.runtime();
         for p in self.players.values_mut() {
             if let Some(rider) = runtime.players.get(&p.uuid)
@@ -8982,12 +9006,27 @@ impl MultiplayerWorld {
             self.emit_combat_event(event);
         }
         self.sync_open_machines_and_active_actions();
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[0] += stage.elapsed();
+            stage = Instant::now();
+        }
         handled_runtime_uuids.extend(self.sync_runtime_entities_and_player_damage());
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[1] += stage.elapsed();
+            stage = Instant::now();
+        }
         self.streams.mob_sounds += self.mob_audio.tick(
             self.coordinator.runtime(),
             &mut self.players,
             self.world_tick,
         );
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[2] += stage.elapsed();
+            stage = Instant::now();
+        }
         let invalid_container_uuids = self.coordinator.runtime_mut().validate_open_containers();
         for inv_uuid in invalid_container_uuids {
             if let Some(&eid) = self.uuid_to_entity.get(&inv_uuid)
@@ -9120,72 +9159,28 @@ impl MultiplayerWorld {
             }
         }
 
-        // Broadcast dirty player movements/rotations to same-dimension connected players.
-        let mut updates: Vec<(i32, VanillaDimensionId, Vec<Vec<u8>>)> = Vec::new();
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[3] += stage.elapsed();
+            stage = Instant::now();
+        }
         for player in self.players.values_mut() {
             if let Some(rp) = self.coordinator.runtime().players.get(&player.uuid) {
                 player.sync_absorption(rp.absorption, false);
             }
-            if !player.dirty_motion || player.dead {
-                player.dirty_motion = false;
-                continue;
-            }
-            player.dirty_motion = false;
-            let dx = player.position[0] - player.last_broadcast_pos[0];
-            let dy = player.position[1] - player.last_broadcast_pos[1];
-            let dz = player.position[2] - player.last_broadcast_pos[2];
-            let mut frames = Vec::with_capacity(2);
-            let pushed = if let (Some(qx), Some(qy), Some(qz)) = (
-                encode_delta_coordinate(dx),
-                encode_delta_coordinate(dy),
-                encode_delta_coordinate(dz),
-            ) {
-                if let Ok(f) = encode_multiplayer_frame(&ClientboundMultiplayer::MoveEntityPosRot {
-                    entity_id: player.entity_id,
-                    delta: [qx, qy, qz],
-                    yaw: player.yaw,
-                    pitch: player.pitch,
-                    on_ground: player.grounded,
-                }) {
-                    frames.push(f);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if !pushed
-                && let Ok(f) =
-                    encode_multiplayer_frame(&ClientboundMultiplayer::EntityPositionSync {
-                        entity_id: player.entity_id,
-                        position: player.position,
-                        yaw: player.yaw,
-                        pitch: player.pitch,
-                        on_ground: player.grounded,
-                    })
-            {
-                frames.push(f);
-            }
-            if let Ok(head) = encode_multiplayer_frame(&ClientboundMultiplayer::RotateHead {
-                entity_id: player.entity_id,
-                head_yaw: player.yaw,
-            }) {
-                frames.push(head);
-            }
-            player.last_broadcast_pos = player.position;
-            updates.push((player.entity_id, player.dimension, frames));
         }
-        for (source_id, source_dim, frames) in updates {
-            for (&other_id, other) in &mut self.players {
-                if other_id != source_id && other.dimension == source_dim {
-                    for frame in &frames {
-                        other.push_frame(frame.clone());
-                    }
-                }
-            }
+        let updates = frame_pool::motion_groups(&self.players, self.streaming_radius);
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[4] += stage.elapsed();
+            stage = Instant::now();
         }
+        updates.deliver(&mut self.players);
 
+        #[cfg(test)]
+        {
+            self.streams.timing.sync_parts[5] += stage.elapsed();
+        }
         // Broadcast SetTime every 20 ticks (1s), enforce 15s KeepAlive timeout, and send KeepAlive every 200 ticks (10s).
         if self.world_tick.is_multiple_of(TIME_SYNC_INTERVAL_TICKS)
             && let Ok(time_frame) = self.encode_set_time_frame()
@@ -9228,6 +9223,7 @@ impl MultiplayerWorld {
             }
         }
 
+        self.streams.observe_tick(started, Instant::now());
         self.streams.timing.record(
             simulation.duration_since(started),
             syncing.duration_since(simulation),
@@ -9476,7 +9472,7 @@ impl MultiplayerWorld {
             player.pending_chunks.clear();
             // A batch left over from the previous world must not block the
             // new center. A warm center starts its own batch below.
-            player.waiting_chunk_batch_ack = false;
+            player.chunk_flow = streaming::ChunkFlow::default();
             if chunk_frame.is_none() {
                 player.pending_chunks.push_back(center);
             }
@@ -9504,7 +9500,7 @@ impl MultiplayerWorld {
                 player.push_frame(cf);
                 if let Some(bf) = batch_finish {
                     player.push_frame(bf);
-                    player.waiting_chunk_batch_ack = true;
+                    player.chunk_flow = streaming::ChunkFlow::initial();
                 }
             }
             if let Some(rem) = remove_old_frame {
@@ -9797,6 +9793,23 @@ impl MultiplayerWorld {
                     entity_id,
                     status,
                 } => {
+                    if status == 3 {
+                        let tick = self.coordinator.runtime().world_tick;
+                        let event = ClientboundMultiplayer::EntityEvent {
+                            entity_id,
+                            event_id: 3,
+                        };
+                        if let Ok(frame) = encode_multiplayer_frame(&event) {
+                            for p in self
+                                .players
+                                .values_mut()
+                                .filter(|p| p.dimension == dimension)
+                            {
+                                p.begin_death(entity_id, tick, &frame);
+                            }
+                        }
+                        continue;
+                    }
                     let wire_eid = self
                         .coordinator
                         .runtime()
@@ -10237,7 +10250,9 @@ impl MultiplayerWorld {
                         .values_mut()
                         .filter(|p| p.dimension == dimension && p.view.knows(entity_id))
                     {
-                        player.forget_entities(vec![entity_id]);
+                        if !player.view.dying(entity_id) {
+                            player.forget_entities(vec![entity_id]);
+                        }
                     }
                 }
                 RuntimeEvent::EntityMetadataUpdated {
@@ -10455,6 +10470,7 @@ fn sort_chunks_for_streaming(chunks: &mut [ChunkPos], center: ChunkPos) {
 
 #[cfg(feature = "railway-playtest")]
 mod runtime_server {
+    use super::frame_pool::{Batch, SEGMENT};
     use super::*;
     use crate::{
         handshake_pump::{HandshakePump, Progress as HandshakeProgress},
@@ -10482,7 +10498,6 @@ mod runtime_server {
         time::Instant,
     };
 
-    const SEGMENT: usize = 4096;
     const MAX_INBOUND_ACCUM: usize = 256 * 1024;
     const AUTH_WINDOW: Duration = Duration::from_secs(10);
     const CONFIG_WINDOW: Duration = Duration::from_secs(30);
@@ -10534,23 +10549,9 @@ mod runtime_server {
         }
     }
 
-    /// Combine already framed packets without waiting for more. The pump
-    /// handles larger chunk frames in segments and retains partial writes.
-    fn take_play_batch(queue: &mut VecDeque<Vec<u8>>) -> Option<Vec<u8>> {
-        let mut batch = queue.pop_front()?;
-        while let Some(next) = queue.front() {
-            if batch.len() + next.len() > SEGMENT {
-                break;
-            }
-            batch.extend_from_slice(next);
-            queue.pop_front();
-        }
-        Some(batch)
-    }
-
     #[test]
     fn movement_batches_preserve_frame_order_and_large_packets() -> Result<(), String> {
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         for entity_id in 1..=512 {
             queue.push_back(encode_multiplayer_frame(
                 &ClientboundMultiplayer::MoveEntityPos {
@@ -10565,40 +10566,42 @@ mod runtime_server {
         queue.push_back(large.clone());
         queue.push_back(vec![1, 2]);
         let mut received = Vec::new();
+        let mut pool = frame_pool::FramePool::default();
         let mut batches = 0;
         while received.len() < expected.len() {
-            let bytes = take_play_batch(&mut queue).ok_or("missing batch")?;
+            let bytes = pool.take_batch(&mut queue).ok_or("missing batch")?;
             assert!(bytes.len() <= SEGMENT);
             received.extend(bytes);
             batches += 1;
         }
         assert!(batches <= 2);
         assert_eq!(received, expected);
-        assert_eq!(take_play_batch(&mut queue), Some(large));
-        assert_eq!(take_play_batch(&mut queue), Some(vec![1, 2]));
-        assert_eq!(take_play_batch(&mut queue), None);
+        assert_eq!(pool.take_batch(&mut queue), Some(large));
+        assert_eq!(pool.take_batch(&mut queue), Some(vec![1, 2]));
+        assert_eq!(pool.take_batch(&mut queue), None);
         Ok(())
     }
 
     struct OutboundPump {
-        active_slice: Vec<u8>,
+        active_slice: Batch,
         offset: usize,
     }
 
     impl OutboundPump {
         fn new() -> Self {
             Self {
-                active_slice: Vec::new(),
+                active_slice: Batch::Owned(Vec::new()),
                 offset: 0,
             }
         }
 
         fn enqueue_raw(&mut self, bytes: &[u8]) {
-            if self.offset >= self.active_slice.len() {
-                self.active_slice.clear();
-                self.offset = 0;
-            }
-            self.active_slice.extend_from_slice(bytes);
+            // A disconnect can follow a partially staged shared chunk.
+            // Preserve its remaining plaintext before appending the reason.
+            let mut pending = self.active_slice[self.offset..].to_vec();
+            pending.extend_from_slice(bytes);
+            self.active_slice = Batch::Owned(pending);
+            self.offset = 0;
         }
 
         fn is_drained(&self) -> bool {
@@ -10610,8 +10613,10 @@ mod runtime_server {
         fn poll_flush(
             &mut self,
             session: &mut BoundedSessionOwner<'_>,
-            mut next_queued: impl FnMut() -> Option<Vec<u8>>,
+            mut next_queued: impl FnMut() -> Option<Batch>,
         ) -> Result<bool, AdmissionError> {
+            let start = Instant::now();
+            let mut staged = 0;
             let mut progressed = false;
             loop {
                 if !session.cipher_output()?.is_empty() {
@@ -10623,22 +10628,38 @@ mod runtime_server {
                         None => return Ok(progressed),
                     }
                 }
+                // Yield only between drained segments. Keep the exact
+                // plaintext offset, even inside a large chunk frame.
+                if staged >= 64 * 1024 || (progressed && start.elapsed() >= SOCKET_SLICE) {
+                    return Ok(true);
+                }
                 if self.offset >= self.active_slice.len() {
                     if let Some(frame) = next_queued() {
                         self.active_slice = frame;
                         self.offset = 0;
                     } else {
-                        self.active_slice.clear();
+                        self.active_slice = Batch::Owned(Vec::new());
                         self.offset = 0;
                         return Ok(progressed);
                     }
                 }
                 let end = (self.offset + SEGMENT).min(self.active_slice.len());
                 session.stage_output(&self.active_slice[self.offset..end])?;
+                staged += end - self.offset;
                 self.offset = end;
                 progressed = true;
             }
         }
+    }
+
+    #[test]
+    fn disconnect_preserves_unstaged_chunk_bytes() {
+        let mut pump = OutboundPump::new();
+        pump.active_slice = Batch::Chunk(vec![1, 2, 3, 4].into());
+        pump.offset = 2;
+        pump.enqueue_raw(&[5, 6]);
+        assert_eq!(pump.offset, 0);
+        assert_eq!(&pump.active_slice[..], &[3, 4, 5, 6]);
     }
 
     fn read_more_plaintext(
@@ -11053,7 +11074,7 @@ mod runtime_server {
             }
         }
 
-        // Only authenticated, allowlisted clients can warm a join window.
+        // Only authenticated, allowlisted clients can request a join window.
         // Yield between requests so other players keep moving and receiving
         // packets while a returning player's saved terrain is generated.
         let terrain_deadline = (Instant::now() + CONFIG_WINDOW).min(whole_deadline);
@@ -11076,6 +11097,7 @@ mod runtime_server {
 
         // Shared persistent Play loop until client disconnects or server deadline elapses.
         let mut last_activity = Instant::now();
+        let mut resume_input = false;
         loop {
             if Instant::now() >= whole_deadline {
                 if let Ok(df) = encode_multiplayer_frame(&ClientboundMultiplayer::Disconnect {
@@ -11088,16 +11110,41 @@ mod runtime_server {
                 return Ok(());
             }
             let mut progressed = false;
-
-            if pump
-                .poll_flush(&mut session, || {
-                    let mut w = world.borrow_mut();
-                    let p = w.players.get_mut(&entity_id)?;
-                    take_play_batch(&mut p.outbound)
-                })
-                .map_err(|_| "play write failed")?
+            if world
+                .borrow()
+                .players
+                .get(&entity_id)
+                .is_some_and(|p| p.outbound.overflow().is_some())
             {
-                progressed = true;
+                let reason = "Connection too slow to receive world updates";
+                if let Ok(frame) = encode_multiplayer_frame(&ClientboundMultiplayer::Disconnect {
+                    reason: NbtTextComponent::Plain(reason.to_owned()),
+                }) {
+                    flush_disconnect(&mut pump, &mut session, &frame).await;
+                }
+                return Err("play outbound frame limit reached");
+            }
+
+            // Allow one extra bounded write turn only when a partial
+            // drain left the next broadcast's reserve occupied. A blocked
+            // socket without progress still yields on its first attempt.
+            for _ in 0..2 {
+                let wrote = pump
+                    .poll_flush(&mut session, || {
+                        let mut w = world.borrow_mut();
+                        let p = w.players.get_mut(&entity_id)?;
+                        p.take_play_batch()
+                    })
+                    .map_err(|_| "play write failed")?;
+                progressed |= wrote;
+                let busy = world
+                    .borrow()
+                    .players
+                    .get(&entity_id)
+                    .is_some_and(|p| p.outbound.needs_drain());
+                if !wrote || !busy {
+                    break;
+                }
             }
 
             let (pending_dc, outbound_empty) = world
@@ -11113,34 +11160,53 @@ mod runtime_server {
                 return Ok(());
             }
 
-            match read_more_plaintext(&mut session, &mut inbound) {
-                Ok(true) => progressed = true,
-                Ok(false) => {}
-                Err(AdmissionError::SocketEof) => {
-                    lease.retire();
-                    println!("Ironleaf multiplayer client disconnected.");
-                    return Ok(());
+            if !resume_input {
+                match read_more_plaintext(&mut session, &mut inbound) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(AdmissionError::SocketEof) => {
+                        lease.retire();
+                        println!("Ironleaf multiplayer client disconnected.");
+                        return Ok(());
+                    }
+                    Err(_) => return Err("play read failed"),
                 }
-                Err(_) => return Err("play read failed"),
             }
+            resume_input = false;
 
-            while !inbound.is_empty() {
-                match decode_compressed(&inbound, COMPRESSION_THRESHOLD, wire_frame_limits()) {
+            // Bound uninterrupted work on the same executor as the 50 ms
+            // world timer. Retain the unconsumed suffix in wire order.
+            let input_start = Instant::now();
+            let mut consumed_bytes = 0;
+            for index in 0..64 {
+                if consumed_bytes == inbound.len() {
+                    break;
+                }
+                match decode_compressed(
+                    &inbound[consumed_bytes..],
+                    COMPRESSION_THRESHOLD,
+                    wire_frame_limits(),
+                ) {
                     Ok(Some(frame)) => {
                         let consumed = frame.consumed;
                         let packet_id = frame.id;
-                        let payload = frame.payload.into_owned();
-                        inbound.drain(..consumed);
+                        let payload = frame.payload;
+                        consumed_bytes += consumed;
                         let _ = session.action();
                         world
                             .borrow_mut()
                             .handle_client_packet(entity_id, packet_id, &payload);
                         progressed = true;
+                        if index == 63 || input_start.elapsed() >= SOCKET_SLICE {
+                            resume_input = consumed_bytes < inbound.len();
+                            break;
+                        }
                     }
                     Ok(None) => break,
                     Err(_) => return Err("play compressed frame invalid"),
                 }
             }
+            inbound.drain(..consumed_bytes);
 
             if world
                 .borrow()
@@ -11153,7 +11219,7 @@ mod runtime_server {
                     let _ = pump.poll_flush(&mut session, || {
                         let mut w = world.borrow_mut();
                         let p = w.players.get_mut(&entity_id)?;
-                        take_play_batch(&mut p.outbound)
+                        p.take_play_batch()
                     });
                     let done = pump.is_drained()
                         && world
@@ -11435,14 +11501,24 @@ mod runtime_server {
         );
 
         let local = tokio::task::LocalSet::new();
+        world.borrow_mut().begin_idle_view();
         let streaming_world = world.clone();
         local.spawn_local(async move {
             loop {
-                let result = streaming_world.borrow_mut().poll_chunk_streams();
+                let result = streaming_world.borrow_mut().poll_stream_burst();
+                if matches!(result, Ok(true)) {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
                 let pause = if let Err(reason) = result {
+                    if streaming_world.borrow().warming_view() {
+                        streaming_world.borrow_mut().stop_idle_view();
+                    }
                     eprintln!("Ironleaf chunk stream warning: {reason}");
                     Duration::from_secs(1)
-                } else if streaming_world.borrow().players.is_empty() {
+                } else if streaming_world.borrow().players.is_empty()
+                    && !streaming_world.borrow().warming_view()
+                {
                     TICK_INTERVAL
                 } else {
                     IO_POLL_BURST
@@ -11882,24 +11958,31 @@ mod tests {
     }
 
     pub(super) fn decode_all_outbound(
-        queue: &mut VecDeque<Vec<u8>>,
+        queue: &mut PlayQueue,
     ) -> Result<Vec<(i32, Vec<u8>)>, String> {
+        let expected = queue.len();
+        assert_eq!(queue.overflow(), None);
         let mut out = Vec::new();
-        while let Some(frame_bytes) = queue.pop_front() {
-            let parsed =
-                decode_compressed(&frame_bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
+        while let Some((group, count)) = queue.pop_group() {
+            let mut bytes = &group[..];
+            for _ in 0..count {
+                let parsed = decode_compressed(bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
                     .map_err(|e| format!("{e:?}"))?
                     .ok_or("expected complete compressed outbound frame")?;
-            assert_eq!(parsed.consumed, frame_bytes.len());
-            out.push((parsed.id, parsed.payload.into_owned()));
+                bytes = &bytes[parsed.consumed..];
+                out.push((parsed.id, parsed.payload.into_owned()));
+            }
+            assert!(bytes.is_empty());
         }
+        assert_eq!(out.len(), expected);
+        assert_eq!(queue.bytes(), 0);
         Ok(out)
     }
 
     #[test]
     fn multiplayer_progress_statistics_frame_limits() -> Result<(), String> {
         let mut player = progress::Progress::default();
-        let mut queue = VecDeque::new();
+        let mut queue = PlayQueue::default();
         player.send_stats(&mut queue);
         let limit = multiplayer_packets::MAXIMUM_ENTRIES * 8;
         for id in 0..=limit {
@@ -14037,19 +14120,22 @@ mod tests {
         let bob_kill_frames =
             decode_all_outbound(&mut world.players.get_mut(&e2).ok_or("missing Bob")?.outbound)?;
         let mut saw_pig_hurt = false;
-        let mut saw_pig_remove = false;
+        let mut saw_death = false;
         for (id, payload) in &bob_kill_frames {
             match decode_clientbound(*id, payload).map_err(|e| format!("{e:?}"))? {
                 ClientboundMultiplayer::DamageEvent { entity_id, .. } if entity_id == pig_id => {
                     saw_pig_hurt = true;
                 }
-                ClientboundMultiplayer::RemoveEntities(ids) if ids.contains(&pig_id) => {
-                    saw_pig_remove = true;
+                ClientboundMultiplayer::EntityEvent {
+                    entity_id,
+                    event_id: 3,
+                } if entity_id == pig_id => {
+                    saw_death = true;
                 }
                 _ => {}
             }
         }
-        assert!(saw_pig_hurt && saw_pig_remove);
+        assert!(saw_pig_hurt && saw_death);
         assert_eq!(
             world
                 .coordinator
@@ -14434,7 +14520,7 @@ mod tests {
                 )
         }));
         let player = world.players.get(&e1).ok_or("missing e1 after respawn")?;
-        assert!(player.waiting_chunk_batch_ack);
+        assert!(player.chunk_flow.waiting());
         assert_eq!(player.sent_chunks.len(), 9);
         assert_eq!(player.last_air_ticks, 300);
 
@@ -16711,7 +16797,7 @@ mod tests {
         while let Some(frame) = world
             .players
             .get_mut(&e1)
-            .and_then(|p| p.outbound.pop_front())
+            .and_then(PlayerSessionState::take_play_batch)
         {
             server_stream.write_all(&frame).map_err(|e| e.to_string())?;
         }
@@ -16741,7 +16827,7 @@ mod tests {
         while let Some(frame) = world
             .players
             .get_mut(&e1)
-            .and_then(|p| p.outbound.pop_front())
+            .and_then(PlayerSessionState::take_play_batch)
         {
             server_stream.write_all(&frame).map_err(|e| e.to_string())?;
         }
@@ -17359,6 +17445,64 @@ mod tests {
     }
 
     #[test]
+    fn mob_sun_death_keeps_only_the_visible_body_for_twenty_ticks() -> Result<(), String> {
+        let (mut world, eid) = flat_mob_arena()?;
+        let dim = VanillaDimensionId::Overworld;
+        let rt = world.coordinator.runtime_mut();
+        rt.day_time = 6000;
+        let id = rt
+            .spawn_mob(dim, EntityTypeId::ZOMBIE, [12.5, 135., 8.5])
+            .map_err(|e| format!("{e:?}"))?;
+        let zombie = rt.overworld.entities.get_mut(id).ok_or("zombie")?;
+        zombie.silent = true;
+        zombie.health = 1.0;
+        let pig = rt
+            .spawn_mob(dim, EntityTypeId::PIG, [11.5, 135., 4.5])
+            .map_err(|e| format!("{e:?}"))?;
+        world.step_world_tick()?;
+        assert!(world.players[&eid].view.knows(id));
+        assert!(world.players[&eid].view.knows(pig));
+        let rt = world.coordinator.runtime_mut();
+        rt.overworld.entities.get_mut(pig).ok_or("pig")?.removed = true;
+        let mut deaths = Vec::new();
+        let mut removals = Vec::new();
+        for tick in 1..=40 {
+            world.step_world_tick()?;
+            let listener = world.players.get_mut(&eid).ok_or("listener")?;
+            assert!(!listener.view.knows(pig));
+            for (packet, payload) in decode_all_outbound(&mut listener.outbound)? {
+                match multiplayer_packets::decode_clientbound(packet, &payload) {
+                    Ok(ClientboundMultiplayer::EntityEvent {
+                        entity_id,
+                        event_id: 3,
+                    }) => {
+                        assert_ne!(entity_id, pig);
+                        if entity_id == id {
+                            deaths.push(tick);
+                        }
+                    }
+                    Ok(ClientboundMultiplayer::RemoveEntities(ids)) if ids.contains(&id) => {
+                        removals.push(tick);
+                    }
+                    _ => {}
+                }
+            }
+            if tick >= 20 {
+                assert!(
+                    world
+                        .coordinator
+                        .runtime()
+                        .entity_snapshot(dim, id)
+                        .is_none()
+                );
+            }
+        }
+        assert_eq!(deaths, [20]);
+        assert_eq!(removals, [40]);
+        Ok(())
+    }
+
+    #[test]
     fn mob_audio_is_positional_and_tracks_real_motion_damage_and_death() -> Result<(), String> {
         let (mut world, eid) = flat_mob_arena()?;
         let dim = VanillaDimensionId::Overworld;
@@ -17373,7 +17517,7 @@ mod tests {
         rt.overworld.entities.get_mut(pig).ok_or("pig")?.silent = true;
         // Extra receivers exercise filtering without adding AI targets.
         let listener = world.players.get_mut(&eid).ok_or("listener")?;
-        listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+        listener.sync_entities(rt, &BTreeMap::new(), &mut visibility::live(rt, dim));
         listener.outbound.clear();
         let listener = listener.clone();
         let mut receivers = BTreeMap::from([
@@ -17450,7 +17594,7 @@ mod tests {
         }
         let listener = world.players.get_mut(&eid).ok_or("listener")?;
         for _ in 0..3 {
-            listener.sync_entities(rt, &BTreeMap::new(), &visibility::live(rt, dim));
+            listener.sync_entities(rt, &BTreeMap::new(), &mut visibility::live(rt, dim));
             listener.outbound.clear();
         }
         assert_eq!(
@@ -17948,7 +18092,7 @@ mod tests {
             packed_position: packed_position::pack(15, 128, 8).map_err(|e| format!("{e:?}"))?,
             state_id: grass.0 as i32,
         })?;
-        assert_eq!(player.outbound.front(), Some(&expected));
+        assert_eq!(player.outbound.front(), Some(expected.as_slice()));
         assert!(player.pending_teleport_id.is_some());
         Ok(())
     }
@@ -18077,7 +18221,8 @@ mod tests {
         let cbf_frame = encode_multiplayer_frame(&ClientboundMultiplayer::ChunkBatchFinished {
             batch_size: 200,
         })?;
-        let mut q = VecDeque::from([cbf_frame]);
+        let mut q = PlayQueue::default();
+        q.push_back(cbf_frame);
         let decoded_frames = decode_all_outbound(&mut q)?;
         let (pkt_id, payload) = decoded_frames
             .first()

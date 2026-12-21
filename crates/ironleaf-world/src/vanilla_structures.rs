@@ -24,6 +24,7 @@ use crate::vanilla_router::VanillaNoiseRouter;
 
 pub mod data_registries;
 pub mod dedicated;
+mod rings;
 pub mod templates;
 
 pub use crate::vanilla_features::PlacedEntityMeta;
@@ -765,6 +766,9 @@ impl JigsawBlockInfo {
     }
 
     pub fn can_attach(&self, target: &Self) -> bool {
+        if self.target_idx != target.name_idx {
+            return false;
+        }
         let (sf, st) = self.front_and_top();
         let (tf, tt) = target.front_and_top();
         let opp = match sf {
@@ -776,14 +780,7 @@ impl JigsawBlockInfo {
             "east" => "west",
             _ => "",
         };
-        if tf != opp {
-            return false;
-        }
-        if !self.aligned_joint || st == tt {
-            self.target_idx == target.name_idx
-        } else {
-            false
-        }
+        tf == opp && (!self.aligned_joint || st == tt)
     }
 }
 
@@ -796,6 +793,42 @@ pub fn template_jigsaws(
     let Some(slice) = template_shard_data(id) else {
         return Vec::new();
     };
+    // Only the relative connectors are immutable. Translation, random
+    // draws and the stable priority sort belong to each placement. Keep
+    // at most 16 entries per template and rotation across all worlds.
+    static ROTATED: [OnceLock<Box<[JigsawBlockInfo]>>; TEMPLATE_COUNT * 4] =
+        [const { OnceLock::new() }; TEMPLATE_COUNT * 4];
+    let slot = usize::from(id.0) * 4 + rot as usize;
+    let mut out = if slice.jigsaws.len() <= 16
+        && let Some(cache) = ROTATED.get(slot)
+    {
+        cache
+            .get_or_init(|| relative_jigsaws(&slice, rot).into_boxed_slice())
+            .to_vec()
+    } else {
+        relative_jigsaws(&slice, rot)
+    };
+    if pos != [0; 3] {
+        for info in &mut out {
+            for (axis, offset) in info.pos.iter_mut().zip(pos) {
+                *axis += offset;
+            }
+        }
+    }
+    shuffle_jigsaws(&mut out, rng);
+    out
+}
+
+fn shuffle_jigsaws(out: &mut [JigsawBlockInfo], rng: &mut WorldgenRandom) {
+    // Fisher-Yates shuffle, then stable-sort descending by selection_priority
+    for i in (1..out.len()).rev() {
+        let j = rng.next_int_bound((i + 1) as i32) as usize;
+        out.swap(i, j);
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.selection_priority));
+}
+
+fn relative_jigsaws(slice: &TemplateShardSlice, rot: Rotation) -> Vec<JigsawBlockInfo> {
     let mut out = Vec::with_capacity(slice.jigsaws.len());
     for j in slice.jigsaws {
         let rel = transform_relative_pos(
@@ -820,7 +853,7 @@ pub fn template_jigsaws(
             None
         };
         out.push(JigsawBlockInfo {
-            pos: [pos[0] + rel[0], pos[1] + rel[1], pos[2] + rel[2]],
+            pos: rel,
             state: st,
             final_state: fst,
             pool_id: pid,
@@ -832,12 +865,6 @@ pub fn template_jigsaws(
             selection_priority: j.selection_priority,
         });
     }
-    // Fisher-Yates shuffle, then stable-sort descending by selection_priority
-    for i in (1..out.len()).rev() {
-        let j = rng.next_int_bound((i + 1) as i32) as usize;
-        out.swap(i, j);
-    }
-    out.sort_by_key(|a| std::cmp::Reverse(a.selection_priority));
     out
 }
 
@@ -933,75 +960,18 @@ pub fn generate_concentric_ring_positions(
     preferred_biomes_hi: u64,
     biome_source: Option<(&VanillaBiomeSource, &VanillaNoiseRouter)>,
 ) -> Vec<ChunkPos> {
-    if count <= 0 {
-        return Vec::new();
+    let sites = rings::candidates(seed, distance, spread_init, count);
+    let Some((source, router)) = biome_source else {
+        return sites.map(|s| s.center).collect();
+    };
+    let preferred = (preferred_biomes_lo, preferred_biomes_hi);
+    if (distance, spread_init, count) == (32, 3, 128)
+        && let VanillaBiomeSource::Overworld(params) = source
+    {
+        let sites = sites.collect::<Vec<_>>();
+        return rings::prepare_positions(&sites, params, router, preferred);
     }
-    let mut rng = LegacyRandomSource::new(seed);
-    let mut angle = rng.next_double() * std::f64::consts::TAU;
-    let mut spread = spread_init.max(1);
-    let mut pos_in_circle = 0;
-    let mut circle = 0;
-    let mut out = Vec::with_capacity(count as usize);
-    let mut ctx = SamplerContext::cached();
-
-    for i in 0..count {
-        let dist = f64::from(4 * distance + distance * circle * 6)
-            + (rng.next_double() - 0.5) * f64::from(distance) * 2.5;
-        let init_x = (angle.cos() * dist).round() as i32;
-        let init_z = (angle.sin() * dist).round() as i32;
-        let biome_seed = rng.next_long();
-
-        let chosen = if let Some((bsrc, router)) = biome_source {
-            let mut search_rng = LegacyRandomSource::new(biome_seed);
-            let center_bx = (init_x << 4) + 8;
-            let center_bz = (init_z << 4) + 8;
-            let mut found: Option<ChunkPos> = None;
-            let mut match_count = 0_i32;
-            // Quart square scan over +-112 blocks at quartY=0, step=1 (BiomeSource.findBiomeHorizontal)
-            let q_radius = 112 >> 2;
-            let q_cx = center_bx >> 2;
-            let q_cz = center_bz >> 2;
-            for dz in -q_radius..=q_radius {
-                for dx in -q_radius..=q_radius {
-                    let qx = q_cx + dx;
-                    let qz = q_cz + dz;
-                    let biome = bsrc.biome_at_quart(router, &mut ctx, qx, 0, qz);
-                    if preferred_biome_matches(preferred_biomes_lo, preferred_biomes_hi, biome) {
-                        if found.is_none()
-                            || search_rng.next_int_bound(match_count + 1).unwrap_or(0) == 0
-                        {
-                            found = Some(ChunkPos {
-                                x: qx >> 2,
-                                z: qz >> 2,
-                            });
-                        }
-                        match_count += 1;
-                    }
-                }
-            }
-            found.unwrap_or(ChunkPos {
-                x: init_x,
-                z: init_z,
-            })
-        } else {
-            ChunkPos {
-                x: init_x,
-                z: init_z,
-            }
-        };
-        out.push(chosen);
-
-        angle += std::f64::consts::TAU / f64::from(spread);
-        pos_in_circle += 1;
-        if pos_in_circle == spread {
-            circle += 1;
-            pos_in_circle = 0;
-            spread += 2 * spread / (circle + 1);
-            spread = spread.min((count - i).max(1));
-            angle += rng.next_double() * std::f64::consts::TAU;
-        }
-    }
-    out
+    rings::scan_positions(sites, source, router, preferred)
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1006,9 @@ const SHAPE_EPSILON: f64 = 1.0e-7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShapeBooleanOp {
+    #[cfg(test)]
     OnlyFirst,
+    #[cfg(test)]
     OnlySecond,
     Or,
     NotSame,
@@ -1046,7 +1018,9 @@ impl ShapeBooleanOp {
     #[inline]
     const fn apply(self, first: bool, second: bool) -> bool {
         match self {
+            #[cfg(test)]
             Self::OnlyFirst => first && !second,
+            #[cfg(test)]
             Self::OnlySecond => second && !first,
             Self::Or => first || second,
             Self::NotSame => first != second,
@@ -1195,6 +1169,7 @@ impl VoxelShape {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_bounding_box(bb: BoundingBox) -> Self {
         Self::from_aabb(
@@ -1207,6 +1182,7 @@ impl VoxelShape {
         )
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_deflated_bounding_box(bb: BoundingBox, deflate: f64) -> Self {
         Self::from_aabb(
@@ -2575,6 +2551,86 @@ impl Beardifier {
 }
 
 impl DensityFieldHook for Beardifier {
+    fn has_beardifier(&self) -> bool {
+        self.affected_box.is_some()
+    }
+
+    fn beardifier_bounds(&self) -> (i32, i32) {
+        self.affected_box.map_or((0, -1), |b| (b.min_y, b.max_y))
+    }
+
+    fn beardifier_column(&self, x: i32, min_y: i32, z: i32, out: &mut [f32]) {
+        out.fill(0.0);
+        if out.is_empty() {
+            return;
+        }
+        let Some(bb) = self.affected_box else {
+            return;
+        };
+        if !(bb.min_x..=bb.max_x).contains(&x) || !(bb.min_z..=bb.max_z).contains(&z) {
+            return;
+        }
+        // Intersect each piece's vertical support with this column once.
+        // Keep the original piece/junction order for every accumulation.
+        let last = min_y.saturating_add(i32::try_from(out.len()).unwrap_or(i32::MAX) - 1);
+        let range = |lo: i32, hi: i32| lo.max(min_y).max(bb.min_y)..=hi.min(last).min(bb.max_y);
+        for rigid in &self.pieces {
+            let b = rigid.box_bb;
+            let dx = (b.min_x - x).max(x - b.max_x).max(0);
+            let dz = (b.min_z - z).max(z - b.max_z).max(0);
+            if dx >= 12 || dz >= 12 {
+                continue;
+            }
+            let ground = b.min_y + rigid.ground_level_delta;
+            match rigid.adaptation {
+                TerrainAdaptation::None => {}
+                TerrainAdaptation::Bury => {
+                    if dx < 6 && dz < 6 {
+                        for y in range(ground - 11, ground + 11) {
+                            let dy = (y - ground) as f32 * 0.5;
+                            out[(y - min_y) as usize] +=
+                                get_bury_contribution(dx as f32, dy, dz as f32);
+                        }
+                    }
+                }
+                TerrainAdaptation::Encapsulate => {
+                    for y in range(b.min_y - 11, b.max_y + 11) {
+                        let dy = (b.min_y - y).max(y - b.max_y).max(0);
+                        out[(y - min_y) as usize] += get_bury_contribution(
+                            dx as f32 * 0.5,
+                            dy as f32 * 0.5,
+                            dz as f32 * 0.5,
+                        ) * 0.8;
+                    }
+                }
+                TerrainAdaptation::BeardThin => {
+                    for y in range(ground - 12, ground + 11) {
+                        let dy = y - ground;
+                        out[(y - min_y) as usize] += get_beard_contribution(dx, dy, dz, dy) * 0.8;
+                    }
+                }
+                TerrainAdaptation::BeardBox => {
+                    for y in range(ground - 11, b.max_y + 11) {
+                        let dy = (ground - y).max(y - b.max_y).max(0);
+                        out[(y - min_y) as usize] +=
+                            get_beard_contribution(dx, dy, dz, y - ground) * 0.8;
+                    }
+                }
+            }
+        }
+        for j in &self.junctions {
+            let dx = x - j.source_x;
+            let dz = z - j.source_z;
+            if !(-12..12).contains(&dx) || !(-12..12).contains(&dz) {
+                continue;
+            }
+            for y in range(j.source_ground_y - 12, j.source_ground_y + 11) {
+                let dy = y - j.source_ground_y;
+                out[(y - min_y) as usize] += get_beard_contribution(dx, dy, dz, dy) * 0.4;
+            }
+        }
+    }
+
     #[inline]
     fn beardifier(&self, x: i32, y: i32, z: i32) -> f32 {
         self.sample(x, y, z)
@@ -2661,20 +2717,30 @@ impl PoolAliasLookup {
     }
 
     pub fn lookup(&self, pool_id: Option<TemplatePoolId>, pool_str_idx: u16) -> TemplatePoolId {
+        let fallback = pool_id.unwrap_or(TemplatePoolId(124)); // minecraft:empty
+        if self.map.is_empty() {
+            return fallback;
+        }
         if let Some(&mapped) = self.map.get(&pool_str_idx) {
             return mapped;
         }
-        if let Some(pid) = pool_id {
-            // Check if pid's name is also overridden
-            if let Some(p) = TEMPLATE_POOLS.get(usize::from(pid.0))
-                && let Some(idx) = STRING_TABLE.iter().position(|&s| s == p.name)
-                && let Some(&mapped) = self.map.get(&(idx as u16))
-            {
-                return mapped;
-            }
-            return pid;
+        // A string alias takes precedence over a pool-name alias. The
+        // table index is immutable, but the mapping depends on the start.
+        static NAMES: [OnceLock<Option<u16>>; TEMPLATE_POOL_COUNT] =
+            [const { OnceLock::new() }; TEMPLATE_POOL_COUNT];
+        if let Some(slot) = pool_id.map(|id| usize::from(id.0))
+            && let Some(name) = NAMES.get(slot)
+            && let Some(key) = name.get_or_init(|| {
+                STRING_TABLE
+                    .iter()
+                    .position(|&s| s == TEMPLATE_POOLS[slot].name)
+                    .map(|i| i as u16)
+            })
+            && let Some(&mapped) = self.map.get(key)
+        {
+            return mapped;
         }
-        TemplatePoolId(124) // minecraft:empty
+        fallback
     }
 }
 
@@ -2897,6 +2963,14 @@ fn build_pool_element_piece(
 }
 
 fn pool_max_size(pool_id: TemplatePoolId) -> i32 {
+    static HEIGHTS: [OnceLock<i32>; TEMPLATE_POOL_COUNT] =
+        [const { OnceLock::new() }; TEMPLATE_POOL_COUNT];
+    HEIGHTS
+        .get(usize::from(pool_id.0))
+        .map_or(0, |slot| *slot.get_or_init(|| measure_pool(pool_id)))
+}
+
+fn measure_pool(pool_id: TemplatePoolId) -> i32 {
     let mut max_s = 0;
     for &e in pool_elements(pool_id) {
         if matches!(e.kind, StaticPoolElementKind::Empty) {
@@ -2934,6 +3008,38 @@ impl Ord for PendingJigsawNode {
         self.priority
             .cmp(&other.priority)
             .then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+// Jigsaw allocation starts with one box and only subtracts whole boxes.
+// Every face is on an integer plane. Deflating a proposed piece by 0.25
+// on each side still leaves a nonempty interior in *each* of its blocks.
+// The deflated piece fits exactly when all its blocks are inside the
+// original bounds and none intersects a previous reservation. Keep one
+// record per reservation, without rebuilding the Cartesian product of
+// all face coordinates. Inside attachments have their own space.
+struct JigsawSpace {
+    bounds: BoundingBox,
+    occupied: Vec<BoundingBox>,
+}
+
+impl JigsawSpace {
+    fn new(bounds: BoundingBox) -> Self {
+        Self {
+            bounds,
+            occupied: Vec::new(),
+        }
+    }
+
+    fn reserve(&mut self, piece: BoundingBox) -> bool {
+        if !self.bounds.contains(piece.min_x, piece.min_y, piece.min_z)
+            || !self.bounds.contains(piece.max_x, piece.max_y, piece.max_z)
+            || self.occupied.iter().any(|b| b.intersects(piece))
+        {
+            return false;
+        }
+        self.occupied.push(piece);
+        true
     }
 }
 
@@ -3064,23 +3170,18 @@ fn expand_jigsaw_children(
         vec![(center.center_el, center.final_center_pos, center.center_rot)];
 
     let max_world_y_p1 = min_y + gen_height;
-    let outer_aabb = VoxelShape::from_aabb(
-        f64::from(center.center_x - cfg.max_dist_h),
-        f64::from((center.center_y - cfg.max_dist_v).max(min_y + cfg.dimension_padding)),
-        f64::from(center.center_z - cfg.max_dist_h),
-        f64::from(center.center_x + cfg.max_dist_h + 1),
-        f64::from(
-            (center.center_y + cfg.max_dist_v + 1).min(max_world_y_p1 - cfg.dimension_padding),
-        ),
-        f64::from(center.center_z + cfg.max_dist_h + 1),
+    let bounds = BoundingBox::new(
+        center.center_x - cfg.max_dist_h,
+        (center.center_y - cfg.max_dist_v).max(min_y + cfg.dimension_padding),
+        center.center_z - cfg.max_dist_h,
+        center.center_x + cfg.max_dist_h,
+        (center.center_y + cfg.max_dist_v).min(max_world_y_p1 - cfg.dimension_padding - 1),
+        center.center_z + cfg.max_dist_h,
     );
-    let initial_free = VoxelShape::join_unoptimized(
-        &outer_aabb,
-        &VoxelShape::from_bounding_box(center.center_bb),
-        ShapeBooleanOp::OnlyFirst,
-    );
-
-    let mut free_shapes: Vec<VoxelShape> = vec![initial_free];
+    let mut outer = JigsawSpace::new(bounds);
+    // The center can extend past the allowed expansion volume.
+    outer.occupied.push(center.center_bb);
+    let mut free_shapes = vec![outer];
     let mut queue: BinaryHeap<PendingJigsawNode> = BinaryHeap::new();
     let mut seq = 0_usize;
     queue.push(PendingJigsawNode {
@@ -3127,7 +3228,7 @@ fn expand_jigsaw_children(
             let children_free_idx = if attach_inside {
                 *source_free_idx.get_or_insert_with(|| {
                     let idx = free_shapes.len();
-                    free_shapes.push(VoxelShape::from_bounding_box(src_bb));
+                    free_shapes.push(JigsawSpace::new(src_bb));
                     idx
                 })
             } else {
@@ -3149,6 +3250,13 @@ fn expand_jigsaw_children(
                 }
                 for tgt_rot in Rotation::shuffled(rng) {
                     let tgt_jigsaws = element_jigsaws(cand_el, [0, 0, 0], tgt_rot, rng);
+                    let mut compatible = tgt_jigsaws
+                        .iter()
+                        .filter(|j| src_j.can_attach(j))
+                        .peekable();
+                    if compatible.peek().is_none() {
+                        continue;
+                    }
                     let Some(hack_bb) = element_bounding_box(cand_el, [0, 0, 0], tgt_rot) else {
                         continue;
                     };
@@ -3172,18 +3280,13 @@ fn expand_jigsaw_children(
                         0
                     };
 
-                    for tgt_j in &tgt_jigsaws {
-                        if !src_j.can_attach(tgt_j) {
-                            continue;
-                        }
+                    for tgt_j in compatible {
                         let raw_pos = [
                             tgt_jigsaw_pos[0] - tgt_j.pos[0],
                             tgt_jigsaw_pos[1] - tgt_j.pos[1],
                             tgt_jigsaw_pos[2] - tgt_j.pos[2],
                         ];
-                        let Some(raw_bb) = element_bounding_box(cand_el, raw_pos, tgt_rot) else {
-                            continue;
-                        };
+                        let raw_bb = hack_bb.moved(raw_pos[0], raw_pos[1], raw_pos[2]);
                         let tgt_rigid = cand_el.projection == Projection::Rigid;
                         let tgt_j_local_y = tgt_j.pos[1];
                         let delta_y = src_j_local_y - tgt_j_local_y + step[1];
@@ -3212,21 +3315,9 @@ fn expand_jigsaw_children(
                             tgt_bb.max_y = tgt_bb.max_y.max(tgt_bb.min_y + span);
                         }
 
-                        // Exact VoxelShape ONLY_SECOND collision check with 0.25 deflation (`JigsawPlacement.java:358-359`)
-                        let deflated_shape = VoxelShape::from_deflated_bounding_box(tgt_bb, 0.25);
-                        if VoxelShape::join_is_not_empty(
-                            &free_shapes[children_free_idx],
-                            &deflated_shape,
-                            ShapeBooleanOp::OnlySecond,
-                        ) {
+                        if !free_shapes[children_free_idx].reserve(tgt_bb) {
                             continue;
                         }
-
-                        free_shapes[children_free_idx] = VoxelShape::join_unoptimized(
-                            &free_shapes[children_free_idx],
-                            &VoxelShape::from_bounding_box(tgt_bb),
-                            ShapeBooleanOp::OnlyFirst,
-                        );
 
                         let tgt_gld = if tgt_rigid { src_gld - delta_y } else { 1 };
                         let junction_y = if src_rigid {
@@ -4049,18 +4140,21 @@ pub struct StructurePlanner {
     pub dimension: DimensionId,
     pub seed: i64,
     pub stronghold_rings: Vec<ChunkPos>,
+    // Only used inside the chunk generator. The public accessor returns
+    // a complete ordered ring list for callers that request all positions.
+    deferred: Option<std::sync::Arc<rings::Deferred>>,
     starts_cache: BTreeMap<ChunkPos, Vec<StructureStart>>,
     starts_order: VecDeque<ChunkPos>,
+    // A 17×17 query usually visits empty sources. Remember negative
+    // results by full position while the normal FIFO still owns them.
+    empty_starts: Vec<Option<ChunkPos>>,
 }
 
 impl StructurePlanner {
     pub(crate) fn without_cache(&self) -> Self {
         Self {
-            dimension: self.dimension,
-            seed: self.seed,
-            stronghold_rings: self.stronghold_rings.clone(),
-            starts_cache: BTreeMap::new(),
-            starts_order: VecDeque::new(),
+            deferred: self.deferred.clone(),
+            ..Self::with_rings(self.dimension, self.seed, self.stronghold_rings.clone())
         }
     }
 
@@ -4095,10 +4189,16 @@ impl StructurePlanner {
         } else {
             Vec::new()
         };
+        Self::with_rings(dimension, seed, stronghold_rings)
+    }
+
+    fn with_rings(dimension: DimensionId, seed: i64, stronghold_rings: Vec<ChunkPos>) -> Self {
         Self {
             dimension,
             seed,
             stronghold_rings,
+            deferred: None,
+            empty_starts: Vec::new(),
             starts_cache: BTreeMap::new(),
             starts_order: VecDeque::new(),
         }
@@ -4109,7 +4209,10 @@ impl StructurePlanner {
             return false;
         };
         match ss.placement {
-            StaticPlacement::ConcentricRings { .. } => self.stronghold_rings.contains(&chunk),
+            StaticPlacement::ConcentricRings { .. } => self.deferred.as_ref().map_or_else(
+                || self.stronghold_rings.contains(&chunk),
+                |rings| rings.contains(chunk),
+            ),
             StaticPlacement::RandomSpread {
                 spacing,
                 separation,
@@ -4176,6 +4279,10 @@ impl StructurePlanner {
         )
     }
 
+    fn source_slot(pos: ChunkPos) -> usize {
+        ((pos.x & 63) + 64 * (pos.z & 63)) as usize
+    }
+
     pub fn starts_at_source_chunk_with_column<FBiome, FHeight, FCol>(
         &mut self,
         source_chunk: ChunkPos,
@@ -4198,7 +4305,18 @@ impl StructurePlanner {
             while self.starts_order.len() >= MAX_STRUCTURE_STARTS_CACHE {
                 if let Some(old) = self.starts_order.pop_front() {
                     self.starts_cache.remove(&old);
+                    if let Some(slot) = self.empty_starts.get_mut(Self::source_slot(old))
+                        && *slot == Some(old)
+                    {
+                        *slot = None;
+                    }
                 }
+            }
+            if built.is_empty() {
+                if self.empty_starts.is_empty() {
+                    self.empty_starts.resize(64 * 64, None);
+                }
+                self.empty_starts[Self::source_slot(source_chunk)] = Some(source_chunk);
             }
             self.starts_cache.insert(source_chunk, built);
             self.starts_order.push_back(source_chunk);
@@ -4241,6 +4359,9 @@ impl StructurePlanner {
                     x: target_chunk.x + dx,
                     z: target_chunk.z + dz,
                 };
+                if self.empty_starts.get(Self::source_slot(src)) == Some(&Some(src)) {
+                    continue;
+                }
                 for start in self.starts_at_source_chunk_with_column(
                     src,
                     biome_fn,
@@ -4742,6 +4863,46 @@ mod tests {
     use crate::vanilla_features::StagedChunkRegion;
 
     #[test]
+    fn structure_columns_preserve_scalar_support_and_accumulation() {
+        let bounds = BoundingBox::new(-9, 52, -4, 8, 77, 13);
+        let pieces = [
+            TerrainAdaptation::Bury,
+            TerrainAdaptation::BeardBox,
+            TerrainAdaptation::Encapsulate,
+            TerrainAdaptation::BeardThin,
+        ]
+        .into_iter()
+        .zip([-5, 3, -1, 4])
+        .map(|(adaptation, ground_level_delta)| BeardRigid {
+            box_bb: bounds,
+            adaptation,
+            ground_level_delta,
+        })
+        .collect();
+        let beard = Beardifier {
+            pieces,
+            junctions: vec![JigsawJunction {
+                source_x: 7,
+                source_ground_y: 62,
+                source_z: -1,
+                delta_y: 3,
+                dest_projection: Projection::Rigid,
+            }],
+            affected_box: Some(bounds.inflated_by(24)),
+        };
+        let mut column = [0.0; 144];
+        for x in -35..=34 {
+            for z in -30..=39 {
+                beard.beardifier_column(x, -8, z, &mut column);
+                for (i, value) in column.iter().enumerate() {
+                    let expected = beard.sample(x, i as i32 - 8, z);
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn structure_registries_match_exact_mc_26_3_counts_and_lookups() {
         assert_eq!(STRUCTURE_SET_COUNT, 21);
         assert_eq!(STRUCTURE_COUNT, 52);
@@ -5058,6 +5219,10 @@ mod tests {
             let _ = planner.starts_at_source_chunk(ChunkPos { x: i, z: 0 }, &mut b_fn, &mut h_fn);
         }
         assert!(planner.starts_cache.len() <= MAX_STRUCTURE_STARTS_CACHE);
+        assert!(planner.empty_starts.len() <= 4096);
+        for pos in planner.empty_starts.iter().flatten() {
+            assert!(planner.starts_cache.get(pos).is_some_and(Vec::is_empty));
+        }
         Ok(())
     }
 
@@ -5113,6 +5278,105 @@ mod tests {
             cleared: bool,
         ) {
             self.be_data.push((pos, data.to_vec(), cleared));
+        }
+    }
+
+    #[test]
+    fn alias_index_preserves_precedence_across_structure_starts() {
+        let empty = PoolAliasLookup::default();
+        let mut aliases = PoolAliasLookup::default();
+        for (slot, pool) in TEMPLATE_POOLS.iter().enumerate() {
+            let id = TemplatePoolId(slot as u8);
+            assert_eq!(empty.lookup(Some(id), 0), id);
+            let Some(idx) = STRING_TABLE.iter().position(|&s| s == pool.name) else {
+                continue;
+            };
+            aliases.map.clear();
+            aliases.map.insert(idx as u16, TemplatePoolId(1));
+            assert_eq!(aliases.lookup(Some(id), u16::MAX), TemplatePoolId(1));
+            aliases.map.insert(u16::MAX, TemplatePoolId(2));
+            assert_eq!(aliases.lookup(Some(id), u16::MAX), TemplatePoolId(2));
+            assert_eq!(aliases.lookup(None, u16::MAX), TemplatePoolId(2));
+            assert_eq!(empty.lookup(Some(id), u16::MAX), id);
+        }
+        assert_eq!(empty.lookup(None, 0), TemplatePoolId(124));
+    }
+
+    #[test]
+    fn cached_jigsaws_keep_translation_priority_and_random_draws() {
+        for i in 0..TEMPLATE_POOL_COUNT {
+            let pool = TemplatePoolId(i as u8);
+            assert_eq!(pool_max_size(pool), measure_pool(pool));
+        }
+        let mut expected = WorldgenRandom::new_legacy(2408);
+        let mut actual = WorldgenRandom::new_legacy(2408);
+        for i in 0..TEMPLATE_COUNT {
+            let id = TemplateId(i as u16);
+            let Some(slice) = template_shard_data(id) else {
+                continue;
+            };
+            for rot in Rotation::ALL {
+                for pos in [[0, 0, 0], [-812, 57, 39]] {
+                    let mut reference = relative_jigsaws(&slice, rot);
+                    for j in &mut reference {
+                        j.pos = std::array::from_fn(|axis| j.pos[axis] + pos[axis]);
+                    }
+                    shuffle_jigsaws(&mut reference, &mut expected);
+                    let found = template_jigsaws(id, pos, rot, &mut actual);
+                    assert_eq!(found, reference);
+                    assert_eq!(actual.next_long(), expected.next_long());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jigsaw_reservations_match_deflated_voxel_subtractions() {
+        let bounds = BoundingBox::new(-12, -7, -9, 11, 10, 13);
+        let center = BoundingBox::new(-14, -2, -3, 3, 5, 4);
+        let mut rng = WorldgenRandom::new_legacy(12037);
+        for inside in [false, true] {
+            let mut space = JigsawSpace::new(if inside { center } else { bounds });
+            let mut free = VoxelShape::from_bounding_box(space.bounds);
+            if !inside {
+                space.occupied.push(center);
+                free = VoxelShape::join_unoptimized(
+                    &free,
+                    &VoxelShape::from_bounding_box(center),
+                    ShapeBooleanOp::OnlyFirst,
+                );
+            }
+            let mut check = |piece| {
+                let blocked = VoxelShape::join_is_not_empty(
+                    &free,
+                    &VoxelShape::from_deflated_bounding_box(piece, 0.25),
+                    ShapeBooleanOp::OnlySecond,
+                );
+                assert_eq!(space.reserve(piece), !blocked, "{piece:?} inside={inside}");
+                if !blocked {
+                    free = VoxelShape::join_unoptimized(
+                        &free,
+                        &VoxelShape::from_bounding_box(piece),
+                        ShapeBooleanOp::OnlyFirst,
+                    );
+                }
+            };
+            for x in [-14, -12, 3, 4, 4, 5, 11, 12] {
+                check(BoundingBox::new(x, 0, 0, x, 0, 0));
+            }
+            for _ in 0..512 {
+                let x = rng.next_int_bound(30) - 16;
+                let y = rng.next_int_bound(19) - 9;
+                let z = rng.next_int_bound(26) - 11;
+                check(BoundingBox::new(
+                    x,
+                    y,
+                    z,
+                    x + rng.next_int_bound(6),
+                    y + rng.next_int_bound(5),
+                    z + rng.next_int_bound(6),
+                ));
+            }
         }
     }
 

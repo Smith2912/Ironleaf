@@ -67,7 +67,9 @@ pub use ironleaf_model::xoroshiro;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use ironleaf_model::{BlockPos, BlockState, BlockWorld, ChunkPos, DimensionGeometry, WorldError};
+use ironleaf_model::{
+    BlockPos, BlockState, BlockWorld, ChunkPos, DimensionGeometry, VanillaBlockState, WorldError,
+};
 
 pub const CHUNK_WIDTH: i32 = 16;
 pub const CHUNK_SECTION_COUNT: usize = 24;
@@ -235,6 +237,12 @@ fn words_for_bits(bits: u8) -> usize {
 
 #[inline]
 fn read_packed(data: &[u64], bits: u8, idx: usize) -> usize {
+    if bits == 4 {
+        // A full word of nibbles, by far the most common terrain palette.
+        return data
+            .get(idx >> 4)
+            .map_or(0, |&w| ((w >> ((idx & 15) * 4)) & 15) as usize);
+    }
     let bits_usize = usize::from(bits);
     let lanes = 64 / bits_usize;
     let word_idx = idx / lanes;
@@ -293,6 +301,106 @@ impl PalettedSection {
 
     fn get(&self, idx: usize, default_state: BlockState) -> BlockState {
         self.as_view().get_yzx(idx).unwrap_or(default_state)
+    }
+
+    /// Consume a 16-high band of a validated Y-fast generator buffer. Visit
+    /// X/Y/Z in snapshot order so palette indices and wire bytes stay stable.
+    fn from_terrain(blocks: &[VanillaBlockState], height: usize, base: usize) -> Self {
+        let first = blocks[base].0;
+        let uniform = blocks.chunks_exact(height).all(|column| {
+            column[base..base + 16]
+                .iter()
+                .fold(0_u32, |bits, s| bits | (s.0 ^ first))
+                == 0
+        });
+        if uniform {
+            return Self::SingleValue(BlockState(first));
+        }
+
+        if let Some(section) = Self::four_bit_terrain(blocks, height, base) {
+            return section;
+        }
+        let air = BlockState(0);
+        let mut section = Self::SingleValue(air);
+        for x in 0..16 {
+            for y in 0..16 {
+                let start = x * height + base + y;
+                for z in 0..16 {
+                    let state = BlockState(blocks[start + z * 16 * height].0);
+                    if state != air {
+                        section.insert_fresh((y << 8) | (z << 4) | x, state, air);
+                    }
+                }
+            }
+        }
+        section
+    }
+
+    // Most bands fit in a four-bit palette. The output word contains
+    // one X row, so every visit inserts exactly one previously empty
+    // nibble. Cache collisions only cause a short palette lookup.
+    fn four_bit_terrain(blocks: &[VanillaBlockState], height: usize, base: usize) -> Option<Self> {
+        let mut palette = [BlockState(0); 16];
+        let mut reverse = [0_u8; 64];
+        let mut len = 1;
+        let mut data = [0_u64; 256];
+        let mut non_default = 0;
+        for x in 0..16 {
+            let shift = x * 4;
+            for y in 0..16 {
+                let start = x * height + base + y;
+                for z in 0..16 {
+                    let state = BlockState(blocks[start + z * 16 * height].0);
+                    if state.0 == 0 {
+                        continue;
+                    }
+                    let key = state.0 as usize & 63;
+                    let mut index = usize::from(reverse[key]);
+                    if palette[index] != state {
+                        index = palette[..len]
+                            .iter()
+                            .position(|&s| s == state)
+                            .unwrap_or(len);
+                        if index == len {
+                            *palette.get_mut(len)? = state;
+                            len += 1;
+                        }
+                        reverse[key] = index as u8;
+                    }
+                    data[y * 16 + z] |= (index as u64) << shift;
+                    non_default += 1;
+                }
+            }
+        }
+        Some(Self::Indirect {
+            palette: palette[..len].to_vec(),
+            bits_per_entry: 4,
+            data: Box::new(data),
+            non_default,
+        })
+    }
+
+    // Strictly sorted snapshot entries visit each cell only once. In a
+    // fresh four-bit section the unwritten nibble is zero. Leave initial
+    // allocation, palette growth and wider sections to the ordinary setter.
+    #[inline]
+    fn insert_fresh(&mut self, idx: usize, state: BlockState, default_state: BlockState) {
+        if let Self::Indirect {
+            palette,
+            bits_per_entry: 4,
+            data,
+            non_default,
+        } = self
+            && palette.first() == Some(&default_state)
+            && let Some(pi) = palette.iter().position(|&s| s == state)
+        {
+            let shift = (idx & 15) * 4;
+            debug_assert_eq!((data[idx >> 4] >> shift) & 15, 0);
+            data[idx >> 4] |= (pi as u64) << shift;
+            *non_default += 1;
+            return;
+        }
+        self.set(idx, state, default_state);
     }
 
     fn set(&mut self, idx: usize, state: BlockState, default_state: BlockState) -> BlockState {
@@ -581,6 +689,41 @@ struct ChunkData {
     entry_count: usize,
 }
 
+impl ChunkData {
+    #[inline]
+    fn read(&self, pos: LocalBlockPos, geom: DimensionGeometry, default: BlockState) -> BlockState {
+        if let Some((section, y)) = geom.section_coords(pos.y) {
+            let cell = section_cell_index(pos.x, y, pos.z);
+            self.sections[section].get(cell, default)
+        } else {
+            self.extra
+                .as_ref()
+                .and_then(|extra| extra.get(&pos).copied())
+                .unwrap_or(default)
+        }
+    }
+}
+
+/// A single immutable column for repeated reads during a simulation pass.
+/// Release before a write or load. Later edits detach through Arc::make_mut.
+pub struct ReadColumn {
+    position: ChunkPos,
+    geometry: DimensionGeometry,
+    default: BlockState,
+    data: Arc<ChunkData>,
+}
+
+impl ReadColumn {
+    #[inline]
+    pub fn block(&self, pos: BlockPos) -> Option<BlockState> {
+        if chunk_position(pos) != self.position {
+            return None;
+        }
+        let local = local_position(pos);
+        Some(self.data.read(local, self.geometry, self.default))
+    }
+}
+
 #[inline]
 fn section_cell_index(x: u8, local_y: usize, z: u8) -> usize {
     (local_y << 8) | (usize::from(z) << 4) | usize::from(x)
@@ -686,6 +829,19 @@ fn collect_sorted_entries(
     }
 }
 
+/// Identifies a particular immutable column without retaining block data.
+/// A write through Arc::make_mut always detaches the old weak reference.
+pub struct ChunkVersion(std::sync::Weak<ChunkData>);
+
+impl ChunkVersion {
+    pub fn matches(&self, store: &ChunkStore, pos: ChunkPos) -> bool {
+        store
+            .chunks
+            .get(&pos)
+            .is_some_and(|column| self.0.ptr_eq(&Arc::downgrade(column)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChunkStore {
     geometry: DimensionGeometry,
@@ -740,6 +896,10 @@ impl ChunkStore {
 
     pub fn default_state(&self) -> BlockState {
         self.default_state
+    }
+
+    pub fn chunk_capacity(&self) -> usize {
+        self.max_chunks
     }
 
     pub fn loaded_chunks(&self) -> usize {
@@ -804,6 +964,15 @@ impl ChunkStore {
     pub fn chunk_has_extra_entries(&self, position: ChunkPos) -> Option<bool> {
         let chunk = self.chunks.get(&position)?;
         Some(chunk.extra.as_ref().is_some_and(|extra| !extra.is_empty()))
+    }
+
+    pub fn read_column(&self, position: ChunkPos) -> Option<ReadColumn> {
+        Some(ReadColumn {
+            position,
+            geometry: self.geometry,
+            default: self.default_state,
+            data: Arc::clone(self.chunks.get(&position)?),
+        })
     }
 
     pub fn snapshot_chunk(&self, position: ChunkPos) -> Option<ChunkSnapshot> {
@@ -939,6 +1108,75 @@ impl ChunkStore {
         })
     }
 
+    /// Private path for a fresh, air-default, single-column worker store.
+    /// The generator emits one state per cell, with no redundant coordinates
+    /// or out-of-height entries. Validate the shape before indexing any band.
+    fn stage_terrain(
+        &mut self,
+        position: ChunkPos,
+        blocks: &[VanillaBlockState],
+    ) -> Result<(), SnapshotError> {
+        let height = usize::from(self.geometry.height);
+        if self.default_state != BlockState(0)
+            || self.max_chunks != 1
+            || !self.chunks.is_empty()
+            || height == 0
+            || !height.is_multiple_of(16)
+            || height / 16 != self.geometry.section_count
+            || blocks.len() != height * 256
+        {
+            return Err(SnapshotError::World(WorldError::Capacity));
+        }
+        let mut sections = Vec::with_capacity(self.geometry.section_count);
+        let mut entry_count = 0;
+        for base in (0..height).step_by(16) {
+            let section = PalettedSection::from_terrain(blocks, height, base);
+            let count = section.non_default(self.default_state);
+            entry_count += usize::from(count);
+            if entry_count > self.max_entries_per_chunk {
+                return Err(SnapshotError::World(WorldError::Capacity));
+            }
+            if count == 0 {
+                sections.push(Arc::clone(&self.empty_section));
+            } else {
+                sections.push(Arc::new(section));
+            }
+        }
+        self.chunks.insert(
+            position,
+            Arc::new(ChunkData {
+                sections,
+                extra: None,
+                entry_count,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Share one resident column with a compatible, independently editable
+    /// store. Never overwrite a destination or bypass its capacity limits.
+    pub fn share_loaded_chunk(&mut self, source: &Self, position: ChunkPos) -> bool {
+        if source.geometry != self.geometry
+            || source.default_state != self.default_state
+            || self.loaded_chunks() >= self.max_chunks
+            || self.is_loaded(position)
+        {
+            return false;
+        }
+        let Some(chunk) = source.chunks.get(&position) else {
+            return false;
+        };
+        if chunk.entry_count > self.max_entries_per_chunk {
+            return false;
+        }
+        self.chunks.insert(position, Arc::clone(chunk));
+        true
+    }
+
+    pub fn chunk_version(&self, pos: ChunkPos) -> Option<ChunkVersion> {
+        Some(ChunkVersion(Arc::downgrade(self.chunks.get(&pos)?)))
+    }
+
     /// Move a validated column from a single-chunk staging store. Recheck
     /// the destination's geometry and limits, which may differ at delivery.
     fn adopt_staged_chunk(&mut self, mut source: Self, position: ChunkPos) -> bool {
@@ -995,8 +1233,10 @@ impl ChunkStore {
             }
             if let Some((sec_idx, ly)) = self.geometry.section_coords(position.y) {
                 let cell_idx = section_cell_index(position.x, ly, position.z);
-                let prev = sections[sec_idx].set(cell_idx, state, self.default_state);
-                if !is_sorted && prev != self.default_state {
+                let section = &mut sections[sec_idx];
+                if is_sorted {
+                    section.insert_fresh(cell_idx, state, self.default_state);
+                } else if section.set(cell_idx, state, self.default_state) != self.default_state {
                     return Err(SnapshotError::DuplicateEntry { position });
                 }
             } else {
@@ -1038,16 +1278,7 @@ impl BlockWorld for ChunkStore {
             .get(&chunk_position(position))
             .ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
-            let cell_idx = section_cell_index(local.x, ly, local.z);
-            Ok(chunk.sections[sec_idx].get(cell_idx, self.default_state))
-        } else {
-            Ok(chunk
-                .extra
-                .as_ref()
-                .and_then(|extra| extra.get(&local).copied())
-                .unwrap_or(self.default_state))
-        }
+        Ok(chunk.read(local, self.geometry, self.default_state))
     }
 
     fn set_block(
@@ -1058,16 +1289,7 @@ impl BlockWorld for ChunkStore {
         let chunk_pos = chunk_position(position);
         let chunk = self.chunks.get(&chunk_pos).ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        let previous = if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
-            let cell_idx = section_cell_index(local.x, ly, local.z);
-            chunk.sections[sec_idx].get(cell_idx, self.default_state)
-        } else {
-            chunk
-                .extra
-                .as_ref()
-                .and_then(|extra| extra.get(&local).copied())
-                .unwrap_or(self.default_state)
-        };
+        let previous = chunk.read(local, self.geometry, self.default_state);
         if previous == state {
             return Ok(previous);
         }
@@ -1116,6 +1338,53 @@ impl BlockWorld for ChunkStore {
 #[cfg(test)]
 mod restore_chunk_tests {
     use super::*;
+
+    #[test]
+    fn packed_nibbles_read_each_lane_and_preserve_short_input_fallback() {
+        let mut data = [0; 256];
+        for i in 0..SECTION_CELLS {
+            write_packed(&mut data, 4, i, (i * 5 + i / 16) & 15);
+        }
+        for i in 0..SECTION_CELLS {
+            assert_eq!(read_packed(&data, 4, i), (i * 5 + i / 16) & 15);
+        }
+        assert_eq!(read_packed(&data[..255], 4, SECTION_CELLS - 1), 0);
+    }
+
+    #[test]
+    fn fresh_terrain_palette_preserves_nibbles_and_collisions() {
+        for count in [2, 15, 16, 17, 255, 257] {
+            let mut blocks = vec![VanillaBlockState(0); 256 * 32];
+            let mut expected = PalettedSection::SingleValue(BlockState(0));
+            for x in 0..16 {
+                for y in 0..16 {
+                    for z in 0..16 {
+                        let i = (y << 8) | (z << 4) | x;
+                        let id = ((i % count) as u32) * 64;
+                        blocks[(z * 16 + x) * 32 + y + 16] = VanillaBlockState(id);
+                        expected.set(i, BlockState(id), BlockState(0));
+                    }
+                }
+            }
+            assert_eq!(PalettedSection::from_terrain(&blocks, 32, 16), expected);
+        }
+    }
+
+    #[test]
+    fn fresh_section_matches_normal_writes_across_palette_transitions() {
+        let empty = BlockState(17);
+        for kinds in [1, 15, 16, 255, 256] {
+            let mut bulk = PalettedSection::SingleValue(empty);
+            let mut normal = bulk.clone();
+            for i in 0..SECTION_CELLS {
+                let idx = (i * 257) % SECTION_CELLS;
+                let state = BlockState(18 + (i % kinds) as u32);
+                bulk.insert_fresh(idx, state, empty);
+                normal.set(idx, state, empty);
+            }
+            assert_eq!(bulk, normal);
+        }
+    }
 
     #[test]
     fn sorted_bulk_and_unsorted_restore_match_reads_and_error_precedence() {

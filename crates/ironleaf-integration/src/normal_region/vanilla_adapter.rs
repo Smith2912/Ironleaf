@@ -25,6 +25,8 @@ use crate::loading_chunk::{
 };
 use crate::section_projection::VanillaProjectionMap;
 
+mod preparation;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -95,13 +97,91 @@ pub const fn default_vanilla_frame_limits() -> FrameLimits {
 
 // Bound retained wire data per dimension to 64 MiB. Oversized frames can
 // still be sent, but should not displace the whole view or exhaust memory.
-const MAX_CACHED_FRAMES: usize = 1024;
+const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CACHED_FRAME_BYTES: usize = 64 * 1024;
 
 struct CachedFrame {
     bytes: Arc<[u8]>,
     light: Weak<ChunkLightData>,
+    source: preparation::Source,
+    prepared: bool,
     limits: FrameLimits,
+}
+
+type FrameKey = (ChunkPos, usize, usize);
+
+// Keep at most one frame per key and at most one resident view budget of
+// insertions. Invalidation removes the bytes immediately. Each FIFO ticket
+// identifies its insertion, so an old ticket cannot evict a newer edit.
+// Even on wrap, at most 4096 consecutive serials can coexist.
+struct FrameCache {
+    entries: BTreeMap<FrameKey, (u64, CachedFrame)>,
+    order: std::collections::VecDeque<(FrameKey, u64)>,
+    serial: u64,
+    bytes: usize,
+    limit: usize,
+}
+
+impl FrameCache {
+    fn new() -> Self {
+        let capacity = ironleaf_world::dimensions::TerrainCapacity::detect();
+        Self {
+            entries: BTreeMap::new(),
+            order: std::collections::VecDeque::new(),
+            serial: 0,
+            bytes: 0,
+            limit: capacity.chunks_per_dimension.clamp(1024, 4096),
+        }
+    }
+
+    fn get(&self, key: &FrameKey) -> Option<&CachedFrame> {
+        self.entries.get(key).map(|(_, frame)| frame)
+    }
+
+    fn remove(&mut self, key: &FrameKey) {
+        if let Some((_, frame)) = self.entries.remove(key) {
+            self.bytes -= frame.bytes.len();
+        }
+    }
+
+    fn insert(&mut self, key: FrameKey, frame: CachedFrame) {
+        self.remove(&key);
+        let size = frame.bytes.len();
+        if size > MAX_CACHED_FRAME_BYTES {
+            return;
+        }
+        while self.order.len() >= self.limit || self.bytes + size > MAX_CACHED_BYTES {
+            let Some((old, serial)) = self.order.pop_front() else {
+                return;
+            };
+            if self.entries.get(&old).is_some_and(|e| e.0 == serial) {
+                self.remove(&old);
+            }
+        }
+        self.bytes += size;
+        self.serial = self.serial.wrapping_add(1);
+        self.order.push_back((key, self.serial));
+        self.entries.insert(key, (self.serial, frame));
+    }
+
+    fn retain(&mut self, keep: impl Fn(ChunkPos) -> bool) {
+        self.entries.retain(|(cp, _, _), (_, frame)| {
+            if keep(*cp) {
+                return true;
+            }
+            self.bytes -= frame.bytes.len();
+            false
+        });
+    }
+
+    fn invalidate(&mut self, chunk: ChunkPos) {
+        // A newly installed chunk usually has no cached packet. Search
+        // just its contiguous key range instead of walking the entire view.
+        let range = (chunk, 0, 0)..=(chunk, usize::MAX, usize::MAX);
+        while let Some((&key, _)) = self.entries.range(range.clone()).next() {
+            self.remove(&key);
+        }
+    }
 }
 
 pub struct VanillaStreamingAdapter {
@@ -111,7 +191,8 @@ pub struct VanillaStreamingAdapter {
     biome_sections: BTreeMap<ChunkPos, Vec<[i32; 64]>>,
     loot_chests: BTreeMap<BlockPos, PlacedLootChestMeta>,
     spawners: BTreeMap<BlockPos, PlacedSpawnerMeta>,
-    outer_frame_cache: BTreeMap<(ChunkPos, usize, usize), CachedFrame>,
+    outer_frame_cache: FrameCache,
+    preparation: preparation::Frames,
     center: ChunkPos,
     radius: i32,
 }
@@ -179,28 +260,32 @@ impl VanillaStreamingAdapter {
             biome_sections,
             loot_chests,
             spawners,
-            outer_frame_cache: BTreeMap::new(),
+            outer_frame_cache: FrameCache::new(),
+            preparation: preparation::Frames::default(),
             center,
             radius,
         })
     }
 
-    /// Generates/ensures the `(2 * radius + 1) x (2 * radius + 1)` window inside `DimensionManager`
-    /// and bridges snapshots, biome grids, and block entities into `ChunkEditor`.
+    /// Generate the initial window in the dimension manager, share its
+    /// packed sections with the editor and copy biome and entity metadata.
     pub fn from_dimension_manager(
         mgr: &mut DimensionManager,
         dimension: DimensionId,
         center: ChunkPos,
         radius: i32,
     ) -> Result<Self, VanillaAdapterError> {
-        if radius < 0 {
-            return Err(VanillaAdapterError::Edit(EditError::InvalidRegion));
+        let (_, capacity) = crate::edit_owner::streaming_window_bounds(center, radius)?;
+        if capacity > mgr.store(dimension).chunk_capacity() {
+            return Err(WorldError::Unavailable.into());
         }
         mgr.generate_area(dimension, center, radius)?;
         let dim_state = mgr.dimension(dimension);
-        let geometry = dim_state.geometry();
-        let side = (radius * 2 + 1) as usize;
-        let mut snapshots = Vec::with_capacity(side * side);
+        if dim_state.geometry() != dim_state.store().geometry() {
+            return Err(EditError::InvalidRegion.into());
+        }
+        let mut editor =
+            ChunkEditor::from_loaded_vanilla_window(dim_state.store(), center, radius)?;
         let mut biome_sections = BTreeMap::new();
         let mut block_entities = Vec::new();
         let mut loot_chests = BTreeMap::new();
@@ -212,14 +297,9 @@ impl VanillaStreamingAdapter {
                     x: center.x + dx,
                     z: center.z + dz,
                 };
-                let snap = dim_state
-                    .store()
-                    .snapshot_chunk(pos)
-                    .ok_or(VanillaAdapterError::World(WorldError::Unavailable))?;
                 let grid = dim_state
                     .biome_grid(pos)
                     .ok_or(VanillaAdapterError::MissingChunkBiomes(pos))?;
-                snapshots.push(snap);
                 biome_sections.insert(pos, grid.sections.clone());
                 for rec in dim_state.chunk_block_entities(pos) {
                     block_entities.push(rec.clone());
@@ -233,8 +313,6 @@ impl VanillaStreamingAdapter {
             }
         }
 
-        let mut editor =
-            ChunkEditor::new_vanilla_streaming_with_geometry(geometry, center, radius, snapshots)?;
         for rec in block_entities {
             editor.set_block_entity(rec)?;
         }
@@ -247,7 +325,8 @@ impl VanillaStreamingAdapter {
             biome_sections,
             loot_chests,
             spawners,
-            outer_frame_cache: BTreeMap::new(),
+            outer_frame_cache: FrameCache::new(),
+            preparation: preparation::Frames::default(),
             center,
             radius,
         })
@@ -360,6 +439,7 @@ impl VanillaStreamingAdapter {
         threshold: usize,
         frame_limits: FrameLimits,
     ) -> Result<Arc<[u8]>, VanillaAdapterError> {
+        self.collect_prepared();
         let cache_key = (position, threshold, maximum_output_bytes);
         let light = dim_state
             .light_snapshot(position)
@@ -369,22 +449,26 @@ impl VanillaStreamingAdapter {
         let version = Arc::downgrade(&light);
         if let Some(cached) = self.outer_frame_cache.get(&cache_key)
             && cached.light.ptr_eq(&version)
+            && cached
+                .source
+                .matches(dim_state, runtime_block_entities, position)
             && cached.limits.maximum_body_bytes == frame_limits.maximum_body_bytes
             && cached.limits.maximum_length_prefix_bytes == frame_limits.maximum_length_prefix_bytes
         {
+            if cached.prepared {
+                self.preparation.hits = self.preparation.hits.saturating_add(1);
+            }
             return Ok(Arc::clone(&cached.bytes));
         }
         let biomes = dim_state
-            .biome_grid(position)
+            .biome_snapshot(position)
             .ok_or(VanillaAdapterError::MissingChunkBiomes(position))?;
         let mut merged_be_map: BTreeMap<BlockPos, BlockEntityRecord> = BTreeMap::new();
         for rec in dim_state.chunk_block_entities(position) {
             merged_be_map.insert(rec.pos, rec.clone());
         }
-        for (&bpos, rec) in runtime_block_entities {
-            if bpos.x.div_euclid(16) == position.x && bpos.z.div_euclid(16) == position.z {
-                merged_be_map.insert(bpos, rec.clone());
-            }
+        for (&bpos, rec) in preparation::records_in_chunk(runtime_block_entities, position) {
+            merged_be_map.insert(bpos, rec.clone());
         }
         let merged_bes: Vec<BlockEntityRecord> = merged_be_map.into_values().collect();
 
@@ -400,24 +484,34 @@ impl VanillaStreamingAdapter {
             frame_limits,
         )?;
         let arc: Arc<[u8]> = Arc::from(framed);
-        if arc.len() <= MAX_CACHED_FRAME_BYTES {
-            if self.outer_frame_cache.len() >= MAX_CACHED_FRAMES {
-                self.outer_frame_cache.clear();
-            }
+        // A block edit need not change the light. Pin the same identities
+        // on synchronous and worker-generated frames. Independently mutable
+        // block-entity payloads have no equivalent version and bypass reuse.
+        if arc.len() <= MAX_CACHED_FRAME_BYTES
+            && merged_bes.is_empty()
+            && let Some(column) = dim_state.store().chunk_version(position)
+        {
             self.outer_frame_cache.insert(
                 cache_key,
                 CachedFrame {
                     bytes: Arc::clone(&arc),
                     light: version,
+                    source: preparation::Source {
+                        column,
+                        biomes: Arc::downgrade(&biomes),
+                    },
+                    prepared: false,
                     limits: frame_limits,
                 },
             );
+        } else {
+            self.outer_frame_cache.remove(&cache_key);
         }
         Ok(arc)
     }
 
     pub fn invalidate_outer_chunk_cache(&mut self, chunk: ChunkPos) {
-        self.outer_frame_cache.retain(|(cp, _, _), _| *cp != chunk);
+        self.outer_frame_cache.invalidate(chunk);
     }
 
     /// Atomically shifts the `(2 * radius + 1) x (2 * radius + 1)` streaming window to `new_center`,
@@ -491,7 +585,7 @@ impl VanillaStreamingAdapter {
             self.editor.set_block_entity(rec)?;
         }
         self.outer_frame_cache
-            .retain(|(cp, _, _), _| !self.editor.contains_chunk(*cp));
+            .retain(|cp| !self.editor.contains_chunk(cp));
         self.center = new_center;
         Ok(counts)
     }

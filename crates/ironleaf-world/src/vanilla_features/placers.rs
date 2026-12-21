@@ -673,16 +673,19 @@ pub(crate) fn place_static_feature(
             discard_chance_on_air_exposure,
             targets_start,
             targets_len,
-        } => place_ore(
-            region,
-            rng,
-            origin,
-            size,
-            discard_chance_on_air_exposure,
-            targets_start,
-            targets_len,
-            false,
-        ),
+        } => {
+            let settings = OreSettings {
+                size,
+                discard_air: discard_chance_on_air_exposure,
+                targets_start,
+                targets_len,
+            };
+            if let Some(window) = region.staged_window() {
+                place_ore(window, rng, origin, settings, false)
+            } else {
+                place_ore(region, rng, origin, settings, false)
+            }
+        }
         StaticFeature::ScatteredOre {
             size,
             discard_chance_on_air_exposure,
@@ -692,10 +695,12 @@ pub(crate) fn place_static_feature(
             region,
             rng,
             origin,
-            size,
-            discard_chance_on_air_exposure,
-            targets_start,
-            targets_len,
+            OreSettings {
+                size,
+                discard_air: discard_chance_on_air_exposure,
+                targets_start,
+                targets_len,
+            },
             true,
         ),
         StaticFeature::Overlay { start, len } => {
@@ -2431,19 +2436,56 @@ fn place_geode(
     let min_z = origin[2] + p.min_gen_off;
     let max_z = origin[2] + p.max_gen_off;
 
+    // The current geode is a 33³ cube. Share lattice work across its
+    // planes, then consume samples in the original Z/Y/X feature order.
+    // Fall back per point for other sizes or out-of-range coordinates.
+    let planes = geode_noise.as_ref().and_then(|sampler| {
+        if max_x - min_x != 32 {
+            return None;
+        }
+        let mut values = vec![[[0.0; 33]; 33]; 33];
+        for layer in sampler.layers() {
+            layer
+                .noise
+                .add_block_planes(
+                    [min_x, min_y, min_z],
+                    1.0,
+                    layer.frequency,
+                    layer.amplitude,
+                    &mut values,
+                )
+                .ok()?;
+        }
+        Some(values)
+    });
+    // Both fields use exact inverse distances from integer squared
+    // offsets. The table occupies 16 KiB across all workers.
+    static DISTANCES: OnceLock<[f64; 2048]> = OnceLock::new();
+    let table = DISTANCES.get_or_init(|| std::array::from_fn(|i| 1.0 / (i as f64).sqrt()));
+    let distance = |d2: i32| {
+        table
+            .get(d2 as usize)
+            .copied()
+            .unwrap_or_else(|| 1.0 / f64::from(d2).sqrt())
+    };
+
     for z in min_z..=max_z {
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let pos = [x, y, z];
-                let n_off = geode_noise.as_ref().map_or(0.0, |n| {
-                    f64::from(n.sample(f64::from(x), f64::from(y), f64::from(z))) * p.noise_mult
-                });
+                let noise = match &planes {
+                    Some(data) => {
+                        data[(y - min_y) as usize][(z - min_z) as usize][(x - min_x) as usize]
+                    }
+                    None => geode_noise
+                        .as_ref()
+                        .map_or(0.0, |n| n.sample(f64::from(x), f64::from(y), f64::from(z))),
+                };
+                let n_off = f64::from(noise) * p.noise_mult;
                 let mut dist_shell = 0.0_f64;
                 for &(pt, po) in &points {
-                    let d2 = f64::from(
-                        (x - pt[0]).pow(2) + (y - pt[1]).pow(2) + (z - pt[2]).pow(2) + po,
-                    );
-                    dist_shell += 1.0 / d2.sqrt() + n_off;
+                    let d2 = (x - pt[0]).pow(2) + (y - pt[1]).pow(2) + (z - pt[2]).pow(2) + po;
+                    dist_shell += distance(d2) + n_off;
                 }
                 if dist_shell.is_nan() || dist_shell < outer_crust {
                     continue;
@@ -2457,13 +2499,11 @@ fn place_geode(
                 } else {
                     let mut dist_crack = 0.0_f64;
                     for &cp in &crack_pts {
-                        let d2 = f64::from(
-                            (x - cp[0]).pow(2)
-                                + (y - cp[1]).pow(2)
-                                + (z - cp[2]).pow(2)
-                                + p.crack_off,
-                        );
-                        dist_crack += 1.0 / d2.sqrt() + n_off;
+                        let d2 = (x - cp[0]).pow(2)
+                            + (y - cp[1]).pow(2)
+                            + (z - cp[2]).pow(2)
+                            + p.crack_off;
+                        dist_crack += distance(d2) + n_off;
                     }
                     if gen_crack && dist_crack >= crack_size {
                         let _ = region.set_block(x, y, z, air);
@@ -3568,17 +3608,402 @@ fn place_replace_blobs(
     any
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place_ore(
-    region: &mut dyn WorldGenRegion,
-    rng: &mut WorldgenRandom,
-    origin: [i32; 3],
+// The current ore predicates depend only on the block ID and three
+// height bands. Compile the original tests, including their precedence,
+// once per encountered block. Fall back if new rules split a band or
+// use individual block states. Slot order is the original target order.
+const ORE_BANDS: [(i32, i32); 3] = [(-64, -1), (0, 8), (9, 319)];
+
+fn ore_masks() -> &'static [[u64; 3]] {
+    use super::tags_and_bsps::{RULE_TESTS, StaticRuleTest};
+    static MASKS: OnceLock<Vec<[u64; 3]>> = OnceLock::new();
+    MASKS.get_or_init(|| {
+        let compatible = RULE_TESTS.iter().all(|test| match *test {
+            StaticRuleTest::BlockStateMatch(_) => false,
+            StaticRuleTest::HeightMatch {
+                min_inclusive,
+                max_inclusive,
+            } => {
+                let lo = min_inclusive.resolve_y(-64, 384, 63);
+                let hi = max_inclusive.resolve_y(-64, 384, 63);
+                ORE_BANDS
+                    .iter()
+                    .all(|&(a, b)| b < lo || a > hi || (lo <= a && b <= hi))
+            }
+            StaticRuleTest::AlwaysTrue
+            | StaticRuleTest::BlockMatch(_)
+            | StaticRuleTest::TagMatch(_)
+            | StaticRuleTest::MatchingBlocks { .. }
+            | StaticRuleTest::AllOf { .. }
+            | StaticRuleTest::AnyOf { .. }
+            | StaticRuleTest::Not(_) => true,
+        });
+        if !compatible || ORE_TARGETS.len() > 64 {
+            return Vec::new();
+        }
+        // Block state and horizontal location cannot affect these rules.
+        // Resolve the three masks per block once, outside every vein walk.
+        blocks::BLOCKS
+            .iter()
+            .map(|block| {
+                ORE_BANDS.map(|(height, _)| {
+                    let mut mask = 0;
+                    for (i, target) in ORE_TARGETS.iter().enumerate() {
+                        if eval_rule_test(target.target, block.default_state, [0, height, 0]) {
+                            mask |= 1_u64 << i;
+                        }
+                    }
+                    mask
+                })
+            })
+            .collect()
+    })
+}
+
+#[inline]
+fn ore_target(
+    table: &[[u64; 3]],
+    start: usize,
+    len: usize,
+    current: VanillaBlockState,
+    pos: [i32; 3],
+) -> Option<VanillaBlockState> {
+    if len == 0 {
+        return None;
+    }
+    let y = pos[1];
+    if (-64..=319).contains(&y)
+        && let Some(id) = blocks::state_to_block(current)
+        && let Some(masks) = table.get(usize::from(id.0))
+    {
+        let band = usize::from(y >= 0) + usize::from(y > 8);
+        let offset = (masks[band] >> start).trailing_zeros() as usize;
+        return (offset < len).then(|| ORE_TARGETS[start + offset].state);
+    }
+    ORE_TARGETS[start..start + len]
+        .iter()
+        .find(|tg| eval_rule_test(tg.target, current, pos))
+        .map(|tg| tg.state)
+}
+
+// Keep the original sphere and X/Y/Z order. The current largest ore
+// feature has 64 spheres, radius <= 4.5 and a 26×14×26 search volume.
+// One word per X/Y row lets overlapping spheres skip whole spans of
+// already tested Z coordinates without changing the random stream.
+// Vein centers follow a single line segment, monotonically along each
+// axis. Radii are in [0.5, 0.5 + size / 16]. Once the squared distance
+// reaches the greatest possible squared radius difference, no later
+// sphere can contain this one or be contained by it.
+fn prune_ore_spheres(spheres: &mut [(f64, f64, f64, f64)]) {
+    let largest = 0.5 + spheres.len() as f64 / 16.0;
+    for i in 0..spheres.len().saturating_sub(1) {
+        let (a, rest) = spheres.split_at_mut(i + 1);
+        let (x, y, z, r) = a[i];
+        if r <= 0.0 {
+            continue;
+        }
+        let bound = (largest - r).max(r - 0.5);
+        for other in rest {
+            if other.3 <= 0.0 {
+                continue;
+            }
+            let dx = x - other.0;
+            let dy = y - other.1;
+            let dz = z - other.2;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 >= bound * bound {
+                break;
+            }
+            let dr = r - other.3;
+            if dr * dr > d2 {
+                if dr > 0.0 {
+                    other.3 = -1.0;
+                } else {
+                    a[i].3 = -1.0;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn visit_ore_cells(
+    spheres: &[(f64, f64, f64, f64)],
+    start: [i32; 3],
+    shape: [i32; 2],
+    world_y: std::ops::Range<i32>,
+    grouped: bool,
+    mut visit: impl FnMut(i32, i32, i32),
+) {
+    let [x_start, y_start, z_start] = start;
+    let [width, height] = shape;
+    if spheres.len() > 64 || width > 26 || height > 14 {
+        visit_ore_cells_general(spheres, start, shape, world_y, visit);
+        return;
+    }
+    let mut tested = [0_u32; 26 * 14];
+    let mut columns = [[0_u16; 26]; 26];
+    for &(sx, sy, sz, r) in spheres {
+        if r < 0.0 {
+            continue;
+        }
+        // A sphere with radius at most one can reach only the two
+        // block centers bracketing its center on each axis. Test those
+        // eight points directly, retaining X, Y, Z order and the same
+        // divisions as the full walk. A point exactly on a face is out.
+        if r <= 1.0 && !grouped {
+            let pair = |s: f64| {
+                let k = s.floor() as i32;
+                let lo = k - i32::from(s < f64::from(k) + 0.5);
+                let square = |b| {
+                    let d = (f64::from(b) + 0.5 - s) / r;
+                    d * d
+                };
+                (lo, [square(lo), square(lo + 1)])
+            };
+            let (x, xs) = pair(sx);
+            let (y, ys) = pair(sy);
+            let (z, zs) = pair(sz);
+            let shift = z - z_start;
+            if shift >= 0
+                && shift + 1 < width
+                && x >= x_start
+                && x + 1 < x_start + width
+                && y >= y_start
+                && y + 1 < y_start + height
+                && y >= world_y.start
+                && y + 1 < world_y.end
+            {
+                let first = (x - x_start + (y - y_start) * width) as usize;
+                for (dx, x2) in xs.into_iter().enumerate() {
+                    for (dy, y2) in ys.into_iter().enumerate() {
+                        let xy = x2 + y2;
+                        let hits = u32::from(xy + zs[0] < 1.0) | (u32::from(xy + zs[1] < 1.0) << 1);
+                        let row = &mut tested[first + dx + dy * width as usize];
+                        let mut bits = (hits << shift) & !*row;
+                        *row |= bits;
+                        while bits != 0 {
+                            let bz = z_start + bits.trailing_zeros() as i32;
+                            bits &= bits - 1;
+                            visit(x + dx as i32, y + dy as i32, bz);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        // Only centers at k + 0.5 can be inside. Keep both endpoints
+        // inclusive even when rounding lands on a half-integer. The
+        // normalized distance test below still decides membership.
+        let lower = |s: f64| {
+            let v = s - r - 0.5;
+            let k = v as i32;
+            k.saturating_add(i32::from(f64::from(k) < v))
+        };
+        let upper = |s: f64| {
+            let v = s + r - 0.5;
+            let k = v as i32;
+            k.saturating_sub(i32::from(f64::from(k) > v))
+        };
+        let min_bx = lower(sx).max(x_start);
+        let min_by = lower(sy).max(y_start).max(world_y.start);
+        let min_bz = lower(sz).max(z_start);
+        let max_bx = upper(sx).min(x_start + width - 1);
+        let max_by = upper(sy).min(world_y.end - 1);
+        let max_bz = upper(sz).min(z_start + width - 1);
+        if max_bx < min_bx || max_by < min_by || max_bz < min_bz {
+            continue;
+        }
+        // The 64-step limit gives a maximum diameter of nine blocks.
+        // Evaluate each normalized displacement only once per sphere.
+        // The bounded vein has a radius of at most 4.5. Evaluate distances
+        // in fixed groups so pairs of divisions can share a vector instruction.
+        // Unused lanes are clipped by the ranges and the Z span below.
+        let squared = |lo: i32, hi: i32, center: f64| {
+            let mut out = [0.0; 12];
+            let first = f64::from(lo) + 0.5;
+            let mut group = |base: usize| {
+                for i in 0..4 {
+                    let d = (first + (base + i) as f64 - center) / r;
+                    out[base + i] = d * d;
+                }
+            };
+            group(0);
+            if hi - lo >= 4 {
+                group(4);
+            }
+            if hi - lo >= 8 {
+                group(8);
+            }
+            out
+        };
+        let x_squared = squared(min_bx, max_bx, sx);
+        let y_squared = squared(min_by, max_by, sy);
+        let z_squared = squared(min_bz, max_bz, sz);
+        if grouped {
+            // Unconditional replacement inspects only the current cell.
+            // Union the spheres into Y masks so each touched column is
+            // visited once. Keep (x² + y²) + z² in the exact original order.
+            let count = max_by - min_by + 1;
+            let span = (1_u16 << count) - 1;
+            for (&x2, bx) in x_squared.iter().zip(min_bx..=max_bx) {
+                let row = &mut columns[(bx - x_start) as usize];
+                let xy = y_squared.map(|y2| x2 + y2);
+                for (&z2, bz) in z_squared.iter().zip(min_bz..=max_bz) {
+                    let group = |i: usize| {
+                        u16::from(xy[i] + z2 < 1.0)
+                            | (u16::from(xy[i + 1] + z2 < 1.0) << 1)
+                            | (u16::from(xy[i + 2] + z2 < 1.0) << 2)
+                            | (u16::from(xy[i + 3] + z2 < 1.0) << 3)
+                    };
+                    let mut mask = group(0);
+                    if count > 4 {
+                        mask |= group(4) << 4;
+                    }
+                    if count > 8 {
+                        mask |= group(8) << 8;
+                    }
+                    row[(bz - z_start) as usize] |= (mask & span) << (min_by - y_start);
+                }
+            }
+            continue;
+        }
+        let shift = min_bz - z_start;
+        let width_z = max_bz - min_bz + 1;
+        let span = ((1_u32 << width_z) - 1) << shift;
+        for (&x2, bx) in x_squared.iter().zip(min_bx..=max_bx) {
+            for (&y2, by) in y_squared.iter().zip(min_by..=max_by) {
+                let row = ((bx - x_start) + (by - y_start) * width) as usize;
+                let mut remaining = span & !tested[row];
+                if remaining == 0 {
+                    continue;
+                }
+                let xy = x2 + y2;
+                // Form masks in fours, then visit only new cells in the
+                // original order. The span clips all padding in the last lane.
+                let group = |i: usize| {
+                    u32::from(xy + z_squared[i] < 1.0)
+                        | (u32::from(xy + z_squared[i + 1] < 1.0) << 1)
+                        | (u32::from(xy + z_squared[i + 2] < 1.0) << 2)
+                        | (u32::from(xy + z_squared[i + 3] < 1.0) << 3)
+                };
+                let mut mask = group(0);
+                if width_z > 4 {
+                    mask |= group(4) << 4;
+                }
+                if width_z > 8 {
+                    mask |= group(8) << 8;
+                }
+                remaining &= mask << shift;
+                tested[row] |= remaining;
+                while remaining != 0 {
+                    let bit = remaining.trailing_zeros() as i32;
+                    remaining &= remaining - 1;
+                    visit(bx, by, z_start + bit);
+                }
+            }
+        }
+    }
+    if grouped {
+        for (row, x) in columns.iter().zip(0..width) {
+            for (&mask, z) in row.iter().zip(0..width) {
+                let mut bits = mask;
+                while bits != 0 {
+                    let y = bits.trailing_zeros() as i32;
+                    bits &= bits - 1;
+                    visit(x_start + x, y_start + y, z_start + z);
+                }
+            }
+        }
+    }
+}
+
+fn visit_ore_cells_general(
+    spheres: &[(f64, f64, f64, f64)],
+    [x_start, y_start, z_start]: [i32; 3],
+    [size_xz, size_y]: [i32; 2],
+    world_y: std::ops::Range<i32>,
+    mut visit: impl FnMut(i32, i32, i32),
+) {
+    let bitset_len = (size_xz.max(1) * size_y.max(1) * size_xz.max(1)) as usize;
+    let mut tested = vec![false; bitset_len];
+    for &(sx, sy, sz, r) in spheres {
+        if r < 0.0 {
+            continue;
+        }
+        let min_bx = ((sx - r).floor() as i32).max(x_start);
+        let min_by = ((sy - r).floor() as i32).max(y_start);
+        let min_bz = ((sz - r).floor() as i32).max(z_start);
+        let max_bx = ((sx + r).floor() as i32).max(min_bx);
+        let max_by = ((sy + r).floor() as i32).max(min_by);
+        let max_bz = ((sz + r).floor() as i32).max(min_bz);
+        for bx in min_bx..=max_bx {
+            let dx = (f64::from(bx) + 0.5 - sx) / r;
+            if dx * dx >= 1.0 {
+                continue;
+            }
+            for by in min_by..=max_by {
+                let dy = (f64::from(by) + 0.5 - sy) / r;
+                if dx * dx + dy * dy >= 1.0 {
+                    continue;
+                }
+                for bz in min_bz..=max_bz {
+                    let dz = (f64::from(bz) + 0.5 - sz) / r;
+                    if dx * dx + dy * dy + dz * dz < 1.0 && world_y.contains(&by) {
+                        let bit_idx = ((bx - x_start)
+                            + (by - y_start) * size_xz
+                            + (bz - z_start) * size_xz * size_y)
+                            as usize;
+                        if bit_idx >= tested.len() {
+                            tested.resize(bit_idx + 1, false);
+                        }
+                        if tested[bit_idx] {
+                            continue;
+                        }
+                        tested[bit_idx] = true;
+                        visit(bx, by, bz);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Each bounded vein uses the same sequence of interpolation fractions
+// and radius weights for its size. No random values enter this table.
+fn ore_step(i: i32, size: i32) -> (f64, f64) {
+    let step = i as f32 / size as f32;
+    let weight = (std::f32::consts::PI * step).sin() + 1.0;
+    (f64::from(step), f64::from(weight))
+}
+
+fn vein_profile(size: i32) -> Option<&'static [(f64, f64)]> {
+    type Steps = OnceLock<Box<[(f64, f64)]>>;
+    static PROFILES: [Steps; 64] = [const { OnceLock::new() }; 64];
+    let slot = PROFILES.get(usize::try_from(size).ok()?.checked_sub(1)?)?;
+    Some(slot.get_or_init(|| (0..size).map(|i| ore_step(i, size)).collect()))
+}
+
+struct OreSettings {
     size: i32,
     discard_air: f32,
     targets_start: usize,
     targets_len: usize,
+}
+
+fn place_ore<R: WorldGenRegion + ?Sized>(
+    region: &mut R,
+    rng: &mut WorldgenRandom,
+    origin: [i32; 3],
+    settings: OreSettings,
     scattered: bool,
 ) -> bool {
+    let OreSettings {
+        size,
+        discard_air,
+        targets_start,
+        targets_len,
+    } = settings;
     let targets = &ORE_TARGETS[targets_start..targets_start + targets_len];
     if targets.is_empty() || size <= 0 {
         return false;
@@ -3623,6 +4048,9 @@ fn place_ore(
     let size_xz = 2 * (spread_xy.ceil() as i32 + max_rad);
     let size_y = 2 * (2 + max_rad);
 
+    if y_start > region.ocean_floor_ceiling() {
+        return false;
+    }
     let mut ok = false;
     'probe: for xp in x_start..=(x_start + size_xz) {
         for zp in z_start..=(z_start + size_xz) {
@@ -3636,96 +4064,45 @@ fn place_ore(
         return false;
     }
 
+    let steps = vein_profile(size);
     let mut spheres = Vec::with_capacity(size as usize);
     for i in 0..size {
-        let step = (i as f32) / (size as f32);
-        let sx = x0 + (x1 - x0) * f64::from(step);
-        let sy = y0 + (y1 - y0) * f64::from(step);
-        let sz = z0 + (z1 - z0) * f64::from(step);
+        let (step, weight) = steps.map_or_else(|| ore_step(i, size), |s| s[i as usize]);
+        let sx = x0 + (x1 - x0) * step;
+        let sy = y0 + (y1 - y0) * step;
+        let sz = z0 + (z1 - z0) * step;
         let rnd = rng.next_double() * f64::from(size) / 16.0;
-        let r = (f64::from((std::f32::consts::PI * step).sin() + 1.0) * rnd + 1.0) / 2.0;
+        let r = (weight * rnd + 1.0) / 2.0;
         spheres.push((sx, sy, sz, r));
     }
 
-    for i1 in 0..(size as usize).saturating_sub(1) {
-        if spheres[i1].3 > 0.0 {
-            for i2 in (i1 + 1)..(size as usize) {
-                if spheres[i2].3 > 0.0 {
-                    let dx = spheres[i1].0 - spheres[i2].0;
-                    let dy = spheres[i1].1 - spheres[i2].1;
-                    let dz = spheres[i1].2 - spheres[i2].2;
-                    let zz = spheres[i1].3 - spheres[i2].3;
-                    if zz * zz > dx * dx + dy * dy + dz * dz {
-                        if zz > 0.0 {
-                            spheres[i2].3 = -1.0;
-                        } else {
-                            spheres[i1].3 = -1.0;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    prune_ore_spheres(&mut spheres);
 
     let min_world_y = region.min_y();
     let max_world_y = min_world_y + (region.height() as i32);
-    let bitset_len = (size_xz.max(1) * size_y.max(1) * size_xz.max(1)) as usize;
-    let mut tested = vec![false; bitset_len];
     let mut placed = false;
-    for (sx, sy, sz, r) in spheres {
-        if r < 0.0 {
-            continue;
-        }
-        let min_bx = ((sx - r).floor() as i32).max(x_start);
-        let min_by = ((sy - r).floor() as i32).max(y_start);
-        let min_bz = ((sz - r).floor() as i32).max(z_start);
-        let max_bx = ((sx + r).floor() as i32).max(min_bx);
-        let max_by = ((sy + r).floor() as i32).max(min_by);
-        let max_bz = ((sz + r).floor() as i32).max(min_bz);
-        for bx in min_bx..=max_bx {
-            let dx = (f64::from(bx) + 0.5 - sx) / r;
-            if dx * dx >= 1.0 {
-                continue;
-            }
-            for by in min_by..=max_by {
-                let dy = (f64::from(by) + 0.5 - sy) / r;
-                if dx * dx + dy * dy >= 1.0 {
-                    continue;
-                }
-                for bz in min_bz..=max_bz {
-                    let dz = (f64::from(bz) + 0.5 - sz) / r;
-                    if dx * dx + dy * dy + dz * dz < 1.0 && by >= min_world_y && by < max_world_y {
-                        let bit_idx = ((bx - x_start)
-                            + (by - y_start) * size_xz
-                            + (bz - z_start) * size_xz * size_y)
-                            as usize;
-                        if bit_idx >= tested.len() {
-                            tested.resize(bit_idx + 1, false);
-                        }
-                        if tested[bit_idx] {
-                            continue;
-                        }
-                        tested[bit_idx] = true;
-                        if !region.in_bounds(bx, by, bz) {
-                            continue;
-                        }
-                        let cur = region.get_block(bx, by, bz);
-                        for tg in targets {
-                            if eval_rule_test(tg.target, cur, [bx, by, bz]) {
-                                let skip = discard_air > 0.0
-                                    && (discard_air >= 1.0 || rng.next_float() < discard_air)
-                                    && is_air_adjacent(region, bx, by, bz);
-                                if !skip && region.set_block(bx, by, bz, tg.state) {
-                                    placed = true;
-                                }
-                                break;
-                            }
-                        }
-                    }
+    let table = ore_masks();
+    let grouped = size >= 32 && discard_air == 0.0 && region.staged_window().is_some();
+    visit_ore_cells(
+        &spheres,
+        [x_start, y_start, z_start],
+        [size_xz, size_y],
+        min_world_y..max_world_y,
+        grouped,
+        |bx, by, bz| {
+            let Some(cur) = region.block_in_bounds(bx, by, bz) else {
+                return;
+            };
+            if let Some(state) = ore_target(table, targets_start, targets_len, cur, [bx, by, bz]) {
+                let skip = discard_air > 0.0
+                    && (discard_air >= 1.0 || rng.next_float() < discard_air)
+                    && is_air_adjacent(region, bx, by, bz);
+                if !skip && region.set_block(bx, by, bz, state) {
+                    placed = true;
                 }
             }
-        }
-    }
+        },
+    );
     placed
 }
 
@@ -3738,7 +4115,7 @@ fn tri_offset(rng: &mut WorldgenRandom, spread: i32) -> i32 {
 }
 
 #[inline]
-fn is_air_adjacent(region: &dyn WorldGenRegion, x: i32, y: i32, z: i32) -> bool {
+fn is_air_adjacent<R: WorldGenRegion + ?Sized>(region: &R, x: i32, y: i32, z: i32) -> bool {
     Direction::ALL.iter().any(|d| {
         let s = d.step();
         blocks::is_air(region.get_block(x + s[0], y + s[1], z + s[2]))
@@ -8968,6 +9345,149 @@ mod tests {
     };
     use crate::vanilla_features::{ChunkPos, FeatureError, StagedChunkRegion};
     use ironleaf_model::BiomeId;
+
+    #[test]
+    fn bounded_ore_pruning_matches_pairwise_containment() {
+        let mut rng = WorldgenRandom::new_xoroshiro(887);
+        for size in 1..=64 {
+            for [dx, dz] in [[0.0, 1.0], [-0.8, 0.6], [1.0, 0.0], [0.01, -0.99995]] {
+                let mut spheres: Vec<_> = (0..size)
+                    .map(|i| {
+                        let t = f64::from(i as f32 / size as f32);
+                        let extent = t * size as f64 * 0.25;
+                        let radius = 0.5 + rng.next_double() * size as f64 / 16.0;
+                        (29_999_970.0 + dx * extent, 2.0 - t, -dz * extent, radius)
+                    })
+                    .collect();
+                let mut expected = spheres.clone();
+                for i in 0..size {
+                    for j in i + 1..size {
+                        let (x, y, z, r) = expected[i];
+                        let (ox, oy, oz, or) = expected[j];
+                        if r <= 0.0 || or <= 0.0 {
+                            continue;
+                        }
+                        let d2 = (x - ox) * (x - ox) + (y - oy) * (y - oy) + (z - oz) * (z - oz);
+                        if (r - or) * (r - or) > d2 {
+                            expected[if r > or { j } else { i }].3 = -1.0;
+                        }
+                    }
+                }
+                prune_ore_spheres(&mut spheres);
+                assert_eq!(spheres, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn ore_span_visits_match_scalar_order_at_every_size() {
+        let mut random = WorldgenRandom::new_xoroshiro(6521);
+        assert!(vein_profile(0).is_none() && vein_profile(65).is_none());
+        for size in 1..=64 {
+            let steps = vein_profile(size).unwrap_or_default();
+            assert_eq!(steps.len(), size as usize);
+            for i in 0..size {
+                let step = i as f32 / size as f32;
+                let weight = (std::f32::consts::PI * step).sin() + 1.0;
+                assert_eq!(steps[i as usize], (f64::from(step), f64::from(weight)));
+            }
+            let spread = f64::from(size) / 8.0;
+            let radius = f64::from(size) / 16.0 + 0.5;
+            let h = radius.ceil() as i32;
+            let w = spread.ceil() as i32 + h;
+            for [x, y, z] in [[0, -65, -1], [-231, 5, 249], [29_999_982, 320, -29_999_985]] {
+                let mut spheres = Vec::new();
+                for i in 0..size {
+                    let r = if i == 0 {
+                        radius
+                    } else if i % 7 == 0 {
+                        -1.0
+                    } else {
+                        0.5 + (radius - 0.5) * random.next_double()
+                    };
+                    let t = |d| spread * (2.0 * d - 1.0);
+                    spheres.push((
+                        f64::from(x) + t(random.next_double()),
+                        f64::from(y) - 2.0 * random.next_double(),
+                        f64::from(z) + t(random.next_double()),
+                        r,
+                    ));
+                }
+                let start = [x - w, y - 2 - h, z - w];
+                let shape = [2 * w, 2 * (2 + h)];
+                let mut a = Vec::new();
+                let mut b = Vec::new();
+                visit_ore_cells(&spheres, start, shape, -64..320, false, |x, y, z| {
+                    a.push([x, y, z])
+                });
+                visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
+                    b.push([x, y, z]);
+                });
+                assert_eq!(a, b, "size {size}, origin {x},{y},{z}");
+                a.clear();
+                visit_ore_cells(&spheres, start, shape, -64..320, true, |x, y, z| {
+                    a.push([x, y, z])
+                });
+                a.sort_unstable();
+                b.sort_unstable();
+                assert_eq!(a, b, "grouped size {size}, origin {x},{y},{z}");
+            }
+        }
+    }
+
+    #[test]
+    fn ore_centers_keep_half_integer_boundaries() {
+        for p in [-29_999_970, -1, 0, 29_999_970] {
+            for r in [0.5_f64, 1.0, 1.5, 2.0, 3.5, 4.5] {
+                for radius in [r.next_down(), r, r.next_up()] {
+                    let center = f64::from(p) + 0.5 - r;
+                    for s in [center.next_down(), center, center.next_up()] {
+                        let spheres = [(s, 0.5, s, radius)];
+                        let start = [p - 13, -7, p - 13];
+                        let shape = [26, 14];
+                        let mut a = Vec::new();
+                        let mut b = Vec::new();
+                        visit_ore_cells(&spheres, start, shape, -64..320, false, |x, y, z| {
+                            a.push([x, y, z])
+                        });
+                        visit_ore_cells_general(&spheres, start, shape, -64..320, |x, y, z| {
+                            b.push([x, y, z])
+                        });
+                        assert_eq!(a, b);
+                        a.clear();
+                        visit_ore_cells(&spheres, start, shape, -64..320, true, |x, y, z| {
+                            a.push([x, y, z])
+                        });
+                        a.sort_unstable();
+                        b.sort_unstable();
+                        assert_eq!(a, b);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ore_masks_match_every_target_and_height_boundary() {
+        assert_eq!(ore_masks().len(), blocks::BLOCKS.len());
+        for block in blocks::BLOCKS.iter() {
+            let state = block.default_state;
+            for y in [-65, -64, -1, 0, 8, 9, 319, 320] {
+                let pos = [17, y, -19];
+                for (start, target) in ORE_TARGETS.iter().enumerate() {
+                    let expected =
+                        eval_rule_test(target.target, state, pos).then_some(target.state);
+                    assert_eq!(ore_target(ore_masks(), start, 1, state, pos), expected);
+                    if let Some(next) = ORE_TARGETS.get(start + 1) {
+                        let pair = expected.or_else(|| {
+                            eval_rule_test(next.target, state, pos).then_some(next.state)
+                        });
+                        assert_eq!(ore_target(ore_masks(), start, 2, state, pos), pair);
+                    }
+                }
+            }
+        }
+    }
 
     fn make_flat_region(
         seed: i64,

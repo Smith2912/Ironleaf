@@ -2,7 +2,8 @@
 //! 7D `Climate` parameter space & `RTree` (`CHILDREN_PER_NODE = 19`),
 //! `OverworldBiomeBuilder`, Nether multi-noise, and End ring biome source.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use ironleaf_model::{BIOME_COUNT, BiomeId};
 
@@ -1033,6 +1034,34 @@ impl<T: Copy> ClimateRTree<T> {
         result
     }
 
+    pub(crate) fn nearest(&self, point: ClimateTargetPoint) -> ClimateMatch {
+        let target = point.to_parameter_array();
+        let leaf = self.search_node(self.root, &target, None);
+        ClimateMatch {
+            target,
+            leaf,
+            cost: self.nodes[leaf].distance(&target),
+        }
+    }
+
+    // Strictly worse subtrees cannot contain another minimum. Equal
+    // distances must include every leaf, even with identical biome IDs.
+    pub(crate) fn unique(&self, nearest: ClimateMatch) -> bool {
+        self.only_match(self.root, &nearest)
+    }
+
+    fn only_match(&self, i: usize, nearest: &ClimateMatch) -> bool {
+        if i == nearest.leaf || self.nodes[i].distance(&nearest.target) > nearest.cost {
+            return true;
+        }
+        match &self.nodes[i] {
+            RTreeNode::Leaf { .. } => false,
+            RTreeNode::SubTree { children, .. } => children
+                .iter()
+                .all(|&child| self.only_match(child, nearest)),
+        }
+    }
+
     pub fn search(&self, target: ClimateTargetPoint, last_leaf: &mut Option<usize>) -> T {
         let target_arr = target.to_parameter_array();
         let best_idx = self.search_node(self.root, &target_arr, *last_leaf);
@@ -1261,11 +1290,156 @@ impl<T: Copy> ClimateRTree<T> {
     }
 }
 
-#[derive(Debug, Clone)]
+// Overworld climate varies only in depth within most quart columns.
+// For each distinct depth interval, the best leaf on the other six
+// axes is independent of Y. Visit subtrees in the original order and
+// retain the first minimum for each interval.
+const DEPTH_AXIS: usize = 4;
+const MAX_DEPTH_GROUPS: usize = 4;
+
+#[derive(Debug, Clone, Copy)]
+struct ColumnCandidate {
+    cost: i64,
+    order: usize,
+    leaf: usize,
+    depth: ClimateParameter,
+}
+
+type ColumnPlan = (ClimateTargetPoint, [ColumnCandidate; MAX_DEPTH_GROUPS]);
+
+pub(crate) struct ClimateColumn<'a, T> {
+    list: &'a ClimateParameterList<T>,
+    base: ClimateTargetPoint,
+    best: [ColumnCandidate; MAX_DEPTH_GROUPS],
+}
+
+impl<T: Copy> ClimateColumn<'_, T> {
+    #[inline]
+    fn horizontal_cost(node: &RTreeNode<T>, target: &[i64; CLIMATE_PARAMETER_COUNT]) -> i64 {
+        let mut cost = 0;
+        for (axis, (range, &value)) in node.space().iter().zip(target).enumerate() {
+            if axis != DEPTH_AXIS {
+                let d = range.distance(value);
+                cost += d * d;
+            }
+        }
+        cost
+    }
+
+    fn visit(&mut self, idx: usize, target: &[i64; CLIMATE_PARAMETER_COUNT], order: &mut usize) {
+        let node = &self.list.index.nodes[idx];
+        let cost = Self::horizontal_cost(node, target);
+        let groups = self.list.depth_masks[idx];
+        match node {
+            RTreeNode::Leaf { .. } => {
+                let slot = &mut self.best[groups.trailing_zeros() as usize];
+                if cost < slot.cost {
+                    *slot = ColumnCandidate {
+                        cost,
+                        order: *order,
+                        leaf: idx,
+                        depth: node.space()[DEPTH_AXIS],
+                    };
+                    *order += 1;
+                }
+            }
+            RTreeNode::SubTree { children, .. } => {
+                let useful = self
+                    .best
+                    .iter()
+                    .enumerate()
+                    .any(|(i, c)| groups & (1 << i) != 0 && cost < c.cost);
+                if useful {
+                    for &child in children {
+                        self.visit(child, target, order);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn find_value(&self, point: ClimateTargetPoint) -> T {
+        if self.list.depth_masks.is_empty()
+            || (ClimateTargetPoint {
+                depth: point.depth,
+                ..self.base
+            }) != point
+        {
+            return self.list.find_value(point);
+        }
+        self.find_depth(point.depth)
+    }
+
+    #[inline]
+    pub(crate) fn find_depth(&self, depth: i64) -> T {
+        let point = ClimateTargetPoint { depth, ..self.base };
+        if self.list.depth_masks.is_empty() {
+            return self.list.find_value(point);
+        }
+        let nodes = &self.list.index.nodes;
+        let mut last = self.list.last_leaf.borrow_mut();
+        // Equal distances keep the previous leaf even if it was not the
+        // first minimum in its group. Preserve the exact lookup sequence.
+        let mut score = i64::MAX;
+        let mut winner = None;
+        for candidate in &self.best {
+            if candidate.cost >= score {
+                continue;
+            }
+            let d = candidate.depth.distance(point.depth);
+            let total = candidate.cost + d * d;
+            if total < score {
+                score = total;
+                winner = Some(candidate.leaf);
+            }
+        }
+        // The previous leaf is usually still the winner. Only compare all
+        // seven axes when a different candidate might displace it.
+        if *last != winner
+            && last.is_none_or(|i| nodes[i].distance(&point.to_parameter_array()) > score)
+        {
+            *last = winner;
+        }
+        match last.and_then(|i| nodes.get(i)) {
+            Some(RTreeNode::Leaf { value, .. }) => *value,
+            _ => self.list.index.search(point, &mut last),
+        }
+    }
+}
+
+/// Stateless nearest leaf for a point belonging to this generator's
+/// immutable climate tree. Resolve equal-distance ties at each use.
+#[derive(Clone, Copy)]
+pub(crate) struct ClimateMatch {
+    target: [i64; CLIMATE_PARAMETER_COUNT],
+    leaf: usize,
+    cost: i64,
+}
+
+#[derive(Debug)]
 pub struct ClimateParameterList<T> {
-    values: Vec<(ClimateParameterPoint, T)>,
-    index: ClimateRTree<T>,
+    values: Arc<[(ClimateParameterPoint, T)]>,
+    index: Arc<ClimateRTree<T>>,
+    depth_masks: Arc<[u8]>,
+    columns: RefCell<Vec<Option<ColumnPlan>>>,
+    bounds: Cell<[Option<usize>; MAX_DEPTH_GROUPS]>,
     last_leaf: RefCell<Option<usize>>,
+}
+
+// A new worker inherits the previous leaf for exact tie breaking. The
+// immutable tree and its depth groups are shared. Column plans are only
+// an acceleration structure and can start empty on each fork.
+impl<T> Clone for ClimateParameterList<T> {
+    fn clone(&self) -> Self {
+        Self {
+            values: Arc::clone(&self.values),
+            index: Arc::clone(&self.index),
+            depth_masks: Arc::clone(&self.depth_masks),
+            columns: RefCell::new(Vec::new()),
+            bounds: self.bounds.clone(),
+            last_leaf: self.last_leaf.clone(),
+        }
+    }
 }
 
 impl<T: Copy> ClimateParameterList<T> {
@@ -1279,10 +1453,97 @@ impl<T: Copy> ClimateParameterList<T> {
     ) -> Result<Self, ClimateError> {
         let index = ClimateRTree::build(&values, children_per_node)?;
         Ok(Self {
-            values,
-            index,
+            values: values.into(),
+            depth_masks: Self::depth_masks(&index).into(),
+            columns: RefCell::new(Vec::new()),
+            bounds: Cell::new([None; MAX_DEPTH_GROUPS]),
+            index: Arc::new(index),
             last_leaf: RefCell::new(None),
         })
+    }
+
+    // One byte per node. Construction appends parents after children.
+    // More than four intervals falls back to the original full search.
+    fn depth_masks(index: &ClimateRTree<T>) -> Vec<u8> {
+        let mut ranges = Vec::new();
+        let mut masks = Vec::with_capacity(index.nodes.len());
+        for node in &index.nodes {
+            let mask = match node {
+                RTreeNode::Leaf { space, .. } => {
+                    let depth = space[DEPTH_AXIS];
+                    let group = ranges.iter().position(|&r| r == depth).unwrap_or_else(|| {
+                        ranges.push(depth);
+                        ranges.len() - 1
+                    });
+                    if group >= MAX_DEPTH_GROUPS {
+                        return Vec::new();
+                    }
+                    1_u8 << group
+                }
+                RTreeNode::SubTree { children, .. } => {
+                    children.iter().fold(0, |mask, &child| mask | masks[child])
+                }
+            };
+            masks.push(mask);
+        }
+        masks
+    }
+
+    pub(crate) fn column(&self, base: ClimateTargetPoint) -> ClimateColumn<'_, T> {
+        // Adjacent 6×6 quart grids overlap. Cache only the ordered
+        // candidates, never the resolved biome or previous leaf. The
+        // immutable parameter tree owns at most 4096 such plans.
+        let key = ClimateTargetPoint { depth: 0, ..base };
+        let slot = (base.temperature
+            ^ base.humidity.wrapping_mul(17)
+            ^ base.continentalness.wrapping_mul(61)
+            ^ base.erosion.wrapping_mul(103)
+            ^ base.weirdness.wrapping_mul(241)) as usize
+            & 4095;
+        let mut cache = self.columns.borrow_mut();
+        if cache.is_empty() {
+            cache.resize(4096, None);
+        }
+        if let Some((point, best)) = cache[slot]
+            && point == key
+        {
+            return ClimateColumn {
+                list: self,
+                base,
+                best,
+            };
+        }
+        let mut column = ClimateColumn {
+            list: self,
+            base,
+            best: [ColumnCandidate {
+                cost: i64::MAX,
+                order: usize::MAX,
+                leaf: 0,
+                depth: ClimateParameter::new(0, 0),
+            }; MAX_DEPTH_GROUPS],
+        };
+        if !self.depth_masks.is_empty() {
+            // The previous column supplies an upper bound for each
+            // depth group. It never supplies the winner. Visit ties in
+            // tree order, even if another leaf gave us the same bound.
+            let target = base.to_parameter_array();
+            for (candidate, bound) in column.best.iter_mut().zip(self.bounds.get()) {
+                if let Some(leaf) = bound {
+                    let cost = ClimateColumn::horizontal_cost(&self.index.nodes[leaf], &target);
+                    candidate.cost = cost.saturating_add(1);
+                }
+            }
+            column.visit(self.index.root, &target, &mut 0);
+            self.bounds.set(
+                column
+                    .best
+                    .map(|c| (c.order != usize::MAX).then_some(c.leaf)),
+            );
+            column.best.sort_unstable_by_key(|c| c.order);
+            cache[slot] = Some((key, column.best));
+        }
+        column
     }
 
     #[inline]
@@ -1294,6 +1555,35 @@ impl<T: Copy> ClimateParameterList<T> {
     pub fn find_value(&self, target: ClimateTargetPoint) -> T {
         let mut guard = self.last_leaf.borrow_mut();
         self.index.search(target, &mut guard)
+    }
+
+    pub(crate) fn nearest(&self, point: ClimateTargetPoint) -> ClimateMatch {
+        self.index.nearest(point)
+    }
+
+    pub(crate) fn index(&self) -> &Arc<ClimateRTree<T>> {
+        &self.index
+    }
+
+    pub(crate) fn last_leaf(&self) -> Option<usize> {
+        *self.last_leaf.borrow()
+    }
+
+    #[inline]
+    pub(crate) fn resolve(&self, nearest: ClimateMatch) -> T {
+        let nodes = &self.index.nodes;
+        let mut last = self.last_leaf.borrow_mut();
+        // A strict improvement replaces the previous leaf. All other
+        // candidates follow the same subtree order as a search from None.
+        let leaf = match *last {
+            Some(i) if nodes[i].distance(&nearest.target) <= nearest.cost => i,
+            _ => nearest.leaf,
+        };
+        *last = Some(leaf);
+        match nodes[leaf] {
+            RTreeNode::Leaf { value, .. } => value,
+            RTreeNode::SubTree { .. } => self.index.first_leaf_value(),
+        }
     }
 
     #[inline]
@@ -2929,6 +3219,87 @@ mod tests {
         );
         assert_eq!(biome_from_name("minecraft:the_end"), Some(BIOME_THE_END));
         assert_eq!(biome_from_name("minecraft:the_void"), Some(BIOME_THE_VOID));
+    }
+
+    #[test]
+    fn climate_columns_preserve_previous_leaf_and_depth_ties() -> Result<(), ClimateError> {
+        let list = OverworldBiomeBuilder::new().build_parameter_list()?;
+        assert!(!list.depth_masks.is_empty());
+        let mut last = None;
+        let point = |t, c| ClimateTargetPoint::from_floats(t, 0.0, c, 0.2, 0.5, 0.0);
+        let bases = [
+            point(-0.3, -0.6),
+            point(0.0, -0.15),
+            point(0.35, 0.1),
+            point(0.75, 0.6),
+        ];
+        let _initial = bases.map(|base| list.column(base));
+        let columns = bases.map(|base| list.column(ClimateTargetPoint { depth: 0, ..base }));
+        let cached = bases.map(|base| list.nearest(base));
+        for depth in (-40..=160).chain((-40..=160).rev()) {
+            for (mut target, column) in bases.into_iter().zip(&columns) {
+                target.depth = depth * 100;
+                if depth == 50 {
+                    target.temperature += 1;
+                }
+                let expected = list.index.search(target, &mut last);
+                assert_eq!(column.find_value(target), expected);
+                assert_eq!(*list.last_leaf.borrow(), last);
+            }
+            for (point, nearest) in bases.into_iter().zip(cached).rev() {
+                let expected = list.index.search(point, &mut last);
+                assert_eq!(list.resolve(nearest), expected);
+                assert_eq!(*list.last_leaf.borrow(), last);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn climate_forks_share_only_immutable_search_data() -> Result<(), ClimateError> {
+        let list = OverworldBiomeBuilder::new().build_parameter_list()?;
+        let point = |t, c| ClimateTargetPoint::from_floats(t, 0.0, c, 0.2, 0.5, 0.0);
+        let first = point(-0.9, -0.9);
+        list.column(first).find_value(first);
+        let fork = list.clone();
+        assert!(Arc::ptr_eq(&list.values, &fork.values));
+        assert!(Arc::ptr_eq(&list.index, &fork.index));
+        assert!(Arc::ptr_eq(&list.depth_masks, &fork.depth_masks));
+        assert!(!list.columns.borrow().is_empty());
+        assert!(fork.columns.borrow().is_empty());
+        let initial = list.last_leaf();
+        assert!(initial.is_some());
+        assert_eq!(fork.last_leaf(), initial);
+        let mut last = initial;
+        for target in [point(0.9, 0.9), point(0.0, 0.3), first] {
+            let expected = list.index.search(target, &mut last);
+            assert_eq!(fork.column(target).find_value(target), expected);
+            assert_eq!(fork.last_leaf(), last);
+            assert_eq!(list.last_leaf(), initial);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn column_bounds_never_change_the_winning_leaf() -> Result<(), ClimateError> {
+        let list = OverworldBiomeBuilder::new().build_parameter_list()?;
+        let mut last = None;
+        let mut x = 0x7351_75a3_u32;
+        let mut next = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((x >> 12) as i32 % 201 - 100) as f32 / 100.0
+        };
+        for _ in 0..512 {
+            let base = ClimateTargetPoint::from_floats(next(), next(), next(), next(), 0.0, next());
+            let column = list.column(base);
+            for depth in [-15000, 0, 4999, 5000, 5001, 10000, 15000] {
+                let target = ClimateTargetPoint { depth, ..base };
+                let expected = list.index.search(target, &mut last);
+                assert_eq!(column.find_value(target), expected);
+                assert_eq!(*list.last_leaf.borrow(), last);
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -41,23 +41,27 @@ pub fn block_from_name(name: &str) -> Option<BlockId> {
     Some(BlockId(registry::BLOCKS_BY_NAME[idx].1))
 }
 
-pub fn state_to_block(state: VanillaBlockState) -> Option<BlockId> {
-    if state.0 > MAX_VANILLA_BLOCK_STATE {
-        return None;
+// The registry is dense. Invert its ranges once at compile time so terrain,
+// collision and lighting can resolve a state with one checked load.
+static STATE_BLOCKS: [BlockId; MAX_VANILLA_BLOCK_STATE as usize + 1] = {
+    let mut table = [BlockId(0); MAX_VANILLA_BLOCK_STATE as usize + 1];
+    let mut block = 0;
+    while block < BLOCKS.len() {
+        let start = BLOCKS[block].state_start as usize;
+        let end = start + BLOCKS[block].state_count as usize;
+        let mut state = start;
+        while state < end {
+            table[state] = BlockId(block as u16);
+            state += 1;
+        }
+        block += 1;
     }
-    let idx = BLOCKS
-        .binary_search_by(|b| {
-            let end = b.state_start + u32::from(b.state_count);
-            if state.0 < b.state_start {
-                std::cmp::Ordering::Greater
-            } else if state.0 >= end {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .ok()?;
-    Some(BlockId(idx as u16))
+    table
+};
+
+#[inline]
+pub fn state_to_block(state: VanillaBlockState) -> Option<BlockId> {
+    STATE_BLOCKS.get(state.0 as usize).copied()
 }
 
 #[inline]
@@ -534,6 +538,24 @@ pub fn block_entity_type_from_name(name: &str) -> Option<BlockEntityTypeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_state_resolves_to_its_registry_range() {
+        let mut next = 0;
+        for (id, block) in BLOCKS.iter().enumerate() {
+            assert_eq!(block.state_start, next);
+            for _ in 0..block.state_count {
+                assert_eq!(
+                    state_to_block(VanillaBlockState(next)),
+                    Some(BlockId(id as u16))
+                );
+                next += 1;
+            }
+        }
+        assert_eq!(next, MAX_VANILLA_BLOCK_STATE + 1);
+        assert_eq!(state_to_block(VanillaBlockState(next)), None);
+        assert_eq!(state_to_block(VanillaBlockState(u32::MAX)), None);
+    }
 
     #[test]
     fn block_and_state_bounds_and_properties_work() -> Result<(), &'static str> {

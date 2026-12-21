@@ -1,6 +1,9 @@
 //! MC 26.3 (`70d65961`) compiled `DensityFunction` AST, arena, optimizer,
 //! and evaluator supporting all 33 op types and all 55 named `density_function` graphs.
 
+mod terrain;
+pub(crate) use terrain::TerrainEdges;
+
 use std::collections::BTreeMap;
 
 use crate::vanilla_noise_defs::{
@@ -113,8 +116,25 @@ impl From<NoiseBuildError> for DensityError {
 
 /// Optional external field hooks (`Beardifier`, `Blender`) for `SamplerContext`.
 pub trait DensityFieldHook {
+    /// Only skip sampling when a hook explicitly guarantees a zero field.
+    fn has_beardifier(&self) -> bool {
+        true
+    }
+    /// Inclusive vertical support of the structure field. Unknown hooks
+    /// keep the full height. A narrower range guarantees zero outside it.
+    fn beardifier_bounds(&self) -> (i32, i32) {
+        (i32::MIN, i32::MAX)
+    }
     fn beardifier(&self, _x: i32, _y: i32, _z: i32) -> f32 {
         0.0
+    }
+    /// Consecutive Y values for one structure column, lowest first.
+    /// Arbitrary hooks keep their exact scalar sample order.
+    fn beardifier_column(&self, x: i32, mut y: i32, z: i32, out: &mut [f32]) {
+        for sample in out {
+            *sample = self.beardifier(x, y, z);
+            y = y.saturating_add(1);
+        }
     }
     fn blend_alpha(&self, _x: i32, _z: i32) -> f32 {
         1.0
@@ -133,7 +153,11 @@ pub trait DensityFieldHook {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoopFieldHook;
 
-impl DensityFieldHook for NoopFieldHook {}
+impl DensityFieldHook for NoopFieldHook {
+    fn has_beardifier(&self) -> bool {
+        false
+    }
+}
 
 /// Y-fast sampling volume matching `DensityVolume.java` (`70d65961`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +282,10 @@ pub struct SamplerContext<'a> {
 }
 
 impl<'a> SamplerContext<'a> {
+    pub(crate) fn has_blender(&self) -> bool {
+        self.hook.has_blender()
+    }
+
     pub fn uncached() -> Self {
         static NOOP: NoopFieldHook = NoopFieldHook;
         Self {
@@ -3557,6 +3585,62 @@ impl CompiledDensityArena {
                 self.eval_volume(ctx, when_in, volume, out);
                 let mut in_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, input, volume, &mut in_buf);
+                // A constant outside branch can be selected in place.
+                if let CompiledOp::Constant(value) = self.ops[when_out] {
+                    for (slot, &v) in out.iter_mut().zip(&in_buf) {
+                        if v < min_inc || v >= max_exc {
+                            *slot = value;
+                        }
+                    }
+                    ctx.release_buffer(in_buf);
+                    return;
+                }
+                // In the aligned Overworld grid, the underground branch often
+                // has no consumers above sea level. Preserve the grid origin
+                // and step so each remaining sample has identical coordinates.
+                if ctx.enable_caches
+                    && volume.step_y == 8
+                    && (volume.size_y == 49
+                        || ((2..49).contains(&volume.size_y)
+                            && min_inc == -1_000_000.0
+                            && max_exc == 1.5625))
+                    && volume.min_y == -64
+                    && volume.step_x == 4
+                    && volume.step_z == 4
+                    && !ctx.hook.has_blender()
+                    && !ctx.hook.has_beardifier()
+                {
+                    let outside = |&v: &f32| v < min_inc || v >= max_exc;
+                    let height = in_buf
+                        .chunks_exact(volume.size_y)
+                        .filter_map(|col| col.iter().rposition(outside))
+                        .max()
+                        .map_or(0, |y| (y + 1).max(2));
+                    if height < volume.size_y {
+                        if height > 0 {
+                            let lower = DensityVolume {
+                                size_y: height,
+                                ..volume
+                            };
+                            let mut buf = ctx.acquire_buffer(lower.size());
+                            self.eval_volume(ctx, when_out, lower, &mut buf);
+                            for ((dst, src), mask) in out
+                                .chunks_exact_mut(volume.size_y)
+                                .zip(buf.chunks_exact(height))
+                                .zip(in_buf.chunks_exact(volume.size_y))
+                            {
+                                for ((slot, &v), test) in dst.iter_mut().zip(src).zip(mask) {
+                                    if outside(test) {
+                                        *slot = v;
+                                    }
+                                }
+                            }
+                            ctx.release_buffer(buf);
+                        }
+                        ctx.release_buffer(in_buf);
+                        return;
+                    }
+                }
                 let mut out_buf = ctx.acquire_buffer(out.len());
                 self.eval_volume(ctx, when_out, volume, &mut out_buf);
                 for ((slot, &v), &wo) in out.iter_mut().zip(&in_buf).zip(&out_buf) {
@@ -3656,23 +3740,81 @@ impl CompiledDensityArena {
                 y_scale,
             } => {
                 out.fill(0.0);
-                // Scale coordinates via step_x/y/z in NormalNoiseSampler::add_to_volume
                 let noise = &self.noises[noise_idx];
-                for layer in noise.layers() {
+                let reuse =
+                    (2..=49).contains(&volume.size_y) && (volume.size_x > 1 || volume.size_z > 1);
+                let rows = if reuse && volume.min_y == -64 && volume.step_y == 8 {
+                    noise.terrain_rows(y_scale)
+                } else {
+                    None
+                };
+                for (index, layer) in noise.layers().iter().enumerate() {
                     let xz_s = xz_scale * layer.frequency;
                     let y_s = y_scale * layer.frequency;
                     let amp = layer.amplitude;
+                    let mut local;
+                    let levels = if let Some(row) = rows.and_then(|v| v.get(index)) {
+                        row
+                    } else {
+                        local = [None; 49];
+                        if reuse {
+                            for (i, slot) in local[..volume.size_y].iter_mut().enumerate() {
+                                let by = f64::from(volume.block_y(i)) * y_s;
+                                *slot = layer.noise.prepare_y(by).ok();
+                            }
+                        }
+                        &local
+                    };
+                    if reuse && (1..=5).contains(&volume.size_x) && (1..=5).contains(&volume.size_z)
+                    {
+                        layer.noise.add_terrain_grid(
+                            [volume.size_x, volume.size_z],
+                            |ix, iz| {
+                                [
+                                    f64::from(volume.block_x(ix)) * xz_s,
+                                    f64::from(volume.block_z(iz)) * xz_s,
+                                ]
+                            },
+                            &levels[..volume.size_y],
+                            amp,
+                            (f64::from(volume.step_y) * y_s).abs() < 0.5,
+                            out,
+                            None,
+                        );
+                        continue;
+                    }
                     let mut idx = 0_usize;
                     for iz in 0..volume.size_z {
                         let bz = f64::from(volume.block_z(iz)) * xz_s;
                         for ix in 0..volume.size_x {
                             let bx = f64::from(volume.block_x(ix)) * xz_s;
+                            let Ok(xz) = layer.noise.prepare_xz(bx, bz) else {
+                                idx += volume.size_y;
+                                continue;
+                            };
+                            if reuse && (f64::from(volume.step_y) * y_s).abs() < 0.5 {
+                                layer.noise.add_column(
+                                    &xz,
+                                    &levels[..volume.size_y],
+                                    amp,
+                                    &mut out[idx..idx + volume.size_y],
+                                    None,
+                                );
+                                idx += volume.size_y;
+                                continue;
+                            }
+                            if reuse {
+                                for &level in &levels[..volume.size_y] {
+                                    let s =
+                                        level.map_or(0.0, |y| layer.noise.volume_prepared(&xz, y));
+                                    out[idx] += amp * s;
+                                    idx += 1;
+                                }
+                                continue;
+                            }
                             for iy in 0..volume.size_y {
                                 let by = f64::from(volume.block_y(iy)) * y_s;
-                                let s = layer
-                                    .noise
-                                    .sample_unsmeared_volume_point([bx, by, bz])
-                                    .unwrap_or(0.0);
+                                let s = layer.noise.volume_point_with_xz(&xz, by).unwrap_or(0.0);
                                 out[idx] += amp * s;
                                 idx += 1;
                             }
@@ -4017,6 +4159,25 @@ impl CompiledDensityArena {
                     out.copy_from_slice(&ctx.cache_cells[cache_id].buffer);
                     return;
                 }
+                // Reuse the already sampled columns inside a shorter branch.
+                let cached = &ctx.cache_cells[cache_id];
+                if let Some(full) = cached.volume
+                    && volume.size_y >= 2
+                    && full.size_y > volume.size_y
+                    && (DensityVolume {
+                        size_y: full.size_y,
+                        ..volume
+                    }) == full
+                    && cached.buffer.len() == full.size()
+                {
+                    for (dst, src) in out
+                        .chunks_exact_mut(volume.size_y)
+                        .zip(cached.buffer.chunks_exact(full.size_y))
+                    {
+                        dst.copy_from_slice(&src[..volume.size_y]);
+                    }
+                    return;
+                }
                 let mut buf = std::mem::take(&mut ctx.cache_cells[cache_id].buffer);
                 buf.resize(out.len(), 0.0);
                 self.eval_volume(ctx, input, volume, &mut buf);
@@ -4134,6 +4295,10 @@ impl CompiledDensityArena {
                 }
             }
             CompiledOp::Beardifier => {
+                if !ctx.hook.has_beardifier() {
+                    out.fill(0.0);
+                    return;
+                }
                 let mut idx = 0_usize;
                 for iz in 0..volume.size_z {
                     let bz = volume.block_z(iz);
@@ -4324,6 +4489,19 @@ impl CompiledDensityArena {
         };
         let mut cell_buf = ctx.acquire_buffer(cell_vol.size());
         self.eval_volume(ctx, input, cell_vol, &mut cell_buf);
+        if cell_size_xz == 4
+            && cell_size_y == 8
+            && volume.size_x == 16
+            && volume.size_z == 16
+            && volume.size_y != 0
+            && volume.min_x == cell_vol.min_x
+            && volume.min_y == cell_vol.min_y
+            && volume.min_z == cell_vol.min_z
+        {
+            terrain::interpolate(&cell_buf, volume.size_y, out);
+            ctx.release_buffer(cell_buf);
+            return;
+        }
 
         for cz in 0..count_z {
             let ncz = (cz + 1).min(cell_vol.size_z - 1);
