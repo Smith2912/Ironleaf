@@ -348,6 +348,7 @@ struct TickClock {
     count: u64,
     worst: Duration,
     slow: u64,
+    swing_ticks: u64,
     // Largest uninterrupted section in the entire window, including joins.
     peaks: [Duration; 5],
 }
@@ -359,6 +360,7 @@ impl TickClock {
         self.count = 0;
         self.worst = Duration::ZERO;
         self.slow = 0;
+        self.swing_ticks = 0;
         self.peaks.fill(Duration::ZERO);
     }
 
@@ -368,6 +370,11 @@ impl TickClock {
             return Ok(());
         }
         let scheduler = scheduler_sample();
+        self.swing_ticks += world
+            .players
+            .values()
+            .filter(|p| p.pending_swing.is_some() && !p.dead)
+            .count() as u64;
         let simulation = Instant::now();
         world.step_world_tick().inspect_err(|e| {
             eprintln!("tick {} failed: {e}", world.world_tick);
@@ -462,7 +469,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -476,6 +483,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         clock.count as f64 / clock.total.as_secs_f64().max(1e-6),
         clock.worst.as_secs_f64() * 1e3,
         clock.slow,
+        clock.swing_ticks,
         peers.iter().map(|p| p.moves).sum::<u64>(),
         peers.iter().map(|p| p.moves).min().unwrap_or(0),
         peers.iter().map(|p| p.swings).sum::<u64>(),
@@ -580,6 +588,7 @@ fn socket_benchmark_server() -> Check<()> {
         count: 0,
         worst: Duration::ZERO,
         slow: 0,
+        swing_ticks: 0,
         peaks: [Duration::ZERO; 5],
     };
     let mut waiting = None;

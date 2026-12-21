@@ -19,6 +19,7 @@ pub(crate) struct PlayQueue {
     frames: usize,
     bytes: usize,
     overflow: Option<usize>,
+    reserved: usize,
     #[cfg(test)]
     roster: usize,
 }
@@ -38,6 +39,20 @@ impl PlayQueue {
 
     pub(super) fn overflow(&self) -> Option<usize> {
         self.overflow
+    }
+
+    // Leave room for each other player's body, head and swing, plus
+    // time, health and other control frames. This only defers optional
+    // updates. Mandatory groups still use the original hard limit.
+    pub(super) fn reserve_players(&mut self, population: usize) {
+        self.reserved = population
+            .saturating_sub(1)
+            .saturating_mul(3)
+            .saturating_add(64);
+    }
+
+    pub(super) fn optional_limit(&self, ceiling: usize) -> usize {
+        ceiling.min(MAX_OUTBOUND_QUEUE_FRAMES.saturating_sub(self.reserved))
     }
 
     fn push(&mut self, bytes: Vec<u8>, frames: usize) {
@@ -129,10 +144,10 @@ struct MotionGroup {
 pub(super) struct PlayerMoves(Vec<MotionGroup>);
 
 impl PlayerMoves {
-    // Called once per dirty player in the BTreeMap's entity order. An
-    // update has at most a position and a head packet. Keep them together.
-    fn append(&mut self, id: i32, frames: &[Option<Vec<u8>>; 2]) {
-        let size = frames.iter().flatten().map(Vec::len).sum::<usize>();
+    // One contiguous update per source, in ascending entity order.
+    fn append(&mut self, id: i32, frames: &[Option<Vec<u8>>], swing: Option<&Vec<u8>>) {
+        let packets = frames.iter().flatten().chain(swing);
+        let size = packets.clone().map(Vec::len).sum::<usize>();
         if size == 0 {
             return;
         }
@@ -142,10 +157,10 @@ impl PlayerMoves {
         let Some(group) = self.0.last_mut() else {
             return;
         };
-        let count = frames.iter().flatten().count();
+        let count = packets.clone().count();
         group.sources.push((id, group.bytes.len(), count));
         group.frames += count;
-        for frame in frames.iter().flatten() {
+        for frame in packets {
             group.bytes.extend_from_slice(frame);
         }
     }
@@ -198,6 +213,7 @@ impl MotionGroups {
                 player.last_broadcast_pos = player.position;
             }
             player.dirty_motion = false;
+            player.pending_swing = None;
         }
     }
 }
@@ -208,7 +224,10 @@ impl MotionGroups {
 // absolute baseline for stationary sources whose earlier deltas it missed.
 pub(super) fn motion_groups(players: &Players, radius: i32) -> MotionGroups {
     let mut groups = MotionGroups::default();
-    if !players.values().any(|p| p.dirty_motion && !p.dead) {
+    if !players
+        .values()
+        .any(|p| !p.dead && (p.dirty_motion || p.pending_swing.is_some()))
+    {
         return groups;
     }
     let mut changed = false;
@@ -219,7 +238,12 @@ pub(super) fn motion_groups(players: &Players, radius: i32) -> MotionGroups {
     }
     for player in players.values() {
         let dirty = player.dirty_motion;
-        if player.dead || (!dirty && !changed) {
+        let swing = player
+            .pending_swing
+            .as_ref()
+            .filter(|(dim, _)| *dim == player.dimension)
+            .map(|(_, bytes)| bytes);
+        if player.dead || (!dirty && !changed && swing.is_none()) {
             continue;
         }
         let (dim, old, current) = view(player);
@@ -263,19 +287,19 @@ pub(super) fn motion_groups(players: &Players, radius: i32) -> MotionGroups {
         let relative = [movement, head.clone()];
         let mut reset = None;
         for (&(dimension, before, after), moves) in &mut groups.0 {
-            if dimension != dim || (!crossed && !near(current, after, radius)) {
+            let nearby = near(current, after, radius);
+            if dimension != dim || (!crossed && !nearby) {
                 continue;
             }
             let entered = before != after && !near(current, before, radius);
-            if !dirty && !entered {
-                continue;
-            }
-            let frames = if entered || relative[0].is_none() {
+            let frames: &[Option<Vec<u8>>] = if !dirty && !entered {
+                &[]
+            } else if entered || relative[0].is_none() {
                 reset.get_or_insert_with(|| [absolute(), head.clone()])
             } else {
                 &relative
             };
-            moves.append(player.entity_id, frames);
+            moves.append(player.entity_id, frames, if nearby { swing } else { None });
         }
     }
     groups
@@ -355,6 +379,7 @@ mod tests {
         };
         move_x(&mut world.players, a, 1.)?;
         world.handle_pvp_swing(a);
+        motion_groups(&world.players, 2).deliver(&mut world.players);
         assert!(world.players[&b].outbound.is_empty());
         // The observer enters the overlap. Alice did not move this tick.
         move_x(&mut world.players, b, 63.75)?;
@@ -370,13 +395,51 @@ mod tests {
         assert_eq!(queue.len(), 2);
         assert!(queue.front().is_some_and(|f| f.starts_with(&absolute)));
         queue.clear();
-        move_x(&mut world.players, a, 1.25)?;
         world.handle_pvp_swing(a);
+        move_x(&mut world.players, a, 1.25)?;
         assert_eq!(world.players[&b].outbound.len(), 3);
         move_x(&mut world.players, a, -0.25)?;
         assert_eq!(world.players[&b].outbound.len(), 5);
         move_x(&mut world.players, a, -0.5)?;
         assert_eq!(world.players[&b].outbound.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn swing_bursts_keep_one_visual_per_tick() -> Result<(), String> {
+        use super::super::{MultiplayerWorld, YardPolicy, tests::test_config};
+        let cfg = test_config()?;
+        let mut world =
+            MultiplayerWorld::open_test_with_radius(&cfg, YardPolicy::Material64, 4, 2)?;
+        let a = world.admit_player([1; 16], "Alice".into(), Vec::new())?;
+        let b = world.admit_player([2; 16], "Bob".into(), Vec::new())?;
+        for p in world.players.values_mut() {
+            p.outbound.clear();
+        }
+        for tick in 1..=2 {
+            for _ in 0..128 {
+                world.handle_pvp_swing(a);
+            }
+            motion_groups(&world.players, 2).deliver(&mut world.players);
+            assert_eq!(world.players[&b].outbound.len(), tick);
+            assert!(world.players[&a].outbound.is_empty());
+        }
+        motion_groups(&world.players, 2).deliver(&mut world.players);
+        assert_eq!(world.players[&b].outbound.len(), 2);
+        let mut group = PlayerMoves::default();
+        let swing = vec![3; 9];
+        for id in 1..=250 {
+            group.append(id, &[Some(vec![1; 17]), Some(vec![2; 6])], Some(&swing));
+        }
+        let mut q = PlayQueue::default();
+        q.reserve_players(64);
+        assert_eq!(q.optional_limit(512), 512);
+        q.reserve_players(250);
+        assert_eq!(q.optional_limit(512), 213);
+        q.resize(q.optional_limit(512) + 64, vec![0]);
+        group.enqueue(125, &mut q);
+        assert_eq!(q.len(), MAX_OUTBOUND_QUEUE_FRAMES);
+        assert_eq!(q.overflow(), None);
         Ok(())
     }
 
@@ -419,7 +482,7 @@ mod tests {
                 Some(vec![id as u8; 30]),
                 (id % 3 != 0).then_some(vec![id as u8; 5]),
             ];
-            movements.append(id, &frames);
+            movements.append(id, &frames, None);
             reference.push((id, frames));
         }
         // Include the first and last source, a stationary observer,
@@ -479,7 +542,7 @@ mod tests {
             if id != 128 {
                 singles.extend([body.clone(), head.clone()]);
             }
-            moves.append(id, &[Some(body), Some(head)]);
+            moves.append(id, &[Some(body), Some(head)], None);
         }
         let mut grouped = PlayQueue::default();
         moves.enqueue(128, &mut grouped);
@@ -496,8 +559,8 @@ mod tests {
     #[test]
     fn a_full_queue_never_accepts_part_of_a_group_or_later_deltas() {
         let mut moves = PlayerMoves::default();
-        moves.append(1, &[Some(vec![1]), Some(vec![2])]);
-        moves.append(2, &[None, Some(vec![3])]);
+        moves.append(1, &[Some(vec![1]), Some(vec![2])], None);
+        moves.append(2, &[None, Some(vec![3])], None);
         let mut queue = PlayQueue::default();
         queue.resize(MAX_OUTBOUND_QUEUE_FRAMES - 2, vec![0]);
         let mut exact = queue.clone();

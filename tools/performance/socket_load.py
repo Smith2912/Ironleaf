@@ -257,9 +257,12 @@ def steady(server, count, mode, cpus, window):
         regions=sample["regions"] == (8 if mode == "regions" else 1),
         cadence=sample["tps"] >= 19.5,
     )
-    if mode == "regions" and cpus == 16:
+    if cpus == 16:
         checks.update(full_window=sample["window_tps"] >= 19.9 and sample["window_ticks"] >= 159,
-                      no_stalls=sample["gaps_100ms"] == 0)
+                      no_stalls=sample["gaps_100ms"] == 0,
+                      swing_delivery=sample["swing_ticks"] >= count * 0.9 * sample["window_ticks"])
+        if window == 1:
+            checks["join_cadence"] = initial["gaps_100ms"] == 0
     failed = [name for name, ok in checks.items() if not ok]
     emit("step", **sample, window=window, failed=failed)
     return not failed
@@ -270,7 +273,8 @@ def tier(binary, cores, cpus, mode, maximum):
     emit("start", server=server_cores, clients=client_cores, mode=mode)
     server, port, _ = launch(binary, server_cores, mode)
     clients = []
-    count = passed = 0
+    count = passed = connected = 0
+    failed_steps = []
     try:
         for count in (20, 50, 64, 100, 150, 200, 250):
             if count > maximum:
@@ -278,44 +282,69 @@ def tier(binary, cores, cpus, mode, maximum):
             server.command("ramp")
             start = NOW()
             client = Child(binary, "clients", client_cores, mode, port=port,
-                           first=passed + 1, count=count - passed)
+                           first=connected + 1, count=count - connected)
             clients.append(client)
             seen = set()
-            for _ in range(count - passed):
+            for _ in range(count - connected):
                 bot = client.wait("bot", start + 150)
                 if bot["chunks"] != "289":
                     raise RuntimeError(f"unexpected view {bot}")
                 seen.add(int(bot["id"]))
-            if seen != set(range(passed + 1, count + 1)):
+            if seen != set(range(connected + 1, count + 1)):
                 raise RuntimeError("incomplete client roster")
             emit("joined", clients=count, seconds=round(NOW() - start, 4), cpus=cpus, mode=mode)
-            windows = 3 if mode == "regions" and count == 250 else 1
-            if not all(steady(server, count, mode, cpus, i + 1) for i in range(windows)):
-                break
-            passed = count
+            connected = count
+            windows = 3 if cpus == 16 and count == 250 else 1
+            # Retain every failed step, but collect the target population
+            # even after a timing miss. Socket and roster errors still abort.
+            checks = [steady(server, count, mode, cpus, i + 1) for i in range(windows)]
+            if all(checks):
+                passed = count
+            else:
+                failed_steps.append(count)
+                if cpus != 16:
+                    break
         elapsed = shutdown(server)
-        emit("end", cpus=cpus, mode=mode, stop_loaded_ms=round(elapsed, 3), passed=passed)
+        emit("end", cpus=cpus, mode=mode, stop_loaded_ms=round(elapsed, 3),
+             passed=passed, failed_steps=failed_steps)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         emit("aborted", cpus=cpus, mode=mode, clients=count, passed=passed, error=str(error)[:500])
-        if not passed:
+        if not passed or cpus == 16:
             raise
     finally:
         server.end()
         for client in clients:
             client.end()
-    return passed
+    return 0 if cpus == 16 and failed_steps else passed
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--full", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--full", action="store_true")
+    modes.add_argument("--qualify", action="store_true")
     parser.add_argument("--verify-regions", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     cores = cpu_layout()
     if len(cores) < 3:
         raise RuntimeError("need two server CPUs and an isolated load generator")
+    if args.qualify:
+        if len(cores) != 24:
+            raise RuntimeError("qualification needs 16 server CPUs and eight client CPUs")
+        failures = []
+        for mode in ("shared", "regions"):
+            try:
+                if tier(binary, cores, 16, mode, 250) != 250:
+                    failures.append(mode)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                emit("failed", mode=mode, error=str(error)[:500])
+                failures.append(mode)
+        emit("complete", qualification=True, failures=failures)
+        if failures:
+            raise SystemExit(f"failed qualification for {failures}")
+        return
     boot(binary, cores)
     failures = []
     try:

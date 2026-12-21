@@ -171,7 +171,7 @@ impl Update {
         if count == 0 {
             return Delivery::Unchanged;
         }
-        if queue.len() + count > MOVEMENT_LIMIT {
+        if queue.len() + count > queue.optional_limit(MOVEMENT_LIMIT) {
             return Delivery::Full;
         }
         for frame in encoded.frames.iter().flatten() {

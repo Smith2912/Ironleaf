@@ -358,12 +358,14 @@ impl MultiplayerWorld {
     /// refresh stationary viewers and players returning from another world.
     pub(super) fn refresh_chunk_priorities(&mut self, dim: VanillaDimensionId) {
         let distance = self.simulation_distance(dim, false);
+        let population = self.players.values().filter(|p| p.dimension == dim).count();
         let mut centers = Vec::new();
         for player in self
             .players
             .values_mut()
             .filter(|p| p.dimension == dim && !p.pending_disconnect)
         {
+            player.outbound.reserve_players(population);
             if !centers.contains(&player.center_chunk) {
                 centers.push(player.center_chunk);
             }
@@ -612,8 +614,8 @@ impl MultiplayerWorld {
         result.map(|()| retry)
     }
 
-    /// Serve one ready batch in round-robin order. A player waiting for
-    /// terrain does not block other players with resident chunks.
+    /// Amortize the ready-list scan across up to four different sockets.
+    /// All batches share one wall-time slice and the same fair cursor.
     pub(super) fn poll_chunk_streams(&mut self) -> Result<(), &'static str> {
         let start = Instant::now();
         let mut extra_polls = 24;
@@ -677,7 +679,8 @@ impl MultiplayerWorld {
                 !p.pending_disconnect
                     && !p.dead
                     && !p.pending_chunks.is_empty()
-                    && p.outbound.len() + STREAMING_BATCH_CHUNKS + 2 <= MAX_OUTBOUND_QUEUE_FRAMES
+                    && p.outbound.len() + STREAMING_BATCH_CHUNKS + 2
+                        <= p.outbound.optional_limit(MAX_OUTBOUND_QUEUE_FRAMES)
             })
             .map(|(&id, _)| id)
             .collect();
@@ -685,15 +688,16 @@ impl MultiplayerWorld {
             let offset = ready.partition_point(|&id| id <= last);
             ready.rotate_left(offset);
         }
+        let mut batches = 0;
         for id in ready {
-            if start.elapsed() >= STREAM_SLICE {
+            if batches == 4 || start.elapsed() >= STREAM_SLICE {
                 break;
             }
             self.streams.last_player = Some(id);
             let sent = self.pump_chunk_batches(id, start)?;
             if sent > 0 {
                 self.streams.sent += sent;
-                break;
+                batches += 1;
             }
         }
         if start.elapsed() < STREAM_SLICE {

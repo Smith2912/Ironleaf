@@ -130,7 +130,7 @@ struct Budget {
 
 impl Budget {
     fn new(player: &PlayerSessionState) -> Self {
-        if player.outbound.len() >= OPTIONAL_FRAME_LIMIT {
+        if player.outbound.len() >= player.outbound.optional_limit(OPTIONAL_FRAME_LIMIT) {
             return Self { bytes_left: 0 };
         }
         let bytes_left = OPTIONAL_BYTE_LIMIT.saturating_sub(player.outbound.bytes());
@@ -139,7 +139,7 @@ impl Budget {
 
     fn admits(&mut self, p: &PlayerSessionState, frames: usize, bytes: usize) -> bool {
         if p.pending_disconnect
-            || p.outbound.len() + frames > OPTIONAL_FRAME_LIMIT
+            || p.outbound.len() + frames > p.outbound.optional_limit(OPTIONAL_FRAME_LIMIT)
             || self.bytes_left < bytes
         {
             return false;
@@ -354,7 +354,7 @@ impl PlayerSessionState {
         }
         let mut budget = Budget::new(self);
         for id in arrivals {
-            if self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
+            if self.outbound.len() >= self.outbound.optional_limit(OPTIONAL_FRAME_LIMIT) {
                 break;
             }
             if let Some(snapshot) = rt.entity_snapshot(self.dimension, id)
@@ -384,7 +384,9 @@ impl PlayerSessionState {
             }
             self.view.metadata.remove(&id);
         }
-        if budget.bytes_left < MOTION_RESERVE || self.outbound.len() >= OPTIONAL_FRAME_LIMIT {
+        if budget.bytes_left < MOTION_RESERVE
+            || self.outbound.len() >= self.outbound.optional_limit(OPTIONAL_FRAME_LIMIT)
+        {
             return;
         }
         if !self.view.known.is_empty() {
@@ -435,7 +437,7 @@ impl MultiplayerWorld {
         {
             if p.view.knows(id)
                 || !p.received_terrain(ent.pos)
-                || p.outbound.len() >= OPTIONAL_FRAME_LIMIT
+                || p.outbound.len() >= p.outbound.optional_limit(OPTIONAL_FRAME_LIMIT)
             {
                 continue;
             }

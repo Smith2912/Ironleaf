@@ -21,4 +21,4 @@ COPY third_party/locked-notices/ /usr/share/doc/ironleaf/third-party/
 COPY tools/performance/socket_load.py /opt/socket_load.py
 USER 65534:65534
 ENTRYPOINT ["python3", "-I", "-B", "-u", "/opt/socket_load.py", "/opt/ironleaf-tests"]
-CMD ["--full"]
+CMD ["--qualify"]

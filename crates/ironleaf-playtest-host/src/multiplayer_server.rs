@@ -511,6 +511,7 @@ pub(crate) struct PlayerSessionState {
     pub pending_chunks: VecDeque<ChunkPos>,
     chunk_flow: streaming::ChunkFlow,
     pub dirty_motion: bool,
+    pending_swing: Option<(VanillaDimensionId, Vec<u8>)>,
     pub open_container: Option<(i32, Option<BlockPos>)>,
     pub open_machine_data: Vec<(i16, i16)>,
     pub open_machine_slots: Vec<Option<RuntimeItemStack>>,
@@ -1255,6 +1256,7 @@ impl MultiplayerWorld {
             pending_chunks: VecDeque::new(),
             chunk_flow: streaming::ChunkFlow::initial(),
             dirty_motion: false,
+            pending_swing: None,
             open_container: None,
             open_machine_data: Vec::new(),
             open_machine_slots: Vec::new(),
@@ -1496,7 +1498,7 @@ impl MultiplayerWorld {
                     other.push_frame(frame.clone());
                 }
             }
-            other.push_frame(join_chat_frame.clone());
+            other.push_broadcast(&join_chat_frame);
         }
         player.push_frame(join_chat_frame);
 
@@ -4953,8 +4955,6 @@ impl MultiplayerWorld {
         let Some(source) = self.players.get(&entity_id) else {
             return;
         };
-        let dim = source.dimension;
-        let origin = source.current_chunk();
         let animation = self
             .coordinator
             .runtime()
@@ -4982,13 +4982,10 @@ impl MultiplayerWorld {
         }) else {
             return;
         };
-        for (&other_id, other) in &mut self.players {
-            if other_id != entity_id
-                && other.dimension == dim
-                && frame_pool::near(origin, other.current_chunk(), self.streaming_radius)
-            {
-                other.push_broadcast(&frame);
-            }
+        // Retain the last visual pose for this simulation tick. Attacks,
+        // interaction and block actions still run on their own input paths.
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.pending_swing = Some((player.dimension, frame));
         }
     }
 
