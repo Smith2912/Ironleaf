@@ -124,6 +124,8 @@ use std::{
 pub(crate) const COMPRESSION_THRESHOLD: usize = 256;
 pub(crate) const DEFAULT_MAX_PLAYERS: usize = 64;
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(any(test, feature = "railway-playtest"))]
+const SOCKET_SLICE: Duration = Duration::from_millis(1);
 pub(crate) const CHECKPOINT_INTERVAL_TICKS: u64 = 100;
 pub(crate) const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
 pub(crate) const KEEPALIVE_INTERVAL_TICKS: u64 = 200;
@@ -9221,6 +9223,7 @@ impl MultiplayerWorld {
             }
         }
 
+        self.streams.observe_tick(started, Instant::now());
         self.streams.timing.record(
             simulation.duration_since(started),
             syncing.duration_since(simulation),
@@ -10611,6 +10614,8 @@ mod runtime_server {
             session: &mut BoundedSessionOwner<'_>,
             mut next_queued: impl FnMut() -> Option<Vec<u8>>,
         ) -> Result<bool, AdmissionError> {
+            let start = Instant::now();
+            let mut staged = 0;
             let mut progressed = false;
             loop {
                 if !session.cipher_output()?.is_empty() {
@@ -10621,6 +10626,11 @@ mod runtime_server {
                         }
                         None => return Ok(progressed),
                     }
+                }
+                // Yield only between drained segments. Keep the exact
+                // plaintext offset, even inside a large chunk frame.
+                if staged >= 64 * 1024 || (progressed && start.elapsed() >= SOCKET_SLICE) {
+                    return Ok(true);
                 }
                 if self.offset >= self.active_slice.len() {
                     if let Some(frame) = next_queued() {
@@ -10634,6 +10644,7 @@ mod runtime_server {
                 }
                 let end = (self.offset + SEGMENT).min(self.active_slice.len());
                 session.stage_output(&self.active_slice[self.offset..end])?;
+                staged += end - self.offset;
                 self.offset = end;
                 progressed = true;
             }
@@ -11143,6 +11154,7 @@ mod runtime_server {
 
             // Bound uninterrupted work on the same executor as the 50 ms
             // world timer. Retain the unconsumed suffix in wire order.
+            let input_start = Instant::now();
             let mut consumed_bytes = 0;
             for index in 0..64 {
                 if consumed_bytes == inbound.len() {
@@ -11156,14 +11168,17 @@ mod runtime_server {
                     Ok(Some(frame)) => {
                         let consumed = frame.consumed;
                         let packet_id = frame.id;
-                        let payload = frame.payload.into_owned();
+                        let payload = frame.payload;
                         consumed_bytes += consumed;
-                        resume_input = index == 63 && consumed_bytes < inbound.len();
                         let _ = session.action();
                         world
                             .borrow_mut()
                             .handle_client_packet(entity_id, packet_id, &payload);
                         progressed = true;
+                        if index == 63 || input_start.elapsed() >= SOCKET_SLICE {
+                            resume_input = consumed_bytes < inbound.len();
+                            break;
+                        }
                     }
                     Ok(None) => break,
                     Err(_) => return Err("play compressed frame invalid"),

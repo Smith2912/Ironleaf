@@ -238,19 +238,27 @@ impl Peer {
         })
     }
 
-    fn pump(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
-        let mut bytes = [0; 4096];
-        match self.tcp.read(&mut bytes) {
-            Ok(0) => return Err("client disconnected".into()),
-            Ok(n) => self.input.extend_from_slice(&bytes[..n]),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
+    fn pump(&mut self, world: &mut MultiplayerWorld, clock: &mut TickClock) -> Check<()> {
+        let start = Instant::now();
+        // At most one read per turn. An incomplete legal frame always
+        // leaves room for another read below the input backlog limit.
+        if self.input.len() <= SMALL.maximum_body_bytes + 5 {
+            let mut bytes = [0; 4096];
+            match self.tcp.read(&mut bytes) {
+                Ok(0) => return Err("client disconnected".into()),
+                Ok(n) => self.input.extend_from_slice(&bytes[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         if self.input.len() > 16 * 1024 {
             return Err("client input backlog".into());
         }
         let mut used = 0;
-        while used < self.input.len() {
+        for _ in 0..64 {
+            if used == self.input.len() || (used > 0 && start.elapsed() >= SOCKET_SLICE) {
+                break;
+            }
             let Some(p) = decode_compressed(&self.input[used..], COMPRESSION_THRESHOLD, SMALL)
                 .map_err(diagnostic)?
             else {
@@ -269,7 +277,11 @@ impl Peer {
             }
         }
         self.input.drain(..used);
-        self.flush(world)
+        clock.peaks[5] = clock.peaks[5].max(start.elapsed());
+        let output = Instant::now();
+        self.flush(world)?;
+        clock.peaks[6] = clock.peaks[6].max(output.elapsed());
+        Ok(())
     }
 
     fn flush(&mut self, world: &mut MultiplayerWorld) -> Check<()> {
@@ -300,7 +312,11 @@ impl Peer {
         // Keep each buffer small. As in the Play task, yield on backpressure,
         // but give a writable stream a chance to finish a terrain batch
         // before the next tick adds more motion and swing messages.
-        for _ in 0..8 {
+        let start = Instant::now();
+        for turn in 0..8 {
+            if turn > 0 && start.elapsed() >= SOCKET_SLICE {
+                break;
+            }
             if self.output.len() == self.offset && !p.outbound.is_empty() {
                 self.output.clear();
                 self.offset = 0;
@@ -350,7 +366,7 @@ struct TickClock {
     slow: u64,
     swing_ticks: u64,
     // Largest uninterrupted section in the entire window, including joins.
-    peaks: [Duration; 5],
+    peaks: [Duration; 8],
 }
 
 impl TickClock {
@@ -421,14 +437,17 @@ impl TickClock {
                 peer.flush(world)?;
             }
         }
-        self.peaks[2] = self.peaks[2].max(io.elapsed());
+        let spent = io.elapsed();
+        self.peaks[7] = self.peaks[7].max(spent);
+        self.peaks[2] = self.peaks[2].max(spent);
         Ok(())
     }
 }
 
 fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
     let ticks = &clock.ticks;
-    let [tick, admit, io, stream, idle] = clock.peaks.map(|d| d.as_secs_f64() * 1e3);
+    let [tick, admit, io, stream, idle, input, output, drain] =
+        clock.peaks.map(|d| d.as_secs_f64() * 1e3);
     let mut times: Vec<_> = ticks.iter().map(|(d, _)| d.as_secs_f64() * 1e3).collect();
     times.sort_by(f64::total_cmp);
     let n = times.len();
@@ -469,7 +488,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -589,7 +608,7 @@ fn socket_benchmark_server() -> Check<()> {
         worst: Duration::ZERO,
         slow: 0,
         swing_ticks: 0,
-        peaks: [Duration::ZERO; 5],
+        peaks: [Duration::ZERO; 8],
     };
     let mut waiting = None;
     while start.elapsed() < Duration::from_secs(900) {
@@ -672,13 +691,18 @@ fn socket_benchmark_server() -> Check<()> {
         clock.peaks[1] = clock.peaks[1].max(admission.elapsed());
         // Return to the timer between bounded I/O batches. Continue the
         // sweep at the next peer even when a tick becomes due mid-pass.
-        for first in (0..peers.len()).step_by(16) {
+        let mut first = 0;
+        while first < peers.len() {
             clock.run_due(&mut world, &mut peers)?;
             let io = Instant::now();
             for peer in peers.iter_mut().skip(first).take(16) {
-                peer.pump(&mut world).inspect_err(|e| {
+                peer.pump(&mut world, &mut clock).inspect_err(|e| {
                     eprintln!("peer {} at tick {}: {e}", peer.id, world.world_tick);
                 })?;
+                first += 1;
+                if io.elapsed() >= SOCKET_SLICE {
+                    break;
+                }
             }
             clock.peaks[2] = clock.peaks[2].max(io.elapsed());
         }
@@ -809,6 +833,12 @@ fn drive_client(port: u16, index: u8, distant: bool, cold: bool) -> Check<()> {
             if next <= now {
                 next = now + TICK_INTERVAL;
             }
+        }
+        // A packet still wakes the reader immediately. Otherwise wake
+        // for the next input deadline, not ten times per idle tick.
+        if origin.is_some() {
+            let wait = next.saturating_duration_since(Instant::now());
+            tcp.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
         }
         match tcp.read(&mut bytes) {
             Ok(0) => return Ok(()),

@@ -192,10 +192,27 @@ fn stream_burst_stops_on_wait_or_budget() {
     assert!(!burst.retry(true, STREAM_SLICE));
 }
 
+#[test]
+fn slow_tick_only_pauses_speculation_for_two_intervals() {
+    let mut state = StreamState::default();
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    state.observe_tick(start, start + ms(10));
+    assert!(!state.prefetch_paused(start + ms(10)));
+    state.observe_tick(start + ms(50), start + ms(90));
+    assert!(state.prefetch_paused(start + ms(189)));
+    assert!(!state.prefetch_paused(start + ms(190)));
+    state.observe_tick(start + ms(200), start + ms(201));
+    assert!(state.prefetch_paused(start + ms(300)));
+    assert!(!state.prefetch_paused(start + ms(301)));
+}
+
 #[derive(Default)]
 pub(super) struct StreamState {
     pub timing: TickTiming,
     burst: StreamBurst,
+    last_tick: Option<Instant>,
+    pause_prefetch_until: Option<Instant>,
     last_player: Option<i32>,
     next_dimension: usize,
     cold: BTreeMap<VanillaDimensionId, VecDeque<ChunkPos>>,
@@ -225,6 +242,23 @@ pub(super) struct StreamState {
 }
 
 impl StreamState {
+    // Back off only speculative worker refills after an expensive or late
+    // tick. Still poll completed work, lighting and on-demand requests.
+    // Expire by time so even an empty world can resume prefetch.
+    pub(super) fn observe_tick(&mut self, start: Instant, end: Instant) {
+        let late = self
+            .last_tick
+            .replace(start)
+            .is_some_and(|prev| start.duration_since(prev) >= Duration::from_millis(75));
+        if late || end.duration_since(start) >= Duration::from_millis(40) {
+            self.pause_prefetch_until = Some(end + 2 * TICK_INTERVAL);
+        }
+    }
+
+    fn prefetch_paused(&self, now: Instant) -> bool {
+        self.pause_prefetch_until.is_some_and(|until| now < until)
+    }
+
     fn plan_queues(
         &mut self,
         state: &ironleaf_world::dimensions::DimensionState,
@@ -437,7 +471,7 @@ impl MultiplayerWorld {
     // evicted outer chunk. Neither case generates a new wire request.
     fn prepare_simulation(&mut self, dim: VanillaDimensionId) -> Result<(), &'static str> {
         let state = self.coordinator.runtime_mut().dimensions.dimension_mut(dim);
-        if dim == VanillaDimensionId::Overworld {
+        if dim == VanillaDimensionId::Overworld && !self.streams.prefetch_paused(Instant::now()) {
             for queue in &mut self.streams.queues {
                 while let Some(&pos) = queue.front() {
                     if !state.store().is_loaded(pos) {
