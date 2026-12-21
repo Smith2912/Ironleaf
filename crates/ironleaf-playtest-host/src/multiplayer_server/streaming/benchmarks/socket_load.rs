@@ -10,7 +10,11 @@ use ironleaf_wire::frame::{decode_compressed, decode_uncompressed, encode_uncomp
 use std::{
     io::{BufRead, ErrorKind, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -355,7 +359,28 @@ fn scheduler_sample() -> Option<(u64, u64)> {
     Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
 }
 
+// An independent sleeper on the same server CPU set. A late wake-up
+// is evidence of scheduler noise, never a discount on measured tick gaps.
+fn wake_probe() -> Check<Arc<AtomicU64>> {
+    let peak = Arc::new(AtomicU64::new(0));
+    let observer = Arc::downgrade(&peak);
+    thread::Builder::new().spawn(move || {
+        let interval = Duration::from_millis(5);
+        loop {
+            let start = Instant::now();
+            thread::sleep(interval);
+            let extra = start.elapsed().saturating_sub(interval);
+            let Some(sample) = observer.upgrade() else {
+                break;
+            };
+            sample.fetch_max(extra.as_micros() as u64, Ordering::Relaxed);
+        }
+    })?;
+    Ok(peak)
+}
+
 struct TickClock {
+    wake_us: Arc<AtomicU64>,
     scheduler: Option<(u64, u64)>,
     next: Instant,
     previous: Option<Instant>,
@@ -371,6 +396,7 @@ struct TickClock {
 
 impl TickClock {
     fn reset_sample(&mut self) {
+        self.wake_us.store(0, Ordering::Relaxed);
         self.ticks.clear();
         self.total = Duration::ZERO;
         self.count = 0;
@@ -481,6 +507,10 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         );
     }
     let timing = &world.streams.timing;
+    let wake = clock.wake_us.load(Ordering::Relaxed) as f64 / 1000.;
+    let prepare = timing.prepare.as_secs_f64() * 1e3;
+    let physics = timing.simulate.as_secs_f64() * 1e3;
+    let publish = timing.sync.as_secs_f64() * 1e3;
     let [events, entities, audio, vitals, encode, fanout] = timing
         .sync_parts
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
@@ -488,7 +518,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_wake_ms={wake:.3} peak_setup_ms={prepare:.3} peak_simulate_ms={physics:.3} peak_sync_ms={publish:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),
@@ -599,6 +629,7 @@ fn socket_benchmark_server() -> Check<()> {
     let mut peers = Vec::<Peer>::new();
     let start = Instant::now();
     let mut clock = TickClock {
+        wake_us: wake_probe()?,
         scheduler: None,
         next: start,
         previous: None,
@@ -628,6 +659,7 @@ fn socket_benchmark_server() -> Check<()> {
             }
             Ok(cmd) if cmd == "ramp" => {
                 clock.reset_sample();
+                world.streams.timing = Default::default();
                 println!("PERF ramp");
             }
             Ok(cmd) if cmd == "begin" => {

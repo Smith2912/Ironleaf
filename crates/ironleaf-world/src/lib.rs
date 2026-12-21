@@ -689,6 +689,41 @@ struct ChunkData {
     entry_count: usize,
 }
 
+impl ChunkData {
+    #[inline]
+    fn read(&self, pos: LocalBlockPos, geom: DimensionGeometry, default: BlockState) -> BlockState {
+        if let Some((section, y)) = geom.section_coords(pos.y) {
+            let cell = section_cell_index(pos.x, y, pos.z);
+            self.sections[section].get(cell, default)
+        } else {
+            self.extra
+                .as_ref()
+                .and_then(|extra| extra.get(&pos).copied())
+                .unwrap_or(default)
+        }
+    }
+}
+
+/// A single immutable column for repeated reads during a simulation pass.
+/// Release before a write or load. Later edits detach through Arc::make_mut.
+pub struct ReadColumn {
+    position: ChunkPos,
+    geometry: DimensionGeometry,
+    default: BlockState,
+    data: Arc<ChunkData>,
+}
+
+impl ReadColumn {
+    #[inline]
+    pub fn block(&self, pos: BlockPos) -> Option<BlockState> {
+        if chunk_position(pos) != self.position {
+            return None;
+        }
+        let local = local_position(pos);
+        Some(self.data.read(local, self.geometry, self.default))
+    }
+}
+
 #[inline]
 fn section_cell_index(x: u8, local_y: usize, z: u8) -> usize {
     (local_y << 8) | (usize::from(z) << 4) | usize::from(x)
@@ -929,6 +964,15 @@ impl ChunkStore {
     pub fn chunk_has_extra_entries(&self, position: ChunkPos) -> Option<bool> {
         let chunk = self.chunks.get(&position)?;
         Some(chunk.extra.as_ref().is_some_and(|extra| !extra.is_empty()))
+    }
+
+    pub fn read_column(&self, position: ChunkPos) -> Option<ReadColumn> {
+        Some(ReadColumn {
+            position,
+            geometry: self.geometry,
+            default: self.default_state,
+            data: Arc::clone(self.chunks.get(&position)?),
+        })
     }
 
     pub fn snapshot_chunk(&self, position: ChunkPos) -> Option<ChunkSnapshot> {
@@ -1234,16 +1278,7 @@ impl BlockWorld for ChunkStore {
             .get(&chunk_position(position))
             .ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
-            let cell_idx = section_cell_index(local.x, ly, local.z);
-            Ok(chunk.sections[sec_idx].get(cell_idx, self.default_state))
-        } else {
-            Ok(chunk
-                .extra
-                .as_ref()
-                .and_then(|extra| extra.get(&local).copied())
-                .unwrap_or(self.default_state))
-        }
+        Ok(chunk.read(local, self.geometry, self.default_state))
     }
 
     fn set_block(
@@ -1254,16 +1289,7 @@ impl BlockWorld for ChunkStore {
         let chunk_pos = chunk_position(position);
         let chunk = self.chunks.get(&chunk_pos).ok_or(WorldError::Unavailable)?;
         let local = local_position(position);
-        let previous = if let Some((sec_idx, ly)) = self.geometry.section_coords(local.y) {
-            let cell_idx = section_cell_index(local.x, ly, local.z);
-            chunk.sections[sec_idx].get(cell_idx, self.default_state)
-        } else {
-            chunk
-                .extra
-                .as_ref()
-                .and_then(|extra| extra.get(&local).copied())
-                .unwrap_or(self.default_state)
-        };
+        let previous = chunk.read(local, self.geometry, self.default_state);
         if previous == state {
             return Ok(previous);
         }

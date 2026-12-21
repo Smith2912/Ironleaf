@@ -2133,6 +2133,8 @@ impl LightLookup for EnvSnapshot {
 struct DimWorldBridge<'a> {
     dimension: DimensionId,
     dim_state: &'a mut DimensionState,
+    // Physics and sky checks usually read a whole run in one column.
+    read_column: std::cell::RefCell<Option<ironleaf_world::ReadColumn>>,
     adapter: Option<&'a mut VanillaStreamingAdapter>,
     edit_budget: &'a mut EditBudget,
     block_deltas: &'a mut BTreeMap<BlockPos, VanillaBlockState>,
@@ -2167,6 +2169,7 @@ impl<'a> DimWorldBridge<'a> {
         Self {
             dimension,
             dim_state,
+            read_column: std::cell::RefCell::new(None),
             adapter,
             edit_budget,
             block_deltas,
@@ -2280,7 +2283,13 @@ impl WorldAccess for DimWorldBridge<'_> {
         if !geom.contains_y(pos.y) {
             return Err(WorldError::Unavailable);
         }
-        if let Ok(raw) = self.dim_state.store().block(pos) {
+        let mut cached = self.read_column.borrow_mut();
+        if let Some(raw) = cached.as_ref().and_then(|column| column.block(pos)) {
+            return Ok(VanillaBlockState(raw.0));
+        }
+        let chunk = ironleaf_world::chunk_position(pos);
+        *cached = self.dim_state.store().read_column(chunk);
+        if let Some(raw) = cached.as_ref().and_then(|column| column.block(pos)) {
             return Ok(VanillaBlockState(raw.0));
         }
         if let Some(&delta) = self.block_deltas.get(&pos) {
@@ -2312,6 +2321,9 @@ impl WorldAccess for DimWorldBridge<'_> {
             usize::from(new_entity),
             0,
         )?;
+        // A load may evict a different column. Release even on a failed
+        // write and before replaying edits or triggering copy-on-write.
+        *self.read_column.get_mut() = None;
         if !self.dim_state.store().is_loaded(chunk) {
             self.dim_state
                 .ensure_chunk(chunk)
@@ -21114,6 +21126,41 @@ mod tests {
             .locate_nearest_biome_or_structure(dim, BlockPos { x: 0, y: 64, z: 0 }, "plains", 5000)
             .map_err(|e| format!("{e:?}"))?;
         assert!(found_plains.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn simulation_centers_read_current_columns_after_edits() -> Result<(), String> {
+        let mut rt = WorldRuntime::new(WorldRuntimeConfig {
+            overworld_radius: 1,
+            ..WorldRuntimeConfig::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let dim = DimensionId::Overworld;
+        let mut bridge = DimWorldBridge::new(
+            dim,
+            rt.dimensions.dimension_mut(dim),
+            None,
+            &mut rt.edit_budget,
+            &mut rt.overworld.block_deltas,
+            &mut rt.overworld.block_entities,
+            0,
+            0,
+            0,
+            &rt.gamerules,
+        );
+        let west = BlockPos { x: -1, y: 200, z: 0 };
+        let east = BlockPos { x: 0, ..west };
+        let read = |b: &DimWorldBridge<'_>, p| b.get_block(p).map_err(|e| format!("{e:?}"));
+        let east_before = read(&bridge, east)?;
+        let before = read(&bridge, west)?;
+        let changed = VanillaBlockState(u32::from(before.0 == 0));
+        let result = bridge.set_block(west, changed);
+        assert_eq!(result.map_err(|e| format!("{e:?}"))?, before);
+        assert_eq!(read(&bridge, west)?, changed);
+        assert_eq!(read(&bridge, west)?, changed);
+        assert_eq!(read(&bridge, east)?, east_before);
+        assert_eq!(read(&bridge, west)?, changed);
         Ok(())
     }
 
