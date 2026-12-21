@@ -18,6 +18,8 @@ pub(super) struct ChunkFlow {
     outstanding: VecDeque<usize>,
     rate: usize,
     blocked: bool,
+    // At most one outstanding demand hint per viewer. No job ownership.
+    offered: Option<(ChunkPos, Instant)>,
     #[cfg(test)]
     stop_and_wait: bool,
 }
@@ -787,6 +789,39 @@ impl MultiplayerWorld {
         Ok(())
     }
 
+    fn defer_frame(&mut self, id: i32, pos: ChunkPos) -> bool {
+        let rt = self.coordinator.runtime_mut();
+        let Some(adapter) = &mut rt.overworld.adapter else {
+            return false;
+        };
+        if self.players.len() <= 1
+            || ironleaf_world::dimensions::TerrainCapacity::detect().frame_workers() == 0
+        {
+            return adapter.preparing_frame(pos, COMPRESSION_THRESHOLD);
+        }
+        let Some(player) = self.players.get_mut(&id) else {
+            return false;
+        };
+        let slot = &mut player.chunk_flow.offered;
+        let prior = slot.take().filter(|(p, _)| *p == pos);
+        let since = prior.map_or_else(Instant::now, |(_, time)| time);
+        // Other viewers may retry the same column. Bound our own wait
+        // even if several jobs for that column time out in succession.
+        if since.elapsed() >= Duration::from_millis(25)
+            || !adapter.defer_stream_frame(
+                rt.dimensions.dimension(VanillaDimensionId::Overworld),
+                &rt.overworld.block_entities,
+                pos,
+                COMPRESSION_THRESHOLD,
+                prior.is_some(),
+            )
+        {
+            return false;
+        }
+        *slot = Some((pos, since));
+        true
+    }
+
     fn pump_chunk_batches(&mut self, id: i32, start: Instant) -> Result<usize, &'static str> {
         let Some(p) = self.players.get(&id) else {
             return Ok(0);
@@ -830,10 +865,7 @@ impl MultiplayerWorld {
             if budget == 0 {
                 continue;
             }
-            if dim == VanillaDimensionId::Overworld
-                && let Some(adapter) = &mut self.coordinator.runtime_mut().overworld.adapter
-                && adapter.preparing_frame(pos, COMPRESSION_THRESHOLD)
-            {
+            if dim == VanillaDimensionId::Overworld && self.defer_frame(id, pos) {
                 break;
             }
             #[cfg(test)]

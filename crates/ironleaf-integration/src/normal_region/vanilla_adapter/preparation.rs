@@ -268,6 +268,41 @@ impl VanillaStreamingAdapter {
             .any(|p| p.fresh(pos, threshold, now))
     }
 
+    /// Hand a demanded cache miss to the existing encoder pool. Callers
+    /// retry on a later poll and offer each position only once per viewer.
+    /// A missing reply cannot stall a view indefinitely. The normal send
+    /// path still validates column, lighting, biome and block entity data.
+    pub fn defer_stream_frame(
+        &mut self,
+        state: &DimensionState,
+        records: &BTreeMap<BlockPos, BlockEntityRecord>,
+        pos: ChunkPos,
+        threshold: usize,
+        offered: bool,
+    ) -> bool {
+        self.collect_prepared();
+        let key = (pos, threshold, MAXIMUM_VANILLA_CHUNK_BYTES);
+        if self.outer_frame_cache.get(&key).is_some() {
+            return false;
+        }
+        if let Some(job) = self
+            .preparation
+            .workers
+            .iter()
+            .flat_map(|w| &w.pending)
+            .find(|p| p.pos == pos && p.threshold == threshold)
+        {
+            return job.submitted.elapsed() < Duration::from_millis(25);
+        }
+        // A failed or oversized reply needs the ordinary bounded encoder.
+        if offered || self.preparation.pending() >= JOBS {
+            return false;
+        }
+        let before = self.preparation.pending();
+        self.submit_frame(state, records, pos, threshold);
+        self.preparation.pending() > before
+    }
+
     // The ready square can grow by at most nine eligible centers when
     // one more light neighborhood settles. The frame cache remains the
     // only long-lived owner of encoded bytes.
@@ -449,6 +484,15 @@ mod tests {
             )
         };
         let expected = direct(&mut adapter, state)?;
+        adapter.invalidate_outer_chunk_cache(pos);
+        assert!(!adapter.defer_stream_frame(state, &records, pos, 256, true));
+        assert!(adapter.defer_stream_frame(state, &records, pos, 256, false));
+        // A second viewer either sees the same pending job or the cached reply.
+        let _ = adapter.defer_stream_frame(state, &records, pos, 256, false);
+        assert!(adapter.preparation.pending() <= 1);
+        collect(&mut adapter);
+        assert!(!adapter.defer_stream_frame(state, &records, pos, 256, false));
+        assert_eq!(direct(&mut adapter, state)?, expected);
         adapter.invalidate_outer_chunk_cache(pos);
         adapter.prepare_visible_frames(state, &records, center, 256);
         collect(&mut adapter);
