@@ -472,7 +472,10 @@ mod tests {
         );
         assert_eq!(full.len(), 512);
         assert!(full.iter().count() < 8);
-        assert!(full.iter().all(|g| g.len() <= super::super::frame_pool::SEGMENT));
+        assert!(
+            full.iter()
+                .all(|g| g.len() <= super::super::frame_pool::SEGMENT)
+        );
         assert_eq!(packets(&mut full)?.len(), 512);
         assert_eq!(queue.len(), 16);
         assert!(packets(&mut queue)?.iter().all(|p| matches!(
