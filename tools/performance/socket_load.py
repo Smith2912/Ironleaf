@@ -218,7 +218,7 @@ def cold_views(binary, cores, repeats):
          tcp_ms=statistics.median(delivered))
 
 
-def steady(server, count, mode, cpus, window):
+def steady(server, count, mode, cpus, window, strict):
     deadline = NOW() + 120
     while True:
         initial = server.sample()
@@ -257,7 +257,7 @@ def steady(server, count, mode, cpus, window):
         regions=sample["regions"] == (8 if mode == "regions" else 1),
         cadence=sample["tps"] >= 19.5,
     )
-    if cpus == 16:
+    if strict:
         checks.update(full_window=sample["window_tps"] >= 19.9 and sample["window_ticks"] >= 159,
                       no_stalls=sample["gaps_100ms"] == 0,
                       swing_delivery=sample["swing_ticks"] >= count * 0.9 * sample["window_ticks"])
@@ -268,7 +268,8 @@ def steady(server, count, mode, cpus, window):
     return not failed
 
 
-def tier(binary, cores, cpus, mode, maximum):
+def tier(binary, cores, cpus, mode, maximum, *, control=False):
+    strict = control or cpus == 16
     server_cores, client_cores = cores[:cpus], cores[cpus:]
     emit("start", server=server_cores, clients=client_cores, mode=mode)
     server, port, _ = launch(binary, server_cores, mode)
@@ -294,28 +295,28 @@ def tier(binary, cores, cpus, mode, maximum):
                 raise RuntimeError("incomplete client roster")
             emit("joined", clients=count, seconds=round(NOW() - start, 4), cpus=cpus, mode=mode)
             connected = count
-            windows = 3 if cpus == 16 and count == 250 else 1
+            windows = 3 if strict and count == 250 else 1
             # Retain every failed step, but collect the target population
             # even after a timing miss. Socket and roster errors still abort.
-            checks = [steady(server, count, mode, cpus, i + 1) for i in range(windows)]
+            checks = [steady(server, count, mode, cpus, i + 1, strict) for i in range(windows)]
             if all(checks):
                 passed = count
             else:
                 failed_steps.append(count)
-                if cpus != 16:
+                if not strict:
                     break
         elapsed = shutdown(server)
         emit("end", cpus=cpus, mode=mode, stop_loaded_ms=round(elapsed, 3),
              passed=passed, failed_steps=failed_steps)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         emit("aborted", cpus=cpus, mode=mode, clients=count, passed=passed, error=str(error)[:500])
-        if not passed or cpus == 16:
+        if not passed or strict:
             raise
     finally:
         server.end()
         for client in clients:
             client.end()
-    return 0 if cpus == 16 and failed_steps else passed
+    return 0 if strict and failed_steps else passed
 
 
 def main():
@@ -369,7 +370,18 @@ def main():
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             emit("failed", cpus=cpus, mode=mode, error=str(error)[:500])
             failures.append((cpus, mode))
-    emit("complete", full=args.full, failures=failures)
+    # A four-core control under the same full-window rules as Railway.
+    # Keep the mandatory 64-client checks above intact. Report timing
+    # separately on shared runners. Protocol and socket errors still fail CI.
+    controls = []
+    if args.verify_regions and not args.full and len(cores) >= 4:
+        for trial in range(1, 4):
+            for mode in ("shared", "regions"):
+                emit("control_start", trial=trial, mode=mode)
+                passed = tier(binary, cores[:4], 2, mode, 250, control=True)
+                controls.append(dict(trial=trial, mode=mode, qualified=passed == 250))
+                emit("control_end", **controls[-1])
+    emit("complete", full=args.full, failures=failures, controls=controls)
     if failures:
         raise SystemExit(f"incomplete cold view or load target for {failures}")
 

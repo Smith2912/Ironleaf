@@ -24,7 +24,9 @@ On a smaller host, adjust the CPU and memory limits. The driver skips a tier whe
 | `--qualify` (image default) | 0 | Requires 24 CPUs. Both one shared spawn and eight regions through 250 clients on 16 server CPUs, eight client CPUs. Each tier starts with a fresh world. |
 | `--full` | 5 | 2 and 8 server CPUs at a shared spawn, 16 across eight regions |
 | `--full --verify-regions` | 5 | Same tests plus eight regions on 2 server CPUs through 64 clients |
-| `--verify-regions` | 1 | Short CI check on 2 server CPUs in both layouts through 64 clients |
+| `--verify-regions` | 1 | Mandatory 64-client checks in both layouts. With four available CPUs, also run both layouts through 250 clients three times as a timing control. |
+
+The control reserves two CPUs for the server and two for clients. The `control_start` and `control_end` events delimit each fresh run. The `qualified` field requires every 20–250 step to pass the same checks used on Railway, including all three 250-client windows. Read this separately from the CI result. A timing miss on this additional shared-runner test is reported without gating unrelated PRs. Socket, protocol and roster failures still fail the job. A passing four-core control cannot certify Railway performance.
 
 The driver also accepts a path to the unmodified release test binary. Each output line beginning with `PERF_JSON` contains one JSON object. The final `complete` event requires 64 clients for the two- and eight-CPU comparison tiers. Each 16-CPU qualification tier requires every step through 250. The driver records failed steps and continues collecting larger populations after a timing miss. Socket and roster errors still abort that tier. A `skipped` tier supplies no evidence for that target. Read each tier's `end` or `aborted` event as well for the maximum verified population. The server runs as an unprivileged user, reads a small set of benchmark variables, uses synthetic allowlisted profiles and binds only to an ephemeral IPv4 loopback port. The fixture has no path for opening an existing save. The fixture leaves the server's 64-player admission limit in place and adds no player-facing benchmark command.
 
