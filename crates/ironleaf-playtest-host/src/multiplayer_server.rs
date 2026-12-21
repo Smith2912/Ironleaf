@@ -599,8 +599,8 @@ impl PlayerSessionState {
         self.outbound.push_back(self.frames.copy(bytes));
     }
 
-    fn take_play_batch(&mut self) -> Option<Vec<u8>> {
-        self.frames.take_batch(&mut self.outbound)
+    fn take_play_batch(&mut self) -> Option<frame_pool::Batch> {
+        self.frames.take_wire_batch(&mut self.outbound)
     }
 
     fn current_chunk(&self) -> ChunkPos {
@@ -10470,7 +10470,7 @@ fn sort_chunks_for_streaming(chunks: &mut [ChunkPos], center: ChunkPos) {
 
 #[cfg(feature = "railway-playtest")]
 mod runtime_server {
-    use super::frame_pool::SEGMENT;
+    use super::frame_pool::{Batch, SEGMENT};
     use super::*;
     use crate::{
         handshake_pump::{HandshakePump, Progress as HandshakeProgress},
@@ -10583,24 +10583,25 @@ mod runtime_server {
     }
 
     struct OutboundPump {
-        active_slice: Vec<u8>,
+        active_slice: Batch,
         offset: usize,
     }
 
     impl OutboundPump {
         fn new() -> Self {
             Self {
-                active_slice: Vec::new(),
+                active_slice: Batch::Owned(Vec::new()),
                 offset: 0,
             }
         }
 
         fn enqueue_raw(&mut self, bytes: &[u8]) {
-            if self.offset >= self.active_slice.len() {
-                self.active_slice.clear();
-                self.offset = 0;
-            }
-            self.active_slice.extend_from_slice(bytes);
+            // A disconnect can follow a partially staged shared chunk.
+            // Preserve its remaining plaintext before appending the reason.
+            let mut pending = self.active_slice[self.offset..].to_vec();
+            pending.extend_from_slice(bytes);
+            self.active_slice = Batch::Owned(pending);
+            self.offset = 0;
         }
 
         fn is_drained(&self) -> bool {
@@ -10612,7 +10613,7 @@ mod runtime_server {
         fn poll_flush(
             &mut self,
             session: &mut BoundedSessionOwner<'_>,
-            mut next_queued: impl FnMut() -> Option<Vec<u8>>,
+            mut next_queued: impl FnMut() -> Option<Batch>,
         ) -> Result<bool, AdmissionError> {
             let start = Instant::now();
             let mut staged = 0;
@@ -10637,7 +10638,7 @@ mod runtime_server {
                         self.active_slice = frame;
                         self.offset = 0;
                     } else {
-                        self.active_slice.clear();
+                        self.active_slice = Batch::Owned(Vec::new());
                         self.offset = 0;
                         return Ok(progressed);
                     }
@@ -10649,6 +10650,16 @@ mod runtime_server {
                 progressed = true;
             }
         }
+    }
+
+    #[test]
+    fn disconnect_preserves_unstaged_chunk_bytes() {
+        let mut pump = OutboundPump::new();
+        pump.active_slice = Batch::Chunk(vec![1, 2, 3, 4].into());
+        pump.offset = 2;
+        pump.enqueue_raw(&[5, 6]);
+        assert_eq!(pump.offset, 0);
+        assert_eq!(&pump.active_slice[..], &[3, 4, 5, 6]);
     }
 
     fn read_more_plaintext(
@@ -11953,7 +11964,7 @@ mod tests {
         assert_eq!(queue.overflow(), None);
         let mut out = Vec::new();
         while let Some((group, count)) = queue.pop_group() {
-            let mut bytes = group.as_slice();
+            let mut bytes = &group[..];
             for _ in 0..count {
                 let parsed = decode_compressed(bytes, COMPRESSION_THRESHOLD, wire_frame_limits())
                     .map_err(|e| format!("{e:?}"))?
@@ -18081,7 +18092,7 @@ mod tests {
             packed_position: packed_position::pack(15, 128, 8).map_err(|e| format!("{e:?}"))?,
             state_id: grass.0 as i32,
         })?;
-        assert_eq!(player.outbound.front(), Some(&expected));
+        assert_eq!(player.outbound.front(), Some(expected.as_slice()));
         assert!(player.pending_teleport_id.is_some());
         Ok(())
     }

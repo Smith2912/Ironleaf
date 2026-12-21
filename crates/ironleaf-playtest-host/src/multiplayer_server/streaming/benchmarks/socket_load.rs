@@ -538,6 +538,8 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
     }
     let timing = &world.streams.timing;
     let wake = clock.wake_us.load(Ordering::Relaxed) as f64 / 1000.;
+    let frame = timing.peak_frame.as_secs_f64() * 1e3;
+    let terrain = timing.peak_terrain.as_secs_f64() * 1e3;
     let gap_work = clock.worst_work.as_secs_f64() * 1e3;
     let (gap_cpu, gap_wait) = clock.worst_scheduler.map_or((-1., -1.), |(cpu, wait)| {
         (cpu.as_secs_f64() * 1e3, wait.as_secs_f64() * 1e3)
@@ -552,7 +554,7 @@ fn report(world: &MultiplayerWorld, peers: &[Peer], clock: &TickClock) {
         .totals
         .map(|t| t.as_secs_f64() * 1e3 / timing.samples.max(1) as f64);
     println!(
-        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_idle_ms={idle:.3} peak_wake_ms={wake:.3} peak_gap_work_ms={gap_work:.3} peak_gap_cpu_ms={gap_cpu:.3} peak_gap_wait_ms={gap_wait:.3} peak_setup_ms={prepare:.3} peak_simulate_ms={physics:.3} peak_sync_ms={publish:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
+        "PERF sample clients={} ready={ready} regions={} sim={} ticks={n} avg_ms={:.5} p50_ms={:.5} p95_ms={:.5} p99_ms={:.5} max_ms={:.5} tps={:.3} max_gap_ms={gap:.3} window_ticks={} window_tps={:.4} window_gap_ms={:.3} gaps_100ms={} swing_ticks={} peak_tick_ms={tick:.3} peak_admit_ms={admit:.3} peak_io_ms={io:.3} peak_stream_ms={stream:.3} peak_frame_ms={frame:.3} peak_terrain_ms={terrain:.3} peak_idle_ms={idle:.3} peak_wake_ms={wake:.3} peak_gap_work_ms={gap_work:.3} peak_gap_cpu_ms={gap_cpu:.3} peak_gap_wait_ms={gap_wait:.3} peak_setup_ms={prepare:.3} peak_simulate_ms={physics:.3} peak_sync_ms={publish:.3} peak_input_ms={input:.3} peak_output_ms={output:.3} peak_drain_ms={drain:.3} moves={} min_moves={} swings={} min_swings={} max_join_frames={} peak_backlog={} corrections={} chunks={} resident={} entities={} max_cramming={} light_pending={} setup_ms={setup:.5} simulate_ms={simulate:.5} sync_ms={sync:.5} events_ms={events:.5} entities_ms={entities:.5} audio_ms={audio:.5} vitals_ms={vitals:.5} encode_ms={encode:.5} fanout_ms={fanout:.5}",
         peers.len(),
         views.len(),
         simulation.min(VIEW),

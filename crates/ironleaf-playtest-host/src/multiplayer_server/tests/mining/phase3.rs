@@ -49,7 +49,7 @@ fn distant_herd_costs_no_join_frames_and_reenters_exactly_once() -> Result<(), S
         let p = &w.players[&id];
         let size = (
             p.outbound.len(),
-            p.outbound.iter().map(Vec::len).sum::<usize>(),
+            p.outbound.iter().map(<[u8]>::len).sum::<usize>(),
         );
         eprintln!(
             "join herd={n} chunks={} frames={} bytes={}",

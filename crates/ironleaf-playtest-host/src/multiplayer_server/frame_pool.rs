@@ -5,11 +5,30 @@ use super::{
     VanillaDimensionId, VecDeque, encode_delta_coordinate, encode_multiplayer_frame, visibility,
 };
 
+use std::sync::Arc;
+
 pub(super) const SEGMENT: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Batch {
+    Owned(Vec<u8>),
+    Chunk(Arc<[u8]>),
+}
+
+impl std::ops::Deref for Batch {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Chunk(bytes) => bytes,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Group {
-    bytes: Vec<u8>,
+    bytes: Batch,
     frames: usize,
 }
 
@@ -63,6 +82,16 @@ impl PlayQueue {
     }
 
     fn push(&mut self, bytes: Vec<u8>, frames: usize) {
+        self.enqueue(Batch::Owned(bytes), frames);
+    }
+
+    // Each recipient accounts for the entire frame even though the
+    // immutable payload can outlive its cache entry without a copy.
+    pub(super) fn push_chunk(&mut self, bytes: Arc<[u8]>) {
+        self.enqueue(Batch::Chunk(bytes), 1);
+    }
+
+    fn enqueue(&mut self, bytes: Batch, frames: usize) {
         let limit = MAX_OUTBOUND_QUEUE_FRAMES;
         #[cfg(test)]
         let limit = limit + self.roster;
@@ -87,9 +116,10 @@ impl PlayQueue {
             && self.frames < MAX_OUTBOUND_QUEUE_FRAMES
             && self.overflow.is_none()
             && let Some(tail) = self.groups.back_mut()
-            && tail.bytes.len() + bytes.len() <= SEGMENT
+            && let Batch::Owned(buffer) = &mut tail.bytes
+            && buffer.len() + bytes.len() <= SEGMENT
         {
-            tail.bytes.extend_from_slice(bytes);
+            buffer.extend_from_slice(bytes);
             tail.frames += 1;
             self.frames += 1;
             self.bytes += bytes.len();
@@ -108,7 +138,7 @@ impl PlayQueue {
         }
     }
 
-    pub(super) fn pop_group(&mut self) -> Option<(Vec<u8>, usize)> {
+    pub(super) fn pop_group(&mut self) -> Option<(Batch, usize)> {
         let group = self.groups.pop_front()?;
         self.frames -= group.frames;
         self.bytes -= group.bytes.len();
@@ -119,8 +149,8 @@ impl PlayQueue {
         Some((group.bytes, group.frames))
     }
 
-    pub(super) fn front(&self) -> Option<&Vec<u8>> {
-        self.groups.front().map(|group| &group.bytes)
+    pub(super) fn front(&self) -> Option<&[u8]> {
+        self.groups.front().map(|group| &group.bytes[..])
     }
 }
 
@@ -139,8 +169,8 @@ impl PlayQueue {
         self.roster = self.frames;
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Vec<u8>> {
-        self.groups.iter().map(|group| &group.bytes)
+    pub(super) fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        self.groups.iter().map(|group| &group.bytes[..])
     }
 
     pub(super) fn clear(&mut self) {
@@ -355,8 +385,11 @@ impl FramePool {
 
     /// Combine whole frames without waiting for more. Pass a larger frame
     /// straight to the socket pump, which retains partial writes.
-    pub(super) fn take_batch(&mut self, queue: &mut PlayQueue) -> Option<Vec<u8>> {
-        let (mut batch, _) = queue.pop_group()?;
+    pub(super) fn take_wire_batch(&mut self, queue: &mut PlayQueue) -> Option<Batch> {
+        let (first, _) = queue.pop_group()?;
+        let Batch::Owned(mut batch) = first else {
+            return Some(first);
+        };
         // A busy movement batch would otherwise grow from 32 to 4096
         // bytes over seven reallocations. Keep the single-frame path free.
         if batch.capacity() == SMALL && queue.len() >= 8 {
@@ -367,14 +400,25 @@ impl FramePool {
             if batch.len() + next.len() > SEGMENT {
                 break;
             }
-            let (mut frame, _) = queue.pop_group()?;
+            let (frame, _) = queue.pop_group()?;
             batch.extend_from_slice(&frame);
-            if frame.capacity() == SMALL && self.spare.len() < SPARES {
+            if let Batch::Owned(mut frame) = frame
+                && frame.capacity() == SMALL
+                && self.spare.len() < SPARES
+            {
                 frame.clear();
                 self.spare.push(frame);
             }
         }
-        Some(batch)
+        Some(Batch::Owned(batch))
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_batch(&mut self, queue: &mut PlayQueue) -> Option<Vec<u8>> {
+        self.take_wire_batch(queue).map(|batch| match batch {
+            Batch::Owned(bytes) => bytes,
+            Batch::Chunk(bytes) => bytes.to_vec(),
+        })
     }
 }
 
@@ -608,6 +652,33 @@ mod tests {
     }
 
     #[test]
+    fn shared_chunk_keeps_order_and_independent_offsets() -> Result<(), &'static str> {
+        let chunk: Arc<[u8]> = vec![7; SEGMENT + 17].into();
+        let mut queue = PlayQueue::default();
+        queue.push_back(vec![1]);
+        queue.push_chunk(Arc::clone(&chunk));
+        queue.push_back(vec![2]);
+        let mut second = queue.clone();
+        drop(chunk);
+        let mut pool = FramePool::default();
+        for q in [&mut queue, &mut second] {
+            assert_eq!(q.bytes(), SEGMENT + 19);
+            assert_eq!(pool.take_batch(q), Some(vec![1]));
+        }
+        let a = pool.take_wire_batch(&mut queue).ok_or("first chunk")?;
+        let b = pool.take_wire_batch(&mut second).ok_or("second chunk")?;
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(&a[SEGMENT..], &[7; 17]);
+        drop(a);
+        assert_eq!(b.len(), SEGMENT + 17);
+        for q in [&mut queue, &mut second] {
+            assert_eq!((q.len(), q.bytes()), (1, 1));
+            assert_eq!(pool.take_batch(q), Some(vec![2]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn initial_stress_roster_never_lends_space_to_later_frames() {
         let mut queue = PlayQueue::for_stress_join();
         let roster = MAX_OUTBOUND_QUEUE_FRAMES + 30;
@@ -615,7 +686,7 @@ mod tests {
         queue.finish_stress_join();
         queue.extend((0..MAX_OUTBOUND_QUEUE_FRAMES).map(|_| vec![1]));
         for _ in 0..roster {
-            assert_eq!(queue.pop_group(), Some((vec![0], 1)));
+            assert_eq!(queue.pop_group(), Some((Batch::Owned(vec![0]), 1)));
         }
         assert_eq!(queue.len(), MAX_OUTBOUND_QUEUE_FRAMES);
         assert_eq!(queue.overflow(), None);

@@ -464,7 +464,7 @@ mod tests {
         let mut queue = PlayQueue::default();
         all.sync(&live, &mut full, |_| true);
         nearby.sync(&live, &mut queue, |p| p[0] < 64.0);
-        let bytes = |frames: &PlayQueue| frames.iter().map(Vec::len).sum::<usize>();
+        let bytes = |frames: &PlayQueue| frames.iter().map(<[u8]>::len).sum::<usize>();
         eprintln!(
             "512 moving mobs, all visible vs 16 visible: {} vs {} bytes",
             bytes(&full),

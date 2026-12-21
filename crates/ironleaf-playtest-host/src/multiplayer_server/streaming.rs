@@ -119,6 +119,10 @@ pub(super) struct TickTiming {
     pub sync_parts: [Duration; 6],
     #[cfg(test)]
     pub samples: u64,
+    #[cfg(test)]
+    pub peak_frame: Duration,
+    #[cfg(test)]
+    pub peak_terrain: Duration,
 }
 
 impl TickTiming {
@@ -616,6 +620,8 @@ impl MultiplayerWorld {
     // lighting slice for this column. It cannot gate player progress.
     fn poll_view_terrain(&mut self, dim: VanillaDimensionId) -> Result<bool, &'static str> {
         let rt = self.coordinator.runtime_mut();
+        #[cfg(test)]
+        let started = Instant::now();
         let pending = rt.dimensions.dimension(dim).pending_stream_light();
         let installed = rt
             .poll_streamed_chunk(dim)
@@ -633,6 +639,11 @@ impl MultiplayerWorld {
                 finished,
                 COMPRESSION_THRESHOLD,
             );
+        }
+        #[cfg(test)]
+        {
+            let t = &mut self.streams.timing;
+            t.peak_terrain = t.peak_terrain.max(started.elapsed());
         }
         Ok(installed)
     }
@@ -827,10 +838,17 @@ impl MultiplayerWorld {
             }
             #[cfg(test)]
             let encode = Instant::now();
-            let frame = self.stage_chunk_frame_in_dim(dim, pos)?;
+            let frame = self
+                .coordinator
+                .runtime_mut()
+                .stage_shared_chunk(dim, pos, MAXIMUM_VANILLA_CHUNK_BYTES, COMPRESSION_THRESHOLD)
+                .map_err(|_| "failed to stage vanilla chunk")?;
             #[cfg(test)]
             {
-                self.streams.frame_wall += encode.elapsed();
+                let elapsed = encode.elapsed();
+                self.streams.frame_wall += elapsed;
+                let t = &mut self.streams.timing;
+                t.peak_frame = t.peak_frame.max(elapsed);
             }
             // A legal oversized frame can travel alone. Avoid re-encoding a
             // frame that does not fit until the next acknowledgement.
@@ -868,7 +886,9 @@ impl MultiplayerWorld {
         }
         p.sent_chunks.extend(p.pending_chunks.drain(..count));
         p.push_frame(begin);
-        p.outbound.extend(frames);
+        for frame in frames {
+            p.outbound.push_chunk(frame);
+        }
         p.push_frame(finish);
         Ok(count)
     }
